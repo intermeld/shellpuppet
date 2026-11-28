@@ -1,18 +1,17 @@
 /** Keep delivery checks at the daemon's scan cadence and enforce both rate limits. */
 export class NudgeScheduler {
-  private readonly pending = new Set<string>();
+  /** A fresh token keeps a request made during delivery pending. */
+  private readonly pending = new Map<string, symbol>();
   private readonly lastSent = new Map<string, number>();
   private readonly sentTimes: number[] = [];
   private running: Promise<void> | null = null;
-  /** Counts delivery requests, so one made during a delivery outlives it. */
-  private readonly requests = new Map<string, number>();
 
   constructor(private readonly options: {
     now(): number;
     intervalMs: number;
     perMinute: number;
-    /** A delivered or obsolete batch is done; a busy batch remains pending. */
-    deliver(id: string): Promise<'sent' | 'wait' | 'done'>;
+    /** Call onWrite on the first accepted body byte or a later scan's retry key. */
+    deliver(id: string, onWrite: () => void): Promise<'sent' | 'wait' | 'done'>;
   }) {}
 
   setLimits(intervalMs: number, perMinute: number): void {
@@ -21,10 +20,9 @@ export class NudgeScheduler {
   }
 
   queue(id: string): void {
-    this.pending.add(id);
-    this.requests.set(id, (this.requests.get(id) ?? 0) + 1);
+    this.pending.set(id, Symbol());
   }
-  remove(id: string): void { this.pending.delete(id); this.lastSent.delete(id); this.requests.delete(id); }
+  remove(id: string): void { this.pending.delete(id); this.lastSent.delete(id); }
 
   tick(): Promise<void> {
     if (this.running !== null) return this.running;
@@ -36,30 +34,28 @@ export class NudgeScheduler {
 
   private async check(): Promise<void> {
     let failure: Error | undefined;
-    for (const id of this.pending) {
+    for (const [id, requested] of this.pending) {
       const now = this.options.now();
       while (this.sentTimes.length > 0 && this.sentTimes[0]! <= now - 60_000) this.sentTimes.shift();
       if (now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ||
         this.sentTimes.length >= this.options.perMinute) continue;
-      const requested = this.requests.get(id) ?? 0;
       // One recipient failing (for example a program that ended mid-delivery) must not
       // hold up the others in this scan: it stays pending, and the first failure is still
       // reported once the scan has visited every recipient.
       let result: 'sent' | 'wait' | 'done';
       try {
-        result = await this.options.deliver(id);
+        result = await this.options.deliver(id, () => {
+          const writtenAt = this.options.now();
+          this.sentTimes.push(writtenAt);
+          if (this.pending.has(id)) this.lastSent.set(id, writtenAt);
+        });
       } catch (error) {
         failure ??= error instanceof Error ? error : new Error(String(error));
         continue;
       }
       // A message that arrived during this delivery was not in its batch: keep the
       // session pending so that message gets its own check.
-      if (result !== 'wait' && (this.requests.get(id) ?? 0) === requested) this.pending.delete(id);
-      if (result === 'sent') {
-        const sentAt = this.options.now();
-        this.lastSent.set(id, sentAt);
-        this.sentTimes.push(sentAt);
-      }
+      if (result !== 'wait' && this.pending.get(id) === requested) this.pending.delete(id);
     }
     if (failure !== undefined) throw failure;
   }

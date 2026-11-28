@@ -7,8 +7,9 @@ describe('nudge delivery scheduler', () => {
     const state = new Map([['busy', 'busy'], ['draft', 'draft'], ['unknown', 'unknown'], ['ready', 'ready']]);
     const sent: string[] = [];
     const scheduler = new NudgeScheduler({ now: () => now, intervalMs: 30_000, perMinute: 20,
-      deliver: (id) => {
+      deliver: (id, onWrite) => {
         if (state.get(id) !== 'ready') return Promise.resolve('wait');
+        onWrite();
         sent.push(id);
         return Promise.resolve('sent');
       } });
@@ -27,8 +28,9 @@ describe('nudge delivery scheduler', () => {
     let failA = true;
     const sent: string[] = [];
     const scheduler = new NudgeScheduler({ now: () => now, intervalMs: 30_000, perMinute: 20,
-      deliver: (id) => {
+      deliver: (id, onWrite) => {
         if (id === 'a' && failA) return Promise.reject(new Error('Session a exited while input was being written.'));
+        onWrite();
         sent.push(id);
         return Promise.resolve('sent');
       } });
@@ -45,7 +47,7 @@ describe('nudge delivery scheduler', () => {
     let now = 100_000;
     const sent: string[] = [];
     const scheduler = new NudgeScheduler({ now: () => now, intervalMs: 30_000, perMinute: 2,
-      deliver: (id) => { sent.push(id); return Promise.resolve('sent'); } });
+      deliver: (id, onWrite) => { onWrite(); sent.push(id); return Promise.resolve('sent'); } });
     scheduler.queue('a'); scheduler.queue('b'); scheduler.queue('c');
     await scheduler.tick();
     expect(sent).toEqual(['a', 'b']);
@@ -75,7 +77,8 @@ describe('nudge delivery scheduler', () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     const firstCall = new Promise<void>((resolve) => { entered = resolve; });
     const scheduler = new NudgeScheduler({ now: () => now, intervalMs: 30_000, perMinute: 60,
-      deliver: async () => {
+      deliver: async (_id, onWrite) => {
+        onWrite();
         calls++;
         if (calls === 1) { entered(); await held; }
         return 'sent';

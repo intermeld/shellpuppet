@@ -860,7 +860,7 @@ export class Daemon {
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
-      deliver: (id) => this.deliverNudge(id),
+      deliver: (id, onWrite) => this.deliverNudge(id, onWrite),
     });
     this.promptScheduler = new PromptScheduler(() => this.schedules, () => this.now(),
       (schedule, current) => this.deliverScheduled(schedule, current),
@@ -2948,7 +2948,7 @@ export class Daemon {
     }
   }
 
-  private async deliverNudge(id: string): Promise<'sent' | 'wait' | 'done'> {
+  private async deliverNudge(id: string, onWrite?: () => void): Promise<'sent' | 'wait' | 'done'> {
     const session = this.manager.get(id);
     if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return 'wait';
@@ -2958,7 +2958,7 @@ export class Daemon {
     const ids = waiting.map(entry => entry.id);
     let result;
     try {
-      result = await session.deliverMailNudge({ line: buildNudge(waiting), ids }, () => this.now());
+      result = await session.deliverMailNudge({ line: buildNudge(waiting), ids }, () => this.now(), onWrite);
     } catch (failure) {
       const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
       if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
@@ -2971,6 +2971,8 @@ export class Daemon {
       if (error instanceof SessionProgramEndedError || session.exited) return 'done';
       throw error;
     }
+    if (session.exited || session.programEnded || session.isKilled || this.manager.get(id) !== session ||
+      this.mailbox.participant(id)?.kind !== 'session') return 'done';
     if (result.outcome === 'done' || result.outcome === 'wait') return result.outcome;
     const meta = { messageIds: result.ids, count: result.ids.length, ...(result.queued ? { queued: true } : {}) };
     if (result.outcome === 'unconfirmed') {
