@@ -227,11 +227,11 @@ sandbox, because the browser is starting for the first time.
 
 ## Working with an agent
 
-Twelve tools appear once the server is wired in: `terminal_start`,
+The twelve terminal tools are `terminal_start`,
 `terminal_snapshot`, `terminal_type`, `terminal_key`, `terminal_wait`,
 `terminal_find`, `terminal_result`, `terminal_list`, `terminal_resize`,
-`terminal_screenshot`, `terminal_viewer_url` and `terminal_kill`. When messages
-between sessions are switched on, the `session_*` messaging tools join them
+`terminal_screenshot`, `terminal_viewer_url` and `terminal_kill`. The
+`session_*` messaging tools use the daemon's current permissions and settings
 ([ADR-010](docs/decisions/ADR-010-messages-between-sessions.md)).
 
 | Tool | Prompt supervision |

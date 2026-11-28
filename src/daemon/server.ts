@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, SessionStartError } from '../core/manager.js';
-import { Mailbox, MailboxError, NAME_PATTERN, buildNudge } from '../core/mailbox.js';
+import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
@@ -1075,7 +1075,8 @@ export class Daemon {
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');
-        this.claimCount = this.mailbox.restoreClaims(rows, this.launchProfiles.sessionLaunch ?? []);
+        const grants = this.options.messaging?.enabled ? this.launchProfiles.sessionLaunch ?? [] : [];
+        this.claimCount = this.mailbox.restoreClaims(rows, grants);
         this.claimsRestored = true;
         this.saveLauncherClaims();
       } catch (error) {
@@ -2898,15 +2899,12 @@ export class Daemon {
 
   private grantedLauncher(req: http.IncomingMessage, res: http.ServerResponse) {
     this.lapseIdleClaims();
-    let id = this.callerContext.getStore();
-    if (id === undefined) {
-      const claim = this.presentedClaim(req);
-      if (claim.refused) {
-        json(res, 403, { error: 'Session launch permission required.', ...invalidClaim });
-        return undefined;
-      }
-      if (this.reload?.state.messaging.enabled && req.headers['x-shellpuppet-inside-session'] !== '1') id = claim.id;
+    const claim = this.presentedClaim(req);
+    if (claim.refused) {
+      json(res, 403, { error: 'Session launch permission required.', ...invalidClaim });
+      return undefined;
     }
+    const id = this.callerContext.getStore() ?? (req.headers['x-shellpuppet-inside-session'] === '1' ? undefined : claim.id);
     const caller = id === undefined ? undefined : this.mailbox.participant(id);
     if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) return caller;
     json(res, 403, { error: 'Session launch permission required.' });
@@ -2948,17 +2946,19 @@ export class Daemon {
     }
   }
 
-  private async deliverNudge(id: string, onWrite?: () => void): Promise<'sent' | 'wait' | 'done'> {
+  private async deliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done'> {
     const session = this.manager.get(id);
     if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return 'wait';
 
-    const waiting = this.mailbox.inbox(id, { markRead: false }).filter(entry => entry.state === 'waiting');
+    const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
+      .filter(entry => entry.state === 'waiting').slice(0, NUDGE_LIST_CAP);
     if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
     const ids = waiting.map(entry => entry.id);
     let result;
     try {
-      result = await session.deliverMailNudge({ line: buildNudge(waiting), ids }, () => this.now(), onWrite);
+      const batch = confirmOnly ? null : { line: buildNudge(waiting), ids };
+      result = await session.deliverMailNudge(batch, () => this.now(), onWrite);
     } catch (failure) {
       const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
       if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
@@ -3005,6 +3005,7 @@ export class Daemon {
       }
       this.pendingSchedules.delete(schedule.name);
     }
+    if (session.hasUnconfirmedMail) await this.deliverNudge(session.id, undefined, true);
     if (session.hasUnconfirmedMail || (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
     }
@@ -4909,9 +4910,6 @@ export class Daemon {
       if (claim.refused) {
         reject(403, 'Forbidden', CLAIM_RECOVERY_HINT);
         return;
-      }
-      if (claim.id !== undefined && !this.reload?.state.messaging.enabled) {
-        reject(403, 'Forbidden'); return;
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.callerContext.run(caller.session, () =>

@@ -95,12 +95,6 @@ function params<T extends z.ZodRawShape>(shape: T): z.ZodObject<T, z.core.$stric
 }
 
 export interface McpToolOptions extends ClientOptions {
-  /**
-   * Register the session_* messaging tools. The server sets it from
-   * `messaging.enabled` in config.json when it starts; off by default, so a
-   * server with messaging switched off offers only the terminal_* tools.
-   */
-  messaging?: boolean;
   /** §4.4 framing toggle: config `mcp.untrustedFraming`, default true. */
   untrustedFraming?: boolean;
   /**
@@ -218,6 +212,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   const framing = options.untrustedFraming ?? true;
   let cached: DaemonConnection | null = null;
   let heldClaim: { id: string; proof: string } | undefined;
+  let rejectedInheritedClaim: string | undefined;
 
   const frame = (screen: string): string => (framing ? frameUntrusted(screen) : screen);
 
@@ -240,12 +235,14 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   ): Promise<{ payload: Body; warnings: string[] }> => {
     const { connection, warnings } = await connect();
     const claim = heldClaim;
+    const inherited = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
+    const recovering = method === 'POST' && path === '/messages/claims' && inherited === rejectedInheritedClaim;
     const response = await request(connection, method, path, body, { ...options, ...requestOptions,
-      ...(claim !== undefined ? { claim: claim.proof } : {}), signal });
+      claim: claim?.proof ?? (recovering ? null : inherited), signal });
     const payload = response.body as Body;
-    if (response.status === 403 && claim !== undefined && claim === heldClaim &&
-        payload['code'] === 'invalid-claim') {
-      heldClaim = undefined;
+    if (response.status === 403 && payload['code'] === 'invalid-claim') {
+      if (claim !== undefined && claim === heldClaim) heldClaim = undefined;
+      if (claim === undefined && inherited) rejectedInheritedClaim = inherited;
     }
     if (response.status >= 400) {
       const message = typeof payload['error'] === 'string' ? payload['error'] : 'Request failed.';
@@ -275,7 +272,6 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       to: { id: string; name: string }; state: string }, own);
   };
 
-  if (options.messaging === true) {
   server.registerTool('session_send', {
     title: 'Send a message', description: 'Send text to a permitted messaging participant.',
     inputSchema: params({ to: z.string(), text: z.string() }),
@@ -339,7 +335,6 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     if (heldClaim === claim) heldClaim = undefined;
     return text('Claim released.');
   }));
-  }
   const releaseOnClose = async (): Promise<void> => {
     const claim = heldClaim;
     if (claim === undefined || cached === null) return;

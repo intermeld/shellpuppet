@@ -120,14 +120,7 @@ it('recovers a lost CLI code and restores only the replacement after restart', a
     expect((await launch(newId, newSecret)).status).toBe(200);
     await td.daemon.stop();
     f.advance(11 * minute);
-    const settingsFile = join(f.home, 'config.json');
-    const originalSettings = readFileSync(settingsFile, 'utf8');
-    const disabled = { ...f.options.messaging!, enabled: false };
-    writeFileSync(settingsFile, JSON.stringify({ messaging: disabled }));
-    td = await startTestDaemon({ ...f.options, messaging: disabled });
-    expect(await launch(newId, newSecret)).toEqual({ status: 403, body: { error: launchRefusal } });
-    writeFileSync(settingsFile, originalSettings);
-    await eventually(() => td.daemon['reload']!.state.messaging.enabled);
+    td = await startTestDaemon(f.options);
     expect((await launch(oldId, oldSecret)).status).toBe(403);
     expect((await launch(newId, newSecret)).status).toBe(200);
     await f.cli(['msg', 'release'], second);
@@ -565,10 +558,8 @@ it('distinguishes invalid proof from a live claim across messaging, launch and e
         else expect(valid).toEqual({ status: 200, body: { messages: [] } });
       }
       expect(await refusedUpgrade(td, bad)).toEqual({ status: 403, reason: 'Forbidden', hint });
-      if (enabled) {
-        const ws = events(td, live);
-        try { await once(ws, 'open'); } finally { ws.terminate(); }
-      } else expect(await refusedUpgrade(td, live)).toEqual({ status: 403, reason: 'Forbidden', hint: undefined });
+      const ws = events(td, live);
+      try { await once(ws, 'open'); } finally { ws.terminate(); }
     }
   } finally { await td.stop(); }
 }, 60_000);
@@ -588,8 +579,7 @@ it('keeps the MCP claim through switch-off and a temporary release failure', asy
     await eventually(() => !td.daemon['reload']!.state.messaging.enabled);
     expect((await call('session_send', { to: 'peer', text: 'hello' })).content)
       .toEqual([{ type: 'text', text: 'Messaging is off.' }]);
-    expect((await call('terminal_start', { profile: 'sample' })).content)
-      .toEqual([{ type: 'text', text: launchRefusal }]);
+    expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
     expect((await call('session_inbox')).isError).toBeFalsy();
     writeFileSync(config, original);
     await eventually(() => td.daemon['reload']!.state.messaging.enabled);

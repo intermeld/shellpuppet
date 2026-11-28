@@ -127,7 +127,7 @@
     }).sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
     messagesOff.hidden = messagingEnabled;
     messagesEmpty.hidden = !messagingEnabled || filtered.length > 0;
-    document.getElementById('messages-content').hidden = !messagingEnabled || filtered.length === 0;
+    messagesContent.hidden = filtered.length === 0;
     const focusedId = document.activeElement?.dataset?.messageId;
     messagesList.replaceChildren();
     for (const entry of filtered) {

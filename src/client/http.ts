@@ -110,8 +110,8 @@ export class DaemonNotAnsweringError extends Error {
 }
 
 export interface ClientOptions {
-  /** A claim held by this client process, as id:secret. */
-  claim?: string;
+  /** A claim held by this client process, as id:secret. Null explicitly omits an inherited claim. */
+  claim?: string | null;
   home?: string;
   logger?: Logger;
   /** Override the daemon entry script: tests point this at fixtures. */
@@ -847,7 +847,7 @@ export async function request(
     const resumeIds = presentIdentity && agent ? agentResumeIds(moduleFor(agent), process.env).filter(validResumeId) : [];
     const fileResumeId = presentIdentity && agent === 'claude' && validResumeId(options.observedResumeId)
       ? options.observedResumeId : undefined;
-    const claim = options.claim ?? process.env['SHELLPUPPET_CLAIM'];
+    const claim = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
     const claimParts = claim?.match(/^(claim_[a-f0-9]{32}):(.+)$/);
     const response = await fetch(`http://127.0.0.1:${String(conn.port)}${path}`, {
       method,
