@@ -7,6 +7,8 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { readDaemonState } from '../../src/daemon/paths.js';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { Daemon } from '../../src/daemon/server.js';
@@ -46,6 +48,15 @@ export function removeTempHome(home: string): void {
   } catch {
     // Windows can transiently hold logs open, and leaked temp dirs are tolerable.
   }
+}
+
+export async function waitForEnvLists(home: string, envNames: string[], agentPassEnv: Record<string, string[]>): Promise<void> {
+  const state = readDaemonState(home);
+  if (state === null) return;
+  await eventually(async () => {
+    const { body } = await api(state.port, state.token, '/environment?include=client');
+    return isDeepStrictEqual(body['envNames'], envNames) && isDeepStrictEqual(body['agentPassEnv'], agentPassEnv);
+  }, 10_000);
 }
 
 export interface TestDaemon {

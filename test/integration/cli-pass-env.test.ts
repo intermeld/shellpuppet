@@ -14,7 +14,7 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLogPath } from '../../src/daemon/audit.js';
 import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, makeTempHome, removeTempHome, repoRoot, waitForEnvLists } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -32,7 +32,7 @@ interface CliResult {
   stderr: string;
 }
 
-function writeConfig(envNames: string[], agentPassEnv: Record<string, string[]> = { qoder: ['SP_TEST_AGENT'] }): void {
+async function writeConfig(envNames: string[], agentPassEnv: Record<string, string[]> = { qoder: ['SP_TEST_AGENT'] }): Promise<void> {
   fs.writeFileSync(
     path.join(home, 'config.json'),
     JSON.stringify({
@@ -42,6 +42,7 @@ function writeConfig(envNames: string[], agentPassEnv: Record<string, string[]> 
       agents: { passEnv: agentPassEnv },
     }),
   );
+  await waitForEnvLists(home, envNames, agentPassEnv);
 }
 
 function cliEnv(): NodeJS.ProcessEnv {
@@ -92,8 +93,8 @@ async function sessionCount(): Promise<number> {
   return listed.stdout.match(/^s\d+ {2}/gm)?.length ?? 0;
 }
 
-beforeAll(() => {
-  writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
+beforeAll(async () => {
+  await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
 });
 
 afterAll(async () => {
@@ -136,12 +137,12 @@ describe('shellpuppet start --agent (agents.passEnv)', () => {
   }, 90_000);
 
   it('reads the agent lists on every run: a list changed in config applies to the next start', async () => {
-    writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET'], { qoder: ['SP_TEST_AGENT'], codex: ['SP_TEST_AGENT'] });
+    await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET'], { qoder: ['SP_TEST_AGENT'], codex: ['SP_TEST_AGENT'] });
     try {
       const started = await startReporter('--agent', 'codex');
       expect(await screenOf(started.id)).toContain(`agent:${AGENT_VALUE}`);
     } finally {
-      writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
+      await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
     }
   }, 90_000);
 });
@@ -214,32 +215,28 @@ describe('shellpuppet start --env-name', () => {
   it('reads the list on every run: a name added to it passes on the next start, with no restart', async () => {
     const refused = await startReporter('--env-name', 'SP_TEST_UNNAMED');
     expect(refused.code).toBe(2);
-    writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET', 'SP_TEST_UNNAMED']);
+    await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET', 'SP_TEST_UNNAMED']);
     try {
       const started = await startReporter('--env-name', 'SP_TEST_UNNAMED');
       expect(started.code).toBe(0);
       expect(await screenOf(started.id)).toContain(`other:${UNNAMED_VALUE}`);
     } finally {
-      writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
+      await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
     }
   }, 90_000);
 
-  it('passes nothing from a list under mcp.passEnv, says the list is read from envNames, and starts nothing', async () => {
+  it('keeps using the accepted environment list when a save contains unsupported mcp.passEnv', async () => {
     fs.writeFileSync(
       path.join(home, 'config.json'),
       JSON.stringify({ viewer: { launchMode: 'no-window' }, sessionEnv: 'clean', mcp: { passEnv: ['SP_TEST_PASSED'] } }),
     );
     try {
-      const before = await sessionCount();
       const started = await startReporter('--env-name', 'SP_TEST_PASSED');
-      expect(started.code).toBe(2);
-      expect(started.stderr).toContain('warning: mcp.passEnv is not read, so nothing passes from it');
-      expect(started.stderr).toContain('read from envNames');
-      expect(started.stderr).toContain('SP_TEST_PASSED is not listed in envNames');
+      expect(started.code).toBe(0);
+      expect(await screenOf(started.id)).toContain(`listed:${PASSED_VALUE}`);
       for (const value of VALUES) expect(started.stdout + started.stderr).not.toContain(value);
-      expect(await sessionCount()).toBe(before);
     } finally {
-      writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
+      await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
     }
   }, 90_000);
 

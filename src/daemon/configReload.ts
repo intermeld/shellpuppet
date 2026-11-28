@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import { compilePolicyExpression } from '../core/policy.js';
+import { type CompiledSignature, agentReadings } from '../core/reasoning.js';
+import { dialogReadings } from '../core/dialogs.js';
+import { compilePolicy, compilePolicyExpression } from '../core/policy.js';
 import { ENV_NAME_PATTERN } from '../core/types.js';
 import { DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE, DEFAULT_VIEWER_LAUNCH_MODE,
   parseDaemonConfig, jsonErrorLocation, unknowableConfig } from './config.js';
@@ -139,8 +141,8 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
     'viewer.browserPath': c.viewer?.browserPath, 'viewer.profileDir': c.viewer?.profileDir,
     'viewer.launchMode': c.viewer?.launchMode ?? defaultViewer,
     'launcher.launchesPerMinute': c.launcher?.launchesPerMinute ?? DEFAULT_LAUNCHES_PER_MINUTE,
-    'messaging.claimIdleMinutes': c.messaging?.claimIdleMinutes ?? 30,
     schedules: c.schedules ?? [], messaging: {
+      claimIdleMinutes: c.messaging?.claimIdleMinutes ?? 30,
       enabled: c.messaging?.enabled === true, allow: c.messaging?.allow ?? [],
       nudgeIntervalMs: c.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       nudgesPerMinute: c.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
@@ -149,7 +151,7 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
 }
 
 type Fields = ReturnType<typeof fields>;
-const live = new Set(['launcher.launchesPerMinute', 'schedules', 'messaging']);
+const restart = new Set(['daemon.startWith', 'daemon.startWithOnlyIfEnvContains', 'mcp.untrustedFraming']);
 
 function differences(a: Fields, b: Fields): (keyof Fields)[] {
   return (Object.keys(a) as (keyof Fields)[]).filter(key => !isDeepStrictEqual(a[key], b[key]));
@@ -163,6 +165,7 @@ export interface ConfigReloadStatus {
   watcher: WatchHealth;
   reason?: string;
   needsDaemonRestart: string[];
+  needsMcpRestart?: string[];
 }
 
 /** Only the daemon owning the home constructs and publishes this snapshot. */
@@ -172,25 +175,35 @@ export class ConfigReload {
   private previousText?: string;
   private hadFile: boolean;
   private readFailed = false;
-  state: { schedules: ScheduleStore; launchesPerMinute: number; messaging: MessagingConfig };
+  state: {
+    config: DaemonConfig;
+    agents: ReturnType<typeof agentReadings>;
+    dialogs: ReturnType<typeof dialogReadings>;
+    policy: ReturnType<typeof compilePolicy>;
+    schedules: ScheduleStore;
+    launchesPerMinute: number;
+    messaging: MessagingConfig;
+  };
   status: ConfigReloadStatus;
 
   constructor(candidate: ConfigCandidate, private readonly hooks: {
     audit(action: string, sections: string[]): void;
     log(message: string, reason?: string): void;
     ownsHome(): boolean;
-    changed(sections: string[]): void;
+    prepareGrants?(names: readonly string[]): () => void;
+    changed(sections: string[], fields: string[], previousAgents: readonly CompiledSignature[]): void;
   }, private readonly defaultViewer: ViewerLaunchMode = DEFAULT_VIEWER_LAUNCH_MODE) {
     this.desired = this.boot = fields(candidate, this.defaultViewer);
     this.previousText = candidate.text;
     this.hadFile = candidate.text !== undefined || candidate.reason !== undefined;
     const schedules = new ScheduleStore();
     schedules.replace(candidate.config.schedules);
-    this.state = { schedules, launchesPerMinute: this.boot['launcher.launchesPerMinute'], messaging: this.boot.messaging };
+    this.state = { agents: agentReadings(candidate.config.agentSignatures ?? []), dialogs: dialogReadings(candidate.config.dialogs ?? []),
+      policy: compilePolicy(candidate.config.policy), config: candidate.config, schedules, launchesPerMinute: this.boot['launcher.launchesPerMinute'], messaging: this.boot.messaging };
     const now = new Date().toISOString();
     this.status = { revision: candidate.reason ? 0 : 1, outcome: candidate.reason ? 'degraded startup' : 'unchanged',
       reason: candidate.reason, lastAttempt: now, lastAccepted: candidate.reason ? null : now,
-      watcher: 'stopped', needsDaemonRestart: [] };
+      watcher: 'stopped', needsDaemonRestart: [], needsMcpRestart: [] };
   }
 
   reject(reason: string): void {
@@ -212,21 +225,37 @@ export class ConfigReload {
     }
     const desired = fields(candidate, this.defaultViewer);
     const changed = differences(this.desired, desired);
-    const pending = differences(this.boot, desired).filter(k => !live.has(k)).sort();
-    const applied = changed.some(k => live.has(k));
+    const pending = differences(this.boot, desired).filter(k => restart.has(k)).sort();
+    const applied = changed.some(k => !restart.has(k));
     const sections = [...new Set(changed.map(k => k.split('.')[0]!))].sort();
-    const state = { ...this.state, messaging: desired.messaging,
+    const state = { ...this.state, config: candidate.config,
+      agents: changed.includes('agents.signatures') ? agentReadings(desired['agents.signatures'], this.state.agents) : this.state.agents,
+      dialogs: changed.includes('prompts.dialogs') ? dialogReadings(desired['prompts.dialogs'], this.state.dialogs) : this.state.dialogs,
+      policy: sections.includes('policy') ? compilePolicy(candidate.config.policy) : this.state.policy,
+      messaging: desired.messaging,
       launchesPerMinute: desired['launcher.launchesPerMinute'],
       schedules: changed.includes('schedules') ? this.state.schedules.withSchedules(desired.schedules) : this.state.schedules };
     const now = new Date().toISOString();
     const status: ConfigReloadStatus = { revision: Math.max(1, this.status.revision + Number(applied)),
-      lastAttempt: now, lastAccepted: now, watcher: this.status.watcher, needsDaemonRestart: pending,
+      lastAttempt: now, lastAccepted: now, watcher: this.status.watcher, needsDaemonRestart: pending.filter(key => key.startsWith('daemon.')),
+      needsMcpRestart: pending.filter(key => key.startsWith('mcp.')),
       outcome: applied ? 'applied' : sections.length ? 'pending' : 'unchanged' };
     if (!this.hooks.ownsHome() || !read.current()) return;
+    let restoreGrants: (() => void) | undefined;
+    if (changed.includes('launcher.sessionLaunch')) {
+      try { restoreGrants = this.hooks.prepareGrants?.(desired['launcher.sessionLaunch']); }
+      catch { this.reject('Could not save launcher claims.'); return; }
+    }
     if (sections.length) {
       try { this.hooks.audit(applied ? 'config-reload' : 'config-pending', sections); }
-      catch { this.reject('Could not append the required configuration audit record.'); return; }
+      catch {
+        try { restoreGrants?.(); }
+        catch { this.reject('Could not restore saved launcher claims after the configuration audit failed.'); return; }
+        this.reject('Could not append the required configuration audit record.');
+        return;
+      }
     }
+    const previousAgents = this.state.agents;
     this.state = state;
     this.desired = desired;
     this.status = status;
@@ -234,9 +263,9 @@ export class ConfigReload {
     this.previousText = read.text;
     this.readFailed = false;
     if (sections.length) {
-      this.hooks.log(applied ? 'Configuration applied' : 'Configuration needs daemon restart');
-      try { this.hooks.changed(sections); }
+      try { this.hooks.changed(sections, changed, previousAgents); }
       catch { this.hooks.log('Could not notify every configuration subscriber.'); }
+      this.hooks.log(applied ? 'Configuration applied' : 'Configuration needs a restart');
     }
   }
 }

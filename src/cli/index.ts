@@ -29,12 +29,10 @@ import { resultRefusal } from '../core/reasoning.js';
 import { inspectDaemonState, readDaemonState, shellpuppetHome } from '../daemon/paths.js';
 import { clearRestartHold, readRestartHold, writeRestartHold } from '../daemon/restartHold.js';
 import { observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
-import { planPassedEnv } from '../mcp/config.js';
+import { startWithEnvironment } from '../client/startEnvironment.js';
 import type { ConfigReloadStatus } from '../daemon/configReload.js';
-import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
-import { agentNameFor } from '../core/reasoning.js';
 import { knownKeys } from '../core/keys.js';
-import { listedState, stallLine, startReadyLine, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { listedState, stallLine, startReadyLine } from '../core/types.js';
 import type { StallState, StartReadyResult } from '../core/types.js';
 import { installDesktopShortcut, uninstallDesktopShortcut, userShortcutOptions } from './desktopShortcut.js';
 import type { Logger, SessionSummary } from '../core/types.js';
@@ -508,56 +506,11 @@ async function main(): Promise<void> {
         ...(parsed.flags.get('hold') === true ? { hold: true } : {}),
         ...(parsed.flags.get('no-viewer') === true ? { openViewer: false } : {}),
       };
-      // The same lists and the same rules as terminal_start. The CLI reads
-      // config.json on every run, so a change to a list needs no restart here.
-      const daemonConfig = readDaemonConfig(shellpuppetHome());
-      const agent = agentNameFor(
-        parsed.flags.has('agent') ? String(parsed.flags.get('agent')) : undefined,
-        command,
-        daemonConfig.config.agentSignatures ?? [],
-      );
-      const envNames = parsed.lists.get('env-name') ?? [];
-      const reserved = envNames.filter((name) => SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
-      if (reserved.length > 0) fail(2, `Not started: ${SESSION_IDENTITY_ENV_RULE} ${reserved.join(', ')}.`);
-      if (envNames.length > 0) {
-        for (const problem of daemonConfig.problems.filter(isEnvNamesProblem)) console.error(`warning: ${problem}`);
-      }
-      const plan = planPassedEnv({
-        agent,
-        requested: envNames,
-        agentLists: daemonConfig.config.agentPassEnv ?? {},
-        adHoc: daemonConfig.config.envNames ?? [],
-        environment: process.env,
-        source: "this shell's environment",
-      });
-      if (plan.refusedForAgent.length > 0) {
-        const names = plan.refusedForAgent;
-        fail(
-          2,
-          `Not started: this session runs as ${String(agent)}, whose variables come from ` +
-            `agents.passEnv.${String(agent)} in ~/.shellpuppet/config.json, and ` +
-            `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} not on it. List ` +
-            `${names.length === 1 ? 'it' : 'them'} there, or start without --env-name.`,
-        );
-      }
-      if (plan.refused.length > 0) {
-        const names = plan.refused;
-        fail(
-          2,
-          `Not started: ${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} not listed in ` +
-            `envNames in ~/.shellpuppet/config.json, the variables you allow to be passed into a ` +
-            `session. Add ${names.length === 1 ? 'it' : 'them'} to that list, or start without ` +
-            `${names.length === 1 ? 'it' : 'them'}.`,
-        );
-      }
-      if (agent !== null) {
-        for (const problem of daemonConfig.problems.filter((p) => p.startsWith('agents'))) {
-          console.error(`warning: ${problem}`);
-        }
-      }
-      if (Object.keys(plan.env).length > 0) body['env'] = plan.env;
-      for (const note of plan.notes) console.error(note);
-      const result = await call(connection, 'POST', '/sessions', body);
+      const { response, notes } = await startWithEnvironment(connection, { ...body, command }, parsed.lists.get('env-name') ?? [],
+        process.env, "this shell's environment", { actor: 'cli', logger: stderrLogger });
+      const result = response.body as Body;
+      if (response.status >= 400) fail(response.status === 400 ? 2 : 1, String(result['error']));
+      for (const note of notes) console.error(note);
       if (wantJson) printJson(result);
       else {
         console.log(`${String(result['id'])}  ${String(result['label'])}`);
@@ -1218,7 +1171,9 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           console.log(`Config ${reload.outcome} (revision ${String(reload.revision)}, watcher ${reload.watcher}).` +
             (reload.reason ? ' ' + reload.reason : ''));
           console.log('Last attempt ' + reload.lastAttempt + ', last accepted ' + (reload.lastAccepted ?? 'never') + '.');
-          if (reload.needsDaemonRestart.length) console.log('Needs daemon restart for ' + reload.needsDaemonRestart.join(', ') + '.');
+          const wrapper = reload.needsDaemonRestart.filter(key => !key.startsWith('mcp.'));
+          if (wrapper.length) console.log('Needs daemon restart for ' + wrapper.join(', ') + '.');
+          if (reload.needsMcpRestart?.length || reload.needsDaemonRestart.some(key => key.startsWith('mcp.'))) console.log('The MCP adapter reads mcp settings at adapter start. Restart the adapter to use the change.');
         } else console.log('Config reload status unavailable.');
         if (environment !== undefined && environment.exposed.length > 0) {
           console.error(

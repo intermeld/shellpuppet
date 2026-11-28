@@ -43,7 +43,7 @@ it('accepts one whole revision, preserves rejected and pending state, and redact
   try {
     const original = td.daemon['schedules'].get('job');
     expect(original).toBeDefined();
-    const changed = { launcher: { launchesPerMinute: 3 }, schedules: [], viewer: { browserPath: 'private-sentinel' } };
+    const changed = { launcher: { launchesPerMinute: 3 }, schedules: [], viewer: { browserPath: 'private-sentinel' }, daemon: { startWith: ['private-sentinel'] } };
     for (const invalid of [
       { messaging: { enabled: true, allow: [{ group: 'work', members: ['!!private-sentinel'] }] } },
       { mcp: { untrustedFraming: 3 } }, { policy: { deny: ['[private-sentinel'] } },
@@ -63,15 +63,15 @@ it('accepts one whole revision, preserves rejected and pending state, and redact
     await eventually(async () => (await status()).revision === 2, 3000);
     expect(td.daemon['launchesPerMinute']).toBe(3);
     expect(td.daemon['schedules'].read()).toEqual([]);
-    expect((await status()).needsDaemonRestart).toEqual(['viewer.browserPath']);
-    expect(audits()).toEqual([expect.objectContaining({ meta: { sections: ['launcher', 'schedules', 'viewer'] } })]);
+    expect((await status()).needsDaemonRestart).toEqual(['daemon.startWith']);
+    expect(audits()).toEqual([expect.objectContaining({ meta: { sections: ['daemon', 'launcher', 'schedules', 'viewer'] } })]);
     fs.writeFileSync(file, '{');
     await eventually(async () => (await status()).outcome === 'rejected', 3000);
     const plain = await cli();
     const json = JSON.parse(await cli('--json')) as { configReload: unknown };
     expect(plain).toMatch(/invalid JSON/i);
-    expect(plain).toMatch(/needs daemon restart.*viewer.browserPath/i);
-    expect(json.configReload).toMatchObject({ outcome: 'rejected', revision: 2, needsDaemonRestart: ['viewer.browserPath'] });
+    expect(plain).toMatch(/needs daemon restart.*daemon.startWith/i);
+    expect(json.configReload).toMatchObject({ outcome: 'rejected', revision: 2, needsDaemonRestart: ['daemon.startWith'] });
     expect((await api(td.port, null, '/environment?include=config')).status).toBe(401);
     const tokens = td.daemon['tokens'];
     const viewer = tokens.redeemViewerGrant(tokens.mintViewerGrant('sample'))!;
@@ -116,7 +116,7 @@ it('retries a required audit failure and retains schedule identity across an unr
   } finally { await td.stop(); }
 }, 20_000);
 
-it('tracks pending-only edits and their reversals without adopting the new launch authority', async () => {
+it('applies live settings together and identifies the daemon and adapter startup fields', async () => {
   const home = makeTempHome();
   const file = join(home, 'config.json');
   fs.writeFileSync(file, '{}');
@@ -134,16 +134,11 @@ it('tracks pending-only edits and their reversals without adopting the new launc
       audit: { captureContent: true }, mcp: { untrustedFraming: false } };
     fs.writeFileSync(file, JSON.stringify(candidate));
     await eventually(async () => (await status())?.needsDaemonRestart.length > 0, 8000, 100, 'pending fields', () => td.daemon['reload']?.status);
-    expect((await status()).needsDaemonRestart.sort()).toEqual([
-      'agents.passEnv', 'agents.signatures', 'audit.captureContent', 'daemon.startWith', 'dashboard.fontSize', 'envNames',
-      'idleMinutes', 'launcher.profiles', 'launcher.sessionLaunch', 'mcp.untrustedFraming', 'policy.mode',
-      'prompts.dialogs', 'sessionEnv', 'viewer.profileDir',
-    ]);
-    expect(td.daemon['launchProfiles'].profiles).toEqual([]);
+    expect(await status()).toMatchObject({ needsDaemonRestart: ['daemon.startWith'], needsMcpRestart: ['mcp.untrustedFraming'] });
+    expect(td.daemon['launchProfiles'].profiles.map(profile => profile.name)).toEqual(['job']);
     expect((await api(td.port, td.token, '/environment?include=config')).body).toMatchObject({
-      mode: 'clean', messagingEnabled: true,
+      mode: 'passthrough', messagingEnabled: true,
     });
-    expect((await api(td.port, td.token, '/environment')).body).toEqual({ mode: 'clean', exposed: [] });
     const desk = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
     expect(desk.status).toBe(201);
     expect(typeof desk.body['claimId']).toBe('string');
@@ -369,7 +364,7 @@ it('reports the schema locations of malformed agent and launch profile expressio
   expect(problems.join(' ')).not.toMatch(/sample-(?:pattern|profile)/);
 });
 
-it('reads the saved lists at each CLI and MCP start, including a save the daemon rejected', async () => {
+it('uses only accepted environment lists on each CLI and MCP start', async () => {
   const home = makeTempHome();
   const file = join(home, 'config.json');
   const env = { ...process.env, SHELLPUPPET_HOME: home, SP_SAMPLE_NAME: 'sample' } as Record<string, string>;
@@ -388,24 +383,20 @@ it('reads the saved lists at each CLI and MCP start, including a save the daemon
     expect.soft(requests).toEqual([]);
     fs.writeFileSync(file, JSON.stringify({ envNames: ['SP_SAMPLE_NAME'], launcher: { launchesPerMinute: 0 } }));
     await eventually(() => td.daemon['reload']?.status.outcome === 'rejected', 5_000);
-    const started = await Promise.allSettled([cli(), mcp()]);
-    expect.soft(started[0]).toMatchObject({ status: 'fulfilled', value: { stderr: expect.stringContaining('SP_SAMPLE_NAME') as string } });
-    expect.soft(started[1]).toMatchObject({ status: 'fulfilled', value: { content: [
-      expect.objectContaining({ text: expect.stringMatching(/Session s\d+ started[\s\S]*SP_SAMPLE_NAME/) as string })] } });
-    expect.soft(td.daemon['manager'].size()).toBe(2);
-    fs.writeFileSync(file, JSON.stringify({ envNames: [], launcher: { launchesPerMinute: 0 } }));
-    const reason = 'Not started: SP_SAMPLE_NAME is not listed in envNames in ~/.shellpuppet/config.json';
-    await expect(cli()).rejects.toMatchObject({ code: 2, stderr: reason +
-      ', the variables you allow to be passed into a session. Add it to that list, or start without it.\n' });
+    await expect(cli()).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('not listed in envNames') as string });
+    expect(await mcp()).toMatchObject({ isError: true });
+    expect(td.daemon['manager'].size()).toBe(0);
+    fs.writeFileSync(file, JSON.stringify({ envNames: ['SP_SAMPLE_NAME'] }));
+    await eventually(() => td.daemon['reload']?.status.outcome === 'applied', 8_000);
+    expect((await cli()).stderr).toContain('SP_SAMPLE_NAME');
+    expect((await mcp()).isError).not.toBe(true);
     expect(td.daemon['manager'].size()).toBe(2);
-    expect(await mcp()).toMatchObject({ isError: true, content: [{ type: 'text', text: reason +
-      ', the variables the human allows this server to pass. Ask them to add it to that list, which this server reads at every start, or start without it.' }] });
-    expect(td.daemon['manager'].size()).toBe(2);
-    expect(requests).not.toContain('/environment?include=client');
-    expect((await api(td.port, td.token, '/environment?include=client')).body).toEqual({ mode: 'clean', exposed: [] });
-    const ordinaryStart = await api(td.port, td.token, '/sessions', { body: { command: process.execPath, args: ['-v'], openViewer: false },
+    expect(requests).toContain('/environment?include=client');
+    const ordinary = { command: process.execPath, args: ['-v'], openViewer: false };
+    const stale = await api(td.port, td.token, '/sessions', { body: ordinary,
       headers: { 'x-shellpuppet-config-revision': '0' } });
-    expect(ordinaryStart.status).toBe(200);
+    expect(stale.status).toBe(409);
+    expect((await api(td.port, td.token, '/sessions', { body: ordinary })).status).toBe(200);
   } finally { await client.close(); await td.stop(); }
 }, 80_000);
 
@@ -455,3 +446,41 @@ it('holds settings while discovery is uncertain and accepts edits after the owne
     expect(td.daemon['reload']!.status.watcher).toBe('watching');
   } finally { await td.stop(); }
 }, 30_000);
+
+it('uses the accepted idle limit on the next claim check against the original activity time', async () => {
+  const home = makeTempHome();
+  let now = Date.now();
+  const messaging = { enabled: true, allow: [], claimIdleMinutes: 30 };
+  fs.writeFileSync(join(home, 'config.json'), JSON.stringify({ messaging }));
+  const td = await startTestDaemon({ home, messaging, now: () => now });
+  try {
+    const claim = (await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).body;
+    const headers = { 'x-shellpuppet-claim': String(claim['claimId']), 'x-shellpuppet-claim-secret': String(claim['secret']) };
+    now += 90_000;
+    fs.writeFileSync(join(home, 'config.json'), JSON.stringify({ messaging: { ...messaging, claimIdleMinutes: 1 } }));
+    await td.daemon['configWatcher']!.request();
+    expect((await api(td.port, td.token, '/messages/inbox', { headers })).status).toBe(403);
+  } finally { await td.stop(); }
+});
+
+it('preserves saved claims and launch access when a grant edit cannot be audited', async () => {
+  const home = makeTempHome();
+  const file = join(home, 'config.json');
+  const initial = { messaging: { enabled: true, allow: [] }, launcher: { profiles: [], sessionLaunch: ['desk'] } };
+  fs.writeFileSync(file, JSON.stringify(initial));
+  const audit = createAuditor(home);
+  const td = await startTestDaemon({ home, messaging: initial.messaging,
+    launchProfiles: parseDaemonConfig(initial).config.launcher, audit: { ...audit, recordRequired(...args) {
+      if (args[1] === 'config-reload') throw new Error('Audit unavailable');
+      audit.recordRequired!(...args);
+    } } });
+  try {
+    const claim = (await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).body;
+    const headers = { 'x-shellpuppet-claim': String(claim['claimId']), 'x-shellpuppet-claim-secret': String(claim['secret']) };
+    fs.writeFileSync(file, JSON.stringify({ ...initial, launcher: { profiles: [] } }));
+    await td.daemon['configWatcher']!.request();
+    expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'rejected', revision: 1 });
+    expect((await api(td.port, td.token, '/launcher/previous', { headers })).status).toBe(409);
+    expect(JSON.parse(fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8'))).toMatchObject([{ id: claim['claimId'] }]);
+  } finally { await td.stop(); }
+});

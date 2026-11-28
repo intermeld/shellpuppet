@@ -54,6 +54,10 @@ export class SessionManager {
     this.sessionDeps = { logger, ...deps };
   }
 
+  setSessionEnv(mode: SessionDeps['sessionEnv']): void {
+    this.sessionDeps.sessionEnv = mode;
+  }
+
   /** Replace the policy. */
   setPolicy(policy: CompiledPolicy): void {
     this.policy = policy;
@@ -111,6 +115,7 @@ export class SessionManager {
    * The starting reservation remains in the capacity count throughout.
    */
   async finishStart(session: Session, options: SessionOptions, onTerminalFailure?: () => void): Promise<Session> {
+    const admittedEnv = session.sessionEnvMode;
     const start = new AbortController();
     this.starting.set(session.id, start);
     let notifyFailure = onTerminalFailure;
@@ -174,7 +179,7 @@ export class SessionManager {
         this.logger.warn('session ConPTY start retry', { id: session.id, delayMs: CONPTY_START_RETRY_DELAY_MS });
         try {
           current = new Session(session.id, options, {
-            ...this.sessionDeps, retryAttempt: true,
+            ...this.sessionDeps, retryAttempt: true, sessionEnv: admittedEnv,
             identity: this.identities.get(session.id),
             resolvedAgent: { agent: session.agent, agentSource: session.agentSource },
           });
