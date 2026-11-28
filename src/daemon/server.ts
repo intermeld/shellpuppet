@@ -1125,7 +1125,7 @@ export class Daemon {
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');
-        const grants = this.options.messaging?.enabled ? this.launchProfiles.sessionLaunch ?? [] : [];
+        const grants = this.reload!.state.messaging.enabled ? this.launchProfiles.sessionLaunch ?? [] : [];
         this.claimCount = this.mailbox.restoreClaims(rows, grants);
         this.claimsRestored = true;
         this.saveLauncherClaims();
