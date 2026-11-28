@@ -36,6 +36,13 @@ function kept(styled: StyledLine[]) {
 
 const hermes = moduleFor('hermes');
 
+it('confirms a queued nudge only when the queue acknowledgement and empty busy composer are visible', async () => {
+  const confirm = hermes!.nudge!.confirmQueued!;
+  expect(confirm(await frame('busy'))).toBe(false);
+  expect(confirm(await frame('queue-draft'))).toBe(false);
+  expect(confirm(await frame('queued'))).toBe(true);
+});
+
 it('opens on the welcome banner with an empty suggestion and the cursor at the prefix', async () => {
   const view = await frame('welcome');
   expect(hermes?.readiness?.readyScreen?.(view.rows.join('\n'))).toBe(true);

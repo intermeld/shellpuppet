@@ -28,7 +28,11 @@ it.each(['idle', 'busy'])('submits the fixed line once with the measured key on 
   const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
     JSON.parse(row) as { action: string; meta: { messageIds: string[]; queued?: boolean } })
     .filter(entry => entry.action === 'nudge');
-  await eventually(() => nudges().length > 0, 20_000);
+  await eventually(() => nudges().length > 0, 20_000, 100, 'Hermes nudge confirmation', () => ({
+    inputBytes: existsSync(input) ? readFileSync(input).length : 0,
+    recipient: session.nudgeState(Date.now()).reason,
+    messages: td.daemon['mailbox'].inbox(session.id, { markRead: false }).map(entry => entry.state),
+  }));
   expect(nudges()).toHaveLength(1);
   const meta = nudges()[0]!.meta;
   expect(meta.queued).toBe(state === 'busy' ? true : undefined);

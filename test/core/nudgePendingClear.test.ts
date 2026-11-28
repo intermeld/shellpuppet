@@ -33,8 +33,7 @@ async function pending(settleMs: number): Promise<{
   };
   expect(await session.writeNudgeWithReason('fixed body\r', (_screen, phase) => phase === 'before')).toBe('aborted-line-not-seen');
   expect(session.nudgePendingLine()).toBe('fixed body');
-  expect(session.nudgePendingBodyMeta()).toEqual({ pendingBody: true, typedChars: 10, submitSent: false });
-  expect(session.nudgePendingSafeToSubmit()).toBe(true);
+  expect(pty.writes).toEqual(['fixed body']);
   return { session, pty, read };
 }
 
@@ -69,18 +68,15 @@ it('never clears while the composer reading stays unknown', async () => {
   expect(session.nudgePendingLine()).toBe('fixed body');
 }, 10_000);
 
-it('treats a terminal report as untouched but the same bytes on the ordinary path as input', async () => {
-  const { session } = await pending(30_000);
+it('keeps a scheduled draft through a terminal report and ordinary input', async () => {
+  const { session, pty } = await pending(30_000);
   const focusIn = '\x1b[I';
   expect(terminalReportKind(focusIn)).toBe('focus-in');
   await session.write(focusIn, { terminalReport: true });
   expect(session.nudgePendingLine()).toBe('fixed body');
-  expect(session.nudgePendingUntouched()).toBe(true);
-  expect(session.nudgePendingSafeToSubmit()).toBe(true);
-  await session.write(focusIn);
-  expect(session.nudgePendingLine()).toBe('fixed body');
-  expect(session.nudgePendingUntouched()).toBe(false);
-  expect(session.nudgePendingSafeToSubmit()).toBe(false);
+  await session.write('x');
+  expect(await session.writeNudgeWithReason('another prompt\r', () => true)).toBe('wait');
+  expect(pty.writes).toEqual(['fixed body', focusIn, 'x']);
 }, 10_000);
 
 it('never treats a partly accepted body as safe to submit', async () => {
@@ -96,6 +92,6 @@ it('never treats a partly accepted body as safe to submit', async () => {
   const body = 'x'.repeat(1_025);
   await expect(session.writeNudgeWithReason(`${body}\r`, () => true)).rejects.toThrow('input stopped');
   expect(session.nudgePendingLine()).toBe(body);
-  expect(session.nudgePendingBodyMeta()).toEqual({ pendingBody: true, typedChars: 1_024, submitSent: false });
-  expect(session.nudgePendingSafeToSubmit()).toBe(false);
+  expect(await session.writeNudgeWithReason(body + '\r', () => true)).toBe('wait');
+  expect(pty.writes).toEqual([body.slice(0, 1_024)]);
 }, 10_000);

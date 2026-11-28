@@ -172,6 +172,8 @@ export interface AgentModule {
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
     queueKey?: string;
+    /** Positive acknowledgement when the busy queue has its own display. */
+    confirmQueued?(view: NudgeView): boolean;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */

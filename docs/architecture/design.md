@@ -426,49 +426,15 @@ message whom, and a clock.
   it appears only inside the fixed sentence and is never a command. The daemon
   checks delivery on its screen scan, types only when a supported module sees an idle empty composer
   (or a queueing module sees an empty composer under a running turn, audited as `queued`),
-  and limits nudges to one per message (a later message brings a new nudge that lists every
-  unread one), one per session in 30 seconds and
-  20 across the daemon in a rolling minute. The two rate limits are configurable.
-  After ordinary viewer, CLI or MCP input, the daemon waits 10 seconds before
-  typing a nudge, including during a running turn. Each new input restarts the
-  wait. A confirmed typed submission ends it early. A repaint leaves it in place.
-  The fixed line names only the `session_inbox` MCP tool, never a command to
-  run, so a session that messages needs the ShellPuppet MCP server.
-  Every check is repeated inside the queued write and, after a pause of at least
-  150 ms, again before the module's submit key. A module may require a longer
-  pause. Some programs paint a pasted line late, so the check before Enter
-  repeats for up to 2 s until the composer shows exactly the line; other input
-  in that time ends the wait at once. If anything changed in between,
-  nothing more is sent and the messages stay `waiting` (audit `nudge-aborted`,
-  with the last failed guard as the reason). Once the body reaches the PTY,
-  it remains pending if Enter is not confirmed. The daemon must never type
-  another body into that session while it is pending. It may send only the
-  submit key after the live composer visibly holds exactly one copy of the
-  pending body, provided no other input has reached the session since it was
-  written. Once a person types, the pending body belongs to them to send or
-  clear; restoring the same visible line or painting it late never restores
-  submit-only recovery for that body. Terminal reports are not a person's
-  input; a paste identical to a report is treated as a report, as elsewhere.
-  A refused recovery is audited as
-  `person-input-since`. Later messages do not change the pending body.
-  The recipient then reads every waiting message in its inbox. The audit
-  identifies the ids covered by the pending body and those waiting later,
-  without message text. A recovered line may name a message already read;
-  the agent reads its inbox and gets whatever is waiting. A pending body
-  whose every named message is no longer unread is stale: the daemon forgets
-  the pending body and audits its ids and count once, without sending Enter or
-  erasing the text. A later nudge waits until the composer is positively empty.
-  A pending body that is not stale clears without Enter only after input
-  ending in the submit key has gone in, the session was then seen busy and
-  afterwards idle with a positively empty composer; or after a positively
-  empty composer and unchanged screen have persisted for 30 seconds since
-  the last input or output. Input, output, resize, prompt, stall or unknown
-  reading restarts the period. A module's known placeholder counts as empty;
-  placeholder ink alone does not. A programme that holds accepted input
-  unpainted beyond that period while showing an empty, idle composer can
-  receive a second line. The submit check still refuses two copies, leaving
-  them for a person to clear. The composer comparison sees the rendered text, so trailing
-  spaces and blank rows cannot be told apart from the line itself.
+  and marks the waiting IDs when the module confirms submission. A later message
+  gets a new nudge even if the recipient is still working. The default limits
+  are one nudge per session in 30 seconds and 20 per rolling minute across
+  the daemon. Both limits apply across configuration changes.
+  Type, the module's minimum paste delay, the submit key and bounded confirmation
+  share one place in the input queue. A wait may return the message during that
+  operation. A person's next input follows it. If the exact line remains, the
+  daemon retries its submit key and records `nudge-unconfirmed` once if the line
+  stays. Later scans can retry the key while the line remains untouched.
 
 Who may message whom is configuration (`messaging` in config.json): off by
 default, then a session and the sessions it started, or groups. Sessions join
@@ -489,7 +455,8 @@ The daemon registers each started session in one mailbox and ends it on
 exit. The caller is a verified session identity or a claim proved by its id
 and secret; a client token alone cannot act as a messaging participant.
 At most 64 outside claims may be live, and at most eight may be created in
-60 seconds. A stale claim header is ignored when creating a new claim.
+60 seconds. A request presenting an invalid proof receives the claim recovery hint.
+An outside client can claim a name with its stale credentials cleared.
 An outside claim lapses after `claimIdleMinutes` without an authenticated
 use of its proof, including a profile launch or an events upgrade. Marked
 requests can use a valid outside proof for messaging and events without

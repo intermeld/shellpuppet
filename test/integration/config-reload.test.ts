@@ -136,16 +136,18 @@ it('tracks pending-only edits and their reversals without adopting the new launc
     await eventually(async () => (await status())?.needsDaemonRestart.length > 0, 8000, 100, 'pending fields', () => td.daemon['reload']?.status);
     expect((await status()).needsDaemonRestart.sort()).toEqual([
       'agents.passEnv', 'agents.signatures', 'audit.captureContent', 'daemon.startWith', 'dashboard.fontSize', 'envNames',
-      'idleMinutes', 'launcher.profiles', 'launcher.sessionLaunch', 'mcp.untrustedFraming', 'messaging', 'policy.mode',
+      'idleMinutes', 'launcher.profiles', 'launcher.sessionLaunch', 'mcp.untrustedFraming', 'policy.mode',
       'prompts.dialogs', 'sessionEnv', 'viewer.profileDir',
     ]);
     expect(td.daemon['launchProfiles'].profiles).toEqual([]);
     expect((await api(td.port, td.token, '/environment?include=config')).body).toMatchObject({
-      mode: 'clean', messagingEnabled: false,
+      mode: 'clean', messagingEnabled: true,
     });
     expect((await api(td.port, td.token, '/environment')).body).toEqual({ mode: 'clean', exposed: [] });
-    expect(await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } }))
-      .toEqual({ status: 403, body: { error: 'Messaging is off.' } });
+    const desk = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
+    expect(desk.status).toBe(201);
+    expect(typeof desk.body['claimId']).toBe('string');
+    expect(typeof desk.body['secret']).toBe('string');
     const before = await status();
     fs.writeFileSync(file, JSON.stringify({ ...candidate, port: 123 }));
     await eventually(async () => ((await api(td.port, td.token, '/environment?include=config')).body['configReload'] as

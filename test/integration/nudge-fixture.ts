@@ -1,9 +1,12 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DaemonOptions } from '../../src/daemon/server.js';
 import { parseLauncher } from '../../src/daemon/launchProfiles.js';
-import { api, repoRoot, startTestDaemon } from './helpers.js';
+import { expect, onTestFinished } from 'vitest';
+import { buildNudge } from '../../src/core/mailbox.js';
+import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 export const nudgeExitArgs = ['--import', new URL('../fixtures/nudge-fixture-exit.mjs', import.meta.url).href];
@@ -39,4 +42,38 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
     'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };
   return { ...td, stop: () => stopNudgeFixtures(td),
     launch: (name: string) => api(td.port, null, '/dashboard/launch', { headers, body: { profile: name } }) };
+}
+
+/** One private recipient and an outside sender. Tests drive individual scans explicitly. */
+export async function mailFixture(mode = 'ready') {
+  const home = makeTempHome('mail-delivery-');
+  const messaging = { enabled: true, allow: [{ group: 'peers', members: ['sender'], roles: ['chair' as const] }],
+    nudgeIntervalMs: 1, nudgesPerMinute: 20 };
+  const td = await startNudgeDaemon({ home, messaging, audit: createAuditor(home),
+    promptScanIntervalMs: 120_000 }, { recipient: mode });
+  onTestFinished(() => td.stop());
+  const launched = await td.launch('recipient');
+  expect(launched.status).toBe(200);
+  const id = String(launched.body['id']);
+  const session = td.daemon['manager'].get(id)!;
+  const recipient = { 'x-shellpuppet-session': id,
+    'x-shellpuppet-session-token': td.daemon['manager']['identities'].get(id)!.token };
+  const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'sender' } });
+  expect(claim.status).toBe(201);
+  const from = { id: String(claim.body['claimId']), name: 'sender' };
+  const headers = { 'x-shellpuppet-claim': from.id, 'x-shellpuppet-claim-secret': String(claim.body['secret']) };
+  const send = async (text = 'private body') => {
+    const response = await api(td.port, td.token, '/messages', { headers, body: { to: 'recipient', text } });
+    expect(response.status).toBe(201);
+    const messageId = String(response.body['id']);
+    return { id: messageId, line: buildNudge([{ id: messageId, from }]) };
+  };
+  const file = join(home, 'recipient.input');
+  const input = () => existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const audit = (action: string) => readFileSync(auditLogPath(home), 'utf8').trim().split('\n')
+    .map(row => JSON.parse(row) as { action: string; meta: { messageIds: string[] } })
+    .filter(row => row.action === action);
+  const tick = () => td.daemon['nudges'].tick();
+  await eventually(() => session.nudgeReady(Date.now()));
+  return { td, session, home, messaging, headers, recipient, file, input, audit, send, tick };
 }

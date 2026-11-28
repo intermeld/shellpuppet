@@ -87,7 +87,8 @@ describe('message tools through the daemon', () => {
       second = await startTestDaemon({ home, messaging });
       const stale = await invoke('session_directory');
       expect(stale.isError).toBe(true);
-      expect(stale.content[0]?.text).toContain('Not a messaging participant');
+      expect(stale.content.map(item => item.text)).toEqual(['Messaging claim was not recognised.',
+        'Claim the name again, using --replace if it is still held.']);
       expect((await invoke('session_claim', { name: 'reader' })).isError).not.toBe(true);
       expect((await invoke('session_directory')).isError).not.toBe(true);
       expect((await invoke('session_release')).isError).not.toBe(true);

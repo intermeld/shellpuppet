@@ -139,15 +139,17 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
     'viewer.browserPath': c.viewer?.browserPath, 'viewer.profileDir': c.viewer?.profileDir,
     'viewer.launchMode': c.viewer?.launchMode ?? defaultViewer,
     'launcher.launchesPerMinute': c.launcher?.launchesPerMinute ?? DEFAULT_LAUNCHES_PER_MINUTE,
+    'messaging.claimIdleMinutes': c.messaging?.claimIdleMinutes ?? 30,
     schedules: c.schedules ?? [], messaging: {
-      enabled: false, allow: [], nudgeIntervalMs: DEFAULT_NUDGE_INTERVAL_MS, nudgesPerMinute: DEFAULT_NUDGES_PER_MINUTE,
-      claimIdleMinutes: 30, ...c.messaging,
+      enabled: c.messaging?.enabled === true, allow: c.messaging?.allow ?? [],
+      nudgeIntervalMs: c.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
+      nudgesPerMinute: c.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
     } satisfies MessagingConfig,
   };
 }
 
 type Fields = ReturnType<typeof fields>;
-const live = new Set(['launcher.launchesPerMinute', 'schedules']);
+const live = new Set(['launcher.launchesPerMinute', 'schedules', 'messaging']);
 
 function differences(a: Fields, b: Fields): (keyof Fields)[] {
   return (Object.keys(a) as (keyof Fields)[]).filter(key => !isDeepStrictEqual(a[key], b[key]));
@@ -213,7 +215,7 @@ export class ConfigReload {
     const pending = differences(this.boot, desired).filter(k => !live.has(k)).sort();
     const applied = changed.some(k => live.has(k));
     const sections = [...new Set(changed.map(k => k.split('.')[0]!))].sort();
-    const state = { ...this.state,
+    const state = { ...this.state, messaging: desired.messaging,
       launchesPerMinute: desired['launcher.launchesPerMinute'],
       schedules: changed.includes('schedules') ? this.state.schedules.withSchedules(desired.schedules) : this.state.schedules };
     const now = new Date().toISOString();

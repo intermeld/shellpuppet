@@ -209,8 +209,8 @@ it('keeps degraded startup distinct from a successful repair', () => {
   const repaired = { messaging: { enabled: true }, launcher: { launchesPerMinute: 7 } };
   reload.reconcile({ text: JSON.stringify(repaired), current: () => true });
   expect(reload.state.launchesPerMinute).toBe(7);
-  expect(reload.state.messaging.enabled).toBe(false);
+  expect(reload.state.messaging.enabled).toBe(true);
   expect(reload.status.lastAccepted).toBeTypeOf('string');
   expect(reload.status).toMatchObject({ revision: 1, outcome: 'applied',
-    needsDaemonRestart: ['messaging', 'policy.mode'] });
+    needsDaemonRestart: ['policy.mode'] });
 });

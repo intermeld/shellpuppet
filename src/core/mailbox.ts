@@ -199,10 +199,10 @@ function claimDigest(secret: string): string {
 // ------------------------------------------------------------------- the mailbox
 
 export class Mailbox extends EventEmitter {
-  private readonly enabled: boolean;
-  private readonly policy: MessagingPolicy;
+  private enabled: boolean;
+  private policy: MessagingPolicy;
   private readonly now: () => number;
-  private readonly reservedNames: ReadonlySet<string>;
+  private reservedNames: ReadonlySet<string>;
   private readonly claimIdleMs: number;
 
   private readonly participants = new Map<string, ParticipantRecord>();
@@ -220,6 +220,12 @@ export class Mailbox extends EventEmitter {
     this.now = deps.now ?? Date.now;
     this.reservedNames = deps.reservedNames ?? new Set();
     this.claimIdleMs = (deps.claimIdleMinutes ?? 30) * 60_000;
+  }
+
+  configure(enabled: boolean, policy: MessagingPolicy, reservedNames: ReadonlySet<string>): void {
+    this.enabled = enabled;
+    this.policy = policy;
+    this.reservedNames = reservedNames;
   }
 
   /** Keep recent tombstones per sender, then enforce the daemon-wide budget. */

@@ -6,7 +6,7 @@ import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome } from './helpers.js';
 import { startNudgeDaemon } from './nudge-fixture.js';
 
-it('holds a later message until a queued nudge is followed by a consuming inbox read', async () => {
+it('queues each new message once while the same turn is running', async () => {
   const home = makeTempHome('nudge-one-queued-');
   const td = await startNudgeDaemon({ home, audit: createAuditor(home), promptScanIntervalMs: 250,
     messaging: { enabled: true, allow: [{ group: 'peers', members: ['sender'], roles: ['chair'] }],
@@ -31,17 +31,16 @@ it('holds a later message until a queued nudge is followed by a consuming inbox 
     await eventually(() => audit().some((entry) => entry.action === 'nudge' && entry.meta?.queued === true), 15_000);
     expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\r`);
     const second = await api(td.port, td.token, '/messages', { body: { to: 'recipient', text: 'second' }, headers });
-    await eventually(() => audit().some((entry) => entry.action === 'nudge-held' &&
-      entry.meta?.reason === 'queued-nudge-pending'), 10_000);
-    expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\r`);
     const outbox = async () => (await api(td.port, td.token, '/messages/outbox', { headers }))
       .body['messages'] as { id: string; state: string }[];
-    expect((await outbox()).find((entry) => entry.id === second.body['id'])?.state).toBe('waiting');
-    fs.writeFileSync(readSignal, 'read-one');
-    await eventually(() => fs.existsSync(`${readSignal}.result`), 5_000);
     await eventually(async () => (await outbox()).find((entry) => entry.id === second.body['id'])?.state === 'nudged', 15_000);
     const next = buildNudge([{ id: String(second.body['id']), from: {
       id: String(claim.body['claimId']), name: 'sender' } }]);
+    await td.daemon['nudges'].tick();
     expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\r${next}\r`);
+    expect(audit().filter(entry => entry.action === 'nudge' && entry.meta?.queued)).toHaveLength(2);
+    fs.writeFileSync(readSignal, 'read-one');
+    await eventually(() => fs.existsSync(`${readSignal}.result`));
+    expect((await outbox()).map(entry => entry.state)).toEqual(['read', 'nudged']);
   } finally { await td.stop(); }
 }, 60_000);

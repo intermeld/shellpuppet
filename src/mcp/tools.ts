@@ -217,7 +217,7 @@ export interface PassLists {
 export function registerTools(server: McpServer, options: McpToolOptions = {}): () => Promise<void> {
   const framing = options.untrustedFraming ?? true;
   let cached: DaemonConnection | null = null;
-  let heldClaim: { id: string; proof: string; replace: boolean } | undefined;
+  let heldClaim: { id: string; proof: string } | undefined;
 
   const frame = (screen: string): string => (framing ? frameUntrusted(screen) : screen);
 
@@ -240,18 +240,16 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   ): Promise<{ payload: Body; warnings: string[] }> => {
     const { connection, warnings } = await connect();
     const claim = heldClaim;
-    let response = await request(connection, method, path, body, { ...options, ...requestOptions,
+    const response = await request(connection, method, path, body, { ...options, ...requestOptions,
       ...(claim !== undefined ? { claim: claim.proof } : {}), signal });
-    const refusal = response.body as Body;
-    if (response.status === 403 && claim !== undefined && claim === heldClaim &&
-        (refusal['error'] === 'Messaging claim was not recognised.' || (claim.replace && refusal['code'] === 'invalid-claim'))) {
-      heldClaim = undefined;
-      if (!claim.replace) response = await request(connection, method, path, body, { ...options, ...requestOptions, claim: '', signal });
-    }
     const payload = response.body as Body;
+    if (response.status === 403 && claim !== undefined && claim === heldClaim &&
+        payload['code'] === 'invalid-claim') {
+      heldClaim = undefined;
+    }
     if (response.status >= 400) {
       const message = typeof payload['error'] === 'string' ? payload['error'] : 'Request failed.';
-      const hint = payload['hint'] ?? refusal['hint'];
+      const hint = payload['hint'];
       if (typeof hint === 'string') throw new DaemonRequestError(message, hint);
       throw new Error(message);
     }
@@ -329,7 +327,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   }, async ({ name, replace }) => run(async () => {
     const { payload } = await call('POST', '/messages/claims', { name, replace });
     const id = String(payload['claimId']);
-    heldClaim = { id, proof: `${id}:${String(payload['secret'])}`, replace: replace === true };
+    heldClaim = { id, proof: `${id}:${String(payload['secret'])}` };
     return text(`Claimed ${name}.`);
   }));
   server.registerTool('session_release', {
@@ -337,8 +335,8 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   }, async () => run(async () => {
     const claim = heldClaim;
     if (claim === undefined) return text('No claim is held.');
-    try { await call('DELETE', `/messages/claims/${claim.id}`); }
-    finally { if (heldClaim === claim) heldClaim = undefined; }
+    await call('DELETE', `/messages/claims/${claim.id}`);
+    if (heldClaim === claim) heldClaim = undefined;
     return text('Claim released.');
   }));
   }

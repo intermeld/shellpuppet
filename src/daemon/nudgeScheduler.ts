@@ -15,6 +15,11 @@ export class NudgeScheduler {
     deliver(id: string): Promise<'sent' | 'wait' | 'done'>;
   }) {}
 
+  setLimits(intervalMs: number, perMinute: number): void {
+    this.options.intervalMs = intervalMs;
+    this.options.perMinute = perMinute;
+  }
+
   queue(id: string): void {
     this.pending.add(id);
     this.requests.set(id, (this.requests.get(id) ?? 0) + 1);

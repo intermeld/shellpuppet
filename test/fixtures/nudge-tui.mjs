@@ -9,44 +9,28 @@ const readSignal = process.argv[4];
 const capture = mode === 'draft' ? 'claude-prompt-typed'
   : mode === 'queueing' ? 'claude-thinking' : 'claude-answered';
 const initialScreen = fs.readFileSync(path.join(here, 'reasoning', `${capture}.ansi`));
-let lateBody = '';
-let lateCleared = false;
+let draft = '';
 process.stdout.write(initialScreen);
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 process.stdin.on('data', (bytes) => {
   fs.appendFileSync(inputFile, bytes);
   fs.appendFileSync(`${inputFile}.events`, `${JSON.stringify({ data: bytes.toString(), at: Date.now() })}\n`);
-  if (mode === 'queued-paste' && bytes.toString() === '\x15') {
-    // The programme repaints an empty composer while its queued paste remains buffered.
-    process.stdout.write('\x1b[2J\x1b[H');
-    process.stdout.write(initialScreen);
+  if (mode === 'withhold' || mode === 'delayed' || mode === 'editor') {
+    for (const ch of bytes.toString()) {
+      if (ch === '\r') {
+        if (mode !== 'withhold' || fs.existsSync(inputFile + '.accept')) draft = '';
+      } else if (ch === '\x15') draft = '';
+      else if (ch === '\x7f') draft = draft.slice(0, -1);
+      else draft += ch;
+    }
+    if (mode === 'delayed' && draft) return;
+    if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+    else process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
+      '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
     return;
   }
-  if (mode === 'late-person' && bytes.toString() === 'x') return;
-  if (mode === 'late' && bytes.toString() === '\x15') {
-    lateCleared = true;
-    lateBody = '';
-    process.stdout.write('\x1b[2J\x1b[H');
-    process.stdout.write(initialScreen);
-    return;
-  }
-  if ((mode === 'late' && !lateCleared) || mode === 'late-person' || mode === 'queued-paste') {
-    // The PTY accepted the bytes, but this program has not painted them yet.
-    lateBody += bytes.toString();
-    return;
-  }
-  if (mode === 'clearable' && bytes.toString() === '\x15') {
-    process.stdout.write('\x1b[2J\x1b[H');
-    process.stdout.write(initialScreen);
-    return;
-  }
-  if (mode === 'dim-extra' || mode === 'clearable') {
-    process.stdout.write('\x1b[31;1H\x1b[J\x1b[2m❯\u00a0' + bytes.toString() +
-      ' extra\x1b[0m\r\n' + '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
-    return;
-  }
-  if (mode !== 'ready' && mode !== 'queueing' && mode !== 'mouse-ready' && mode !== 'late') return;
+  if (mode !== 'ready' && mode !== 'queueing' && mode !== 'mouse-ready') return;
   const data = mode === 'mouse-ready'
     ? bytes.toString().replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '') : bytes.toString();
   if (data === '') return;
@@ -67,15 +51,6 @@ process.stdin.on('data', (bytes) => {
       '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
   }
 });
-
-setInterval(() => {
-  if ((mode !== 'late' && mode !== 'late-person' && mode !== 'queued-paste') ||
-    lateBody === '' || !fs.existsSync(`${inputFile}.paint`)) return;
-  fs.unlinkSync(`${inputFile}.paint`);
-  process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + lateBody +
-    '\r\n' + '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
-  lateBody = '';
-}, 25).unref();
 
 let read = false;
 setInterval(async () => {

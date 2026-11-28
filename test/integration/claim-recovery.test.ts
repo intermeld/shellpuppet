@@ -120,7 +120,14 @@ it('recovers a lost CLI code and restores only the replacement after restart', a
     expect((await launch(newId, newSecret)).status).toBe(200);
     await td.daemon.stop();
     f.advance(11 * minute);
-    td = await startTestDaemon(f.options);
+    const settingsFile = join(f.home, 'config.json');
+    const originalSettings = readFileSync(settingsFile, 'utf8');
+    const disabled = { ...f.options.messaging!, enabled: false };
+    writeFileSync(settingsFile, JSON.stringify({ messaging: disabled }));
+    td = await startTestDaemon({ ...f.options, messaging: disabled });
+    expect(await launch(newId, newSecret)).toEqual({ status: 403, body: { error: launchRefusal } });
+    writeFileSync(settingsFile, originalSettings);
+    await eventually(() => td.daemon['reload']!.state.messaging.enabled);
     expect((await launch(oldId, oldSecret)).status).toBe(403);
     expect((await launch(newId, newSecret)).status).toBe(200);
     await f.cli(['msg', 'release'], second);
@@ -128,7 +135,7 @@ it('recovers a lost CLI code and restores only the replacement after restart', a
   } finally { await td.stop(); }
 }, 180_000);
 
-it('returns the original launch and release results for an expired ordinary MCP claim', async () => {
+it('returns the recovery hint once and clears an expired ordinary MCP claim', async () => {
   const f = fixture();
   const td = await startTestDaemon(f.options);
   const client = new Client({ name: 'sample-client', version: '1' });
@@ -140,10 +147,10 @@ it('returns the original launch and release results for an expired ordinary MCP 
     f.advance(30 * minute);
     const launch = await call('terminal_start', { profile: 'sample' });
     expect(launch.isError).toBe(true);
-    expect((launch.content as { text: string }[])[0]).toEqual({ type: 'text', text: launchRefusal });
+    expect(launch.content).toEqual([{ type: 'text', text: launchRefusal }, { type: 'text', text: hint }]);
     const release = await call('session_release');
-    expect(release.isError).toBe(true);
-    expect((release.content as { text: string }[])[0]).toEqual({ type: 'text', text: 'Not a messaging participant.' });
+    expect(release.isError).toBeFalsy();
+    expect(release.content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
     expect((await call('session_release')).content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
   } finally {
     try { await client.close(); } finally { await td.stop(); }
@@ -165,7 +172,9 @@ it.each(adapters)('clears an expired ordinary claim before release with the $lab
     f.advance(30 * minute);
     const directory = await call('session_directory');
     expect(directory.isError).toBe(true);
-    expect((directory.content as { text: string }[])[0]).toEqual({ type: 'text', text: 'Not a messaging participant.' });
+    if (entry === comparisonAdapter) {
+      expect((directory.content as { text: string }[])[0]?.text).toBe('Not a messaging participant.');
+    } else expect(directory.content).toEqual([{ type: 'text', text: refusal }, { type: 'text', text: hint }]);
     const release = await call('session_release');
     expect(release.isError).toBeFalsy();
     expect(release.content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
@@ -356,7 +365,7 @@ it('gives the same refusal for every unverified claim on messaging, launch, prev
     }
     const mismatch = await api(td.port, td.token, '/messages/claims/other', { headers: live, method: 'DELETE' });
     expect(mismatch.status).toBe(403);
-    expect(mismatch.body).toEqual({ error: 'The matching claim is required.', hint });
+    expect(mismatch.body).toEqual({ error: 'The matching claim is required.' });
   } finally { await td.stop(); }
 });
 
@@ -534,4 +543,70 @@ it.skipIf(process.platform !== 'win32')('recovers --desk through the installed P
     expect(typeof proof, spawnFacts(cmdExe, prefix)).toBe('string');
     expect((await f.cli(['msg', 'release'], proof)).stdout).toContain('released');
   } finally { await td.stop(); }
+}, 120_000);
+
+it('distinguishes invalid proof from a live claim across messaging, launch and events with messaging on and off', async () => {
+  const f = fixture();
+  const td = await startTestDaemon(f.options);
+  try {
+    const response = await api(td.port, td.token, '/messages/claims', { body: { name: 'ordinary' } });
+    expect(response.status).toBe(201);
+    const live = headersFor(response.body);
+    const bad = { ...live, 'x-shellpuppet-claim-secret': 'incorrect' };
+    for (const enabled of [true, false]) {
+      writeFileSync(join(f.home, 'config.json'), JSON.stringify({ messaging: { enabled, allow: ['parent-child'] } }));
+      await eventually(() => td.daemon['reload']!.state.messaging.enabled === enabled);
+      for (const path of ['/launcher/launch', '/launcher/previous', '/messages/inbox']) {
+        const body = path.endsWith('/launch') ? { profile: 'sample' } : undefined;
+        const invalid = await api(td.port, td.token, path, { headers: bad, body });
+        expect(invalid).toMatchObject({ status: 403, body: { code: 'invalid-claim', hint } });
+        const valid = await api(td.port, td.token, path, { headers: live, body });
+        if (path.startsWith('/launcher')) expect(valid).toEqual({ status: 403, body: { error: launchRefusal } });
+        else expect(valid).toEqual({ status: 200, body: { messages: [] } });
+      }
+      expect(await refusedUpgrade(td, bad)).toEqual({ status: 403, reason: 'Forbidden', hint });
+      if (enabled) {
+        const ws = events(td, live);
+        try { await once(ws, 'open'); } finally { ws.terminate(); }
+      } else expect(await refusedUpgrade(td, live)).toEqual({ status: 403, reason: 'Forbidden', hint: undefined });
+    }
+  } finally { await td.stop(); }
+}, 60_000);
+
+it('keeps the MCP claim through switch-off and a temporary release failure', async () => {
+  const f = fixture();
+  const td = await startTestDaemon(f.options);
+  const client = new Client({ name: 'claim-holder', version: '1' });
+  const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: [join(repoRoot, 'dist', 'mcp', 'index.js')], env: f.env, stderr: 'pipe' }));
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    const config = join(f.home, 'config.json');
+    const original = readFileSync(config, 'utf8');
+    writeFileSync(config, JSON.stringify({ messaging: { enabled: false } }));
+    await eventually(() => !td.daemon['reload']!.state.messaging.enabled);
+    expect((await call('session_send', { to: 'peer', text: 'hello' })).content)
+      .toEqual([{ type: 'text', text: 'Messaging is off.' }]);
+    expect((await call('terminal_start', { profile: 'sample' })).content)
+      .toEqual([{ type: 'text', text: launchRefusal }]);
+    expect((await call('session_inbox')).isError).toBeFalsy();
+    writeFileSync(config, original);
+    await eventually(() => td.daemon['reload']!.state.messaging.enabled);
+    const saved = join(f.home, 'launcher-claims.json');
+    renameSync(saved, saved + '.saved');
+    mkdirSync(saved);
+    try {
+      const failed = await call('session_release');
+      expect(failed.isError).toBe(true);
+      expect(failed.content).toHaveLength(1);
+    } finally {
+      rmdirSync(saved);
+      renameSync(saved + '.saved', saved);
+    }
+    expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
+    expect((await call('session_release')).content).toEqual([{ type: 'text', text: 'Claim released.' }]);
+  } finally {
+    try { await client.close(); } finally { await td.stop(); }
+  }
 }, 120_000);

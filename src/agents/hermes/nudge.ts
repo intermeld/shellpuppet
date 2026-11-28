@@ -6,6 +6,12 @@ import type { CursorPosition } from '../../core/types.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
 
+export function confirmQueued(view: NudgeView): boolean {
+  const frame = view.styled && composer(view.styled);
+  return frame?.busy === true && view.rows[frame.first] === busyHint &&
+    view.rows.slice(0, frame.top).some(row => queueTitle.test(row));
+}
+
 /** The progress caption and clocks animate independently of the input widget. */
 export function composerBlock(rows: readonly string[], cursor?: CursorPosition): string {
   if (rows.at(-3) !== busyHint) return JSON.stringify([rows, cursor]);
