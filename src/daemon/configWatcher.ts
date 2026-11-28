@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
@@ -8,7 +8,7 @@ import { configPath, ensureWatchedHome, HomeIdentityError } from './paths.js';
 export interface ConfigRead {
   text?: string;
   /** Recheck the same directory and file after asynchronous verification and preparation. */
-  current(): boolean;
+  current(preparedPrivateFile?: boolean): boolean;
 }
 
 const permissionProblem = 'Cannot verify owner-only permissions for config.json or its directory.';
@@ -99,7 +99,23 @@ export class ConfigPermissions {
     if ((before && (!before.isFile() || before.nlink !== 1n)) ||
         (uid !== undefined && (dir.uid !== BigInt(uid) || (dir.mode & 0o077n) !== 0n ||
           (before && (before.uid !== BigInt(uid) || (before.mode & 0o022n) !== 0n))))) throw new Error(permissionProblem);
-    const current = () => same(dir, fileStat(home)) && same(before, fileStat(file));
+    const current = (preparedPrivateFile = false) => {
+      const directory = fileStat(home);
+      if (!same(dir, directory)) {
+        // Staging a private record changes directory timestamps and size. Verify
+        // its identity and permissions again before accepting the original file.
+        if (!preparedPrivateFile || !directory || directory.dev !== dir.dev || directory.ino !== dir.ino ||
+          directory.mode !== dir.mode || directory.uid !== dir.uid || directory.gid !== dir.gid) return false;
+        if (process.platform === 'win32') {
+          if (!same(before, fileStat(file))) return false;
+          const result = execFileSync(powershell(), argsFor('[Console]::Write([int](Test-ConfigPermissions $true))'), {
+            env: aclEnv(home), windowsHide: true, encoding: 'utf8', timeout: 10_000,
+          });
+          if (result !== '1' || !same(directory, fileStat(home))) return false;
+        }
+      }
+      return same(before, fileStat(file));
+    };
     // Permissions can change without changing the bytes. Verify them on every reread.
     if (process.platform === 'win32') {
       try {

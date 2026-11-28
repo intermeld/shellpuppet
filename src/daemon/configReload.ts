@@ -137,6 +137,7 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
     'launcher.profiles': { profiles: c.launcher?.profiles ?? [], problems: c.launcher?.problems ?? [] },
     'launcher.sessionLaunch': c.launcher?.sessionLaunch ?? [],
     'mcp.untrustedFraming': candidate.framing, 'policy.mode': c.policy?.mode ?? 'allow-all',
+    'policy.valid': c.policy?.configError === undefined,
     'policy.allow': c.policy?.allow ?? [], 'policy.deny': c.policy?.deny ?? [],
     'policy.maxSessions': c.policy?.maxSessions, 'prompts.dialogs': c.dialogs ?? [], sessionEnv: c.sessionEnv ?? 'clean',
     'viewer.browserPath': c.viewer?.browserPath, 'viewer.profileDir': c.viewer?.profileDir,
@@ -191,7 +192,7 @@ export class ConfigReload {
     audit(action: string, sections: string[]): void;
     log(message: string, reason?: string): void;
     ownsHome(): boolean;
-    prepareGrants?(names: readonly string[]): () => void;
+    saveGrants?(names: readonly string[], accept: () => void): void;
     changed(sections: string[], fields: string[], previousAgents: readonly CompiledSignature[]): void;
   }, private readonly defaultViewer: ViewerLaunchMode = DEFAULT_VIEWER_LAUNCH_MODE) {
     this.desired = this.boot = fields(candidate, this.defaultViewer);
@@ -242,17 +243,22 @@ export class ConfigReload {
       needsMcpRestart: pending.filter(key => key.startsWith('mcp.')),
       outcome: applied ? 'applied' : sections.length ? 'pending' : 'unchanged' };
     if (!this.hooks.ownsHome() || !read.current()) return;
-    let restoreGrants: (() => void) | undefined;
-    if (changed.includes('launcher.sessionLaunch')) {
-      try { restoreGrants = this.hooks.prepareGrants?.(desired['launcher.sessionLaunch']); }
-      catch { this.reject('Could not save launcher claims.'); return; }
-    }
     if (sections.length) {
-      try { this.hooks.audit(applied ? 'config-reload' : 'config-pending', sections); }
-      catch {
-        try { restoreGrants?.(); }
-        catch { this.reject('Could not restore saved launcher claims after the configuration audit failed.'); return; }
-        this.reject('Could not append the required configuration audit record.');
+      const stale = new Error('Configuration changed during preparation.');
+      const auditFailure = new Error('Could not append the required configuration audit record.');
+      const audit = (prepared: boolean) => {
+        if (!read.current(prepared) || !this.hooks.ownsHome()) throw stale;
+        try { this.hooks.audit(applied ? 'config-reload' : 'config-pending', sections); }
+        catch { throw auditFailure; }
+      };
+      try {
+        if (changed.includes('launcher.sessionLaunch') && this.hooks.saveGrants) {
+          this.hooks.saveGrants(desired['launcher.sessionLaunch'], () => audit(true));
+        } else {
+          audit(false);
+        }
+      } catch (error) {
+        if (error !== stale) this.reject(error === auditFailure ? auditFailure.message : 'Could not save launcher claims.');
         return;
       }
     }

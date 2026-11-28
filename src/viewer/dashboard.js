@@ -1618,7 +1618,10 @@
     document.getElementById('start').disabled = !loaded || !daemonWindows.includes(ownPair());
     watchOnly.hidden = loaded;
     renderFolders();
-    if (!retained) sessionName.value = selectedProfile()?.name || '';
+    if (!retained) {
+      resumeId.value = '';
+      sessionName.value = selectedProfile()?.name || '';
+    }
   }
 
   let profileRequest = 0;

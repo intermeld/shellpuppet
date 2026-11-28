@@ -38,6 +38,7 @@
  * patterns are not timed.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
@@ -173,7 +174,7 @@ export interface CompiledSignature {
   name: string;
   programs: string[];
   measured?: string;
-  source: string;
+  readingRules: Record<string, unknown>;
   composer: CompiledLine;
   chrome: CompiledLine[];
   frame?: CompiledLine;
@@ -325,7 +326,7 @@ export function compileSignatures(list: readonly unknown[], where = 'agents.sign
         name,
         programs: (programs as string[]).map((p) => p.toLowerCase()),
         ...(typeof measured === 'string' ? { measured } : {}),
-        source: JSON.stringify(entry),
+        readingRules: Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'programs' && key !== 'measured')),
         composer: compileLine(composer, `${named}.composer`),
         chrome: chrome.map((c: unknown, i: number) => compileLine(c, `${named}.chrome[${String(i)}]`)),
         ...(entry['frame'] !== undefined ? { frame: compileLine(entry['frame'], `${named}.frame`) } : {}),
@@ -352,7 +353,14 @@ export function agentReadings(extra: readonly unknown[], previous: readonly Comp
   const configured = compileSignatures(extra).signatures;
   const replaced = new Set(configured.map(s => s.name));
   const ordered = [...compileSignatures(BUILT_IN_SIGNATURES, 'built-in').signatures.filter(s => !replaced.has(s.name)), ...configured];
-  return ordered.map(s => previous.find(old => old.name === s.name && old.builtIn === s.builtIn && old.source === s.source) ?? s);
+  return ordered.map(signature => {
+    const prior = previous.find(old => old.name === signature.name && isDeepStrictEqual(old.readingRules, signature.readingRules));
+    if (!prior) return signature;
+    if (prior.builtIn === signature.builtIn && prior.measured === signature.measured &&
+      isDeepStrictEqual(prior.programs, signature.programs)) return prior;
+    signature.overBudgetAt = prior.overBudgetAt;
+    return signature;
+  });
 }
 
 function currentReadings(): readonly CompiledSignature[] {
@@ -531,7 +539,7 @@ function blockEnd(
 /** Run `body` under the budget; a signature that overruns is set aside. */
 function guarded<T>(signature: CompiledSignature, body: () => T): T | null {
   try {
-    return withRegexBudget(signature.source.slice(0, 120), body);
+    return withRegexBudget(signature.name, body);
   } catch (error) {
     if (!(error instanceof RegexBudgetError)) throw error;
     // Reported each time it trips: a person reading daemon.log sees whether

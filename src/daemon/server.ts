@@ -800,7 +800,6 @@ export class Daemon {
   /** Accepted launch times, for the sliding sixty-second cap. */
   private readonly launchTimes: number[] = [];
   private readonly pendingProfileStarts = new Set<Session>();
-  private readonly renamedSessions = new WeakSet<Session>();
   private readonly claimTimes: number[] = [];
   private claimCount = 0;
   private folderPickerBusy = false;
@@ -996,11 +995,7 @@ export class Daemon {
       ownsHome,
       log: (message, reason) => reason ? this.logger.warn(message, { reason }) : this.logger.info(message),
       audit: (action, sections) => append('daemon', action, undefined, { sections }),
-      prepareGrants: names => {
-        const previous = this.launchProfiles.sessionLaunch ?? [];
-        this.saveLauncherClaims(undefined, undefined, undefined, names);
-        return () => this.saveLauncherClaims(undefined, undefined, undefined, previous);
-      },
+      saveGrants: (names, accept) => this.withLauncherGrants(names, accept),
       changed: (sections, fields, previousAgents) => {
         this.applyStartSettings();
         if (sections.includes('messaging')) this.applyMessaging();
@@ -1010,9 +1005,11 @@ export class Daemon {
           const dialogsChanged = fields.includes('prompts.dialogs');
           for (const { id, agent } of this.manager.list()) {
             if (!dialogsChanged && previousAgents.find(s => s.name === agent) === this.reload!.state.agents.find(s => s.name === agent)) continue;
-            this.manager.get(id)?.refreshReadingRules();
-            const held = this.promptStates.get(id);
-            if (held) held.missingSince = this.now() - PROMPT_REPAINT_GRACE_MS;
+            const session = this.manager.get(id);
+            if (session && !session.exited) {
+              session.refreshReadingRules();
+              this.updatePromptState(session, session.answerablePrompt(session.getScreen()), true);
+            }
           }
         }
       },
@@ -2580,7 +2577,6 @@ export class Daemon {
     if (previous === undefined) { json(res, 409, { error: 'The session has ended.' }); return; }
     try {
       this.mailbox.rename(id, body['name']);
-      this.renamedSessions.add(session);
     } catch (error) {
       if (error instanceof MailboxError) {
         json(res, error.code === 'duplicate-name' ? 409 : 400, { error: error.message });
@@ -2941,6 +2937,56 @@ export class Daemon {
     }
   }
 
+  /** Keep the exact accepted inode available until the new grant revision is audited. */
+  private withLauncherGrants(names: readonly string[], accept: () => void): void {
+    const home = this.configPermissions!.verifiedHome();
+    const file = path.join(home, 'launcher-claims.json');
+    const backup = path.join(home, 'launcher-claims.' + randomUUID() + '.bak');
+    let backedUp = false;
+    let replaced = false;
+    let retainBackup = false;
+    try {
+      this.saveLauncherClaims(undefined, undefined, () => {
+        try {
+          fs.linkSync(file, backup);
+          backedUp = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        replaced = true;
+      }, names);
+      try {
+        accept();
+      } catch (error) {
+        if (replaced) {
+          // A failed rollback leaves the previous, owner-only record available
+          // for recovery. Never restore into a successor's home.
+          retainBackup = true;
+          try {
+            this.requireHomeOwner();
+            if (backedUp) {
+              fs.renameSync(backup, file);
+              backedUp = false;
+            } else {
+              fs.unlinkSync(file);
+            }
+            retainBackup = false;
+          } catch (restoreError) {
+            this.logger.error('Could not restore the previous launcher claims record.',
+              backedUp ? { backup: path.basename(backup) } : undefined);
+            throw restoreError;
+          }
+        }
+        throw error;
+      }
+    } finally {
+      if (backedUp && !retainBackup) {
+        try { this.configPermissions!.verifiedHome(); fs.rmSync(backup, { force: true }); }
+        catch { this.logger.warn('Could not remove the previous launcher claims backup.'); }
+      }
+    }
+  }
+
   private auditReplacement(actor: string, oldClaimId: string, next: SavedClaim): void {
     const failure = 'Could not write the audit record for the claim replacement.';
     if (!this.audit.recordRequired) throw new ClaimAuditError(failure);
@@ -2970,11 +3016,7 @@ export class Daemon {
     }
     const id = this.callerContext.getStore() ?? (req.headers['x-shellpuppet-inside-session'] === '1' ? undefined : claim.id);
     const caller = id === undefined ? undefined : this.mailbox.participant(id);
-    if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) {
-      if (caller.kind === 'claim') return caller;
-      const session = this.manager.get(caller.id);
-      if (session && (session.launchProfile || this.renamedSessions.has(session))) return caller;
-    }
+    if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) return caller;
     json(res, 403, { error: 'Session launch permission required.' });
     return undefined;
   }
@@ -3144,10 +3186,9 @@ export class Daemon {
     return { outcome: queued ? 'queued' : 'sent' };
   }
 
-  private registerMailboxSession(session: Session, profileName?: string): void {
+  private registerMailboxSession(session: Session, profileName?: string, labelGrantedAtAdmission = false): void {
     const label = profileName ?? session.label;
-    const freeFormGrant = profileName === undefined && this.launchProfiles.sessionLaunch?.includes(label);
-    let name = !freeFormGrant && NAME_PATTERN.test(label) &&
+    let name = !labelGrantedAtAdmission && NAME_PATTERN.test(label) &&
       (!/^s[0-9]+$/.test(label) || label === session.id) &&
       !this.mailbox.nameTaken(label) ? label : session.id;
     if (profileName !== undefined && name === session.id && NAME_PATTERN.test(label) &&
@@ -3505,8 +3546,7 @@ export class Daemon {
           return;
         }
         const hide = body['hideReasoning'] === true;
-        const signature = hide ? this.readerFor(session, res) : null;
-        if (hide && signature === null) return;
+        if (hide && this.readerFor(session, res) === null) return;
         // Absent means the default; present and not a number is a mistake to
         // report, not to paper over with the default.
         const width = body['width'] === undefined ? CAPTURE_WIDTH : asNumber(body['width']);
@@ -3556,12 +3596,14 @@ export class Daemon {
           return;
         }
         const capturedScreen = await session.captureViewerScreen(
-          signature === null ? 0 : REASONING_CONTEXT_LINES,
+          hide ? REASONING_CONTEXT_LINES : 0,
           VIEWER_SNAPSHOT_SCROLLBACK_LINES,
         );
         let redactedRows: Map<number, string> | undefined;
         let expectedRows: string[] | undefined;
-        if (signature !== null) {
+        if (hide) {
+          const signature = this.readerFor(session, res);
+          if (signature === null) return;
           const view = capturedScreen.view;
           const filtered = hideReasoning(view.lines, signature, view.firstVisible);
           if (filtered === null) {
@@ -3655,19 +3697,16 @@ export class Daemon {
         }
         // Fails closed: without a signature to read the screen by, nothing
         // is returned, never the screen unfiltered.
-        const signature = hide ? this.readerFor(session, res) : null;
-        if (hide && signature === null) return;
+        if (hide && this.readerFor(session, res) === null) return;
         const read = async (): Promise<Record<string, unknown> | null> => {
           const snapshot = await session.snapshot();
-          if (signature === null) return count === undefined ? { ...snapshot } : { ...snapshot, lastLines: await session.lastLines(count) };
+          if (!hide) return count === undefined ? { ...snapshot } : { ...snapshot, lastLines: await session.lastLines(count) };
           const view = await session.styledScreen(REASONING_CONTEXT_LINES);
+          const tailSource = count === undefined ? undefined : await session.styledTail(count, REASONING_CONTEXT_LINES);
+          const signature = this.readerFor(session, res);
+          if (signature === null) return null;
           const screen = hideReasoning(view.lines, signature, view.firstVisible);
-          let tail: ReturnType<typeof hideReasoning> | undefined;
-          let tailSource: Awaited<ReturnType<Session['styledTail']>> | undefined;
-          if (count !== undefined) {
-            tailSource = await session.styledTail(count, REASONING_CONTEXT_LINES);
-            tail = hideReasoning(tailSource.lines, signature, tailSource.firstVisible);
-          }
+          const tail = tailSource === undefined ? undefined : hideReasoning(tailSource.lines, signature, tailSource.firstVisible);
           if (screen === null || tail === null) {
             json(res, 400, { error: overBudgetMessage(signature) });
             return null;
@@ -3789,9 +3828,9 @@ export class Daemon {
       }
 
       if (req.method === 'GET' && action === 'result') {
+        const { lines } = await session.styledTail(RESULT_LINES);
         const signature = this.readerFor(session, res);
         if (signature === null) return;
-        const { lines } = await session.styledTail(RESULT_LINES);
         json(res, 200, {
           id: session.id,
           agent: signature.name,
@@ -4074,9 +4113,9 @@ export class Daemon {
             json(res, 200, { id: session.id, pattern, ...result });
             return;
           }
+          const view = await session.styledScreen(REASONING_CONTEXT_LINES);
           const signature = this.readerFor(session, res);
           if (signature === null) return;
-          const view = await session.styledScreen(REASONING_CONTEXT_LINES);
           const filtered = hideReasoning(view.lines, signature, view.firstVisible);
           if (filtered === null) {
             json(res, 400, { error: overBudgetMessage(signature) });
@@ -4297,13 +4336,14 @@ export class Daemon {
     // its output worker has connected, a few hundred milliseconds after the
     // spawn returns, and reports pid 0 until then. The start contract is what
     // it always was: a started session has a program, and its pid is real.
+    const labelGrantedAtAdmission = this.launchProfiles.sessionLaunch?.includes(session.label);
     const startedSession = await this.programStarted(session, options, res, 'session start failed');
     if (startedSession === null) return;
     session = startedSession;
 
     // Registration is synchronous with creation, before any asynchronous
     // viewer launch or readiness work can publish a change for this id.
-    this.registerMailboxSession(session);
+    this.registerMailboxSession(session, undefined, labelGrantedAtAdmission);
     this.sessionFeed.add(this.summaryWithPrompt(session.summary()));
     session.onExit(() => {
       this.clearPromptGraceCheck(session.id);
@@ -4709,7 +4749,6 @@ export class Daemon {
    * someone happens to snapshot the session.
    */
   private async scanForPromptStalls(): Promise<void> {
-    const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
     const seen = new Set<string>();
     const scheduled = new Set(this.schedules.read().filter(s => s.enabled).map(s => this.mailbox.sessionIdByName(s.session)));
     for (const summary of this.manager.list()) {
@@ -4732,137 +4771,7 @@ export class Daemon {
         });
         continue;
       }
-      const previous = this.promptStates.get(session.id);
-
-      if (detected === null) {
-        // A snapshot may land midway through a repaint. Keep the prompt and
-        // its clock for a short wall-clock grace period, independent of the
-        // scan interval; a lasting disappearance still clears it.
-        if (previous !== undefined) {
-          if (previous.missingSince === null) previous.missingSince = this.now();
-          const remaining = previous.missingSince + PROMPT_REPAINT_GRACE_MS - this.now();
-          if (remaining > 0) {
-            this.schedulePromptGraceCheck(session.id, remaining);
-            continue;
-          }
-        }
-        this.clearPromptGraceCheck(session.id);
-        if (previous?.alerted === true) {
-          this.emitEvent({
-            type: 'prompt-clear',
-            session: session.id,
-            label: summary.label ?? null,
-          });
-          // Viewers were told the prompt was waiting; they must be told it is
-          // over, or a badge raised by the stall alert never comes down.
-          this.broadcastControl(session.id, { type: 'prompt-clear' });
-        }
-        if (previous !== undefined) {
-          this.promptStates.delete(session.id);
-          this.updateFeedSession(session.id);
-        }
-        continue;
-      }
-      // A real sighting cancels a pending repaint gap: the prompt is still there.
-      // Refresh the stored prompt with it, too: the signature deliberately
-      // normalises Grok's radio markers so that MOVING the selection does not
-      // restart the stall clock, which means the same signature can describe a
-      // visibly different set of options. Storing only on signature change
-      // would serve a stale selection to `terminal_list` and to a viewer
-      // joining late.
-      const promptChanged = previous === undefined ||
-        previous.prompt.question !== detected.question ||
-        previous.prompt.selectedOption !== detected.selectedOption ||
-        previous.prompt.options.length !== detected.options.length ||
-        previous.prompt.options.some((option, index) => option !== detected.options[index]);
-      const inputVersion = session.promptInputVersion();
-      // Input alone does not mean this prompt was answered: a key may start
-      // a repaint while the same decision remains on screen. A missed prompt
-      // after input is evidence of a transition only when a prompt appears
-      // again; the normal grace check still handles a lasting disappearance.
-      const answered = previous !== undefined && previous.inputVersion !== inputVersion &&
-        previous.missingSince !== null;
-      if (previous !== undefined) {
-        this.clearPromptGraceCheck(session.id);
-        previous.missingSince = null;
-        previous.prompt = detected;
-      }
-
-      // A dialog can redraw at another width, or alongside changing sidebar
-      // text, without changing its question or choices. Its rendered signature
-      // then changes although the person still faces the same decision.
-      // A stable signature also covers focus markers moving among options.
-      const sameContent = previous !== undefined && !promptChanged;
-      if (previous === undefined || answered || (previous.signature !== detected.signature && !sameContent)) {
-        // A new (or changed) prompt starts its stall clock; it has not
-        // alerted yet, so a prompt answered promptly stays silent.
-        if (previous?.alerted === true) {
-          // The previous prompt was announced and has now been replaced
-          // rather than cleared. Retract it, otherwise a viewer badges the
-          // old question while a different one is on screen.
-          //
-          // BOTH channels, symmetrically with the null path above. Retracting
-          // to viewers only would leave `/events` emitting stall(Q1) then
-          // stall(Q2) with no clear between them, which reads as two concurrent
-          // holds or an unresolved first one. Nothing in this repository
-          // subscribes to it, but the socket is a real API and an asymmetric
-          // one is a trap for the first thing that consumes it.
-          this.emitEvent({
-            type: 'prompt-clear',
-            session: session.id,
-            label: summary.label ?? null,
-          });
-          this.broadcastControl(session.id, { type: 'prompt-clear' });
-        }
-        this.promptStates.set(session.id, {
-          signature: detected.signature,
-          inputVersion,
-          since: this.now(),
-          alerted: false,
-          prompt: detected,
-          missingSince: null,
-        });
-        this.updateFeedSession(session.id, previous !== undefined);
-        continue;
-      }
-
-      previous.signature = detected.signature;
-
-      if (promptChanged) this.updateFeedSession(session.id);
-
-      if (!previous.alerted && this.now() - previous.since >= stallMs) {
-        previous.alerted = true;
-        this.updateFeedSession(session.id);
-        const waitingMs = this.now() - previous.since;
-        this.audit.record('daemon', 'prompt-stall', session.id);
-        this.logger.warn('session waiting on a prompt', {
-          id: session.id,
-          waitingMs,
-          options: detected.options.length,
-        });
-        this.emitEvent({
-          type: 'prompt-stall',
-          session: session.id,
-          label: summary.label ?? null,
-          waitingMs,
-          question: detected.question,
-          options: detected.options,
-          ...(detected.selectedOption === undefined ? {} : { selectedOption: detected.selectedOption }),
-        });
-        // The session's own viewers get the same signal, so an open viewer
-        // tab can badge itself without subscribing to the daemon stream.
-        this.broadcastControl(session.id, {
-          type: 'prompt-stall',
-          since: previous.since,
-          waitingMs,
-          question: detected.question,
-          // The options travel to viewers as well as to /events, so the badge
-          // can say what the choices are, not only THAT something is being
-          // asked.
-          options: detected.options,
-          ...(detected.selectedOption === undefined ? {} : { selectedOption: detected.selectedOption }),
-        });
-      }
+      this.updatePromptState(session, detected);
     }
 
     // Sessions that exited or were reaped take their prompt state with them.
@@ -4874,6 +4783,141 @@ export class Daemon {
       }
     }
     await this.nudges.tick();
+  }
+
+  private updatePromptState(session: Session, detected: DetectedPrompt | null, rulesChanged = false): void {
+    const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
+    const previous = this.promptStates.get(session.id);
+
+    if (detected === null) {
+      // A snapshot may land midway through a repaint. Keep the prompt and
+      // its clock for a short wall-clock grace period, independent of the
+      // scan interval; a lasting disappearance still clears it.
+      if (previous !== undefined && !rulesChanged) {
+        if (previous.missingSince === null) previous.missingSince = this.now();
+        const remaining = previous.missingSince + PROMPT_REPAINT_GRACE_MS - this.now();
+        if (remaining > 0) {
+          this.schedulePromptGraceCheck(session.id, remaining);
+          return;
+        }
+      }
+      this.clearPromptGraceCheck(session.id);
+      if (previous?.alerted === true) {
+        this.emitEvent({
+          type: 'prompt-clear',
+          session: session.id,
+          label: session.label ?? null,
+        });
+        // Viewers were told the prompt was waiting; they must be told it is
+        // over, or a badge raised by the stall alert never comes down.
+        this.broadcastControl(session.id, { type: 'prompt-clear' });
+      }
+      if (previous !== undefined) {
+        this.promptStates.delete(session.id);
+        this.updateFeedSession(session.id);
+      }
+      return;
+    }
+    // A real sighting cancels a pending repaint gap: the prompt is still there.
+    // Refresh the stored prompt with it, too: the signature deliberately
+    // normalises Grok's radio markers so that MOVING the selection does not
+    // restart the stall clock, which means the same signature can describe a
+    // visibly different set of options. Storing only on signature change
+    // would serve a stale selection to `terminal_list` and to a viewer
+    // joining late.
+    const promptChanged = previous === undefined ||
+      previous.prompt.question !== detected.question ||
+      previous.prompt.selectedOption !== detected.selectedOption ||
+      previous.prompt.options.length !== detected.options.length ||
+      previous.prompt.options.some((option, index) => option !== detected.options[index]);
+    const inputVersion = session.promptInputVersion();
+    // Input alone does not mean this prompt was answered: a key may start
+    // a repaint while the same decision remains on screen. A missed prompt
+    // after input is evidence of a transition only when a prompt appears
+    // again; the normal grace check still handles a lasting disappearance.
+    const answered = previous !== undefined && previous.inputVersion !== inputVersion &&
+      previous.missingSince !== null;
+    if (previous !== undefined) {
+      this.clearPromptGraceCheck(session.id);
+      previous.missingSince = null;
+      previous.prompt = detected;
+    }
+
+    // A dialog can redraw at another width, or alongside changing sidebar
+    // text, without changing its question or choices. Its rendered signature
+    // then changes although the person still faces the same decision.
+    // A stable signature also covers focus markers moving among options.
+    const sameContent = previous !== undefined && !promptChanged;
+    if (previous === undefined || answered || (previous.signature !== detected.signature && !sameContent)) {
+      // A new (or changed) prompt starts its stall clock; it has not
+      // alerted yet, so a prompt answered promptly stays silent.
+      if (previous?.alerted === true) {
+        // The previous prompt was announced and has now been replaced
+        // rather than cleared. Retract it, otherwise a viewer badges the
+        // old question while a different one is on screen.
+        //
+        // BOTH channels, symmetrically with the null path above. Retracting
+        // to viewers only would leave `/events` emitting stall(Q1) then
+        // stall(Q2) with no clear between them, which reads as two concurrent
+        // holds or an unresolved first one. Nothing in this repository
+        // subscribes to it, but the socket is a real API and an asymmetric
+        // one is a trap for the first thing that consumes it.
+        this.emitEvent({
+          type: 'prompt-clear',
+          session: session.id,
+          label: session.label ?? null,
+        });
+        this.broadcastControl(session.id, { type: 'prompt-clear' });
+      }
+      this.promptStates.set(session.id, {
+        signature: detected.signature,
+        inputVersion,
+        since: this.now(),
+        alerted: false,
+        prompt: detected,
+        missingSince: null,
+      });
+      this.updateFeedSession(session.id, previous !== undefined);
+      return;
+    }
+
+    previous.signature = detected.signature;
+
+    if (promptChanged) this.updateFeedSession(session.id);
+
+    if (!previous.alerted && this.now() - previous.since >= stallMs) {
+      previous.alerted = true;
+      this.updateFeedSession(session.id);
+      const waitingMs = this.now() - previous.since;
+      this.audit.record('daemon', 'prompt-stall', session.id);
+      this.logger.warn('session waiting on a prompt', {
+        id: session.id,
+        waitingMs,
+        options: detected.options.length,
+      });
+      this.emitEvent({
+        type: 'prompt-stall',
+        session: session.id,
+        label: session.label ?? null,
+        waitingMs,
+        question: detected.question,
+        options: detected.options,
+        ...(detected.selectedOption === undefined ? {} : { selectedOption: detected.selectedOption }),
+      });
+      // The session's own viewers get the same signal, so an open viewer
+      // tab can badge itself without subscribing to the daemon stream.
+      this.broadcastControl(session.id, {
+        type: 'prompt-stall',
+        since: previous.since,
+        waitingMs,
+        question: detected.question,
+        // The options travel to viewers as well as to /events, so the badge
+        // can say what the choices are, not only THAT something is being
+        // asked.
+        options: detected.options,
+        ...(detected.selectedOption === undefined ? {} : { selectedOption: detected.selectedOption }),
+      });
+    }
   }
 
   /** Fan an event out to every `/events` subscriber (TEXT JSON frames). */
