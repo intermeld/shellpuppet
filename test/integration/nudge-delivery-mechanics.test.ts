@@ -14,16 +14,16 @@ function recordedSession(agent: 'claude' | 'hermes' = 'claude') {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];
-  const observed = { write: (_: string) => {} };
+  const observed: { write(data: string): void } = { write() {} };
   const pty = {
     pid: 0, cols: agent === 'hermes' ? 105 : 120, rows: agent === 'hermes' ? 37 : 34,
-    process: 'review-recorder', handleFlowControl: false,
+    process: 'nudge-recorder', handleFlowControl: false,
     onData(fn) { dataListener = fn; return { dispose() {} }; },
     onExit(fn) { exitListener = fn; return { dispose() {} }; },
     write(data) { const text = data.toString(); writes.push(text); observed.write(text); },
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('review', { command: process.execPath, shell: false, agent, cols: pty.cols, rows: pty.rows },
+  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols: pty.cols, rows: pty.rows },
     { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
@@ -54,6 +54,7 @@ it.each([
   if (mode === 'unpainted') await eventually(() => f.session.nudgeReady(Date.now()));
   await f.tick();
   expect(f.input()).toBe(first);
+  expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
 });
 
 it('requires a turn transition after the submit key', async () => {
@@ -87,6 +88,7 @@ it('requires a fresh Hermes queue acknowledgement after Tab', async () => {
     if (data === '\t') f.bytes('\x1b[0m');
   };
   const result = await f.deliver();
+  expect(f.writes).toEqual([batch.line, '\t']);
   expect(result.outcome).toBe('wait');
 });
 
@@ -150,12 +152,11 @@ it('releases a person’s next key when the post-submit renderer drain exceeds t
   const delivery = f.deliver();
   await eventually(() => submitted);
   const person = f.session.write('x');
-  let atDeadline: string[] = [];
   try {
     await delay(1300); // Claude has two 300 ms confirmation windows, plus polling tolerance.
-    atDeadline = [...f.writes];
+    expect(f.writes).toContain('x');
   } finally { release(); await Promise.all([delivery, person]); vi.restoreAllMocks(); }
-  expect(atDeadline).toContain('x');
+  expect(f.writes).toEqual([batch.line, '\r', 'x']);
 });
 
 it('does not recreate scheduler state when the recipient exits during confirmation', async () => {
@@ -167,7 +168,7 @@ it('does not recreate scheduler state when the recipient exits during confirmati
   const actions: string[] = [];
   const daemon = Object.create(Daemon.prototype) as Daemon;
   const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: 30_000, perMinute: 1,
-    deliver: id => daemon['deliverNudge'](id) });
+    deliver: (id, onWrite) => daemon['deliverNudge'](id, onWrite) });
   Object.assign(daemon, { mailbox, manager: { get: () => f.session }, nudges: scheduler,
     now: () => f.session.lastChangeAt() + 2000, audit: { record(_actor: string, action: string) { actions.push(action); } } });
   f.session.onExit(() => { scheduler.remove(f.session.id); mailbox.end(f.session.id); });

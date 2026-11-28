@@ -657,6 +657,8 @@ so a daemon restart clears every mailbox.
 `nudgeIntervalMs` is the minimum time between typed nudges to one session
 (default 30,000 milliseconds). `nudgesPerMinute` caps typed nudges across the
 daemon in a rolling minute (default 20). Both must be positive integers.
+Each scan that writes a body or retries a submit key uses one allowance under
+both limits. The immediate key retry shares the original scan's allowance.
 `claimIdleMinutes` sets how long an outside claim may be idle (a positive
 number, default 30). Each authenticated outside use, including a profile launch,
 restarts the timer. A request marked as coming from inside a session leaves the
