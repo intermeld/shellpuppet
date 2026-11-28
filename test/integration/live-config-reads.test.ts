@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { readingContext } from '../../src/core/readingContext.js';
 import { evaluateCommand } from '../../src/core/policy.js';
 import { agentReadings } from '../../src/core/reasoning.js';
@@ -28,21 +28,28 @@ const customDialog = { name: 'local', title: '^Local decision', choices: '^Appro
 
 it('retains the name of a free-form start already admitted by the manager', async () => {
   const td = await startTestDaemon();
+  onTestFinished(td.stop);
   const reached = latch(), release = latch();
   const manager = td.daemon['manager'];
   const finish = manager.finishStart.bind(manager);
-  manager.finishStart = async (...args) => { reached.signal(); await release.wait; return finish(...args); };
+  manager.finishStart = async (...args) => {
+    const started = await finish(...args);
+    // Pause before the HTTP handler registers the participant with the mailbox.
+    reached.signal();
+    await release.wait;
+    return started;
+  };
+  const pending = start(td, 'test', { label: 'desk' });
   try {
-    const pending = start(td, 'test', { label: 'desk' });
-    try {
-      await reached.wait;
-      await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
-    } finally { release.signal(); }
-    const result = await pending;
-    expect(result.status).toBe(200);
-    const rows = (await api(td.port, td.token, '/sessions')).body['sessions'];
-    expect(rows).toMatchObject([{ name: 'desk', label: 'desk' }]);
-  } finally { release.signal(); await td.stop(); }
+    await Promise.race([reached.wait, pending.then(result => {
+      throw new Error('Start returned HTTP ' + String(result.status) + ' before admission.');
+    })]);
+    await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
+  } finally { release.signal(); }
+  const result = await pending;
+  expect(result.status).toBe(200);
+  const rows = (await api(td.port, td.token, '/sessions')).body['sessions'];
+  expect(rows).toMatchObject([{ name: 'desk', label: 'desk' }]);
 });
 
 it('reads an edited dialog immediately from the public session list', async () => {
