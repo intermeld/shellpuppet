@@ -319,25 +319,32 @@ describe('MCP adapter', () => {
 
     const { tools } = await client.listTools();
     const registered = tools.map((t) => t.name).sort();
-    expect(toolNames(inReadme?.[1] ?? '')).toEqual(registered);
-    expect(toolNames(inVision?.[1] ?? '')).toEqual(registered);
+    const reference = flatten('docs/reference/mcp.md');
+    const messaging = [...new Set(Array.from(reference.matchAll(/`(session_[a-z_]+)\(/g), match => match[1]!))];
+    for (const list of [inReadme, inVision]) {
+      expect([...toolNames(list?.[1] ?? ''), ...messaging].sort()).toEqual(registered);
+    }
 
     // And the counts these documents state in words: a list can be right
     // while the sentence around it is not.
     const words: Record<number, string> = {
+      7: 'seven',
       9: 'nine',
       10: 'ten',
       11: 'eleven',
       12: 'twelve',
       13: 'thirteen',
     };
-    const word = words[registered.length];
-    expect(word, `a word for ${String(registered.length)} tools`).toBeDefined();
+    const word = words[registered.length - messaging.length];
+    const messagingWord = words[messaging.length];
+    expect(word).toBeDefined();
+    expect(messagingWord).toBeDefined();
     expect(vision).toContain(`${String(word)} small, semantic tools`);
     expect(vision).toContain(
-      `${String(word).charAt(0).toUpperCase()}${String(word).slice(1)} tools, not ninety`,
+      `${String(word).charAt(0).toUpperCase()}${String(word).slice(1)} terminal tools and ${String(messagingWord)} messaging tools`,
     );
     expect(readme).toContain(`${String(word)} small MCP tools`);
+    expect(readme.toLowerCase()).toContain(`${String(messagingWord)} messaging tools`);
   });
 
   it('drives a session end to end with framed screen content', async () => {

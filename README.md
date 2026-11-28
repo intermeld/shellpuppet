@@ -40,7 +40,7 @@ this repository runs on your machine and needs nothing we operate.
   Windows), rendered through a real terminal emulator and exposed as twelve
   small MCP tools: start, snapshot, type, key, wait, find, result, list,
   resize, screenshot, viewer-url, kill. The CLI has a verb for each, spelled
-  `snap` for the snapshot.
+  `snap` for the snapshot. Seven messaging tools share the MCP connection.
 - **An agent's answer without its reasoning.** Several agent CLIs draw the
   model's reasoning on screen as they work. A supervising agent can read a
   session with that left out (snapshot, find and wait take `hideReasoning`),
