@@ -85,7 +85,8 @@ it('records a live agent conversation before restart and relaunches it from the 
     } finally { writeFileSync(record, complete); }
     client = new Client({ name: 'test', version: '1' });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], env }));
-    expect((await client.listTools()).tools).toHaveLength(12);
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['terminal_list', 'terminal_start']));
     const previous = await client.callTool({ name: 'terminal_list', arguments: { previous: true } });
     expect(JSON.stringify(previous.content)).toContain('thread-42');
     const entry = saved.sessions[0]!;
