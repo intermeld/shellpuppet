@@ -401,7 +401,7 @@ it('uses only accepted environment lists on each CLI and MCP start', async () =>
   } finally { await client.close(); await td.stop(); }
 }, 80_000);
 
-it('lists messaging tools offline from a first-use home and uses quiet defaults for an absent home', async () => {
+it('lists messaging tools offline with or without an existing home', async () => {
   const root = makeTempHome();
   try {
     for (const exists of [true, false]) {
@@ -415,7 +415,7 @@ it('lists messaging tools offline from a first-use home and uses quiet defaults 
       try {
         await client.connect(transport);
         const names = (await client.listTools()).tools.map(tool => tool.name);
-        expect.soft(names.includes('session_send')).toBe(exists);
+        expect.soft(names).toContain('session_send');
         expect.soft(diagnostics).not.toMatch(/could not verify/i);
         expect(readDaemonState(home)).toBeNull();
         expect(fs.existsSync(home)).toBe(exists);
