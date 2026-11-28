@@ -52,8 +52,8 @@ do it differently, and some offer none.
   Otherwise the message waits, and the session sees it the next time it reads
   its inbox. A session whose agent has no module that can tell this is never
   nudged. A session gets at most one nudge for each message; a later message
-  brings a new nudge listing the waiting IDs. Each confirmed submission counts
-  towards the session and daemon rate limits.
+  brings a new nudge listing the waiting IDs. Each scan that types a body or
+  retries a submit key counts towards the session and daemon rate limits.
 - **The daemon submits a typed nudge immediately.** It waits for the module's
   paste window, sends the module's key and checks that the line left the
   composer or the agent started or queued the turn. A person's typing follows

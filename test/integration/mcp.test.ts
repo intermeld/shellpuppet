@@ -200,10 +200,17 @@ describe('MCP adapter', () => {
     }
   }, 60_000);
 
-  it('exposes exactly the twelve terminal_* tools, with the §3.1/§4.4 warnings in descriptions', async () => {
+  it('exposes the terminal and messaging tools, with the §3.1/§4.4 warnings in descriptions', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      'session_claim',
+      'session_directory',
+      'session_inbox',
+      'session_outbox',
+      'session_release',
+      'session_send',
+      'session_wait_message',
       'terminal_find',
       'terminal_key',
       'terminal_kill',

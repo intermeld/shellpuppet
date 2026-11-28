@@ -63,7 +63,7 @@ interface MailNudge {
 }
 interface SubmittedNudge extends MailNudge {
   queued: boolean;
-  inputVersion: number;
+  editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
   beforeKey?: { output: number; busy: boolean; acknowledged: boolean; draftSeen: boolean };
   audited: boolean;
@@ -1426,27 +1426,31 @@ export class Session implements WaitTarget {
 
   get hasUnconfirmedMail(): boolean { return this.unconfirmedNudge !== undefined; }
 
-  /** Body, submit and confirmation occupy a single slot ahead of later input. */
-  deliverMailNudge(batch: MailNudge, now: () => number, onWrite?: () => void): Promise<MailNudgeResult> {
+  /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
+  deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void): Promise<MailNudgeResult> {
+    if (!this.painted || !this.agentModule?.nudge || !this.agentModule.input?.submit) {
+      return Promise.resolve({ outcome: 'wait' });
+    }
     this.submissionsQueued++;
     const run = this.writeChain.then(() => this.deliverMailInQueue(batch, now, onWrite));
     this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
     return run;
   }
 
-  private async deliverMailInQueue(batch: MailNudge, now: () => number, onWrite?: () => void): Promise<MailNudgeResult> {
+  private async deliverMailInQueue(batch: MailNudge | null, now: () => number, onWrite?: () => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
     if (!submit || !this.agentModule?.nudge || !this.painted || this.scheduleDraft !== null) return { outcome: 'wait' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
     if (await this.flushMailBefore(deadline) !== this.outputVersion) return { outcome: 'wait' };
-    if (this.unconfirmedNudge?.inputVersion !== this.inputVersion) this.unconfirmedNudge = undefined;
+    if (this.unconfirmedNudge?.editRevision !== this.promptInputRevision) this.unconfirmedNudge = undefined;
     const previous = this.unconfirmedNudge;
     const composer = previous && this.mailComposer(previous);
     if (previous && composer && this.mailSubmitConfirmed(previous, composer)) {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
     }
+    if (batch === null) return { outcome: 'wait' };
     const retry = composer?.exact ? previous : undefined;
     let attempt = retry;
     if (!attempt) {
@@ -1472,7 +1476,7 @@ export class Session implements WaitTarget {
           typedChars += chunk.length;
         });
       } catch (error) { throw new MailNudgeWriteError(typedChars, error); }
-      attempt = { ...batch, queued: state.queued, inputVersion: this.inputVersion, placeholdersBefore, audited: false };
+      attempt = { ...batch, queued: state.queued, editRevision: this.promptInputRevision, placeholdersBefore, audited: false };
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
       deadline += delay;
       await new Promise(resolve => setTimeout(resolve, delay));
@@ -1516,11 +1520,12 @@ export class Session implements WaitTarget {
 
   private async submitMailNudge(attempt: SubmittedNudge, deadline: number, retry: boolean,
     onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
-    if (await this.flushMailBefore(deadline) !== this.outputVersion || this.inputVersion !== attempt.inputVersion) return 'wait';
+    if (await this.flushMailBefore(deadline) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
     this.refuseIfEnded();
     const before = this.mailComposer(attempt);
     if (retry && this.mailSubmitConfirmed(attempt, before)) return 'sent';
     if (retry ? !before.exact : !before.ownDraft && !before.empty) return 'wait';
+    if (this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
     if (performance.now() >= deadline) return 'wait';
     attempt.queued = before.busy;
     const output = this.outputVersion;

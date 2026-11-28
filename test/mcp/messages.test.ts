@@ -38,26 +38,22 @@ describe('peer message result', () => {
 describe('message tool registration', () => {
   const SESSION_TOOLS = ['session_claim', 'session_directory', 'session_inbox', 'session_outbox',
     'session_release', 'session_send', 'session_wait_message'];
-  const registered = (messaging: boolean | undefined): Map<string, { inputSchema?: unknown }> => {
+  const registered = (): Map<string, { inputSchema?: unknown }> => {
     const specs = new Map<string, { inputSchema?: unknown }>();
     const server = { registerTool(name: string, spec: { inputSchema?: unknown }) {
       specs.set(name, spec); return {};
     } } as unknown as McpServer;
-    registerTools(server, messaging === undefined ? {} : { messaging });
+    registerTools(server);
     return specs;
   };
 
-  it('offers no session tools while messaging is off', () => {
-    for (const setting of [undefined, false]) {
-      const names = [...registered(setting).keys()];
-      expect(names.filter((name) => name.startsWith('session_'))).toEqual([]);
-      expect(names.length).toBeGreaterThan(0);
-    }
+  it('offers session tools before reading any daemon settings', () => {
+    const names = [...registered().keys()];
+    expect(names.filter((name) => name.startsWith('session_')).sort()).toEqual(SESSION_TOOLS);
   });
 
-  it('offers every session tool with a strict parameter schema when messaging is on', () => {
-    const specs = registered(true);
-    expect([...specs.keys()].filter((name) => name.startsWith('session_')).sort()).toEqual(SESSION_TOOLS);
+  it('offers every session tool with a strict parameter schema', () => {
+    const specs = registered();
     for (const name of SESSION_TOOLS) {
       const schema = specs.get(name)?.inputSchema as { safeParse?: (value: unknown) => { success: boolean } };
       expect(typeof schema?.safeParse, name).toBe('function');
@@ -78,7 +74,7 @@ describe('message tools through the daemon', { timeout: 60_000 }, () => {
     const server = { registerTool(name: string, _spec: unknown, handler: Handler) {
       handlers.set(name, handler); return {};
     } } as unknown as McpServer;
-    registerTools(server, { home, actor: 'mcp:restart', messaging: true });
+    registerTools(server, { home, actor: 'mcp:restart' });
     const invoke = async (name: string, input: Record<string, unknown> = {}): Promise<Result> =>
       handlers.get(name)!(input, { signal: new AbortController().signal });
     let second: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
@@ -109,7 +105,7 @@ describe('message tools through the daemon', { timeout: 60_000 }, () => {
       handlers.set(name, handler);
       return {};
     } } as unknown as McpServer;
-    registerTools(server, { home: td.home, actor: 'mcp:test', messaging: true });
+    registerTools(server, { home: td.home, actor: 'mcp:test' });
     const invoke = async (name: string, input: Record<string, unknown> = {}): Promise<Result> =>
       handlers.get(name)!(input, { signal: new AbortController().signal });
     try {

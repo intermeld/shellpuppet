@@ -35,10 +35,10 @@ replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 ## Session messages
 
-Messaging starts off. The `session_*` tools below are offered only by an MCP
-server that started while `messaging.enabled` was `true` in `config.json`; with
-messaging off, the server offers only the `terminal_*` tools. After switching
-messaging on, restart the MCP client (for example, the agent CLI) to see them.
+Messaging starts off. The MCP server offers the `session_*` tools throughout
+the connection. The daemon checks its current settings on each call. Switching
+messaging off refuses new sends and claims. Participants can still read
+accepted mail and release their claim.
 Once the daemon has `messaging.enabled: true` and an allow rule, a session may
 use `session_send(to, text)` and read its own
 `session_inbox(markRead?, limit?)` or `session_outbox(limit?)`.
