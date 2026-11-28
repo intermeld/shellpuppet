@@ -82,7 +82,10 @@ it('keeps accepted content visible in owner History after switch-off', async con
   const file = join(home, 'config.json');
   writeFileSync(file, JSON.stringify(config));
   const td = await startTestDaemon({ home, messaging: config.messaging,
-    launcher: async url => { urls.push(url); return { launched: true, mode: 'isolated-app', browser: 'fixture' }; } });
+    launcher: url => {
+      urls.push(url);
+      return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'fixture' });
+    } });
   try {
     const box = td.daemon['mailbox'];
     const alpha = box.claim('alpha'); box.claim('beta');
@@ -111,7 +114,7 @@ it('keeps accepted content visible in owner History after switch-off', async con
 
 it('drops saved launcher claims on a disabled boot', async () => {
   const home = makeTempHome('mail-claims-');
-  const settings = { messaging: { enabled: true, allow: ['parent-child'] }, launcher: { profiles: [], sessionLaunch: ['desk'] } };
+  const settings = { messaging: { enabled: true, allow: ['parent-child' as const] }, launcher: { profiles: [], sessionLaunch: ['desk'] } };
   expect(parseDaemonConfig(settings).problems).toEqual([]);
   const file = join(home, 'config.json');
   writeFileSync(file, JSON.stringify(settings));
