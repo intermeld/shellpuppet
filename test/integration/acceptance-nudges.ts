@@ -72,6 +72,11 @@ export async function station(mode = 'acceptance-idle', initial = peers) {
     return String(result.body['id']);
   }
   const bytes = () => read(input);
+  async function consumeAfterIgnoredSubmits(count: number) {
+    const ignored = () => read(input + '.decisions').split('\n').filter(decision => decision === 'ignore').length;
+    await expect.poll(ignored, poll).toBeGreaterThanOrEqual(count);
+    writeFileSync(input + '.consume', '');
+  }
   const typed = (expected: string, timeout = poll.timeout) =>
     expect.poll(bytes, { ...poll, timeout }).toBe(expected);
   async function state(id: string) {
@@ -109,5 +114,5 @@ export async function station(mode = 'acceptance-idle', initial = peers) {
     }
   }
   return { home, port: td.port, token: td.token, input, session, sender, claim, request, paint,
-    accepted, send, state, bytes, typed, audits, events, viewer, inbox, environment, revise, screen };
+    accepted, send, state, bytes, consumeAfterIgnoredSubmits, typed, audits, events, viewer, inbox, environment, revise, screen };
 }

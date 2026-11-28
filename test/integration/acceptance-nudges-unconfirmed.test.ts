@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, station } from './acceptance-nudges.js';
@@ -25,7 +24,7 @@ it('8. retries only Enter on later scans, confirms once, and delivers the next m
   const { s, id, body, failures } = await unconfirmed();
   // Keep ignoring submits through a later scan, then accept the next one.
   await expect.poll(s.bytes, { timeout: 12_000 }).toContain(body + '\r\r\r');
-  writeFileSync(s.input + '.consume', '');
+  await s.consumeAfterIgnoredSubmits(3);
   await expect.poll(() => s.state(id), { timeout: 12_000 }).toBe('nudged');
   const recovered = s.bytes();
   expect(recovered.slice(0, body.length)).toBe(body);
