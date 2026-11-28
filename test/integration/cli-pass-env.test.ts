@@ -12,13 +12,16 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { auditLogPath } from '../../src/daemon/audit.js';
-import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot, waitForEnvLists } from './helpers.js';
+import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { createFileLogger } from '../../src/daemon/logger.js';
+import { daemonLogPath } from '../../src/daemon/paths.js';
+import { makeTempHome, repoRoot, startTestDaemon, waitForEnvLists, type TestDaemon } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
 const home = makeTempHome('shellpuppet-cli-env-');
+
+let td: TestDaemon;
 
 const PASSED_VALUE = 'passed-value-7e1a';
 const SECOND_VALUE = 'second-value-3f60';
@@ -95,18 +98,11 @@ async function sessionCount(): Promise<number> {
 
 beforeAll(async () => {
   await writeConfig(['SP_TEST_PASSED', 'SP_TEST_SECOND', 'SP_TEST_LISTED_UNSET']);
+  td = await startTestDaemon({ home, logger: createFileLogger(daemonLogPath(home)), audit: createAuditor(home) });
 });
 
 afterAll(async () => {
-  const state = readDaemonState(home);
-  if (state !== null) {
-    try {
-      await api(state.port, state.token, '/daemon/shutdown', { body: { force: true } });
-    } catch {
-      // Daemon already gone.
-    }
-  }
-  removeTempHome(home);
+  await td?.stop();
 }, 120_000);
 
 describe('shellpuppet start --agent (agents.passEnv)', () => {

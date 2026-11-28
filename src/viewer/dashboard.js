@@ -1611,7 +1611,7 @@
       option.textContent = ShellPuppetDashboardFolders.optionText(profile);
       profileSelect.append(option);
     }
-    const retained = profiles.some(profile => profile.name === previous);
+    const retained = profiles.some(profile => profile?.name === previous);
     if (retained) profileSelect.value = previous;
     const loaded = profileSelect.options.length > 0;
     launcher.hidden = !loaded;

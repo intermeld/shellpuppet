@@ -734,21 +734,22 @@ describe('policy sees the real command, and both caps bite', () => {
 
   it('applies a changed launch allowance without restarting', async () => {
     let created = 0;
+    const profiles = [{ name: 'quick', command: process.execPath, shell: false }];
     const daemon = await startLaunchDaemon({
       now: () => 1000,
-      launcher: profilesOf([{ name: 'quick', command: process.execPath, shell: false }]),
+      launcher: profilesOf(profiles),
       dashboardSessionFactory: options => standInStart(options, `reloaded-${String(++created)}`),
     });
     for (let index = 0; index < 8; index++) expect((await launch(daemon, { profile: 'quick' })).status).toBe(200);
     expect((await launch(daemon, { profile: 'quick' })).status).toBe(429);
 
     const configPath = path.join(daemon.home, 'config.json');
-    fs.writeFileSync(configPath, JSON.stringify({ launcher: { profiles: [], launchesPerMinute: 12 } }));
+    fs.writeFileSync(configPath, JSON.stringify({ launcher: { profiles, launchesPerMinute: 12 } }));
     await eventually(() => daemon.daemon['launchesPerMinute'] === 12);
     for (let index = 0; index < 4; index++) expect((await launch(daemon, { profile: 'quick' })).status).toBe(200);
     expect((await launch(daemon, { profile: 'quick' })).status).toBe(429);
 
-    fs.writeFileSync(configPath, JSON.stringify({ launcher: { profiles: [], launchesPerMinute: 3 } }));
+    fs.writeFileSync(configPath, JSON.stringify({ launcher: { profiles, launchesPerMinute: 3 } }));
     await eventually(() => daemon.daemon['launchesPerMinute'] === 3);
     expect((await launch(daemon, { profile: 'quick' })).status).toBe(429);
     expect(created).toBe(12);

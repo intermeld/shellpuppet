@@ -11,12 +11,15 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { auditLogPath } from '../../src/daemon/audit.js';
-import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot, waitForEnvLists } from './helpers.js';
+import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { createFileLogger } from '../../src/daemon/logger.js';
+import { daemonLogPath } from '../../src/daemon/paths.js';
+import { makeTempHome, repoRoot, startTestDaemon, waitForEnvLists, type TestDaemon } from './helpers.js';
 
 const mcpEntry = path.join(repoRoot, 'dist', 'mcp', 'index.js');
 const home = makeTempHome('shellpuppet-mcp-env-');
+
+let td: TestDaemon;
 
 const PASSED_VALUE = 'passed-value-c41d';
 const UNNAMED_VALUE = 'unnamed-value-9b2e';
@@ -77,6 +80,7 @@ async function writeConfig(agentLists: Record<string, string[]> = AGENT_LISTS): 
 
 beforeAll(async () => {
   await writeConfig();
+  td = await startTestDaemon({ home, logger: createFileLogger(daemonLogPath(home)), audit: createAuditor(home) });
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value;
@@ -94,17 +98,9 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  await client.close();
-  const state = readDaemonState(home);
-  if (state !== null) {
-    try {
-      await api(state.port, state.token, '/daemon/shutdown', { body: { force: true } });
-    } catch {
-      // Daemon already gone.
-    }
-  }
-  removeTempHome(home);
-});
+  await client?.close();
+  await td?.stop();
+}, 120_000);
 
 describe('the variables each agent receives (agents.passEnv)', () => {
   it('passes an agent\'s listed variables with no envNames, reports one not set, and passes nothing else', async () => {
