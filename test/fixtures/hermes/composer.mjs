@@ -1,7 +1,7 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const [input, state] = process.argv.slice(2);
-const busy = state === 'busy' || state === 'finishing';
+const busy = state === 'busy' || state === 'finishing' || state === 'busy-resized';
 const longWelcome = state === 'welcome-long';
 const postTurn = state === 'post-turn-clipped';
 const fixture = busy ? 'busy.ansi' : longWelcome ? 'welcome-long-129.ansi' :
@@ -30,4 +30,10 @@ process.stdin.on('data', bytes => {
   body += bytes.toString();
   process.stdout.write('\x1b[' + inputRow + ';' + (column + 1) + 'H\x1b[0m\x1b[K' + body);
 });
-process.stdout.write('\x1b[H' + screen);
+if (state === 'busy-resized') {
+  const start = setInterval(() => {
+    if (!existsSync(input + '.start')) return;
+    clearInterval(start);
+    process.stdout.write('\x1b[H' + screen);
+  }, 20);
+} else process.stdout.write('\x1b[H' + screen);

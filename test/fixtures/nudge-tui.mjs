@@ -9,13 +9,72 @@ const readSignal = process.argv[4];
 const capture = mode === 'draft' ? 'claude-prompt-typed'
   : mode === 'queueing' ? 'claude-thinking' : 'claude-answered';
 const initialScreen = fs.readFileSync(path.join(here, 'reasoning', `${capture}.ansi`));
-let draft = '';
-process.stdout.write(initialScreen);
+const acceptance = mode.startsWith('acceptance-');
+if (acceptance) {
+  // The launcher uses the default grid. Replay the captured layout after the
+  // driver has set its measured size, and only when the programme is ready.
+  const start = setInterval(() => {
+    if (!fs.existsSync(inputFile + '.start')) return;
+    clearInterval(start);
+    process.stdout.write(initialScreen);
+  }, 20);
+} else process.stdout.write(initialScreen);
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
+let draft = '';
+let paintTimer;
+let waited = false;
+let submits = 0;
+
+function paintDraft() {
+  process.stdout.write('\x1b[2J\x1b[H');
+  process.stdout.write(initialScreen);
+  if (draft) process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft +
+    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+}
+
+async function readDuringPaste() {
+  const state = JSON.parse(fs.readFileSync(path.join(process.env.SHELLPUPPET_HOME, 'daemon.json'), 'utf8'));
+  const get = async route => {
+    const response = await fetch(`http://127.0.0.1:${state.port}/messages/${route}`, { headers: {
+      authorization: 'Bearer ' + state.token, 'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
+      'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
+    } });
+    if (!response.ok) throw new Error(route + ' returned ' + response.status);
+    return response.json();
+  };
+  // The wait-only case leaves the mailbox as the wait returned it. The
+  // consuming case also marks the entry read on daemons where a wait peeks.
+  const wait = await get('wait?timeoutMs=0');
+  if (mode === 'acceptance-wait') await get('inbox');
+  fs.writeFileSync(inputFile + '.wait', JSON.stringify({ wait, submits }));
+}
+
+function acceptanceInput(data) {
+  // SGR press and release reports leave the text alone, even when the PTY
+  // coalesces a report and ordinary input in the same read.
+  data = data.replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '');
+  if (!data) return;
+  for (const char of data) {
+    if (char === '\r') {
+      submits++;
+      if (mode !== 'acceptance-sticky' || fs.existsSync(inputFile + '.consume')) draft = '';
+    } else if (char === '\x15') draft = '';
+    else draft += char;
+  }
+  if ((mode === 'acceptance-wait' || mode === 'acceptance-wait-only') && !waited && draft.includes('session_inbox')) {
+    waited = true;
+    void readDuringPaste().catch(error => fs.writeFileSync(inputFile + '.wait', JSON.stringify({ error: String(error) })));
+  }
+  clearTimeout(paintTimer);
+  if (mode === 'acceptance-slow-paint' && draft) paintTimer = setTimeout(paintDraft, 1200);
+  else paintDraft();
+}
+
 process.stdin.on('data', (bytes) => {
   fs.appendFileSync(inputFile, bytes);
   fs.appendFileSync(`${inputFile}.events`, `${JSON.stringify({ data: bytes.toString(), at: Date.now() })}\n`);
+  if (acceptance) return acceptanceInput(bytes.toString());
   if (mode === 'unpainted') {
     if (bytes.toString() !== '\r') draft += bytes.toString();
     process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
