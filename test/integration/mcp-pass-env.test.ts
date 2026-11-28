@@ -45,7 +45,7 @@ async function startReporter(envNames?: string[], agent?: string): Promise<{ id:
       command: process.execPath,
       args: [
         '-e',
-        "console.log('REPORT listed:' + (process.env.SP_TEST_PASSED ?? 'none') + ' other:' + (process.env.SP_TEST_UNNAMED ?? 'none') + ' agent:' + (process.env.SP_TEST_AGENT ?? 'none')); setInterval(() => {}, 200)",
+        "console.log('REPORT listed:' + (process.env.SP_TEST_PASSED ?? 'none') + ' other:' + (process.env.SP_TEST_UNNAMED ?? 'none') + ' agent:' + (process.env.SP_TEST_AGENT ?? 'none'));",
       ],
       shell: false,
       ...(envNames !== undefined ? { envNames } : {}),
