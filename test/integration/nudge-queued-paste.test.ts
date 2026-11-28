@@ -11,12 +11,14 @@ it('submits once even when the programme buffers the body without painting it', 
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
 }, 45_000);
 
-it('keeps an unpainted paste waiting through unrelated empty redraws', async () => {
+it('reoffers an unpainted paste when the composer is ready and keeps it waiting through empty redraws', async () => {
   const f = await mailFixture('unpainted');
   const mail = await f.send();
   await f.tick();
-  await f.tick();
   expect(f.input()).toBe(mail.line + '\r');
+  await eventually(() => f.session.nudgeReady(Date.now()));
+  await f.tick();
+  expect(f.input()).toBe((mail.line + '\r').repeat(2));
   expect(f.audit('nudge')).toEqual([]);
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([
     { id: mail.id, state: 'waiting' },

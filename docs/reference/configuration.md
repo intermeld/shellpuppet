@@ -672,7 +672,10 @@ later nudge names only new mail, even during the same turn.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
-submit that same line until a person edits it. Message bodies stay in the inbox.
+submit that same line until a person edits it. If the composer only redraws
+empty and the agent gives no sign of submission, the mail stays waiting.
+The next scan that finds the composer available can send the nudge again.
+Message bodies stay in the inbox.
 Changing permissions or switching messaging off affects new sends. A recipient
 can still receive a nudge and read mail that was already accepted.
 

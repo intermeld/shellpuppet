@@ -55,10 +55,13 @@ function acceptanceInput(data) {
   // coalesces a report and ordinary input in the same read.
   data = data.replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '');
   if (!data) return;
+  const noSignal = mode === 'acceptance-no-signal';
   for (const char of data) {
     if (char === '\r') {
       submits++;
-      if (mode !== 'acceptance-sticky' || fs.existsSync(inputFile + '.consume')) draft = '';
+      // The no-signal mode consumes the first paste silently and holds the next one in view.
+      const hold = mode === 'acceptance-sticky' || (noSignal && submits > 1);
+      if (!hold || fs.existsSync(inputFile + '.consume')) draft = '';
     } else if (char === '\x15') draft = '';
     else draft += char;
   }
@@ -67,8 +70,11 @@ function acceptanceInput(data) {
     void readDuringPaste().catch(error => fs.writeFileSync(inputFile + '.wait', JSON.stringify({ error: String(error) })));
   }
   clearTimeout(paintTimer);
-  if (mode === 'acceptance-slow-paint' && draft) paintTimer = setTimeout(paintDraft, 1200);
-  else paintDraft();
+  if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
+    process.stdout.write('\x1b[2J\x1b[H' + fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+  } else if (draft && (mode === 'acceptance-slow-paint' || (noSignal && submits === 0))) {
+    paintTimer = setTimeout(paintDraft, 1200);
+  } else paintDraft();
 }
 
 process.stdin.on('data', (bytes) => {

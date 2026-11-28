@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
@@ -18,6 +18,29 @@ it('1. submits once on an idle composer without waiting for a slow paste repaint
   await expect.poll(() => s.state(id)).toBe('nudged');
   await delay(2200);
   expect(s.bytes()).toBe(body + '\r');
+});
+
+it('1. keeps mail waiting after an empty repaint, nudges again, and retries only Enter on the visible line', async () => {
+  const s = await station('acceptance-no-signal');
+  await s.paint();
+  const id = await s.accepted('no submit signal');
+  const body = line(id);
+  await s.typed(body + '\r');
+  expect(await s.state(id)).toBe('waiting');
+  expect(await s.screen()).not.toContain(body);
+
+  const retried = body + '\r' + body;
+  await expect.poll(s.bytes, { timeout: 12_000 }).toContain(retried + '\r\r\r');
+  expect(await s.screen()).toContain(body);
+  expect(await s.state(id)).toBe('waiting');
+  expect(s.audits('nudge')).toHaveLength(0);
+
+  writeFileSync(s.input + '.consume', '');
+  await expect.poll(() => s.state(id), { timeout: 12_000 }).toBe('nudged');
+  const recorded = s.bytes();
+  expect(recorded.slice(0, retried.length)).toBe(retried);
+  expect(recorded.slice(retried.length)).toMatch(/^\r{4,}$/u);
+  expect(s.audits('nudge')).toHaveLength(1);
 });
 
 it('2. finishes the line after an in-flight wait reads the mail, then delivers later mail (#297)', async () => {
