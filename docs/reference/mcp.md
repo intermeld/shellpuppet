@@ -33,6 +33,15 @@ remains text only, while CLI JSON retains its legacy fields. If the discovered
 daemon instance changes after preflight, a marked input is refused without
 replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
+
+When `terminal_type` uses `submit: false` in Codex, a following
+`terminal_key` with `key: "enter"` waits out the rest of the paste window.
+After the window, Enter goes through immediately. ShellPuppet checks whether
+a turn started or the draft left the composer. If the same draft remains,
+it can send Enter once more. The key result and audit record report the
+screen observation as `submitted` or `unconfirmed`, with `submitRetried: true`
+when a retry was sent.
+
 ## Session messages
 
 Messaging starts off. The MCP server offers the `session_*` tools throughout

@@ -3947,8 +3947,9 @@ export class Daemon {
         }
         // Same exit race and failed input pipe as the input endpoint above:
         // 409, not 500.
+        let written: Awaited<ReturnType<typeof session.writeWithResult>>;
         try {
-          await session.write(bytes);
+          written = await session.writeWithResult(bytes, { kind: key.trim().toLowerCase() === 'enter' ? 'enter' : 'raw' });
         } catch (error) {
           json(res, 409, {
             error:
@@ -3958,9 +3959,14 @@ export class Daemon {
           });
           return;
         }
-        this.audit.record(actor, 'key', id, { key });
+        const reporting = written.submitApplied ? submitOutcome(written) : undefined;
+        const retry = written.submitRetried ? { submitRetried: true } : {};
+        this.audit.record(actor, 'key', id, { key, ...reporting, ...retry });
         this.broadcastControl(id, { type: 'input-source', source: 'agent' });
-        json(res, 200, { ok: true, key });
+        json(res, 200, { ok: true, key, ...reporting, ...retry,
+          ...(written.submitted !== undefined ? { submitted: written.submitted } : {}),
+          ...(written.message !== undefined ? { message: written.message } : {}),
+        });
         return;
       }
 
