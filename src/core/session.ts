@@ -788,7 +788,7 @@ export class Session implements WaitTarget {
   readonly agent: string;
   readonly agentSource: AgentSource;
   private readonly agentModule: AgentModule | undefined;
-  private promptReader: ReturnType<typeof createPromptReader>;
+  private readonly promptReader: ReturnType<typeof createPromptReader>;
   readonly createdAt: Date;
 
   private readonly pty: IPty;
@@ -2287,14 +2287,7 @@ export class Session implements WaitTarget {
   }
 
   refreshReadingRules(): void {
-    this.promptReader = createPromptReader(this.agent);
-    if (!this.agentModule?.stalls || this.exitedFlag || this.isKilled) return;
-    this.stallTracker.invalidate();
-    this.stallValidatedContent = undefined;
-    this.stallValidatedTranscript = undefined;
-    this.publishStall(undefined);
-    this.clearStallTimer();
-    this.scheduleStall();
+    if (this.agentModule?.stalls && !this.exitedFlag && !this.isKilled) this.refreshStall(true);
   }
 
   private scheduleStall(): void {
@@ -2376,23 +2369,27 @@ export class Session implements WaitTarget {
         shape.marker.text.test(line.trimEnd())) ? [row] : []), shape.marker.fg));
   }
 
-  private refreshStall(): void {
+  private refreshStall(rulesChanged = false): void {
     this.clearStallTimer();
     if (this.exitedFlag || this.isKilled) return;
     const resized = this.stallState !== undefined && this.stallResizeUntil !== 0;
     if (this.stallState !== undefined && this.stallResizeUntil !== 0) {
       const remaining = this.stallResizeUntil - Date.now();
       if (remaining > 0) {
-        this.queueStallCheck(() => this.refreshStall(), remaining);
+        this.queueStallCheck(() => this.refreshStall(rulesChanged), remaining);
         return;
       }
     }
     this.stallNextCheck = Date.now() + 250;
     const signature = signatureForSession(this);
-    if (signature === null) { this.publishStall(undefined); return; }
+    if (signature === null) {
+      this.stallTracker.observe(null);
+      this.publishStall(undefined);
+      return;
+    }
     const plain = this.renderer.plainViewport();
     const content = this.stallScreen.content(plain, this.agentModule!.stalls!);
-    if (!resized && this.stallState !== undefined && content === this.stallValidatedContent) {
+    if (!rulesChanged && !resized && this.stallState !== undefined && content === this.stallValidatedContent) {
       // A due validation can beat the deferred output task to a restored
       // frame. Cancel here too, before materialising its styled context.
       this.stallContent = content;
@@ -2435,7 +2432,7 @@ export class Session implements WaitTarget {
     }
     // A partial redraw may temporarily lose the block or composer. Confirm
     // invalidation at the next bounded check; output cannot postpone it.
-    if (this.stallState !== undefined && !this.stallTracker.matchesBlock(candidate) && !this.stallValidationPending) {
+    if (!rulesChanged && this.stallState !== undefined && !this.stallTracker.matchesBlock(candidate) && !this.stallValidationPending) {
       this.stallValidationPending = true;
       this.queueStallCheck(() => this.refreshStall(), 250);
       return;
