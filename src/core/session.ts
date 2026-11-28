@@ -1432,19 +1432,20 @@ export class Session implements WaitTarget {
     this.refuseIfEnded();
     const submit = this.agentModule?.input?.submit;
     if (!submit || !this.agentModule?.nudge || !this.painted || this.scheduleDraft !== null) return { outcome: 'wait' };
-    let attempt = this.unconfirmedNudge;
-    const retry = attempt !== undefined && attempt.inputVersion === this.inputVersion;
-    if (attempt && retry) {
-      if (this.mailSubmitConfirmed(attempt)) {
-        this.unconfirmedNudge = undefined;
-        return { outcome: 'sent', ids: attempt.ids, queued: attempt.queued };
-      }
-      if (!this.nudgeReadyWithLine(attempt.line, attempt.queued)) return { outcome: 'wait' };
-    } else {
+    if (this.unconfirmedNudge?.inputVersion !== this.inputVersion) this.unconfirmedNudge = undefined;
+    const previous = this.unconfirmedNudge;
+    if (previous && this.mailSubmitConfirmed(previous)) {
       this.unconfirmedNudge = undefined;
-      if (batch.ids.length === 0) return { outcome: 'done' };
+      return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
+    }
+    const retry = previous && this.nudgeReadyWithLine(previous.line, previous.queued) ? previous : undefined;
+    let attempt = retry;
+    if (!attempt) {
+      // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), undefined, true);
       if (!state.ready) return { outcome: 'wait' };
+      this.unconfirmedNudge = undefined;
+      if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines } = this.renderer.snapshot();
       if (this.answerablePrompt(screen)) return { outcome: 'wait' };
       this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
