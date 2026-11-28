@@ -497,8 +497,10 @@ log reads record the caller and the number returned, never text.
 The owner can give a named session a recurring prompt in `config.json`.
 The daemon watches the containing directory so editor saves by rename are
 observed. After a 100 ms debounce it validates the whole file. A local reread
-every two seconds also picks up missed events. A valid edit applies schedules
-and `launcher.launchesPerMinute` together. Messaging edits require a daemon restart.
+every two seconds also picks up missed events. A valid edit applies schedules,
+`launcher.launchesPerMinute`, the messaging switch, send permissions and nudge
+limits together. Changes to `messaging.claimIdleMinutes` take effect at the next
+daemon start.
 An invalid edit keeps the last accepted settings. Unchanged schedules keep
 their pending deliveries. The authenticated `/environment?include=config` response and
 `daemon status` identify changed fields that need a daemon restart.
