@@ -901,8 +901,10 @@ this and can replace a held outside claim. Replacement requires a successful
 audit write. Grant
 holders can start profiles that inherit daemon credentials.
 
-A granted outside claim keeps its id and secret through a restart. The
-daemon keeps its name, id, last activity time and SHA-256 secret digest in
+Switching messaging off while the daemon runs leaves an existing launcher grant
+usable. At startup the daemon restores a saved claim when messaging is enabled
+and its name still has a launch grant. Starting with messaging disabled clears
+the saved claims. The daemon keeps each name, id, last activity time and SHA-256 secret digest in
 `launcher-claims.json` under the private daemon home. Release, idle expiry
 or removing the grant invalidates that authority. A pending inbox wait counts as
 activity through orderly shutdown. Claim proofs are stripped before daemon

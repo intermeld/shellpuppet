@@ -90,6 +90,10 @@ it('checks the same outside claim on each launch and previous-session request', 
   await save(initial);
   expect((await previous()).status).toBe(409);
   expect((await launch()).status).toBe(400);
+  await td.daemon.stop();
+  td = await startTestDaemon({ home });
+  expect((await previous()).status).toBe(409);
+  expect((await launch()).status).toBe(400);
 });
 
 it('enforces policy and capacity at the next free-form and profile starts', async () => {
