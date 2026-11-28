@@ -1,0 +1,158 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, it } from 'vitest';
+import { Session } from '../../src/core/session.js';
+import { Daemon } from '../../src/daemon/server.js';
+import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
+import { Mailbox } from '../../src/core/mailbox.js';
+import { parseDaemonConfig } from '../../src/daemon/config.js';
+import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { line, peers } from './acceptance-nudges.js';
+import { mailFixture, nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
+
+function replay(agent: 'claude' | 'codex' | 'generic', write: (data: string) => void) {
+  let output: (frame: string) => void = () => {};
+  const cols = agent === 'codex' ? 194 : 120, rows = agent === 'codex' ? 101 : 34;
+  const pty = { pid: 0, cols, rows, process: 'fixture', handleFlowControl: false,
+    onData(fn: typeof output) { output = fn; return { dispose() {} }; },
+    onExit() { return { dispose() {} }; }, write, resize() {}, kill() {}, clear() {}, pause() {}, resume() {} };
+  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols, rows },
+    { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+  const paint = (name: string) => output('\x1b[2J\x1b[H' +
+    readFileSync(join(repoRoot, 'test/fixtures/reasoning', name + '.ansi'), 'utf8'));
+  return { session, paint, paintText: (text: string) => output('\x1b[2J\x1b[H' + text) };
+}
+
+it('leaves a template picker that replaces the composer during paste for the user', async () => {
+  let selected = false;
+  const f = replay('claude', data => {
+    if (data === '\r') selected = true;
+    else f.paintText('? Select a template: (Use arrow keys)\r\n> minimal\r\n  full');
+  });
+  const box = new Mailbox({ enabled: true, policy: () => true });
+  box.register({ kind: 'session', id: f.session.id, name: 'recipient' });
+  box.send(box.claim('sender').claimId, 'recipient', 'mail');
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { manager: { get: () => f.session }, mailbox: box, now: () => f.session.lastChangeAt() + 2000,
+    audit: { record() {} }, nudges: { queue() {} }, options: {} });
+  try {
+    f.paint('claude-answered');
+    await f.session.snapshot();
+    await daemon['deliverNudge'](f.session.id);
+    const screen = (await f.session.snapshot()).screen;
+    const prompt = f.session.answerablePrompt(screen);
+    expect(prompt?.options).toEqual(['minimal', 'full']);
+    expect(selected).toBe(false);
+  } finally { await f.session.kill(); }
+});
+
+it.each(['generic', 'unpainted'] as const)('continues the scan past a %s recipient with a busy input queue', async kind => {
+  const { session, paint } = replay(kind === 'generic' ? 'generic' : 'claude', () => {});
+  const box = new Mailbox({ enabled: true, policy: () => true });
+  box.register({ id: session.id, name: 'generic', kind: 'session' });
+  box.send(box.claim('sender').claimId, 'generic', 'mail');
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  let release!: () => void;
+  let visited = false;
+  const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: 1, perMinute: 20, deliver: async id => {
+    if (id === session.id) return daemon['deliverNudge'](id);
+    visited = true;
+    return 'done';
+  } });
+  Object.assign(daemon, { manager: { get: () => session }, mailbox: box, now: Date.now, nudges: scheduler });
+  Object.assign(session, { writeChain: new Promise<void>(resolve => { release = resolve; }) });
+  try {
+    if (kind === 'generic') paint('claude-answered');
+    await session.snapshot();
+    scheduler.queue(session.id);
+    scheduler.queue('next-recipient');
+    const scan = scheduler.tick();
+    await delay(150);
+    const beforeRelease = visited;
+    release();
+    await scan;
+    expect(beforeRelease).toBe(true);
+  } finally { release(); await session.kill(); }
+});
+
+it('protects a buffered person draft when a busy Codex turn ends', async () => {
+  let buffer = '', submitted = '';
+  const f = replay('codex', data => {
+    if (data === '\r') submitted = buffer;
+    else buffer += data;
+  });
+  try {
+    f.paint('codex-working');
+    await f.session.snapshot();
+    await f.session.write('unfinished', { humanInput: true });
+    f.paint('codex-answered');
+    await f.session.snapshot();
+    await delay(1650);
+    const ready = f.session.nudgeState(Date.now(), undefined, true).ready;
+    if (ready) await f.session.deliverMailNudge({ line: line('m1'), ids: ['m1'] }, Date.now);
+    expect(ready).toBe(false);
+    expect(submitted).toBe('');
+  } finally { await f.session.kill(); }
+});
+
+it('retains ownership of an exact untouched line across an empty input request', async () => {
+  const f = await mailFixture('withhold');
+  const mail = await f.send();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r');
+  const empty = await api(f.td.port, f.td.token, '/sessions/' + f.session.id + '/input', { body: { data: '' } });
+  expect(empty.status).toBe(200);
+  const later = await f.send();
+  writeFileSync(f.file + '.accept', '');
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r\r');
+  await eventually(async () => { await f.tick(); return f.audit('nudge').length === 2; });
+  const states = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]);
+  expect(f.input()).toBe(mail.line + '\r\r\r' + later.line + '\r');
+  expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
+});
+
+it('names each ID marked by a confirmed nudge', async () => {
+  const f = await mailFixture('ready');
+  const items = [];
+  for (let i = 0; i < 4; i++) items.push(await f.send());
+  await f.tick();
+  const named = items.map(m => f.input().includes(m.id + ' from'));
+  const marked = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => m.state);
+  expect(named).toEqual([true, true, true, false]);
+  expect(marked).toEqual(['nudged', 'nudged', 'nudged', 'waiting']);
+  await eventually(async () => { await f.tick(); return f.audit('nudge').length === 2; });
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([
+    items.slice(0, 3).map(item => item.id), [items[3]!.id],
+  ]);
+  expect(f.input().endsWith(items[3]!.line + '\r')).toBe(true);
+});
+
+it('delivers a due schedule after the mailbox draft is visibly consumed between mail scans', async () => {
+  const home = makeTempHome('mail-schedule-');
+  const file = join(home, 'received');
+  const { config } = parseDaemonConfig({ viewer: { launchMode: 'no-window' }, messaging: peers, launcher: {
+    sessionLaunch: ['sender'], profiles: [{ name: 'recipient', role: 'chair', command: process.execPath, agent: 'claude',
+      args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures/mail-late-clear.mjs'), file], cwd: home, shell: false }] } });
+  const td = await startTestDaemon({ home, messaging: peers, viewer: config.viewer, launchProfiles: config.launcher, promptScanIntervalMs: 120_000 });
+  try {
+    const claim = td.daemon['mailbox'].claim('sender');
+    const headers = { 'x-shellpuppet-claim': claim.claimId, 'x-shellpuppet-claim-secret': claim.secret };
+    const request = await api(td.port, td.token, '/launcher/launch', { headers, body: { profile: 'recipient' } });
+    expect(request.status).toBe(200);
+    const id = String(request.body['id']);
+    const s = td.daemon['manager'].get(id)!;
+    await s.resize(120, 34, { hold: true });
+    writeFileSync(file + '.start', '');
+    await eventually(() => s.nudgeReady(Date.now()), 10_000);
+    td.daemon['mailbox'].send(claim.claimId, 'recipient', 'mail');
+    await td.daemon['nudges'].tick();
+    writeFileSync(file + '.dismiss', '');
+    await eventually(() => !s.nudgeReadyWithLine(line('m1')) && s.nudgeReady(Date.now()), 10_000);
+    const result = await td.daemon['deliverScheduled']({ name: 'scheduled', session: 'recipient', message: 'ordinary schedule',
+      enabled: true, whenBusy: 'skip', cron: '* * * * *' }, () => true);
+    expect(result.outcome).toBe('sent');
+    expect(td.daemon['mailbox'].inbox(id, { markRead: false })).toMatchObject([{ id: 'm1', state: 'nudged' }]);
+  } finally { await stopNudgeFixtures(td); }
+});
