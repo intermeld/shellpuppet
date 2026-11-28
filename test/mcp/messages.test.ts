@@ -66,7 +66,8 @@ describe('message tool registration', () => {
   });
 });
 
-describe('message tools through the daemon', () => {
+// These tests start real daemons. Allow the same startup and shutdown time as the integration project.
+describe('message tools through the daemon', { timeout: 60_000 }, () => {
   it('recovers a held claim after a daemon restart and can claim again', async () => {
     const home = makeTempHome('message-claim-restart-');
     const messaging = { enabled: true, allow: [] };

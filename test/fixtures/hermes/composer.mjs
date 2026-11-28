@@ -1,22 +1,30 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 
 const [input, state] = process.argv.slice(2);
-const busy = state === 'busy';
+const busy = state === 'busy' || state === 'finishing';
 const longWelcome = state === 'welcome-long';
 const postTurn = state === 'post-turn-clipped';
 const fixture = busy ? 'busy.ansi' : longWelcome ? 'welcome-long-129.ansi' :
   postTurn ? 'post-turn-clipped-99.ansi' : 'welcome.ansi';
-const screen = readFileSync(new URL(fixture, import.meta.url), 'utf8');
-const column = busy ? 4 : 2;
+let screen = readFileSync(new URL(fixture, import.meta.url), 'utf8');
+let column = busy ? 4 : 2;
 const inputRow = postTurn ? 33 : longWelcome ? 23 : 35;
 let body = '';
 
 process.stdin.setRawMode(true);
 process.stdin.on('data', bytes => {
   appendFileSync(input, bytes);
+  if (bytes.toString() === '\t' && state === 'finishing') {
+    // The old turn finished with the unsubmitted text still in the idle composer.
+    screen = readFileSync(new URL('welcome.ansi', import.meta.url), 'utf8');
+    column = 2;
+    process.stdout.write('\x1b[2J\x1b[H' + screen + '\x1b[35;3H\x1b[0m\x1b[K' + body);
+    return;
+  }
   if (bytes.toString() === '\t' || bytes.toString() === '\r') {
     body = '';
-    process.stdout.write('\x1b[H' + screen);
+    // These recordings start on a blank terminal. Erase the old draft before replaying one.
+    process.stdout.write('\x1b[2J\x1b[H' + screen);
     return;
   }
   body += bytes.toString();

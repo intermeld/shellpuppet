@@ -11,6 +11,18 @@ it('submits once even when the programme buffers the body without painting it', 
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
 }, 45_000);
 
+it('keeps an unpainted paste waiting through unrelated empty redraws', async () => {
+  const f = await mailFixture('unpainted');
+  const mail = await f.send();
+  await f.tick();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r');
+  expect(f.audit('nudge')).toEqual([]);
+  expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([
+    { id: mail.id, state: 'waiting' },
+  ]);
+}, 45_000);
+
 it('retries only the key, audits once, and delivers later mail after the stuck line leaves', async () => {
   const f = await mailFixture('withhold');
   const mail = await f.send();
