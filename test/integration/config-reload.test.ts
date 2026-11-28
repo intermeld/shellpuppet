@@ -365,7 +365,7 @@ it('reports the schema locations of malformed agent and launch profile expressio
   expect(problems.join(' ')).not.toMatch(/sample-(?:pattern|profile)/);
 });
 
-it('uses only accepted environment lists on each CLI and MCP start', async () => {
+it('reads the saved lists at each CLI and MCP start, including a save the daemon rejected', async () => {
   const home = makeTempHome();
   const file = join(home, 'config.json');
   const env = { ...process.env, SHELLPUPPET_HOME: home, SP_SAMPLE_NAME: 'sample' } as Record<string, string>;
@@ -381,23 +381,30 @@ it('uses only accepted environment lists on each CLI and MCP start', async () =>
     td.daemon['server'].on('request', (request) => { requests.push(request.url ?? ''); });
     await client.connect(transport);
     await client.listTools();
+    const reserved = await client.callTool({ name: 'terminal_start',
+      arguments: { command: process.execPath, envNames: ['SHELLPUPPET_SESSION'] } });
+    expect(reserved.isError).toBe(true);
     expect.soft(requests).toEqual([]);
     fs.writeFileSync(file, JSON.stringify({ envNames: ['SP_SAMPLE_NAME'], launcher: { launchesPerMinute: 0 } }));
     await eventually(() => td.daemon['reload']?.status.outcome === 'rejected', 5_000);
-    await expect(cli()).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('not listed in envNames') as string });
-    expect(await mcp()).toMatchObject({ isError: true });
-    expect(td.daemon['manager'].size()).toBe(0);
-    fs.writeFileSync(file, JSON.stringify({ envNames: ['SP_SAMPLE_NAME'] }));
-    await eventually(() => td.daemon['reload']?.status.outcome === 'applied', 8_000);
-    expect((await cli()).stderr).toContain('SP_SAMPLE_NAME');
-    expect((await mcp()).isError).not.toBe(true);
+    const started = await Promise.allSettled([cli(), mcp()]);
+    expect.soft(started[0]).toMatchObject({ status: 'fulfilled', value: { stderr: expect.stringContaining('SP_SAMPLE_NAME') as string } });
+    expect.soft(started[1]).toMatchObject({ status: 'fulfilled', value: { content: [
+      expect.objectContaining({ text: expect.stringMatching(/Session s\d+ started[\s\S]*SP_SAMPLE_NAME/) as string })] } });
+    expect.soft(td.daemon['manager'].size()).toBe(2);
+    fs.writeFileSync(file, JSON.stringify({ envNames: [], launcher: { launchesPerMinute: 0 } }));
+    const reason = 'Not started: SP_SAMPLE_NAME is not listed in envNames in ~/.shellpuppet/config.json';
+    await expect(cli()).rejects.toMatchObject({ code: 2, stderr: reason +
+      ', the variables you allow to be passed into a session. Add it to that list, or start without it.\n' });
     expect(td.daemon['manager'].size()).toBe(2);
-    expect(requests).toContain('/environment?include=client');
-    const ordinary = { command: process.execPath, args: ['-v'], openViewer: false };
-    const stale = await api(td.port, td.token, '/sessions', { body: ordinary,
+    expect(await mcp()).toMatchObject({ isError: true, content: [{ type: 'text', text: reason +
+      ', the variables the human allows this server to pass. Ask them to add it to that list, which this server reads at every start, or start without it.' }] });
+    expect(td.daemon['manager'].size()).toBe(2);
+    expect(requests).not.toContain('/environment?include=client');
+    expect((await api(td.port, td.token, '/environment?include=client')).body).toEqual({ mode: 'clean', exposed: [] });
+    const ordinaryStart = await api(td.port, td.token, '/sessions', { body: { command: process.execPath, args: ['-v'], openViewer: false },
       headers: { 'x-shellpuppet-config-revision': '0' } });
-    expect(stale.status).toBe(409);
-    expect((await api(td.port, td.token, '/sessions', { body: ordinary })).status).toBe(200);
+    expect(ordinaryStart.status).toBe(200);
   } finally { await client.close(); await td.stop(); }
 }, 80_000);
 
