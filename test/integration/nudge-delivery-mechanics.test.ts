@@ -204,25 +204,39 @@ it('leaves mail waiting when an independent turn starts after an ignored submit'
   expect(mail.audits).toEqual([]);
 });
 
-it('confirms a cleared line once when a due schedule and a mail scan overlap', async () => {
-  const f = recordedSession();
-  await f.prepare();
-  const mail = recordedMailbox(f.session);
-  mail.send();
-  f.observed.write = data => { if (data === batch.line) f.line(data); };
-  await mail.tick();
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  await f.prepare();
-  f.observed.write = data => {
-    if (data === '\r') f.paint('reasoning/claude-answered');
-    else f.line(data);
-  };
-  await Promise.all([mail.due(), mail.tick()]);
-  expect(f.writes.filter(data => data === batch.line)).toEqual([batch.line]);
-  expect(mail.audits.filter(a => a.action === 'nudge')).toEqual([
-    { action: 'nudge', meta: { messageIds: batch.ids, count: 1 } },
-  ]);
-});
+it.each(['while observing', 'when confirmation returns'])(
+  'confirms a cleared line once when a due schedule and a mail scan overlap %s', async timing => {
+    const f = recordedSession();
+    await f.prepare();
+    const mail = recordedMailbox(f.session);
+    mail.send();
+    f.observed.write = data => { if (data === batch.line) f.line(data); };
+    await mail.tick();
+    expect(f.writes).toEqual([batch.line, '\r', '\r']);
+    await f.prepare();
+    f.observed.write = data => {
+      if (data === '\r') f.paint('reasoning/claude-answered');
+      else f.line(data);
+    };
+    if (timing === 'while observing') {
+      await Promise.all([mail.due(), mail.tick()]);
+    } else {
+      const deliver = f.session.deliverMailNudge.bind(f.session);
+      let scan: Promise<void> | undefined;
+      vi.spyOn(f.session, 'deliverMailNudge').mockImplementation((...args) => {
+        const result = deliver(...args);
+        if (args[0] === null) void result.then(() => { scan = mail.tick(); });
+        return result;
+      });
+      await mail.due();
+      expect(scan).toBeDefined();
+      await scan;
+    }
+    expect(f.writes.filter(data => data === batch.line)).toEqual([batch.line]);
+    expect(mail.audits.filter(a => a.action === 'nudge')).toEqual([
+      { action: 'nudge', meta: { messageIds: batch.ids, count: 1 } },
+    ]);
+  });
 
 it('delivers a due schedule on an empty composer while mail has no confirmation', async () => {
   const f = recordedSession();

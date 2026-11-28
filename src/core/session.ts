@@ -1431,7 +1431,8 @@ export class Session implements WaitTarget {
   get hasUnconfirmedMail(): boolean { return this.unconfirmedNudge?.editRevision === this.promptInputRevision; }
 
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
-  deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void): Promise<MailNudgeResult> {
+  deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
+    onConfirmed?: (ids: string[], queued: boolean) => void): Promise<MailNudgeResult> {
     if (!this.painted || !this.agentModule?.nudge || !this.agentModule.input?.submit) {
       return Promise.resolve({ outcome: 'wait' });
     }
@@ -1445,7 +1446,10 @@ export class Session implements WaitTarget {
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
       const result = await this.deliverMailInQueue(batch, now, onWrite);
-      if (result.outcome === 'sent') this.confirmedMailVersion++;
+      if (result.outcome === 'sent') {
+        try { onConfirmed?.(result.ids, result.queued); }
+        finally { this.confirmedMailVersion++; }
+      }
       return result;
     });
     this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });

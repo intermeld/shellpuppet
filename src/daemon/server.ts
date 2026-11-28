@@ -3024,10 +3024,19 @@ export class Daemon {
       .filter(entry => entry.state === 'waiting').slice(0, NUDGE_LIST_CAP);
     if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
     const ids = waiting.map(entry => entry.id);
+    const live = () => !session.exited && !session.programEnded && !session.isKilled &&
+      this.manager.get(id) === session && this.mailbox.participant(id)?.kind === 'session';
+    const record = (action: 'nudge' | 'nudge-unconfirmed', messageIds: string[], queued: boolean) =>
+      this.audit.record('daemon', action, id, { messageIds, count: messageIds.length, ...(queued ? { queued: true } : {}) });
     let result;
     try {
       const batch = confirmOnly ? null : { line: buildNudge(waiting), ids };
-      result = await session.deliverMailNudge(batch, () => this.now(), onWrite);
+      result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued) => {
+        if (!live()) return;
+        this.mailbox.markNudged(confirmed);
+        record('nudge', confirmed, queued);
+        if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
+      });
     } catch (failure) {
       const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
       if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
@@ -3040,18 +3049,12 @@ export class Daemon {
       if (error instanceof SessionProgramEndedError || session.exited) return 'done';
       throw error;
     }
-    if (session.exited || session.programEnded || session.isKilled || this.manager.get(id) !== session ||
-      this.mailbox.participant(id)?.kind !== 'session') return 'done';
-    if (result.outcome === 'done' || result.outcome === 'wait') return result.outcome;
-    const meta = { messageIds: result.ids, count: result.ids.length, ...(result.queued ? { queued: true } : {}) };
+    if (!live()) return 'done';
     if (result.outcome === 'unconfirmed') {
-      this.audit.record('daemon', 'nudge-unconfirmed', id, meta);
+      record('nudge-unconfirmed', result.ids, result.queued);
       return 'wait';
     }
-    this.mailbox.markNudged(result.ids);
-    this.audit.record('daemon', 'nudge', id, meta);
-    if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
-    return 'sent';
+    return result.outcome;
   }
 
   private async clearScheduledBody(session: Session): Promise<boolean> {
