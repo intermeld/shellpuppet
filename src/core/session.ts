@@ -787,7 +787,7 @@ export class Session implements WaitTarget {
   readonly agent: string;
   readonly agentSource: AgentSource;
   private readonly agentModule: AgentModule | undefined;
-  private readonly promptReader: ReturnType<typeof createPromptReader>;
+  private promptReader: ReturnType<typeof createPromptReader>;
   readonly createdAt: Date;
 
   private readonly pty: IPty;
@@ -835,6 +835,7 @@ export class Session implements WaitTarget {
   // again when the PTY reports it with the program's first later output.
   private stallPtyCols = 0;
   private stallPtyRows = 0;
+  readonly sessionEnvMode: SessionEnvMode;
   private readonly stallScreen = new StallScreenCache();
   private readonly stallInk: ReturnType<ScreenRenderer['watchForeground']> | undefined;
 
@@ -984,8 +985,9 @@ export class Session implements WaitTarget {
     // for Windows without a Windows process.
     const trackConsoleHost = this.platform === 'win32';
     const consoleHostT0 = trackConsoleHost ? Date.now() : 0;
+    this.sessionEnvMode = deps.sessionEnv ?? DEFAULT_SESSION_ENV;
     const sessionEnv = buildSessionEnv(
-      deps.sessionEnv ?? DEFAULT_SESSION_ENV,
+      this.sessionEnvMode,
       this.platform,
       process.env,
       options.env,
@@ -2244,6 +2246,17 @@ export class Session implements WaitTarget {
       this.clearStallTimer();
     }
     this.stallTranscript = transcript;
+  }
+
+  refreshReadingRules(): void {
+    this.promptReader = createPromptReader(this.agent);
+    if (!this.agentModule?.stalls || this.exitedFlag || this.isKilled) return;
+    this.stallTracker.invalidate();
+    this.stallValidatedContent = undefined;
+    this.stallValidatedTranscript = undefined;
+    this.publishStall(undefined);
+    this.clearStallTimer();
+    this.scheduleStall();
   }
 
   private scheduleStall(): void {

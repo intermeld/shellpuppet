@@ -2,11 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { moduleFor, programName } from '../../src/agents/index.js';
-import { useAgentSignatures } from '../../src/core/reasoning.js';
+import type { AgentSignature } from '../../src/core/reasoning.js';
 import { api, eventually, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let td: TestDaemon;
+async function setReadings(signatures: AgentSignature[]) {
+  fs.writeFileSync(path.join(td.home, 'config.json'), JSON.stringify({ agents: { signatures } }));
+  await td.daemon['configWatcher']!.request();
+}
 const starts: { id: string | undefined; agent: unknown }[] = [];
 beforeAll(async () => {
   td = await startTestDaemon({
@@ -17,7 +21,6 @@ beforeAll(async () => {
   });
 });
 afterAll(async () => {
-  useAgentSignatures([]);
   await td.stop();
 }, 180_000);
 
@@ -25,7 +28,7 @@ describe('resolved agent through the daemon', () => {
   it('uses a configured program match in the list, audit and reader', async () => {
     const reading = moduleFor('muse')!.reading;
     // Replay a capture with Node. No agent CLI is started.
-    useAgentSignatures([{ ...reading, programs: [programName(process.execPath)] }]);
+    await setReadings([{ ...reading, programs: [programName(process.execPath)] }]);
     const root = path.join(repoRoot, 'test', 'fixtures', 'reasoning', 'muse-trust');
     const size = JSON.parse(fs.readFileSync(`${root}.json`, 'utf8')) as { cols: number; rows: number };
     try {
@@ -46,7 +49,7 @@ describe('resolved agent through the daemon', () => {
       const read = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=true`);
       expect(read.body['reasoning']).toMatchObject({ agent: 'muse' });
     } finally {
-      useAgentSignatures([]);
+      await setReadings([]);
     }
   });
 
@@ -85,10 +88,10 @@ describe('resolved agent through the daemon', () => {
   });
 
   it('refuses filtered reads of an unmatched program when a configured reading is named generic', async () => {
-    expect(useAgentSignatures([{
+    await setReadings([{
       name: 'generic', programs: ['plain-wrapper'],
       composer: { text: '^> ' }, answer: { start: { text: '^ANSWER:' } },
-    }])).toEqual([]);
+    }]);
     const root = path.join(repoRoot, 'test', 'fixtures', 'reasoning', 'qoder-thinking-second-turn');
     const size = JSON.parse(fs.readFileSync(`${root}.json`, 'utf8')) as { cols: number; rows: number };
     try {
@@ -118,7 +121,7 @@ describe('resolved agent through the daemon', () => {
         result: 400,
       });
     } finally {
-      useAgentSignatures([]);
+      await setReadings([]);
     }
   });
 });

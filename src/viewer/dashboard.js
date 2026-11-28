@@ -1327,6 +1327,7 @@
     for (const id of [...pendingOpen.keys()]) enactOpen(id);
   }
   function receive(frame) {
+    if (frame?.type === 'profiles-changed') { void loadProfiles(); return; }
     if (!frame || typeof frame.type !== 'string') return;
     if (frame.type === 'window-state' && Array.isArray(frame.windows) && frame.windows.includes(ownPair()) &&
         typeof frame.designated === 'string' && frame.assignments && typeof frame.assignments === 'object') {
@@ -1397,6 +1398,7 @@
     feed.onopen = () => {
       connection.textContent = 'Connected'; error.hidden = true;
       scheduleMessageRefresh();
+      void loadProfiles();
       if (registered) {
         windowInstance = newInstance();
       }
@@ -1600,6 +1602,7 @@
   }
 
   function renderProfiles() {
+    const previous = profileSelect.value;
     profileSelect.textContent = '';
     for (const profile of profiles) {
       if (!profile || typeof profile.name !== 'string') continue;
@@ -1608,28 +1611,34 @@
       option.textContent = ShellPuppetDashboardFolders.optionText(profile);
       profileSelect.append(option);
     }
+    const retained = profiles.some(profile => profile.name === previous);
+    if (retained) profileSelect.value = previous;
     const loaded = profileSelect.options.length > 0;
     launcher.hidden = !loaded;
     document.getElementById('start').disabled = !loaded || !daemonWindows.includes(ownPair());
     watchOnly.hidden = loaded;
     renderFolders();
-    sessionName.value = selectedProfile()?.name || '';
+    if (!retained) sessionName.value = selectedProfile()?.name || '';
   }
 
+  let profileRequest = 0;
   async function loadProfiles() {
+    const request = ++profileRequest;
     let response;
     try {
       response = await fetch('/dashboard/profiles', { headers: { 'x-shellpuppet-csrf': proof } });
     } catch {
-      showError('The profile list could not be loaded.');
+      if (request === profileRequest) showError('The profile list could not be loaded.');
       return;
     }
+    if (request !== profileRequest) return;
     if (!response.ok) {
       showError('The profile list could not be loaded.');
       return;
     }
     let body;
     try { body = await response.json(); } catch { body = {}; }
+    if (request !== profileRequest) return;
     profiles = Array.isArray(body.profiles) ? body.profiles : [];
     const problems = Array.isArray(body.problems) ? body.problems.filter((line) => typeof line === 'string') : [];
     profileProblems.textContent = problems.join(' ');
@@ -1874,6 +1883,6 @@
   showPrefix();
   renderPreferences();
   renderShareCount();
-  if (proof) { void loadProfiles(); connect(); }
+  if (proof) connect();
   else showError('Start ShellPuppet from its shortcut or with shellpuppet desktop');
 })();

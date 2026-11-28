@@ -203,7 +203,7 @@ export class Mailbox extends EventEmitter {
   private policy: MessagingPolicy;
   private readonly now: () => number;
   private reservedNames: ReadonlySet<string>;
-  private readonly claimIdleMs: number;
+  private claimIdleMs: number;
 
   private readonly participants = new Map<string, ParticipantRecord>();
   private readonly byName = new Map<string, string>();
@@ -222,7 +222,8 @@ export class Mailbox extends EventEmitter {
     this.claimIdleMs = (deps.claimIdleMinutes ?? 30) * 60_000;
   }
 
-  configure(enabled: boolean, policy: MessagingPolicy, reservedNames: ReadonlySet<string>): void {
+  configure(enabled: boolean, policy: MessagingPolicy, reservedNames: ReadonlySet<string>, claimIdleMinutes?: number): void {
+    if (claimIdleMinutes !== undefined) this.claimIdleMs = claimIdleMinutes * 60_000;
     this.enabled = enabled;
     this.policy = policy;
     this.reservedNames = reservedNames;

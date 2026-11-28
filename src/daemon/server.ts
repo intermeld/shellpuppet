@@ -8,6 +8,7 @@
 
 import { hasAgentShellNoColor, moduleFor } from '../agents/index.js';
 import * as fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as http from 'node:http';
@@ -20,8 +21,10 @@ import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, SessionStartError } from '../core/manager.js';
 import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
-import { buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
+import { readingContext } from '../core/readingContext.js';
+import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
+import type { StartSettings } from '../client/startEnvironment.js';
 import { ConfigReload, parseConfigCandidate, unavailableConfig } from './configReload.js';
 import { ConfigPermissions, ConfigWatcher } from './configWatcher.js';
 import { standaloneOptions } from './standaloneOptions.js';
@@ -649,6 +652,14 @@ async function readBootConfig(requestedHome: string) {
 export class Daemon {
   private readonly options: DaemonOptions;
   private readonly logger: Logger;
+  private readonly readings = {
+    agents: () => this.reload!.state.agents,
+    dialogs: () => this.reload!.state.dialogs,
+    overBudget: (kind: 'agent' | 'dialog', name: string, builtIn: boolean) => {
+      const { message, meta } = signatureOverBudgetLog(kind, name, builtIn);
+      this.logger.warn(message, meta);
+    },
+  };
   private readonly tokens = new TokenStore();
   private readonly manager: SessionManager;
   private readonly mailbox: Mailbox;
@@ -771,24 +782,26 @@ export class Daemon {
 
   private readonly audit: Auditor;
   private readonly callerContext = new AsyncLocalStorage<string | undefined>();
-  /**
-   * What sessions get from the daemon's environment (ADR-008), resolved once so
-   * that what the daemon reports is what its sessions get.
-   */
-  private readonly sessionEnv: SessionEnvMode;
+  /** Environment mode for newly admitted sessions (ADR-008). */
+  private sessionEnv: SessionEnvMode;
   /** The profiles the dashboard may name, and the entries that did not load. */
-  private readonly launchProfiles: LauncherConfig;
+  private launchProfiles: LauncherConfig;
   private get launchesPerMinute(): number {
     return this.reload?.state.launchesPerMinute ?? this.launchProfiles.launchesPerMinute ?? DEFAULT_LAUNCHES_PER_MINUTE;
+  }
+  private defaultViewerMode: ViewerLaunchConfig['launchMode'] = 'no-window';
+  private get viewer(): ViewerLaunchConfig {
+    return { launchMode: this.defaultViewerMode, ...this.reload?.state.config.viewer };
   }
   private readonly daemonEnv: NodeJS.ProcessEnv;
   private readonly omitInheritedNoColor: boolean;
   private readonly cliPath: string;
   /** The global policy, kept here so a launch can report it before creating. */
-  private readonly compiledPolicy: CompiledPolicy;
+  private compiledPolicy: CompiledPolicy;
   /** Accepted launch times, for the sliding sixty-second cap. */
   private readonly launchTimes: number[] = [];
   private readonly pendingProfileStarts = new Set<Session>();
+  private readonly renamedSessions = new WeakSet<Session>();
   private readonly claimTimes: number[] = [];
   private claimCount = 0;
   private folderPickerBusy = false;
@@ -871,13 +884,13 @@ export class Daemon {
       const entry = this.mailbox.log().find((item) => item.id === event.id);
       if (entry !== undefined) this.messageAudit('msg-send', entry);
       this.emitMessageEvent({ type: 'message', ...event }, entry);
-      this.emitDashboardMessageEvent({ type: 'message', ...event });
+      this.emitDashboardEvent({ type: 'message', ...event });
       if (this.mailbox.participant(event.to.id)?.kind === 'session') this.nudges.queue(event.to.id);
     });
     this.mailbox.on('state', (event) => {
       const entry = this.mailbox.log().find((item) => item.id === event.id);
       this.emitMessageEvent({ type: 'message-state', ...event }, entry);
-      this.emitDashboardMessageEvent({ type: 'message-state', ...event });
+      this.emitDashboardEvent({ type: 'message-state', ...event });
     });
     this.sessionFeed = new SessionFeed(
       this.version,
@@ -885,7 +898,7 @@ export class Daemon {
       this.logger,
     );
     this.server = http.createServer((req, res) => {
-      this.handleRequest(req, res).catch((error: unknown) => {
+      readingContext.run(this.readings, () => this.handleRequest(req, res)).catch((error: unknown) => {
         // What a person needs to find the fault: the stack, and which request
         // met it by method and path. Never the query, the headers or the
         // body: a query can carry a viewer grant, a header the client token.
@@ -898,7 +911,7 @@ export class Daemon {
       });
     });
     this.server.on('upgrade', (req, socket, head) => {
-      this.handleUpgrade(req, socket as import('node:net').Socket, head);
+      readingContext.run(this.readings, () => this.handleUpgrade(req, socket as import('node:net').Socket, head));
     });
   }
 
@@ -939,12 +952,21 @@ export class Daemon {
   }
 
   // ------------------------------------------------------------------ start
+  private applyStartSettings(): void {
+    const { config, policy } = this.reload!.state;
+    this.compiledPolicy = policy;
+    this.manager.setPolicy(policy);
+    this.sessionEnv = config.sessionEnv ?? DEFAULT_SESSION_ENV;
+    this.manager.setSessionEnv(this.sessionEnv);
+    this.launchProfiles = config.launcher ?? { profiles: [], problems: [] };
+  }
+
   private applyMessaging(): void {
     const config = this.reload!.state.messaging;
     const reservedNames = new Set(config.allow.flatMap(rule => rule === 'parent-child' ? [] : rule.members));
     this.mailbox.configure(config.enabled, buildMessagingPolicy(config, {
       parentOf: id => this.manager.get(id)?.parent,
-    }), reservedNames);
+    }), reservedNames, config.claimIdleMinutes);
     this.nudges.setLimits(config.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       config.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE);
   }
@@ -957,8 +979,15 @@ export class Daemon {
     const home = permissions.verifiedHome();
     // Embedded callers can supply initial live settings independently of the file.
     const boot = standalone ? candidate : { ...candidate, config: { ...candidate.config,
+      viewer: this.options.viewer ?? candidate.config.viewer,
+      policy: this.options.policy ?? candidate.config.policy,
+      sessionEnv: this.options.sessionEnv ?? candidate.config.sessionEnv,
+      idleMinutes: this.options.idleMs === undefined ? candidate.config.idleMinutes : this.options.idleMs / 60_000,
+      dashboard: this.options.dashboardFontSize === undefined ? candidate.config.dashboard : { fontSize: this.options.dashboardFontSize },
+      audit: candidate.config.audit ?? { captureContent: this.audit.captureContent },
       messaging: this.options.messaging ?? candidate.config.messaging,
       launcher: candidate.config.launcher ?? this.launchProfiles } };
+    this.defaultViewerMode = standalone ? DEFAULT_VIEWER_LAUNCH_MODE : 'no-window';
     const append = this.audit.recordRequired ?? createAuditor(home).recordRequired!;
     const ownsHome = () => {
       try { return !this.stopping && this.requireHomeOwner().kind === 'record'; }
@@ -968,12 +997,32 @@ export class Daemon {
       ownsHome,
       log: (message, reason) => reason ? this.logger.warn(message, { reason }) : this.logger.info(message),
       audit: (action, sections) => append('daemon', action, undefined, { sections }),
-      changed: sections => { if (sections.includes('messaging')) this.applyMessaging(); },
+      prepareGrants: names => {
+        const previous = this.launchProfiles.sessionLaunch ?? [];
+        this.saveLauncherClaims(undefined, undefined, undefined, names);
+        return () => this.saveLauncherClaims(undefined, undefined, undefined, previous);
+      },
+      changed: (sections, fields, previousAgents) => {
+        this.applyStartSettings();
+        if (sections.includes('messaging')) this.applyMessaging();
+        if (fields.includes('sessionEnv')) this.warnPassthrough();
+        if (fields.includes('launcher.profiles')) this.emitDashboardEvent({ type: 'profiles-changed' });
+        if (fields.includes('prompts.dialogs') || fields.includes('agents.signatures')) {
+          const dialogsChanged = fields.includes('prompts.dialogs');
+          for (const { id, agent } of this.manager.list()) {
+            if (!dialogsChanged && previousAgents.find(s => s.name === agent) === this.reload!.state.agents.find(s => s.name === agent)) continue;
+            this.manager.get(id)?.refreshReadingRules();
+            const held = this.promptStates.get(id);
+            if (held) held.missingSince = this.now() - PROMPT_REPAINT_GRACE_MS;
+          }
+        }
+      },
     }, standalone ? undefined : 'no-window');
+    this.applyStartSettings();
     this.applyMessaging();
     this.configWatcher = new ConfigWatcher({
       watch: notify => fs.watch(home, { persistent: false }, (_event, name) => notify(name)),
-      read: () => permissions.read(), receive: candidate => reload.reconcile(candidate), fail: reason => { if (ownsHome()) reload.reject(reason); },
+      read: () => permissions.read(), receive: candidate => readingContext.run(this.readings, () => reload.reconcile(candidate)), fail: reason => { if (ownsHome()) reload.reject(reason); },
       health: state => {
         if (state === 'polling' && reload.status.watcher !== state) this.logger.warn('Config watcher unavailable, polling config.json.');
         reload.status.watcher = state;
@@ -983,8 +1032,9 @@ export class Daemon {
   }
 
   async start(): Promise<{ port: number; token: string }> {
-    try { return await this.startInHome(); }
-    catch (error) { this.configPermissions?.close(); this.configWatcher?.stop(); throw error; }
+    try {
+      return await readingContext.run(this.readings, () => this.startInHome());
+    } catch (error) { this.configPermissions?.close(); this.configWatcher?.stop(); throw error; }
   }
 
   private async startInHome(): Promise<{ port: number; token: string }> {
@@ -1030,8 +1080,8 @@ export class Daemon {
     // a session start waits for its viewer launch, so look once now and let the
     // memoised answer serve every start. It never holds the event loop, so the
     // daemon answers /health and everything else while it runs.
-    if (['dashboard', 'isolated-app'].includes(this.options.viewer?.launchMode ?? 'no-window')) {
-      void findBrowser(this.options.viewer?.browserPath, this.logger).catch(() => undefined);
+    if (['dashboard', 'isolated-app'].includes(this.viewer.launchMode ?? 'no-window')) {
+      void findBrowser(this.viewer.browserPath, this.logger).catch(() => undefined);
     }
 
     const state: DaemonState = {
@@ -1119,25 +1169,17 @@ export class Daemon {
     // folders a capture names, untouched for longer than any capture runs.
     void sweepCaptureProfiles(captureProfileRoot(permissions.homePath), this.logger);
 
-    // Said once, at start, because passthrough leaks silently otherwise
-    // (ADR-008): the names only, never the values.
-    const { exposed } = this.environmentReport();
     if (this.omitInheritedNoColor) this.logger.info('omitting inherited output setting from agent tool shell', { names: ['NO_COLOR'] });
-    if (exposed.length > 0) {
-      this.logger.warn(
-        'sessionEnv "passthrough" hands every session the daemon environment, including ' +
-          'these variables whose names look like credentials; use "clean" or a list to keep them out',
-        { names: exposed },
-      );
-    }
+    this.warnPassthrough();
 
     this.statePublishTimer = setInterval(() => {
       void this.keepStatePublished();
     }, this.options.statePublishCheckMs ?? STATE_PUBLISH_CHECK_MS);
     this.statePublishTimer.unref();
 
-    const idleMs = this.options.idleMs ?? DEFAULT_IDLE_MS;
     this.idleTimer = setInterval(() => {
+      const minutes = this.reload?.state.config.idleMinutes;
+      const idleMs = minutes === undefined ? DEFAULT_IDLE_MS : minutes * 60_000;
       this.lapseIdleClaims();
       // Reap sessions whose grace has lapsed before judging idleness. A
       // rejected sweep must be caught here, or it becomes an
@@ -1432,10 +1474,13 @@ export class Daemon {
     this.logger.info('daemon stopped');
   }
 
-  /**
-   * What sessions inherit (ADR-008): the mode, and under passthrough the names
-   * of the credential-shaped variables in the daemon's environment. Never values.
-   */
+  private warnPassthrough(): void {
+    const { exposed } = this.environmentReport();
+    if (exposed.length) this.logger.warn(
+      'sessionEnv "passthrough" hands every session the daemon environment, including these variables whose names look like credentials',
+      { names: exposed });
+  }
+
   private environmentReport(): { mode: 'clean' | 'list' | 'passthrough'; exposed: string[] } {
     const mode = this.sessionEnv;
     if (mode === 'passthrough') return { mode, exposed: credentialShapedNames(process.env) };
@@ -1552,7 +1597,7 @@ export class Daemon {
     const html = fs.readFileSync(dashboardHtmlPath, 'utf8');
     const withProof = proof === null ? html.replace(DASHBOARD_PROOF_META, '')
       : html.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}">`);
-    const size = proof === null ? undefined : this.options.dashboardFontSize;
+    const size = proof === null ? undefined : this.reload?.state.config.dashboard?.fontSize;
     return withProof.replace(DASHBOARD_FONT_META,
       size === undefined ? '' : `<meta name="sp-dashboard-font-size" content="${String(size)}">`);
   }
@@ -1638,7 +1683,7 @@ export class Daemon {
     const launch = this.options.launcher ?? launchDashboard;
     let opened: ViewerLaunchResult;
     try {
-      opened = await launch(pageUrl, this.configPermissions!.homePath, this.options.viewer ?? {}, this.logger, {
+      opened = await launch(pageUrl, this.configPermissions!.homePath, this.viewer, this.logger, {
         shouldLaunch: () => !this.stopping,
       });
     } catch {
@@ -1923,9 +1968,10 @@ export class Daemon {
       return;
     }
     this.lastActivity = Date.now();
+    const catalogue = this.launchProfiles;
     json(res, 200, {
-      profiles: await Promise.all(this.launchProfiles.profiles.map((profile) => this.profileDescription(profile))),
-      problems: [...this.launchProfiles.problems],
+      profiles: await Promise.all(catalogue.profiles.map(profile => this.profileDescription(profile))),
+      problems: [...catalogue.problems],
     });
   }
 
@@ -1967,6 +2013,7 @@ export class Daemon {
       json(res, 409, { error: 'A folder picker is already open.' });
       return;
     }
+    const pickerProfile = this.launchProfiles.profiles.find(profile => profile.name === body['profile']);
     this.folderPickerBusy = true;
     const controller = new AbortController();
     this.folderPickerAbort = controller;
@@ -1997,6 +2044,10 @@ export class Daemon {
       const selected = await Promise.race([run, aborted]);
       if (controller.signal.aborted) throw controller.signal.reason;
       if (selected === null || selected === '') { res.writeHead(204); res.end(); return; }
+      if (!isDeepStrictEqual(pickerProfile, this.launchProfiles.profiles.find(profile => profile.name === body['profile']))) {
+        json(res, 409, { error: 'The profile changed while choosing a folder. Choose the folder again.' });
+        return;
+      }
       json(res, 200, { path: selected });
     } catch (error) {
       const failure: unknown = controller.signal.aborted && controller.signal.reason instanceof Error ? controller.signal.reason : error;
@@ -2210,7 +2261,8 @@ export class Daemon {
 
     // Global policy runs first, then the profile's own deny and allow lists.
     // Both see the real command line, before any Windows shell wrap.
-    const globalDecision = evaluateCommand(this.compiledPolicy, profile.command, args);
+    const policy = this.compiledPolicy;
+    const globalDecision = evaluateCommand(policy, profile.command, args);
     if (!globalDecision.allowed) {
       this.auditDashboardRefusal(req, 'policy', launcher?.name);
       json(res, 403, { error: globalDecision.reason ?? 'Command refused by policy.' });
@@ -2296,6 +2348,18 @@ export class Daemon {
       const current = this.grantedLauncher(req, res);
       if (!current) return;
       if (current.id !== launcher.id) { json(res, 403, { error: 'Session launch permission required.' }); return; }
+    }
+    if (!isDeepStrictEqual(profile, this.launchProfiles.profiles.find(entry => entry.name === profileName))) {
+      json(res, 409, { error: 'Configuration changed while preparing the launch. Try again.' });
+      return;
+    }
+    if (policy !== this.compiledPolicy) {
+      const decision = evaluateCommand(this.compiledPolicy, profile.command, args);
+      if (!decision.allowed) {
+        this.auditDashboardRefusal(req, 'policy', launcher?.name);
+        json(res, 403, { error: decision.reason ?? 'Command refused by policy.' });
+        return;
+      }
     }
     const now = this.now();
     this.pruneLaunchTimes(now);
@@ -2517,6 +2581,7 @@ export class Daemon {
     if (previous === undefined) { json(res, 409, { error: 'The session has ended.' }); return; }
     try {
       this.mailbox.rename(id, body['name']);
+      this.renamedSessions.add(session);
     } catch (error) {
       if (error instanceof MailboxError) {
         json(res, error.code === 'duplicate-name' ? 409 : 400, { error: error.message });
@@ -2859,8 +2924,8 @@ export class Daemon {
     writePrivateRecord(path.join(this.configPermissions!.homePath, 'previous-sessions.json'), { version: 1, outgoingInstanceId: this.instanceId, sessions });
   }
 
-  private saveLauncherClaims(excludeId?: string, next?: SavedClaim, beforePublish?: () => void): void {
-    const grants = this.launchProfiles.sessionLaunch ?? [];
+  private saveLauncherClaims(excludeId?: string, next?: SavedClaim, beforePublish?: () => void,
+    grants: readonly string[] = this.launchProfiles.sessionLaunch ?? []): void {
     const file = path.join(this.configPermissions!.homePath, 'launcher-claims.json');
     if (!this.claimsRestored) throw new Error('Saved launcher claims could not be restored.');
     if (grants.length || fs.existsSync(file)) {
@@ -2906,7 +2971,11 @@ export class Daemon {
     }
     const id = this.callerContext.getStore() ?? (req.headers['x-shellpuppet-inside-session'] === '1' ? undefined : claim.id);
     const caller = id === undefined ? undefined : this.mailbox.participant(id);
-    if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) return caller;
+    if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) {
+      if (caller.kind === 'claim') return caller;
+      const session = this.manager.get(caller.id);
+      if (session && (session.launchProfile || this.renamedSessions.has(session))) return caller;
+    }
     json(res, 403, { error: 'Session launch permission required.' });
     return undefined;
   }
@@ -3304,6 +3373,14 @@ export class Daemon {
       // Behind the token, unlike /health: names of credential-shaped
       // variables are not for anyone who can reach the port.
       if (req.method === 'GET' && segments.length === 1 && segments[0] === 'environment') {
+        if (url.searchParams.get('include') === 'client') {
+          const { config, agents } = this.reload!.state;
+          res.setHeader('Cache-Control', 'no-store');
+          json(res, 200, { instanceId: this.instanceId, revision: this.reload!.status.revision, reason: this.reload!.status.reason,
+            programs: agents.map(({ name, programs }) => ({ name, programs })),
+            envNames: config.envNames ?? [], agentPassEnv: config.agentPassEnv ?? {} } satisfies StartSettings);
+          return;
+        }
         const report = this.environmentReport();
         json(res, 200, url.searchParams.get('include') === 'config' ? {
           ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
@@ -3472,7 +3549,7 @@ export class Daemon {
           });
           return;
         }
-        const browser = await findBrowser(this.options.viewer?.browserPath, this.logger);
+        const browser = await findBrowser(this.viewer.browserPath, this.logger);
         if (browser === null) {
           // No silent fallback to re-rendering the cells ourselves: that would
           // return a picture of what the daemon thinks, labelled as what the
@@ -3794,7 +3871,7 @@ export class Daemon {
         const bytes = submitMode === undefined ? data.length : written.inputBytes ?? 0;
         if (report !== null) {
           this.audit.record(actor, 'report', id, { kind: report, chars: bytes,
-            ...(this.audit.captureContent ? { data } : {}) });
+            ...(this.reload?.state.config.audit?.captureContent ? { data } : {}) });
         } else {
           this.audit.record(actor, 'input', id, { chars: bytes,
             ...(submitMode !== undefined ? { submitMode, ...reporting } : reporting ? { submit: true, ...reporting } : {}) });
@@ -3881,7 +3958,6 @@ export class Daemon {
         if (prompt !== null) condition.prompt = prompt !== 'false' && prompt !== '0';
         if (stalled) condition.stalled = true;
         const filteredMatch = reader !== null && (condition.text !== undefined || condition.regex !== undefined || condition.prompt === true);
-        const pendingReader = signatureForSession(session);
         let matchView: ReturnType<typeof filteredWaitScreen> | undefined;
         const timeoutParam = url.searchParams.get('timeout');
         const debounceParam = url.searchParams.get('debounce');
@@ -3908,12 +3984,16 @@ export class Daemon {
               ? { matchAfterInput: afterInputParam !== 'false' && afterInputParam !== '0' }
               : {}),
             ...(filteredMatch ? { screenForMatch: () => {
-              matchView = filteredWaitScreen(session, reader, condition.prompt === true);
+              const current = signatureForSession(session);
+              if (!current) throw new WaitConditionError('The reading signature for this session is unavailable.');
+              matchView = filteredWaitScreen(session, current, condition.prompt === true);
               return matchView.screen;
             }, stylesForMatch: () => matchView?.styled } : {}),
-            ...(pendingReader !== null && moduleFor(session.agent)?.readingRules?.pendingComposer === true ? {
+            ...(moduleFor(session.agent)?.readingRules?.pendingComposer === true ? {
               composerPending: () => {
-                const result = latestResult(session.styledScreenNow(REASONING_CONTEXT_LINES).lines, pendingReader);
+                const current = signatureForSession(session);
+                if (!current) return false;
+                const result = latestResult(session.styledScreenNow(REASONING_CONTEXT_LINES).lines, current);
                 return !result.found && result.reason === 'prompt-typed';
               },
             } : {}),
@@ -3943,7 +4023,9 @@ export class Daemon {
           // The screen as it stands now, a moment after the wait resolved,
           // with the reasoning left out.
           const view = await session.styledScreen(REASONING_CONTEXT_LINES);
-          const filtered = hideReasoning(view.lines, reader, view.firstVisible);
+          const current = this.readerFor(session, res);
+          if (!current) return;
+          const filtered = hideReasoning(view.lines, current, view.firstVisible);
           if (filtered === null) {
             json(res, 400, { error: overBudgetMessage(reader) });
             return;
@@ -4113,6 +4195,12 @@ export class Daemon {
   ): Promise<void> {
     const body = await readBody(req);
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
+    const revision = req.headers['x-shellpuppet-config-revision'];
+    if (revision !== undefined && (revision !== String(this.reload!.status.revision) ||
+      req.headers['x-shellpuppet-expected-instance'] !== this.instanceId)) {
+      json(res, 409, { code: 'config-changed', error: 'Configuration changed while preparing the start. Try again.' });
+      return;
+    }
     const command = asString(body['command']);
     if (command === undefined || command === '') {
       json(res, 400, { error: 'command (string) is required.' });
@@ -4274,7 +4362,7 @@ export class Daemon {
     // A connected dashboard is the human's window. Do not mint a viewer grant
     // that would sit unused, and do not open a second window.
     const dashboardWatching = wantsViewer && this.hasLiveDashboardSocket();
-    const mode = this.options.viewer?.launchMode ?? 'no-window';
+    const mode = this.viewer.launchMode ?? 'no-window';
     let viewerUrl =
       wantsViewer && !dashboardWatching && mode !== 'dashboard'
         ? this.viewerUrlFor(session.id, this.tokens.mintViewerGrant(session.id))
@@ -4299,12 +4387,12 @@ export class Daemon {
       }
     } else {
       try {
-        opened = await launch(viewerUrl, this.configPermissions!.homePath, this.options.viewer ?? {}, this.logger);
+        opened = await launch(viewerUrl, this.configPermissions!.homePath, this.viewer, this.logger);
       } catch (error: unknown) {
         this.logger.warn('viewer launch failed', { id: session.id, error: String(error) });
         opened = {
           launched: false,
-          mode: this.options.viewer?.launchMode ?? 'no-window',
+          mode,
           reason: String(error),
         };
       }
@@ -4818,7 +4906,7 @@ export class Daemon {
   }
 
   /** Dashboard notifications carry metadata only; the page fetches text separately. */
-  private emitDashboardMessageEvent(event: Record<string, unknown>): void {
+  private emitDashboardEvent(event: Record<string, unknown>): void {
     const frame = JSON.stringify({ ...event, at: new Date().toISOString() });
     for (const ws of this.dashboardEventSockets) {
       if (ws.readyState === ws.OPEN) ws.send(frame);
@@ -5796,7 +5884,7 @@ export class Daemon {
         this.audit.record(actor, 'report', session.id, {
           kind: report,
           chars: bytes?.length ?? text.length,
-          ...(this.audit.captureContent ? { data: bytes === null ? text : bytes.toString('latin1') } : {}),
+          ...(this.reload?.state.config.audit?.captureContent ? { data: bytes === null ? text : bytes.toString('latin1') } : {}),
         });
         return;
       }

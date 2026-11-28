@@ -38,6 +38,7 @@
  * patterns are not timed.
  */
 
+import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
@@ -347,6 +348,17 @@ export function compileSignatures(list: readonly unknown[], where = 'agents.sign
   return { signatures, problems, usable };
 }
 
+export function agentReadings(extra: readonly unknown[], previous: readonly CompiledSignature[] = []): CompiledSignature[] {
+  const configured = compileSignatures(extra).signatures;
+  const replaced = new Set(configured.map(s => s.name));
+  const ordered = [...compileSignatures(BUILT_IN_SIGNATURES, 'built-in').signatures.filter(s => !replaced.has(s.name)), ...configured];
+  return ordered.map(s => previous.find(old => old.name === s.name && old.builtIn === s.builtIn && old.source === s.source) ?? s);
+}
+
+function currentReadings(): readonly CompiledSignature[] {
+  return daemonReadings.getStore()?.agents() ?? active;
+}
+
 let active: CompiledSignature[] = compileSignatures(BUILT_IN_SIGNATURES, 'built-in').signatures;
 let reportOverBudget: (name: string, builtIn: boolean) => void = () => undefined;
 
@@ -372,12 +384,12 @@ export function useAgentSignatures(
 
 /** Resolve identity once, independently of a reading pattern's temporary time budget. */
 export function resolveSessionAgent(agent: string | undefined, command: string): ReturnType<typeof resolveAgent> {
-  return resolveAgent(agent, command, active);
+  return resolveAgent(agent, command, currentReadings());
 }
 
 /** The names `terminal_start`'s `agent` accepts. */
 export function agentNames(): string[] {
-  return active.map((s) => s.name).sort();
+  return currentReadings().map((s) => s.name).sort();
 }
 
 export { programName } from '../agents/index.js';
@@ -408,9 +420,9 @@ export function agentNameFor(agent: string | undefined, command: string, extra: 
  * programs include its start command. Null when neither names one.
  */
 export function signatureFor(agent: string | undefined, command = ''): CompiledSignature | null {
-  if (agent !== undefined) return active.find((s) => s.name === agent && !setAside(s)) ?? null;
+  if (agent !== undefined) return currentReadings().find((s) => s.name === agent && !setAside(s)) ?? null;
   const program = programName(command);
-  return active.find((s) => !setAside(s) && claimsProgram(s, program)) ?? null;
+  return currentReadings().find((s) => !setAside(s) && claimsProgram(s, program)) ?? null;
 }
 
 /** A fallback identity must not select a configured reading named generic. */
@@ -525,7 +537,9 @@ function guarded<T>(signature: CompiledSignature, body: () => T): T | null {
     // Reported each time it trips: a person reading daemon.log sees whether
     // a signature keeps running long or tripped once under load.
     signature.overBudgetAt = Date.now();
-    reportOverBudget(signature.name, signature.builtIn);
+    const context = daemonReadings.getStore();
+    if (context) context.overBudget('agent', signature.name, signature.builtIn);
+    else reportOverBudget(signature.name, signature.builtIn);
     return null;
   }
 }

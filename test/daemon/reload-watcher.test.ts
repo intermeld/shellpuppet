@@ -212,5 +212,5 @@ it('keeps degraded startup distinct from a successful repair', () => {
   expect(reload.state.messaging.enabled).toBe(true);
   expect(reload.status.lastAccepted).toBeTypeOf('string');
   expect(reload.status).toMatchObject({ revision: 1, outcome: 'applied',
-    needsDaemonRestart: ['policy.mode'] });
+    needsDaemonRestart: [] });
 });

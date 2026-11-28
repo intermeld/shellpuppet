@@ -3,7 +3,7 @@
 ## Messaging
 
 Messaging is off until `messaging.enabled` is set to `true` and an allow rule
-permits the sender and recipient. Restart the daemon after changing it.
+permits the sender and recipient. The next messaging decision uses the accepted permissions.
 With `envFromDaemon: "all"`, `SHELLPUPPET_HOME` is always the daemon's own
 absolute home in a session, never a copied value.
 For a session to speak with sessions it started, in either direction:
@@ -33,8 +33,7 @@ reserved for outside claims. A session name never grants messaging rights.
 All configuration lives in one optional file: `~/.shellpuppet/config.json`
 (override the directory with the `SHELLPUPPET_HOME` environment variable).
 A new daemon uses defaults when the file is absent. After startup, saving a valid
-file applies schedules, the launch rate, messaging permissions, the messaging
-switch and both nudge limits together.
+file applies its settings together. Each decision uses the accepted settings described below.
 
 On Windows, one persistent local PowerShell process checks the directory and
 file ACLs on every reread. The daemon reuses that process for later checks.
@@ -49,16 +48,19 @@ Authenticated API clients can request `GET /environment?include=config` for the
 same reload status and the effective messaging switch. `GET /environment` returns
 the session environment mode and exposed variable names.
 
-The following settings need a daemon restart for the daemon to use the new
-configuration. Status identifies the changed fields, including removals.
-
 | Settings | When the change takes effect |
 |---|---|
-| `messaging.claimIdleMinutes` | The next daemon loads the claim idle timeout. |
-| `launcher.profiles`, `launcher.sessionLaunch`, `policy` | The next daemon loads the launch catalogue, grants and command policy. |
-| `sessionEnv`, `envNames`, `agents`, `prompts` | The next daemon loads its environment and reader settings. At each session start, the CLI and MCP adapter read `envNames` and `agents.passEnv` from the saved file, even when the daemon rejected the save. |
-| `idleMinutes`, `audit`, `viewer`, `dashboard` | The next daemon uses the new idle threshold, capture flag and display settings. |
-| `daemon`, `mcp` | The wrapper applies when starting a daemon. The MCP adapter reads its framing setting at adapter startup. |
+| `launcher.profiles` | Open dashboards refresh their catalogue. The next launch or relaunch uses the current command, arguments, folders, environment and role. |
+| `launcher.sessionLaunch`, `policy` | The next launch checks the caller's current grant, command rules and session limit. Previous-session requests also check the grant. A launch already admitted can finish. |
+| `sessionEnv`, `envNames`, `agents.passEnv` | The next session starts with the accepted environment settings. |
+| `agents.signatures`, `prompts.dialogs` | A session keeps its resolved agent identity. Its next screen read or prompt scan uses the current rules. New sessions use the current program names to resolve identity. |
+| `idleMinutes`, `messaging.claimIdleMinutes` | The next idle check uses the new threshold and existing activity times. |
+| `audit.captureContent` | The next terminal report uses the current capture setting, including on an open viewer. Typed input stays length-only. |
+| `viewer`, `dashboard.fontSize` | The next window open or capture uses the current viewer settings. A dashboard page loads the new font size when the browser has no saved preference. |
+| `daemon.startWith`, `daemon.startWithOnlyIfEnvContains` | Restart the daemon to use the changed start wrapper. |
+| `mcp` | Restart the MCP adapter to load its settings. The adapter reads them at startup. |
+
+A running session keeps its command, role, agent identity, parent and environment.
 
 Dashboard launch profiles (`launcher.profiles`, decided in
 [ADR-009](../decisions/ADR-009-dashboard-and-sessions-you-start-yourself.md))
@@ -549,8 +551,7 @@ can still pass it deliberately. The daemon logs the omitted name once at
 start, never its value. Without a parent-session marker, passthrough keeps
 `NO_COLOR` as before.
 
-The daemon reads `sessionEnv` when it starts, so a change takes effect at the
-next daemon start. `shellpuppet daemon status` shows the mode in use.
+The daemon applies `sessionEnv` at the next session start. `shellpuppet daemon status` shows the mode in use.
 
 Every started session also receives `SHELLPUPPET_SESSION`,
 `SHELLPUPPET_SESSION_TOKEN`, `SHELLPUPPET_DAEMON_INSTANCE` and
@@ -589,18 +590,15 @@ list refuses the start. A listed name that is not set in the client's
 environment is reported by name, and the session starts without it. An agent
 with no entry receives nothing.
 
-The CLI and MCP adapter read `envNames` and `agents.passEnv` from the private
-configuration file at each session start. A saved change applies to the next
-start even if another field kept the daemon from accepting that revision. A running session keeps its initial environment. Start it again
+The CLI and MCP adapter get the accepted variable lists and program names from
+the daemon at each session start. They select values from their own environment.
+A running session keeps its initial environment. Start it again
 to give it a variable added since. Values are never shown in tool results, the
 CLI's output, logs, the audit trail or the viewer; the audit trail records the
 names, and the agent when the start named one. Naming an agent at start gives
 the session that agent's list whatever it runs, so list a key only for agents
-whose sessions may see it. A mistake in an entry, such as an agent with no
-signature or a list that is not one, is reported in `daemon.log` as a
-`CONFIG PROBLEM` and that entry is left out; the rest still applies.
-A client passes an agent's list only if its build knows that agent, so restart
-an MCP server session started before that agent was added.
+whose sessions may see it. An invalid save keeps the previous accepted lists.
+Check `shellpuppet daemon status` for the reason.
 
 ## Passing a variable to a session that is not an agent
 
@@ -766,8 +764,7 @@ offers folders, one folder name. A profile with `"folders": "any"` also
 accepts a local folder path. The page cannot send a command, arguments or
 environment value, so a profile is the complete description of
 what one click may run. There is no `PATH` scan, no auto-detection and no
-route that writes a profile: you write them here, and the daemon reads them
-at startup.
+route that writes a profile. Edit this file to update the catalogue on open dashboards.
 
 Each entry has these keys. Unknown keys refuse that entry.
 

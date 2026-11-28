@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -20,6 +20,14 @@ const REPORTER = "console.log('REPORT'); setInterval(() => {}, 200)";
 
 function writeConfig(text: string): void {
   fs.writeFileSync(path.join(home, 'config.json'), text);
+}
+
+async function waitForRejection(reason: string): Promise<void> {
+  const state = readDaemonState(home)!;
+  await eventually(async () => {
+    const { body } = await api(state.port, state.token, '/environment?include=config');
+    return (body['configReload'] as { reason?: string }).reason?.includes(reason) === true;
+  }, 10_000);
 }
 
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -64,9 +72,10 @@ describe('shellpuppet start and config envNames problems', () => {
 
   it('reports a list that is not one when --env-name is used, and starts nothing', async () => {
     writeConfig(JSON.stringify({ viewer: { launchMode: 'no-window' }, sessionEnv: 'clean', envNames: 'SP_TEST_ENV_NAME' }));
+    await waitForRejection('envNames');
     const started = await cli('start', '--env-name', 'SP_TEST_ENV_NAME', '--no-shell', process.execPath, '-e', REPORTER);
     expect(started.code).toBe(2);
-    expect(started.stderr).toContain('warning: envNames in config.json must be an array of variable names: passing none');
+    expect(started.stderr).toContain('envNames contains an invalid value.');
     expect(started.stdout + started.stderr).not.toContain(VALUE);
   }, 90_000);
 });
@@ -75,10 +84,11 @@ describe('shellpuppet start with a config.json that does not parse', () => {
   it('says the file does not parse, rather than only that the name is not listed', async () => {
     writeConfig('{ "envNames": ["SP_TEST_ENV_NAME"], ');
     try {
+      await waitForRejection('Invalid JSON');
       const started = await cli('start', '--env-name', 'SP_TEST_ENV_NAME', '--no-shell', process.execPath, '-e', REPORTER);
       expect(started.code).toBe(2);
       expect(started.stdout + started.stderr).not.toContain(VALUE);
-      expect(started.stderr).toMatch(/not valid JSON|could not be parsed/);
+      expect(started.stderr).toMatch(/Invalid JSON/);
     } finally {
       writeConfig(JSON.stringify({ viewer: { launchMode: 'no-window' }, sessionEnv: 'clean' }));
     }

@@ -35,6 +35,7 @@
  * wall-clock budget once on a loaded machine.
  */
 
+import { readingContext } from './readingContext.js';
 import { BUILT_IN_DIALOGS, promptShapesFor } from '../agents/index.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
 import type { DetectedPrompt } from './promptDetector.js';
@@ -67,7 +68,7 @@ const MAX_DIALOG_BELOW = 20;
 
 export { BUILT_IN_DIALOGS } from '../agents/index.js';
 
-interface CompiledDialog {
+export interface CompiledDialog {
   name: string;
   source: string;
   title: RegExp;
@@ -142,6 +143,13 @@ export function compileDialogs(list: readonly unknown[], builtIn = false): {
   return { dialogs, problems, usable };
 }
 
+export function dialogReadings(extra: readonly unknown[], previous: readonly CompiledDialog[] = []): CompiledDialog[] {
+  const all = [...compileDialogs(BUILT_IN_DIALOGS, true).dialogs, ...compileDialogs(extra).dialogs];
+  return all.map(d => previous.find(old => old.name === d.name && old.builtIn === d.builtIn &&
+    old.title.source === d.title.source && old.choices.source === d.choices.source &&
+    old.within === d.within && old.below === d.below) ?? d);
+}
+
 let active: CompiledDialog[] = compileDialogs(BUILT_IN_DIALOGS, true).dialogs;
 let reportOverBudget: (name: string, builtIn: boolean) => void = () => undefined;
 
@@ -172,7 +180,7 @@ const LEADING_BORDER = /^[\s─-╿]+/u;
 /** A recognised dialog on screen, or null. `now` is the time of the scan. */
 export function dialogPrompt(
   raw: readonly string[],
-  dialogs: readonly CompiledDialog[] = active,
+  dialogs: readonly CompiledDialog[] = readingContext.getStore()?.dialogs() ?? active,
   now: number = Date.now(),
   agent = 'generic',
 ): DetectedPrompt | null {
@@ -189,7 +197,9 @@ export function dialogPrompt(
       // trips: a person reading daemon.log sees whether a signature keeps
       // running long or tripped once under load.
       dialog.overBudgetAt = now;
-      reportOverBudget(dialog.name, dialog.builtIn);
+      const context = readingContext.getStore();
+      if (context) context.overBudget('dialog', dialog.name, dialog.builtIn);
+      else reportOverBudget(dialog.name, dialog.builtIn);
     }
     if (found !== null) return found;
   }

@@ -8,12 +8,12 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { auditLogPath } from '../../src/daemon/audit.js';
 import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, makeTempHome, removeTempHome, repoRoot, waitForEnvLists } from './helpers.js';
 
 const mcpEntry = path.join(repoRoot, 'dist', 'mcp', 'index.js');
 const home = makeTempHome('shellpuppet-mcp-env-');
@@ -23,8 +23,6 @@ const UNNAMED_VALUE = 'unnamed-value-9b2e';
 const AGENT_VALUE = 'agent-value-5a07';
 
 let client: Client;
-/** What the server has written to stderr, where it reports config problems. */
-let serverStderr = '';
 
 interface TextResult {
   content?: { type: string; text?: string }[];
@@ -64,7 +62,7 @@ async function screenOf(id: string): Promise<string> {
 
 const AGENT_LISTS = { qoder: ['SP_TEST_AGENT', 'SP_TEST_AGENT_UNSET'], codex: [] as string[] };
 
-function writeConfig(agentLists: Record<string, string[]> = AGENT_LISTS): void {
+async function writeConfig(agentLists: Record<string, string[]> = AGENT_LISTS): Promise<void> {
   fs.writeFileSync(
     path.join(home, 'config.json'),
     JSON.stringify({
@@ -74,10 +72,11 @@ function writeConfig(agentLists: Record<string, string[]> = AGENT_LISTS): void {
       agents: { passEnv: agentLists },
     }),
   );
+  await waitForEnvLists(home, ['SP_TEST_PASSED', 'SP_TEST_LISTED_UNSET'], agentLists);
 }
 
 beforeAll(async () => {
-  writeConfig();
+  await writeConfig();
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value;
@@ -90,10 +89,7 @@ beforeAll(async () => {
   delete env['SP_TEST_AGENT_UNSET'];
 
   client = new Client({ name: 'shellpuppet-tests', version: '0.0.0' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [mcpEntry], env, stderr: 'pipe' });
-  transport.stderr?.on('data', (chunk: Buffer) => {
-    serverStderr += chunk.toString('utf8');
-  });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [mcpEntry], env, stderr: 'ignore' });
   await client.connect(transport);
 }, 60_000);
 
@@ -150,13 +146,13 @@ describe('the variables each agent receives (agents.passEnv)', () => {
   });
 
   it('reads the lists at every start: a name added to an agent\'s list passes on the next start, with no restart', async () => {
-    writeConfig({ ...AGENT_LISTS, codex: ['SP_TEST_AGENT'] });
+    await writeConfig({ ...AGENT_LISTS, codex: ['SP_TEST_AGENT'] });
     try {
       const { id, started } = await startReporter(undefined, 'codex');
       expect(resultText(started)).toContain("Passed for codex from this MCP server's environment: SP_TEST_AGENT.");
       expect(await screenOf(id)).toContain(`agent:${AGENT_VALUE}`);
     } finally {
-      writeConfig();
+      await writeConfig();
     }
   }, 60_000);
 
@@ -220,29 +216,18 @@ describe('terminal_start envNames', () => {
     expect(await screenOf(id)).toContain(`listed:${PASSED_VALUE}`);
   }, 60_000);
 
-  it('passes nothing from a list under mcp.passEnv, reports it, and starts nothing', async () => {
+  it('keeps using the accepted list after a save containing unsupported mcp.passEnv', async () => {
     fs.writeFileSync(
       path.join(home, 'config.json'),
       JSON.stringify({ viewer: { launchMode: 'no-window' }, sessionEnv: 'clean', mcp: { passEnv: ['SP_TEST_PASSED'] } }),
     );
     try {
-      const before = await client.callTool({ name: 'terminal_list', arguments: {} });
-      const { started } = await startReporter(['SP_TEST_PASSED']);
-      expect((started as TextResult).isError).toBe(true);
-      const text = resultText(started);
-      expect(text).toContain('SP_TEST_PASSED is not listed in envNames');
-      expect(text).not.toContain(PASSED_VALUE);
-      const after = await client.callTool({ name: 'terminal_list', arguments: {} });
-      const count = (listed: unknown): number => resultText(listed).match(/^s\d+ {2}/gm)?.length ?? 0;
-      expect(count(after)).toBe(count(before));
-      await vi.waitFor(() =>
-        expect(serverStderr).toContain(
-          'shellpuppet-mcp warning: mcp.passEnv is not read, so nothing passes from it: the variables a ' +
-            'caller may name at start are read from envNames, at the top level of config.json',
-        ),
-      );
+      const { id, started } = await startReporter(['SP_TEST_PASSED']);
+      expect((started as TextResult).isError).not.toBe(true);
+      expect(await screenOf(id)).toContain(`listed:${PASSED_VALUE}`);
+      expect(resultText(started)).not.toContain(PASSED_VALUE);
     } finally {
-      writeConfig();
+      await writeConfig();
     }
   });
 
