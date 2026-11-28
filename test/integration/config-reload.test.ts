@@ -133,7 +133,7 @@ it('applies live settings together and identifies the daemon and adapter startup
       viewer: { profileDir: 'local' }, dashboard: { fontSize: 18 }, idleMinutes: 1,
       audit: { captureContent: true }, mcp: { untrustedFraming: false } };
     fs.writeFileSync(file, JSON.stringify(candidate));
-    await eventually(async () => (await status())?.needsDaemonRestart.length > 0, 8000, 100, 'pending fields', () => td.daemon['reload']?.status);
+    await td.daemon['configWatcher']!.request();
     expect(await status()).toMatchObject({ needsDaemonRestart: ['daemon.startWith'], needsMcpRestart: ['mcp.untrustedFraming'] });
     expect(td.daemon['launchProfiles'].profiles.map(profile => profile.name)).toEqual(['job']);
     expect((await api(td.port, td.token, '/environment?include=config')).body).toMatchObject({
@@ -145,11 +145,12 @@ it('applies live settings together and identifies the daemon and adapter startup
     expect(typeof desk.body['secret']).toBe('string');
     const before = await status();
     fs.writeFileSync(file, JSON.stringify({ ...candidate, port: 123 }));
-    await eventually(async () => ((await api(td.port, td.token, '/environment?include=config')).body['configReload'] as
-      { outcome: string }).outcome === 'rejected', 3000);
+    await td.daemon['configWatcher']!.request();
+    expect(await status()).toMatchObject({ outcome: 'rejected' });
     expect((await status()).needsDaemonRestart).toEqual(before.needsDaemonRestart);
     fs.writeFileSync(file, '{}');
-    await eventually(async () => (await status()).needsDaemonRestart.length === 0, 3000);
+    await td.daemon['configWatcher']!.request();
+    expect(await status()).toMatchObject({ outcome: 'applied', needsDaemonRestart: [], needsMcpRestart: [] });
   } finally { await td.stop(); }
 }, 20_000);
 

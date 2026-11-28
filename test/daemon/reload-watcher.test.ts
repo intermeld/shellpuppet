@@ -214,3 +214,13 @@ it('keeps degraded startup distinct from a successful repair', () => {
   expect(reload.status).toMatchObject({ revision: 1, outcome: 'applied',
     needsDaemonRestart: [] });
 });
+
+it('refreshes catalogue problems after a valid save repairs degraded startup', () => {
+  const candidate = parseConfigCandidate(JSON.stringify({ launcher: { profiles: [{ name: 'broken' }] } }));
+  expect(candidate.reason).toBeDefined();
+  const changed = vi.fn();
+  const reload = new ConfigReload(candidate, { ownsHome: () => true, audit: vi.fn(), changed, log: vi.fn() });
+  reload.reconcile({ text: JSON.stringify({ launcher: { profiles: [] } }), current: () => true });
+  expect(reload.status.reason).toBeUndefined();
+  expect(changed.mock.calls[0]?.[0]).toEqual(['launcher']);
+});
