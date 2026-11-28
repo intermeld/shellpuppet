@@ -16,6 +16,11 @@ process.stdin.resume();
 process.stdin.on('data', (bytes) => {
   fs.appendFileSync(inputFile, bytes);
   fs.appendFileSync(`${inputFile}.events`, `${JSON.stringify({ data: bytes.toString(), at: Date.now() })}\n`);
+  if (mode === 'unpainted') {
+    if (bytes.toString() !== '\r') draft += bytes.toString();
+    process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+    return;
+  }
   if (mode === 'withhold' || mode === 'delayed' || mode === 'editor') {
     for (const ch of bytes.toString()) {
       if (ch === '\r') {
@@ -24,7 +29,11 @@ process.stdin.on('data', (bytes) => {
       else if (ch === '\x7f') draft = draft.slice(0, -1);
       else draft += ch;
     }
-    if (mode === 'delayed' && draft) return;
+    if (mode === 'delayed') {
+      if (!draft) process.stdout.write('\x1b[2J\x1b[H' +
+        fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+      return;
+    }
     if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
     else process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
       '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');

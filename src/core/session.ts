@@ -65,6 +65,7 @@ interface SubmittedNudge extends MailNudge {
   queued: boolean;
   inputVersion: number;
   outputAtSubmit?: number;
+  draftSeen: boolean;
   audited: boolean;
 }
 type MailNudgeResult = { outcome: 'wait' } | { outcome: 'done' } |
@@ -1454,7 +1455,7 @@ export class Session implements WaitTarget {
       let typedChars = 0;
       try { await this.writeData(batch.line, chunk => { typedChars += chunk.length; }); }
       catch (error) { throw new MailNudgeWriteError(typedChars, error); }
-      attempt = { ...batch, queued: state.queued, inputVersion: this.inputVersion, audited: false };
+      attempt = { ...batch, queued: state.queued, inputVersion: this.inputVersion, draftSeen: false, audited: false };
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
       await new Promise(resolve => setTimeout(resolve, delay));
     }
@@ -1478,8 +1479,10 @@ export class Session implements WaitTarget {
   }
 
   private async submitMailNudge(attempt: SubmittedNudge, settleMs: number): Promise<boolean> {
+    await this.renderer.flush();
     this.refuseIfInputFailed();
     this.refuseIfEnded();
+    this.observeMailDraft(attempt);
     const before = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
     attempt.outputAtSubmit = before;
@@ -1492,14 +1495,33 @@ export class Session implements WaitTarget {
     }
   }
 
+  private observeMailDraft(attempt: SubmittedNudge, view = this.nudgeView()): boolean {
+    const module = this.agentModule!.nudge!;
+    const draft = { ...view, expectedDraft: attempt.line };
+    const queueDraft = attempt.queued && module.queueKey !== undefined;
+    if (module.readiness({ ...draft, queueDraft }) === 'ready') {
+      attempt.draftSeen = true;
+      return true;
+    }
+    // A turn can finish or start with our exact text still in the other composer.
+    if (module.queueKey !== undefined && module.readiness({ ...draft, queueDraft: !queueDraft }) === 'ready') {
+      attempt.queued = !queueDraft;
+      attempt.draftSeen = true;
+      return true;
+    }
+    if (!attempt.draftSeen) attempt.draftSeen = module.readiness({ ...view, whenBusy: 'queue' }) === 'draft';
+    return false;
+  }
+
   private mailSubmitConfirmed(attempt: SubmittedNudge): boolean {
     if (attempt.outputAtSubmit === undefined || this.outputVersion === attempt.outputAtSubmit) return false;
     const view = this.nudgeView();
+    if (this.observeMailDraft(attempt, view)) return false;
     const module = this.agentModule!.nudge!;
-    if (this.nudgeReadyWithLine(attempt.line, attempt.queued)) return false;
     const reading = module.readiness(view);
-    return reading === 'ready' || reading === 'queue' || (!attempt.queued && reading === 'busy') ||
-      (attempt.queued && module.confirmQueued?.(view) === true);
+    const cleared = attempt.draftSeen && (reading === 'ready' || reading === 'queue');
+    const started = !attempt.queued && (reading === 'busy' || reading === 'queue');
+    return cleared || started || (attempt.queued && module.confirmQueued?.(view) === true);
   }
 
   /** Queue a nudge and retain the original result expected by direct callers. */
