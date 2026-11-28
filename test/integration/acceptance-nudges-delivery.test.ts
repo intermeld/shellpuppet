@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
@@ -35,7 +35,7 @@ it('1. keeps mail waiting after an empty repaint, nudges again, and retries only
   expect(await s.state(id)).toBe('waiting');
   expect(s.audits('nudge')).toHaveLength(0);
 
-  writeFileSync(s.input + '.consume', '');
+  await s.consumeAfterIgnoredSubmits(3);
   await expect.poll(() => s.state(id), { timeout: 12_000 }).toBe('nudged');
   const recorded = s.bytes();
   expect(recorded.slice(0, retried.length)).toBe(retried);

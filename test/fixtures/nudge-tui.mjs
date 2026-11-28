@@ -61,7 +61,9 @@ function acceptanceInput(data) {
       submits++;
       // The no-signal mode consumes the first paste silently and holds the next one in view.
       const hold = mode === 'acceptance-sticky' || (noSignal && submits > 1);
-      if (!hold || fs.existsSync(inputFile + '.consume')) draft = '';
+      const consume = !hold || fs.existsSync(inputFile + '.consume');
+      if (consume) draft = '';
+      fs.appendFileSync(inputFile + '.decisions', consume ? 'consume\n' : 'ignore\n');
     } else if (char === '\x15') draft = '';
     else draft += char;
   }
