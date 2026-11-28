@@ -1,0 +1,64 @@
+import { readFileSync } from 'node:fs';
+import type { IPty } from 'node-pty';
+import { expect, onTestFinished } from 'vitest';
+import { Session } from '../../src/core/session.js';
+import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
+import { Daemon } from '../../src/daemon/server.js';
+import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
+
+export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
+export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude') {
+  let dataListener: (data: string) => void = () => {};
+  let exitListener: (event: { exitCode: number }) => void = () => {};
+  const writes: string[] = [];
+  const observed: { write(data: string): void } = { write() {} };
+  const [cols, rows] = { claude: [120, 34], hermes: [105, 37], grok: [187, 14] }[agent] as [number, number];
+  const pty = {
+    pid: 0, cols, rows,
+    process: 'nudge-recorder', handleFlowControl: false,
+    onData(fn) { dataListener = fn; return { dispose() {} }; },
+    onExit(fn) { exitListener = fn; return { dispose() {} }; },
+    write(data) { const text = data.toString(); writes.push(text); observed.write(text); },
+    resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
+  } satisfies IPty;
+  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols: pty.cols, rows: pty.rows },
+    { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+  onTestFinished(() => session.kill());
+  const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
+    readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
+  const line = (draft: string) => dataListener('\x1b[31;1H\x1b[J❯\u00a0' + draft +
+    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+  const deliver = () => session.deliverMailNudge(batch, () => session.lastChangeAt() + 2000);
+  const settle = async () => {
+    await session.snapshot();
+    session.nudgeState(session.lastChangeAt());
+    expect(session.nudgeReady(session.lastChangeAt() + 2000)).toBe(true);
+  };
+  const prepare = async (file = 'reasoning/claude-answered') => {
+    paint(file);
+    await settle();
+  };
+  return { session, writes, observed, paint, line, deliver, prepare, settle,
+    bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
+}
+
+export function recordedMailbox(session: Session) {
+  const mailbox = new Mailbox({ enabled: true, policy: () => true });
+  mailbox.register({ kind: 'session', id: session.id, name: 'recipient' });
+  const sender = mailbox.claim('sender');
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: 1, perMinute: 20,
+    deliver: (id, wrote) => daemon['deliverNudge'](id, wrote) });
+  const audits: { action: string; meta: unknown }[] = [];
+  Object.assign(daemon, { mailbox, manager: { get: () => session }, nudges: scheduler,
+    now: () => session.lastChangeAt() + 2000, pendingSchedules: new Map(),
+    audit: { record(_actor: string, action: string, _id: string, meta: unknown) { audits.push({ action, meta }); } } });
+  const send = () => {
+    const { id } = mailbox.send(sender.claimId, 'recipient', 'mail');
+    scheduler.queue(session.id);
+    return id;
+  };
+  const due = () => daemon['deliverScheduled']({ name: 'notice', session: 'recipient', message: 'scheduled reminder',
+    enabled: true, whenBusy: 'skip', cron: '* * * * *' }, () => true);
+  return { mailbox, audits, send, due, tick: () => scheduler.tick() };
+}

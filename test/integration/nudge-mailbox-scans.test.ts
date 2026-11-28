@@ -47,7 +47,7 @@ it('leaves a template picker that replaces the composer during paste for the use
   } finally { await f.session.kill(); }
 });
 
-it.each(['generic', 'unpainted'] as const)('continues the scan past a %s recipient with a busy input queue', async kind => {
+it.each(['generic', 'unpainted', 'draft'] as const)('continues the scan past a %s recipient with a busy input queue', async kind => {
   const { session, paint } = replay(kind === 'generic' ? 'generic' : 'claude', () => {});
   const box = new Mailbox({ enabled: true, policy: () => true });
   box.register({ id: session.id, name: 'generic', kind: 'session' });
@@ -64,7 +64,9 @@ it.each(['generic', 'unpainted'] as const)('continues the scan past a %s recipie
   Object.assign(session, { writeChain: new Promise<void>(resolve => { release = resolve; }) });
   try {
     if (kind === 'generic') paint('claude-answered');
+    if (kind === 'draft') paint('claude-prompt-typed');
     await session.snapshot();
+    if (kind === 'draft') expect(session.nudgeState(Date.now()).reason).toBe('draft');
     scheduler.queue(session.id);
     scheduler.queue('next-recipient');
     const scan = scheduler.tick();

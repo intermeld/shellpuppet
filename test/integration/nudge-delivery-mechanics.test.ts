@@ -1,45 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, it, onTestFinished, vi } from 'vitest';
-import type { IPty } from 'node-pty';
-import { Session } from '../../src/core/session.js';
+import { expect, it, vi } from 'vitest';
+import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
-import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
+import { Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { mailFixture } from './nudge-fixture.js';
 import { eventually } from './helpers.js';
-
-const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
-function recordedSession(agent: 'claude' | 'hermes' = 'claude') {
-  let dataListener: (data: string) => void = () => {};
-  let exitListener: (event: { exitCode: number }) => void = () => {};
-  const writes: string[] = [];
-  const observed: { write(data: string): void } = { write() {} };
-  const pty = {
-    pid: 0, cols: agent === 'hermes' ? 105 : 120, rows: agent === 'hermes' ? 37 : 34,
-    process: 'nudge-recorder', handleFlowControl: false,
-    onData(fn) { dataListener = fn; return { dispose() {} }; },
-    onExit(fn) { exitListener = fn; return { dispose() {} }; },
-    write(data) { const text = data.toString(); writes.push(text); observed.write(text); },
-    resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
-  } satisfies IPty;
-  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols: pty.cols, rows: pty.rows },
-    { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
-  onTestFinished(() => session.kill());
-  const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
-    readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
-  const line = (draft: string) => dataListener('\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
-  const deliver = () => session.deliverMailNudge(batch, () => session.lastChangeAt() + 2000);
-  const prepare = async (file = 'reasoning/claude-answered') => {
-    paint(file);
-    await session.snapshot();
-    session.nudgeState(session.lastChangeAt());
-    expect(session.nudgeReady(session.lastChangeAt() + 2000)).toBe(true);
-  };
-  return { session, writes, observed, paint, line, deliver, prepare,
-    bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
-}
 
 it.each([
   { mode: 'withhold', interval: 30_000, perMinute: 20, name: 'session interval' },
@@ -185,4 +151,94 @@ it('does not recreate scheduler state when the recipient exits during confirmati
   expect(f.session.exited).toBe(true);
   expect(mailbox.outbox(sender.claimId)[0]?.state).toBe('not-delivered');
   expect({ actions, retained: scheduler['lastSent'].has(f.session.id) }).toEqual({ actions: [], retained: false });
+});
+
+it('recovers a buffered paste after a pre-key drain times out without repeating the body', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  let held = false, release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => held ? blocked : flush());
+  f.observed.write = data => { if (data === batch.line) held = true; };
+  try {
+    expect((await f.deliver()).outcome).toBe('wait');
+    expect(f.writes).toEqual([batch.line]);
+  } finally { held = false; release(); drain.mockRestore(); }
+  // The programme has the body buffered but the composer still looks empty.
+  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-thinking'); };
+  expect((await f.deliver()).outcome).toBe('sent');
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('submits a slowly painted paste within the original input operation', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  let completed: NodeJS.Timeout | undefined;
+  f.observed.write = data => {
+    if (data === batch.line) {
+      f.line(data.slice(0, 35));
+      completed = setTimeout(() => f.line(data), 280);
+    } else if (data === '\r') f.paint('reasoning/claude-answered');
+  };
+  try {
+    expect((await f.deliver()).outcome).toBe('sent');
+    expect(f.writes).toEqual([batch.line, '\r']);
+  } finally { clearTimeout(completed); }
+});
+
+it('leaves mail waiting when an independent turn starts after an ignored submit', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const mail = recordedMailbox(f.session);
+  mail.send();
+  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.audits).toEqual([]);
+  f.paint('reasoning/claude-thinking');
+  await f.session.snapshot();
+  await mail.tick();
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+  expect(mail.audits).toEqual([]);
+});
+
+it('confirms a cleared line once when a due schedule and a mail scan overlap', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const mail = recordedMailbox(f.session);
+  mail.send();
+  f.observed.write = data => { if (data === batch.line) f.line(data); };
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  await f.prepare();
+  f.observed.write = data => {
+    if (data === '\r') f.paint('reasoning/claude-answered');
+    else f.line(data);
+  };
+  await Promise.all([mail.due(), mail.tick()]);
+  expect(f.writes.filter(data => data === batch.line)).toEqual([batch.line]);
+  expect(mail.audits.filter(a => a.action === 'nudge')).toEqual([
+    { action: 'nudge', meta: { messageIds: batch.ids, count: 1 } },
+  ]);
+});
+
+it('delivers a due schedule on an empty composer while mail has no confirmation', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const mail = recordedMailbox(f.session);
+  mail.send();
+  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await f.settle();
+  f.observed.write = data => {
+    if (data === '\r') f.paint('reasoning/claude-answered');
+    else f.line(data);
+  };
+  expect(await mail.due()).toMatchObject({ outcome: 'sent' });
+  expect(f.writes).toEqual([batch.line, '\r', 'scheduled reminder', '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+  expect(mail.audits).toEqual([]);
 });
