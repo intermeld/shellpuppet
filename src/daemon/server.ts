@@ -32,7 +32,7 @@ import type { MessagingConfig } from './config.js';
 import {
   CommandNotFoundError,
   DEFAULT_SESSION_ENV,
-  SessionInputFailedError,
+  MailNudgeWriteError, SessionInputFailedError,
   SessionProgramEndedError,
   TemporaryResizeNotReadyError,
   WindowsWithoutConPTYError,
@@ -630,8 +630,6 @@ function startShapeError(body: JsonBody): string | null {
   return null;
 }
 
-const QUEUED_NUDGE_MAX_MS = 5 * 60_000;
-
 async function readBootConfig(requestedHome: string) {
   const permissions = new ConfigPermissions(requestedHome);
   const home = await permissions.secureHome();
@@ -655,8 +653,6 @@ export class Daemon {
   private readonly manager: SessionManager;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
-  private readonly queuedMessageNudges = new Map<string, { at: number; messageIds: string[]; heldIds: Set<string> }>();
-  private readonly inboxReadVersions = new Map<string, number>();
   private reload?: ConfigReload;
   private get schedules(): ScheduleStore { return this.reload!.state.schedules; }
   private readonly pendingSchedules = new Map<string, string>();
@@ -880,11 +876,6 @@ export class Daemon {
     });
     this.mailbox.on('state', (event) => {
       const entry = this.mailbox.log().find((item) => item.id === event.id);
-      if (event.state === 'read' && entry !== undefined) {
-        const id = entry.to.id;
-        this.inboxReadVersions.set(id, (this.inboxReadVersions.get(id) ?? 0) + 1);
-        this.queuedMessageNudges.delete(id);
-      }
       this.emitMessageEvent({ type: 'message-state', ...event }, entry);
       this.emitDashboardMessageEvent({ type: 'message-state', ...event });
     });
@@ -948,6 +939,16 @@ export class Daemon {
   }
 
   // ------------------------------------------------------------------ start
+  private applyMessaging(): void {
+    const config = this.reload!.state.messaging;
+    const reservedNames = new Set(config.allow.flatMap(rule => rule === 'parent-child' ? [] : rule.members));
+    this.mailbox.configure(config.enabled, buildMessagingPolicy(config, {
+      parentOf: id => this.manager.get(id)?.parent,
+    }), reservedNames);
+    this.nudges.setLimits(config.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
+      config.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE);
+  }
+
   private async prepareConfig(): Promise<string[]> {
     const standalone = this.preparedBoot;
     const { permissions, candidate } = standalone ?? await readBootConfig(this.options.home);
@@ -967,8 +968,9 @@ export class Daemon {
       ownsHome,
       log: (message, reason) => reason ? this.logger.warn(message, { reason }) : this.logger.info(message),
       audit: (action, sections) => append('daemon', action, undefined, { sections }),
-      changed: () => undefined,
+      changed: sections => { if (sections.includes('messaging')) this.applyMessaging(); },
     }, standalone ? undefined : 'no-window');
+    this.applyMessaging();
     this.configWatcher = new ConfigWatcher({
       watch: notify => fs.watch(home, { persistent: false }, (_event, name) => notify(name)),
       read: () => permissions.read(), receive: candidate => reload.reconcile(candidate), fail: reason => { if (ownsHome()) reload.reject(reason); },
@@ -1073,7 +1075,7 @@ export class Daemon {
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');
-        this.claimCount = this.mailbox.restoreClaims(rows, this.options.messaging?.enabled ? this.launchProfiles.sessionLaunch ?? [] : []);
+        this.claimCount = this.mailbox.restoreClaims(rows, this.launchProfiles.sessionLaunch ?? []);
         this.claimsRestored = true;
         this.saveLauncherClaims();
       } catch (error) {
@@ -1847,11 +1849,11 @@ export class Daemon {
         counts[entry.to.id] = (counts[entry.to.id] ?? 0) + 1;
     }
     const summary = url.searchParams.get('summary') === '1';
-    const groups = (this.options.messaging?.allow ?? []).filter((rule) => typeof rule !== 'string')
+    const groups = (this.reload?.state.messaging.allow ?? []).filter((rule) => typeof rule !== 'string')
       .map((rule) => ({ group: rule.group, members: rule.members, roles: rule.roles ?? [] }));
     this.audit.record('dashboard', 'msg-log', undefined, { count: messages.length });
     this.lastActivity = Date.now();
-    json(res, 200, { enabled: this.options.messaging?.enabled === true,
+    json(res, 200, { enabled: this.reload?.state.messaging.enabled === true,
       counts, ...(summary ? {} : { messages, groups }) });
   }
 
@@ -2884,12 +2886,12 @@ export class Daemon {
     } catch { throw new ClaimAuditError(failure); }
   }
 
-  private presentedClaim(req: http.IncomingMessage, allowMarked = true): { id?: string; refused?: true } {
+  private presentedClaim(req: http.IncomingMessage): { id?: string; refused?: true } {
     const id = req.headers['x-shellpuppet-claim'];
     const secret = req.headers['x-shellpuppet-claim-secret'];
     if (id === undefined && secret === undefined) return {};
     const marked = req.headers['x-shellpuppet-inside-session'] === '1';
-    if ((!marked || allowMarked) && typeof id === 'string' && typeof secret === 'string' &&
+    if (typeof id === 'string' && typeof secret === 'string' &&
         this.mailbox.verifyClaim(id, secret, !marked)) return { id };
     return { refused: true };
   }
@@ -2898,12 +2900,12 @@ export class Daemon {
     this.lapseIdleClaims();
     let id = this.callerContext.getStore();
     if (id === undefined) {
-      const claim = this.presentedClaim(req, false);
+      const claim = this.presentedClaim(req);
       if (claim.refused) {
         json(res, 403, { error: 'Session launch permission required.', ...invalidClaim });
         return undefined;
       }
-      id = claim.id;
+      if (this.reload?.state.messaging.enabled && req.headers['x-shellpuppet-inside-session'] !== '1') id = claim.id;
     }
     const caller = id === undefined ? undefined : this.mailbox.participant(id);
     if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) return caller;
@@ -2922,8 +2924,6 @@ export class Daemon {
   private endMailboxParticipant(id: string): void {
     for (const [name, pendingId] of this.pendingSchedules) if (pendingId === id) this.pendingSchedules.delete(name);
     this.nudges.remove(id);
-    this.queuedMessageNudges.delete(id);
-    this.inboxReadVersions.delete(id);
     // Audit before end can trim old tombstones from retained history.
     for (const entry of this.mailbox.log({ participantId: id })) {
       if (entry.to.id === id && (entry.state === 'waiting' || entry.state === 'nudged')) {
@@ -2950,130 +2950,36 @@ export class Daemon {
 
   private async deliverNudge(id: string): Promise<'sent' | 'wait' | 'done'> {
     const session = this.manager.get(id);
-    if (session === undefined || session.exited || this.mailbox.participant(id)?.kind !== 'session') {
-      this.queuedMessageNudges.delete(id);
-      return 'done';
-    }
-    const pendingIds = session.nudgePendingLine() !== null ? [...session.nudgePendingIds()] : [];
-    // A scheduled body has no mailbox ids. It can clear on proof of consumption,
-    // but a later inbox message can never authorise its submit key.
-    if (session.nudgePendingLine() !== null && pendingIds.length === 0 &&
-        !await this.clearScheduledBody(session)) return 'wait';
-    const unread = this.mailbox.inbox(id, { markRead: false });
-    const stale = pendingIds.length > 0 &&
-      pendingIds.every((messageId) => !unread.some((entry) => entry.id === messageId));
-    if (stale) {
-      const line = session.nudgePendingLine();
-      if (line === null || !session.discardStalePendingNudge(line, pendingIds)) return 'wait';
-      this.audit.record('daemon', 'nudge-pending-stale', id, {
-        messageIds: pendingIds, count: pendingIds.length,
-      });
-    }
-    const clearedIds = !stale && pendingIds.length > 0 && await session.clearConsumedNudge() ? pendingIds : [];
-    if (clearedIds.length > 0) {
-      this.audit.record('daemon', 'nudge-cleared', id, { messageIds: clearedIds,
-        waitingMessageIds: unread.map((entry) => entry.id) });
-    }
-    // Resolve a retained line before the queued-message hold below. It may
-    // receive its own submit key, but another body must never be typed over it.
-    const pending = session.nudgePendingLine();
-    if (pending !== null) {
-      if (session.nudgePendingIds().length === 0) return 'wait';
-      const covered = session.nudgePendingIds();
-      const auditPending = (reason: string): void => {
-        if (session.nudgePendingAuditOnce()) this.audit.record('daemon', 'nudge-pending', id, {
-          messageIds: [...covered], count: covered.length, reason,
-        });
-      };
-      const ids = unread.filter((entry) => entry.state === 'waiting').map((entry) => entry.id);
-      if (ids.length === 0) { auditPending('messages-changed'); return 'done'; }
-      if (!covered.every((messageId) => unread.some((entry) => entry.id === messageId))) {
-        auditPending('messages-changed');
-        return 'wait';
+    if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
+    if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return 'wait';
+
+    const waiting = this.mailbox.inbox(id, { markRead: false }).filter(entry => entry.state === 'waiting');
+    if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
+    const ids = waiting.map(entry => entry.id);
+    let result;
+    try {
+      result = await session.deliverMailNudge({ line: buildNudge(waiting), ids }, () => this.now());
+    } catch (failure) {
+      const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
+      if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
+        const reason = error instanceof SessionInputFailedError ? 'input-failed'
+          : error instanceof SessionProgramEndedError ? 'session-ended' : 'write-failed';
+        this.audit.record('daemon', 'nudge-aborted', id, { messageIds: ids, count: ids.length, reason,
+          pendingBody: true, typedChars: failure.typedChars, submitSent: false });
       }
-      if (!session.nudgePendingSafeToSubmit()) {
-        if (session.nudgeReadyWithLine(pending) && session.nudgePendingTouchRefusal()) {
-          this.audit.record('daemon', 'nudge-aborted', id, {
-            messageIds: [...covered], count: covered.length, reason: 'person-input-since',
-            ...session.nudgePendingBodyMeta(),
-          });
-        }
-        auditPending('person-input-since');
-        return 'wait';
-      }
-      if (!session.nudgeReadyWithLine(pending)) { auditPending('line-not-seen'); return 'wait'; }
-      const inputVersion = session.nudgeInputVersion();
-      const queuedInputVersion = session.nudgeQueuedInputVersion();
-      const screenRevision = session.nudgeScreenRevision();
-      const submitted = await session.submitPendingNudge(pending, (screen) => {
-        const waitingIds = this.mailbox.inbox(id, { markRead: false })
-          .filter((entry) => entry.state === 'waiting').map((entry) => entry.id);
-        return !session.exited && !session.getStalled() &&
-          session.nudgePendingSafeToSubmit() &&
-          session.nudgeInputVersion() === inputVersion &&
-          session.nudgeQueuedInputVersion() === queuedInputVersion &&
-          session.nudgeScreenRevision() === screenRevision &&
-          session.answerablePrompt(screen) === null && session.nudgePendingIds().length > 0 &&
-          covered.every((messageId) => this.mailbox.inbox(id, { markRead: false })
-            .some((entry) => entry.id === messageId)) &&
-          waitingIds.length === ids.length &&
-          ids.every((messageId) => waitingIds.includes(messageId));
-      });
-      if (!submitted) {
-        if (session.nudgePendingTouchRefusal()) {
-          this.audit.record('daemon', 'nudge-aborted', id, {
-            messageIds: [...covered], count: covered.length, reason: 'person-input-since',
-            ...session.nudgePendingBodyMeta(),
-          });
-        }
-        auditPending('person-input-since');
-        return 'wait';
-      }
-      this.mailbox.markNudged(ids);
-      this.audit.record('daemon', 'nudge', id, { messageIds: [...covered], count: covered.length,
-        waitingMessageIds: ids.filter((messageId) => !covered.includes(messageId)),
-        staleMessageIds: covered.filter((messageId) => !unread.some((entry) => entry.id === messageId)) });
-      return 'sent';
+      if (error instanceof SessionInputFailedError) return 'wait';
+      if (error instanceof SessionProgramEndedError || session.exited) return 'done';
+      throw error;
     }
-    const queued = this.queuedMessageNudges?.get(id);
-    if (queued !== undefined) {
-      const state = session.nudgeState(this.now());
-      if (this.now() - queued.at >= QUEUED_NUDGE_MAX_MS || (state.ready && !state.queued)) {
-        this.queuedMessageNudges.delete(id);
-      } else {
-        const waitingIds = unread.filter((entry) => entry.state === 'waiting').map((entry) => entry.id);
-        const newlyHeld = waitingIds.filter((messageId) => !queued.heldIds.has(messageId));
-        if (newlyHeld.length > 0) {
-          for (const messageId of newlyHeld) queued.heldIds.add(messageId);
-          this.audit.record('daemon', 'nudge-held', id, { reason: 'queued-nudge-pending',
-            messageIds: newlyHeld, count: newlyHeld.length, queuedMessageIds: queued.messageIds });
-        }
-        return waitingIds.length > 0 ? 'wait' : 'done';
-      }
+    if (result.outcome === 'done' || result.outcome === 'wait') return result.outcome;
+    const meta = { messageIds: result.ids, count: result.ids.length, ...(result.queued ? { queued: true } : {}) };
+    if (result.outcome === 'unconfirmed') {
+      this.audit.record('daemon', 'nudge-unconfirmed', id, meta);
+      return 'wait';
     }
-    // Only a message that has not been nudged yet starts a nudge. One that was
-    // nudged but is still unread (the agent did not read its inbox) is listed
-    // in the line again when a later message arrives after any queued hold ends.
-    const ids = unread.filter((entry) => entry.state === 'waiting').map((entry) => entry.id);
-    if (ids.length === 0) return 'done';
-    if (!session.hasPainted() || !session.nudgeReady(this.now())) return 'wait';
-    const line = buildNudge(unread);
-    const readVersion = this.inboxReadVersions?.get(id) ?? 0;
-    const result = await this.deliverLine(session, line, undefined, ids, () => {
-      const current = this.mailbox.inbox(id, { markRead: false });
-      return ids.every(messageId => current.some(entry => entry.id === messageId && entry.state === 'waiting'));
-    });
-    if (result.outcome === 'aborted') {
-      this.audit.record('daemon', 'nudge-aborted', id, { messageIds: ids, count: ids.length, reason: result.reason,
-        ...session.nudgePendingBodyMeta() });
-    }
-    if (result.outcome !== 'sent' && result.outcome !== 'queued') return 'wait';
-    this.mailbox.markNudged(ids);
-    if (result.outcome === 'queued' && (this.inboxReadVersions?.get(id) ?? 0) === readVersion) {
-      this.queuedMessageNudges.set(id, { at: this.now(), messageIds: ids, heldIds: new Set() });
-    }
-    this.audit.record('daemon', 'nudge', id, { messageIds: ids, count: ids.length,
-      ...(result.outcome === 'queued' ? { queued: true } : {}) });
+    this.mailbox.markNudged(result.ids);
+    this.audit.record('daemon', 'nudge', id, meta);
+    if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
     return 'sent';
   }
 
@@ -3097,11 +3003,11 @@ export class Daemon {
       }
       this.pendingSchedules.delete(schedule.name);
     }
-    if (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session)) {
+    if (session.hasUnconfirmedMail || (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
     }
     try {
-      const result = await this.deliverLine(session, schedule.message, schedule.whenBusy, [],
+      const result = await this.deliverLine(session, schedule.message, schedule.whenBusy,
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
@@ -3112,7 +3018,7 @@ export class Daemon {
   }
 
   private async deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
-    ids: string[], currentDelivery: () => boolean, schedule?: string): Promise<ScheduleOutcome> {
+    currentDelivery: () => boolean, schedule?: string): Promise<ScheduleOutcome> {
     if (!session.hasPainted()) return { outcome: 'skipped', reason: 'unknown' };
     const inputVersion = session.nudgeInputVersion();
     const queuedInputVersion = session.nudgeQueuedInputVersion();
@@ -3142,29 +3048,21 @@ export class Daemon {
         failedCheck = 'other-input-arrived'; return false;
       }
       if (session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
-      if (!currentDelivery()) { failedCheck = ids.length ? 'messages-changed' : 'schedule-changed'; return false; }
+      if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
       if (phase === 'before' ? !current?.ready || current.queued !== queued : !session.nudgeReadyWithLine(line, queued, whenBusy)) {
         failedCheck = 'line-not-seen'; return false;
       }
       return true;
     };
     try {
-      const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready, ids,
+      const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
         () => failedCheck, schedule, queued);
-      if (result === 'wait') return { outcome: 'skipped', reason: session.nudgePendingLine() !== null ? 'pending' : failedCheck };
+      if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
       if (result.startsWith('aborted-')) {
         const reason = result.slice('aborted-'.length);
         return { outcome: 'aborted', reason };
       }
     } catch (error) {
-      const pendingBody = session.nudgePendingBodyMeta();
-      if (ids.length > 0 && pendingBody.pendingBody) {
-        const reason = error instanceof SessionInputFailedError ? 'input-failed'
-          : error instanceof SessionProgramEndedError ? 'session-ended' : 'write-failed';
-        this.audit.record('daemon', 'nudge-aborted', session.id, {
-          messageIds: ids, count: ids.length, reason, ...pendingBody,
-        });
-      }
       if (error instanceof SessionInputFailedError) return { outcome: 'skipped', reason: 'input-failed' };
       if (error instanceof SessionProgramEndedError) return { outcome: 'skipped', reason: 'session-ended' };
       throw error;
@@ -3192,24 +3090,25 @@ export class Daemon {
   }
 
   private isReservedClaimName(name: string): boolean {
-    return (this.options.messaging?.allow ?? []).some((rule) => rule !== 'parent-child' && rule.members.includes(name));
+    return (this.reload?.state.messaging.allow ?? []).some((rule) => rule !== 'parent-child' && rule.members.includes(name));
   }
 
   private async handleMessages(req: http.IncomingMessage, res: http.ServerResponse,
     url: URL, segments: string[], actor: string): Promise<void> {
-    if (this.options.messaging?.enabled !== true) {
-      json(res, 403, { error: 'Messaging is off.' });
-      return;
-    }
     this.lapseIdleClaims();
     const route = segments[1];
     const creatingClaim = req.method === 'POST' && route === 'claims' && segments.length === 2;
     const { id: claimId, refused } = this.presentedClaim(req);
-    if (refused && !creatingClaim) {
+    if (refused) {
       json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim });
       return;
     }
     const caller = this.callerContext.getStore() ?? claimId;
+    const reading = req.method === 'GET' && ['inbox', 'outbox', 'wait', 'log'].includes(route ?? '');
+    const releasing = req.method === 'DELETE' && route === 'claims';
+    if (!this.reload?.state.messaging.enabled && !(caller !== undefined && (reading || releasing))) {
+      json(res, 403, { error: 'Messaging is off.' }); return;
+    }
     if (creatingClaim) {
       // Each refusal says only what the daemon knows: a verified session, a valid claim, a mark on the request.
       if (this.callerContext.getStore() !== undefined) {
@@ -3231,6 +3130,7 @@ export class Daemon {
         json(res, 409, { error: reasons.join(' ') }); return;
       }
       const body = await readBody(req);
+      if (!this.reload?.state.messaging.enabled) { json(res, 403, { error: 'Messaging is off.' }); return; }
       const name = body['name'];
       const replace = body['replace'] === true;
       if (typeof name !== 'string') { json(res, 400, { error: 'A valid name is required.' }); return; }
@@ -3270,8 +3170,7 @@ export class Daemon {
     if (caller === undefined) { json(res, 403, { error: 'Not a messaging participant.' }); return; }
     if (req.method === 'DELETE' && route === 'claims' && segments.length === 3) {
       if (claimId === undefined || claimId !== segments[2]) {
-        json(res, 403, { error: 'The matching claim is required.',
-          ...(claimId === undefined ? {} : { hint: CLAIM_RECOVERY_HINT }) });
+        json(res, 403, { error: 'The matching claim is required.' });
         return;
       }
       const name = this.mailbox.participant(claimId)?.name;
@@ -3291,6 +3190,12 @@ export class Daemon {
     }
     if (req.method === 'POST' && route === undefined) {
       const body = await readBody(req);
+      if (claimId === caller) {
+        this.lapseIdleClaims();
+        if (this.presentedClaim(req).refused) {
+          json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim }); return;
+        }
+      }
       const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
       json(res, 201, result);
       return;
@@ -3398,7 +3303,7 @@ export class Daemon {
       if (req.method === 'GET' && segments.length === 1 && segments[0] === 'environment') {
         const report = this.environmentReport();
         json(res, 200, url.searchParams.get('include') === 'config' ? {
-          ...report, configReload: this.reload?.status, messagingEnabled: this.options.messaging?.enabled === true,
+          ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
         } : report);
         return;
       }
@@ -4166,7 +4071,7 @@ export class Daemon {
       if (error instanceof ClaimAuditError) { json(res, 503, { error: error.message }); return; }
       if (error instanceof MailboxError) {
         const status = error.code === 'unknown-name' ? 404 :
-          error.code === 'not-allowed' || error.code === 'unknown-sender' ? 403 :
+          error.code === 'not-allowed' || error.code === 'unknown-sender' || error.code === 'messaging-disabled' ? 403 :
           error.code === 'duplicate-name' || error.code === 'mailbox-full' ? 409 : 400;
         const messages: Record<string, string> = {
           'invalid-name': 'A valid participant name is required.',
@@ -5002,6 +4907,9 @@ export class Daemon {
       if (claim.refused) {
         reject(403, 'Forbidden', CLAIM_RECOVERY_HINT);
         return;
+      }
+      if (claim.id !== undefined && !this.reload?.state.messaging.enabled) {
+        reject(403, 'Forbidden'); return;
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.callerContext.run(caller.session, () =>

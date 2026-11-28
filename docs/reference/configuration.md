@@ -33,7 +33,8 @@ reserved for outside claims. A session name never grants messaging rights.
 All configuration lives in one optional file: `~/.shellpuppet/config.json`
 (override the directory with the `SHELLPUPPET_HOME` environment variable).
 A new daemon uses defaults when the file is absent. After startup, saving a valid
-file applies `schedules` and `launcher.launchesPerMinute` together.
+file applies schedules, the launch rate, messaging permissions, the messaging
+switch and both nudge limits together.
 
 On Windows, one persistent local PowerShell process checks the directory and
 file ACLs on every reread. The daemon reuses that process for later checks.
@@ -53,7 +54,7 @@ configuration. Status identifies the changed fields, including removals.
 
 | Settings | When the change takes effect |
 |---|---|
-| `messaging` | The next daemon loads the messaging switch, permissions and limits. |
+| `messaging.claimIdleMinutes` | The next daemon loads the claim idle timeout. |
 | `launcher.profiles`, `launcher.sessionLaunch`, `policy` | The next daemon loads the launch catalogue, grants and command policy. |
 | `sessionEnv`, `envNames`, `agents`, `prompts` | The next daemon loads its environment and reader settings. At each session start, the CLI and MCP adapter read `envNames` and `agents.passEnv` from the saved file, even when the daemon rejected the save. |
 | `idleMinutes`, `audit`, `viewer`, `dashboard` | The next daemon uses the new idle threshold, capture flag and display settings. |
@@ -98,8 +99,7 @@ continues to the field maximum. When both day fields start with a number,
 either day can match. When either starts with `*`, both must match.
 Checks start at the next UTC minute. Missed minutes are discarded.
 
-Typing into a session starts a 10-second wait for both scheduled prompts
-and mailbox nudges. Each further typed input restarts the wait. Complete SGR
+Typing into a session starts a 10-second wait for scheduled prompts. Each further typed input restarts the wait. Complete SGR
 mouse and focus in/out reports from a viewer, or sent as one API input, are
 forwarded unchanged to the programme but do not count as typing or interrupt a
 nudge. The viewer does not forward normal/X10 mouse reports; X10-shaped API
@@ -662,29 +662,19 @@ number, default 30). Each authenticated outside use, including a profile launch,
 restarts the timer. A request marked as coming from inside a session leaves the
 timer unchanged. A pending `msg wait` keeps the claim active. On lapse
 its unread messages become `not-delivered`.
-The daemon checks waiting messages on its existing screen scan. A supported
-session with an empty idle composer receives a fixed nudge; a supported agent
-may also queue one while a turn is busy and its composer is empty. Other
-messages stay in the inbox. While that queued line is pending, later messages
-wait without another nudge. A consuming inbox read, a settled empty idle
-composer, the session ending, or five minutes ends the hold; any messages still
-unread are then eligible for a nudge. The audit records held message IDs with
-reason `queued-nudge-pending`. The nudge names the `session_inbox` MCP tool, so
-a session that should read messages needs the ShellPuppet MCP server. The daemon
-writes the line, pauses for at least 150 milliseconds, checks that the composer
-and waiting messages are unchanged, then sends the agent's submit key.
-If the check aborts after the body was written, the line remains pending.
-The daemon never erases it with backspaces. It submits that existing line only
-when the module proves the exact whole draft, no typing has arrived since the
-body began, and every message named by the line is still unread. It does not
-type the line twice. If the composer is positively empty after its quiet
-period, the daemon can clear the pending record and build a fresh nudge for
-waiting messages. An edited or unreadable composer, a partly accepted body,
-or a message already read through another route leaves the line pending for a
-person to resolve. The `nudge-aborted` audit records `pendingBody`,
-`typedChars`, and `submitSent` alongside its reason and message IDs; a
-`nudge-pending` record names the reason and message IDs once for an unsafe
-retry. Neither record includes message text.
+The daemon checks for waiting mail on each screen scan. With an empty composer,
+a supported session receives a line naming the waiting messages and the
+`session_inbox` tool. Some agents can queue the line during a running turn.
+A person's draft waits for them to submit or clear it. The daemon types the
+line, waits for the agent's paste window and sends its submit key. Further
+typing and clicks follow the submit. Once the agent confirms delivery, a
+later nudge names only new mail, even during the same turn.
+
+If the exact line stays in the composer, the daemon tries the key again and
+records `nudge-unconfirmed` once if it still sees the line. Later scans can
+submit that same line until a person edits it. Message bodies stay in the inbox.
+Changing permissions or switching messaging off affects new sends. A recipient
+can still receive a nudge and read mail that was already accepted.
 
 `allow` says who may message whom, in both directions:
 

@@ -35,6 +35,7 @@ it.each(['claude-answered', 'claude-thinking'])('protects recent input across an
     await session.snapshot();
     now += 9_000;
     expect(session.nudgeState(now, 'queue')).toMatchObject({ ready: false, reason: 'recent-input' });
+    expect(await session.deliverMailNudge({ line: 'notice', ids: ['m1'] }, () => now)).toEqual({ outcome: 'wait' });
     await session.write('second'); // Ordinary CLI input also starts a fresh quiet period.
     now += 9_999;
     await session.write('\x1b[I', { terminalReport: true });
@@ -60,5 +61,28 @@ it('releases recent input when the typed turn is confirmed', async () => {
     expect(session.nudgeState(Date.now(), 'skip').reason).toBe('recent-input');
     expect(await session.writeWithResult(draft + '\r')).toMatchObject({ submitted: true });
     expect(session.nudgeState(session.lastChangeAt() + 1_500, 'skip').ready).toBe(true);
+  } finally { await session.kill(); }
+});
+
+it.each(['draft', 'prompt', 'repaint'])('rechecks the recipient after %s arrives ahead of a queued nudge', async change => {
+  const writes: string[] = [];
+  const { session, paint } = fixture(data => writes.push(data));
+  try {
+    paint('claude-answered');
+    await session.snapshot();
+    const now = session.lastChangeAt() + 2000;
+    expect(session.nudgeReady(now)).toBe(true);
+    let release!: () => void;
+    Object.assign(session, { writeChain: new Promise<void>(resolve => { release = resolve; }) });
+    const delivery = session.deliverMailNudge({ line: 'notice', ids: ['m1'] }, () =>
+      change === 'repaint' ? session.lastChangeAt() : now);
+    if (change === 'draft') paint('claude-prompt-typed');
+    if (change === 'prompt') vi.spyOn(session, 'answerablePrompt').mockReturnValue({
+      signature: 'approval', question: 'Allow?', options: ['Yes', 'No'], rows: [1, 3], basis: 'frame',
+    });
+    if (change === 'repaint') paint('claude-answered');
+    release();
+    expect(await delivery).toEqual({ outcome: 'wait' });
+    expect(writes).toEqual([]);
   } finally { await session.kill(); }
 });

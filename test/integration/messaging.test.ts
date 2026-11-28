@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const marker = 'peer-marker-4f0b6a';
 
 describe('session messaging over a real daemon', () => {
-  it('limits claim creation and ignores a stale claim on a new claim request', async () => {
+  it('refuses a stale proof and preserves the creation limits for new claims', async () => {
     let now = 100_000;
     const td = await startTestDaemon({ messaging: { enabled: true, allow: [], claimIdleMinutes: 120 }, now: () => now });
     try {
@@ -23,12 +23,15 @@ describe('session messaging over a real daemon', () => {
       expect(limited.status).toBe(429);
       expect(limited.body['error']).toMatch(/rate/i);
       now += 60_001;
-      const fresh = await api(td.port, td.token, '/messages/claims', {
+      const stale = await api(td.port, td.token, '/messages/claims', {
         body: { name: 'claim8' }, headers: {
           'x-shellpuppet-claim': String(claims[0]?.body['claimId']),
           'x-shellpuppet-claim-secret': 'stale',
         },
       });
+      expect(stale).toEqual({ status: 403, body: { error: 'Messaging claim was not recognised.',
+        code: 'invalid-claim', hint: 'Claim the name again, using --replace if it is still held.' } });
+      const fresh = await api(td.port, td.token, '/messages/claims', { body: { name: 'claim8' } });
       expect(fresh.status).toBe(201);
       for (let i = 9; i < 64; i++) {
         now += 60_001;

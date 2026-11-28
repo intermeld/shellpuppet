@@ -1,46 +1,48 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { buildNudge } from '../../src/core/mailbox.js';
-import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
-import { api, eventually, makeTempHome } from './helpers.js';
-import { startNudgeDaemon } from './nudge-fixture.js';
+import { eventually } from './helpers.js';
+import { mailFixture } from './nudge-fixture.js';
 
-it('keeps a pending body when an empty repaint precedes queued paste', async () => {
-  const home = makeTempHome('nudge-queued-paste-');
-  const td = await startNudgeDaemon({ home, audit: createAuditor(home), promptScanIntervalMs: 250,
-    messaging: { enabled: true, allow: [{ group: 'peers', members: ['sender'], roles: ['chair'] }],
-      nudgeIntervalMs: 1_000 } }, { recipient: 'queued-paste' });
+it('submits once even when the programme buffers the body without painting it', async () => {
+  const f = await mailFixture('delayed');
+  const mail = await f.send();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r');
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
+}, 45_000);
 
-  try {
-    const input = path.join(home, 'recipient.input');
-    const started = await td.launch('recipient');
-    expect(started.status).toBe(200);
-    const id = String(started.body['id']);
-    const session = td.daemon['manager'].get(id)!;
-    const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'sender' } });
-    const headers = { 'x-shellpuppet-claim': String(claim.body['claimId']),
-      'x-shellpuppet-claim-secret': String(claim.body['secret']) };
-    const first = await api(td.port, td.token, '/messages', { body: { to: 'recipient', text: 'first' }, headers });
-    const line = buildNudge([{ id: String(first.body['id']), from: {
-      id: String(claim.body['claimId']), name: 'sender' } }]);
-    await eventually(() => fs.existsSync(input) && fs.readFileSync(input, 'utf8') === line, 10_000);
-    const audit = () => fs.existsSync(auditLogPath(home))
-      ? fs.readFileSync(auditLogPath(home), 'utf8').split('\n').filter(Boolean)
-        .map((row) => JSON.parse(row) as { action: string }) : [];
-    await eventually(() => audit().some((entry) => entry.action === 'nudge-aborted'), 10_000);
-    await session.write('\x15', { humanInput: true });
-    await eventually(() => fs.readFileSync(input, 'utf8') === `${line}\x15`, 5_000);
-    // The first body is still buffered by the programme, even though it showed an empty composer.
-    expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\x15`);
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    await td.daemon['nudges'].tick();
-    expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\x15`);
-    expect(audit().some((entry) => entry.action === 'nudge-cleared')).toBe(false);
-    fs.writeFileSync(`${input}.paint`, 'paint');
-    await eventually(() => session.nudgeReadyWithLine(line), 10_000);
-    await td.daemon['nudges'].tick();
-    expect(fs.readFileSync(input, 'utf8')).toBe(`${line}\x15`);
-    expect(session.nudgePendingLine()).toBe(line);
-  } finally { await td.stop(); }
+it('retries only the key, audits once, and delivers later mail after the stuck line leaves', async () => {
+  const f = await mailFixture('withhold');
+  const mail = await f.send();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r');
+  expect(f.audit('nudge-unconfirmed').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
+  expect(f.audit('nudge')).toEqual([]);
+  const later = await f.send();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r\r');
+  expect(f.audit('nudge-unconfirmed')).toHaveLength(1);
+  writeFileSync(f.file + '.accept', '');
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r\r\r');
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
+  await eventually(async () => { await f.tick(); return f.audit('nudge').length === 2; });
+  expect(f.input()).toBe(mail.line + '\r\r\r\r' + later.line + '\r');
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id], [later.id]]);
+}, 45_000);
+
+it('leaves an edited unconfirmed line with its author, even when they restore its spelling', async () => {
+  const f = await mailFixture('withhold');
+  const mail = await f.send();
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\r');
+  await f.session.write('x');
+  await eventually(() => f.session.nudgeReadyWithLine(mail.line + 'x'));
+  await f.tick();
+  await f.session.write('\x7f');
+  await eventually(() => f.session.nudgeReadyWithLine(mail.line));
+  await f.tick();
+  expect(f.input()).toBe(mail.line + '\r\rx\x7f');
+  expect(f.audit('nudge-unconfirmed')).toHaveLength(1);
+  expect(f.audit('nudge')).toEqual([]);
 }, 45_000);
