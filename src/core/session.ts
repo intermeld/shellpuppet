@@ -250,6 +250,13 @@ export interface TypedWriteResult {
   inputBytes?: number;
 }
 
+interface PendingPaste {
+  body: string;
+  writtenAt: number;
+  revision: number;
+  placeholdersBefore: ReadonlySet<string> | null;
+}
+
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
@@ -872,6 +879,7 @@ export class Session implements WaitTarget {
   private lastChange = Date.now();
   /** When typing or a nudge was last accepted, excluding terminal reports. */
   private lastInputAt = 0;
+  private pendingPaste?: PendingPaste;
   private recentInputUntil = 0;
   /** Sticky: the rendered screen has shown something at least once. */
   private painted = false;
@@ -1343,7 +1351,7 @@ export class Session implements WaitTarget {
    * including for the rest of a chunked write it fails part-way through.
    */
   write(data: string, options: { terminalReport?: boolean; humanInput?: boolean } = {}): Promise<string> {
-    return this.writeWithResult(data, options).then((result) => result.before);
+    return this.writeWithResult(data, { ...options, kind: 'raw' }).then((result) => result.before);
   }
 
   /** Queue raw terminal bytes without applying text paste or submit rules. */
@@ -1392,8 +1400,9 @@ export class Session implements WaitTarget {
   }
 
   /** Write and report what a module can establish about a typed submission. */
-  writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean; submitMode?: 'auto' | 'on' | 'off' } = {}): Promise<TypedWriteResult> {
-    this.writeQueueVersion++;
+  writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean;
+    submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
+    const writeVersion = ++this.writeQueueVersion;
     if (options.terminalReport !== true) this.inputQueueVersion++;
     const delayedSubmit = this.delayedSubmission(data) || options.submitMode === 'on' ||
       (options.submitMode === 'auto' && this.autoSubmitEligible());
@@ -1405,9 +1414,24 @@ export class Session implements WaitTarget {
         (options.submitMode === 'auto' && this.autoSubmitEligible()) ? '\r' : '');
       result.submitApplied = effective !== data;
       result.inputBytes = effective.length;
-      result.before = (await this.writeInput(effective, options.terminalReport === true,
-        undefined, undefined, undefined, () => 'line-not-seen',
-        (outcome) => Object.assign(result, outcome))) ?? '';
+      const submit = this.agentModule?.input?.submit;
+      const paste = this.pendingPaste;
+      if (!options.terminalReport && effective.length > 0) this.pendingPaste = undefined;
+      if (options.kind === 'enter' && paste && paste.revision === this.promptInputRevision &&
+        effective === submit?.key) {
+        Object.assign(result, await this.writePasteEnter(effective, paste, writeVersion));
+        result.submitApplied = true;
+      } else {
+        const trackPaste = submit?.perCharacterMs !== undefined && options.kind === undefined &&
+          !options.terminalReport && effective.length > 0 && !effective.endsWith(submit.key);
+        const placeholdersBefore = trackPaste && this.pasteBaselineSettled() ? this.visiblePastePlaceholders() : null;
+        result.before = (await this.writeInput(effective, options.terminalReport === true,
+          undefined, undefined, undefined, () => 'line-not-seen',
+          (outcome) => Object.assign(result, outcome))) ?? '';
+        if (trackPaste) this.pendingPaste = {
+          body: effective, writtenAt: performance.now(), revision: this.promptInputRevision, placeholdersBefore,
+        };
+      }
       if (result.submitted === true) this.recentInputUntil = 0;
       return result;
     });
@@ -1418,6 +1442,23 @@ export class Session implements WaitTarget {
       () => { if (delayedSubmit) this.submissionsQueued--; },
     );
     return queued;
+  }
+
+  /** A named Enter still acts as a key when the composer cannot identify the draft. */
+  private async writePasteEnter(key: string, paste: PendingPaste, writeVersion: number): Promise<TypedWriteResult> {
+    const delay = this.typedSubmitDelay(paste.body);
+    const remaining = paste.writtenAt + delay - performance.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
+    await this.renderer.flush();
+    this.refuseIfInputFailed();
+    this.refuseIfEnded();
+    const draftSeen = this.typedDraftVisible(paste.body, paste.placeholdersBefore);
+    const verdict = this.pendingComposerVerdict();
+    const wasBusy = !verdict.ready && verdict.reason === 'busy';
+    const before = (await this.writeInput(key, false)) ?? '';
+    const outcome = await this.checkTypedSubmission(paste.body, key, writeVersion, draftSeen,
+      before, wasBusy, paste.placeholdersBefore, delay);
+    return { before, ...outcome };
   }
 
   /** The stored command precedes ShellPuppet's own one-shot shell wrapper. */
@@ -1808,6 +1849,15 @@ export class Session implements WaitTarget {
     return submit?.delayMs !== undefined && submit.matches?.(data) === true;
   }
 
+  private typedSubmitDelay(body: string): number {
+    const submit = this.agentModule?.input?.submit;
+    return Math.max(submit?.delayMs ?? 0, Math.ceil(Array.from(body).length * (submit?.perCharacterMs ?? 0)));
+  }
+
+  private pasteBaselineSettled(): boolean {
+    return Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS;
+  }
+
   private async writeInput(data: string, terminalReport: boolean,
     ready?: (screen: string, phase: 'before' | 'submit') => boolean,
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
@@ -1847,8 +1897,7 @@ export class Session implements WaitTarget {
     const { screen, lines } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const settledBefore = Date.now() - this.lastInputAt >= TYPED_PLACEHOLDER_SETTLE_MS &&
-      Date.now() - this.lastChange >= TYPED_PLACEHOLDER_SETTLE_MS;
+    const settledBefore = this.pasteBaselineSettled();
     if (!terminalReport) {
       this.lastInputAt = Date.now();
       this.inputVersion++;
@@ -1861,7 +1910,7 @@ export class Session implements WaitTarget {
       const key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
       const delayMs = nudge ? Math.max(NUDGE_SUBMIT_DELAY_MS, submit?.delayMs ?? 0)
-        : Math.max(submit!.delayMs!, Math.ceil(Array.from(body).length * (submit?.perCharacterMs ?? 0)));
+        : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
       if (!nudge && this.agentModule?.nudge !== undefined) await this.renderer.flush();
@@ -1987,15 +2036,21 @@ export class Session implements WaitTarget {
 
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
     draftSeen: boolean, beforeSubmitScreen: string, wasBusy: boolean,
-    placeholdersBefore: ReadonlySet<string> | null):
+    placeholdersBefore: ReadonlySet<string> | null, retryDelayMs = 0):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
       return { submitRetried: false,
         message: 'Submit key sent; this programme has no readable composer.' };
     }
     const settleMs = this.agentModule.input?.submit?.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
+    const retryAt = performance.now() + retryDelayMs;
     await new Promise((resolve) => setTimeout(resolve, settleMs));
     await this.renderer.flush();
+    const remaining = retryAt - performance.now();
+    if (remaining > 0 && this.writeQueueVersion === queuedWriteVersion && this.typedDraftVisible(body, placeholdersBefore)) {
+      await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
+      await this.renderer.flush();
+    }
     if (this.writeQueueVersion !== queuedWriteVersion) {
       return { submitRetried: false,
         message: 'Submit key sent; later input arrived before the composer check.' };

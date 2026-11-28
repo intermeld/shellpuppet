@@ -28,6 +28,14 @@ the old encoded carriage return and reporting marker, including its exact-size
 fallback; `--no-enter` uses the old body. CLI JSON keeps its legacy fields on
 fallback. A marked request is not replayed if the daemon changes after
 preflight.
+
+In Codex, `type <id> <text> --no-enter` followed by `key <id> enter` waits
+only for the time left in the paste window. Once the window has passed, Enter
+is written immediately. ShellPuppet then checks the composer. If the same
+draft remains, it can send Enter once more. The key result and audit record
+say `submitted` when the screen shows the submission, or `unconfirmed` when
+ShellPuppet cannot tell. A retry is marked with `submitRetried: true`.
+
 ## Scheduled prompts
 
 `shellpuppet schedule list [--json]` shows each valid schedule's name, target
