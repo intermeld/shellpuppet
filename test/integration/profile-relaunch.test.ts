@@ -86,7 +86,12 @@ it('records a live agent conversation before restart and relaunches it from the 
     client = new Client({ name: 'test', version: '1' });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], env }));
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    expect(names).toEqual(expect.arrayContaining(['terminal_list', 'terminal_start']));
+    expect(names.sort()).toEqual([
+      'session_claim', 'session_directory', 'session_inbox', 'session_outbox', 'session_release',
+      'session_send', 'session_wait_message', 'terminal_find', 'terminal_key', 'terminal_kill',
+      'terminal_list', 'terminal_resize', 'terminal_result', 'terminal_screenshot', 'terminal_snapshot',
+      'terminal_start', 'terminal_type', 'terminal_viewer_url', 'terminal_wait',
+    ]);
     const previous = await client.callTool({ name: 'terminal_list', arguments: { previous: true } });
     expect(JSON.stringify(previous.content)).toContain('thread-42');
     const entry = saved.sessions[0]!;

@@ -52,7 +52,8 @@ the session environment mode and exposed variable names.
 |---|---|
 | `launcher.profiles` | Open dashboards refresh their catalogue. The next launch or relaunch uses the current command, arguments, folders, environment and role. |
 | `launcher.sessionLaunch`, `policy` | The next launch checks the caller's current grant, command rules and session limit. Previous-session requests also check the grant. A launch already admitted can finish. |
-| `sessionEnv`, `envNames`, `agents.passEnv` | The next session starts with the accepted environment settings. |
+| `sessionEnv` | The next session starts with the accepted daemon environment settings. |
+| `envNames`, `agents.passEnv` | The CLI and MCP adapter read the saved file at each session start, including after a rejected save. |
 | `agents.signatures`, `prompts.dialogs` | A session keeps its resolved agent identity. Its next screen read or prompt scan uses the current rules. New sessions use the current program names to resolve identity. |
 | `idleMinutes`, `messaging.claimIdleMinutes` | The next idle check uses the new threshold and existing activity times. |
 | `audit.captureContent` | The next terminal report uses the current capture setting, including on an open viewer. Typed input stays length-only. |
@@ -590,15 +591,18 @@ list refuses the start. A listed name that is not set in the client's
 environment is reported by name, and the session starts without it. An agent
 with no entry receives nothing.
 
-The CLI and MCP adapter get the accepted variable lists and program names from
-the daemon at each session start. They select values from their own environment.
-A running session keeps its initial environment. Start it again
+The CLI and MCP adapter read `envNames` and `agents.passEnv` from the private
+configuration file at each session start. A saved change applies to the next
+start even if another field kept the daemon from accepting that revision. A running session keeps its initial environment. Start it again
 to give it a variable added since. Values are never shown in tool results, the
 CLI's output, logs, the audit trail or the viewer; the audit trail records the
 names, and the agent when the start named one. Naming an agent at start gives
 the session that agent's list whatever it runs, so list a key only for agents
-whose sessions may see it. An invalid save keeps the previous accepted lists.
-Check `shellpuppet daemon status` for the reason.
+whose sessions may see it. A mistake in an entry, such as an agent with no
+signature or a list that is not one, is reported in `daemon.log` as a
+`CONFIG PROBLEM` and that entry is left out; the rest still applies.
+A client passes an agent's list only if its build knows that agent, so restart
+an MCP server session started before that agent was added.
 
 ## Passing a variable to a session that is not an agent
 

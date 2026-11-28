@@ -24,7 +24,6 @@ import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
-import type { StartSettings } from '../client/startEnvironment.js';
 import { ConfigReload, parseConfigCandidate, unavailableConfig } from './configReload.js';
 import { ConfigPermissions, ConfigWatcher } from './configWatcher.js';
 import { standaloneOptions } from './standaloneOptions.js';
@@ -3376,14 +3375,6 @@ export class Daemon {
       // Behind the token, unlike /health: names of credential-shaped
       // variables are not for anyone who can reach the port.
       if (req.method === 'GET' && segments.length === 1 && segments[0] === 'environment') {
-        if (url.searchParams.get('include') === 'client') {
-          const { config, agents } = this.reload!.state;
-          res.setHeader('Cache-Control', 'no-store');
-          json(res, 200, { instanceId: this.instanceId, revision: this.reload!.status.revision, reason: this.reload!.status.reason,
-            programs: agents.map(({ name, programs }) => ({ name, programs })),
-            envNames: config.envNames ?? [], agentPassEnv: config.agentPassEnv ?? {} } satisfies StartSettings);
-          return;
-        }
         const report = this.environmentReport();
         json(res, 200, url.searchParams.get('include') === 'config' ? {
           ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
@@ -4198,12 +4189,6 @@ export class Daemon {
   ): Promise<void> {
     const body = await readBody(req);
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
-    const revision = req.headers['x-shellpuppet-config-revision'];
-    if (revision !== undefined && (revision !== String(this.reload!.status.revision) ||
-      req.headers['x-shellpuppet-expected-instance'] !== this.instanceId)) {
-      json(res, 409, { code: 'config-changed', error: 'Configuration changed while preparing the start. Try again.' });
-      return;
-    }
     const command = asString(body['command']);
     if (command === undefined || command === '') {
       json(res, 400, { error: 'command (string) is required.' });

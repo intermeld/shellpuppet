@@ -833,14 +833,11 @@ export async function request(
   method: string,
   path: string,
   body?: unknown,
-  options: ClientOptions & { signal?: AbortSignal; submitMode?: 'auto' | 'on' | 'off'; expectedInstanceId?: string; configRevision?: number } = {},
+  options: ClientOptions & { signal?: AbortSignal; submitMode?: 'auto' | 'on' | 'off'; expectedInstanceId?: string } = {},
 ): Promise<ApiResponse> {
   const actor = typeof options.actor === 'function' ? options.actor() : options.actor;
   const attempt = async (conn: DaemonConnection): Promise<ApiResponse> => {
     options.signal?.throwIfAborted();
-    if (options.configRevision !== undefined && conn.instanceId !== options.expectedInstanceId) {
-      return { status: 409, body: { code: 'config-changed', error: 'The daemon changed while preparing the start.' } };
-    }
     const session = process.env['SHELLPUPPET_SESSION'];
     const sessionToken = process.env['SHELLPUPPET_SESSION_TOKEN'];
     const sessionInstance = process.env['SHELLPUPPET_DAEMON_INSTANCE'];
@@ -872,7 +869,6 @@ export async function request(
         } : {}),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(options.submitMode !== undefined ? { 'x-shellpuppet-submit': options.submitMode } : {}),
-        ...(options.configRevision !== undefined ? { 'x-shellpuppet-config-revision': String(options.configRevision) } : {}),
         ...(options.expectedInstanceId !== undefined ? { 'x-shellpuppet-expected-instance': options.expectedInstanceId } : {}),
       },
       ...(body !== undefined ? { body: body instanceof EncodedJson ? body.text : JSON.stringify(body) } : {}),

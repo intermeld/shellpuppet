@@ -10,6 +10,10 @@ let td: TestDaemon;
 async function setReadings(signatures: AgentSignature[]) {
   fs.writeFileSync(path.join(td.home, 'config.json'), JSON.stringify({ agents: { signatures } }));
   await td.daemon['configWatcher']!.request();
+  const reload = td.daemon['reload']!;
+  expect(reload.status.reason).toBeUndefined();
+  expect(reload.state.agents.filter(agent => !agent.builtIn).map(agent => agent.name))
+    .toEqual(signatures.map(signature => signature.name));
 }
 const starts: { id: string | undefined; agent: unknown }[] = [];
 beforeAll(async () => {

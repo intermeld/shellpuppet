@@ -126,7 +126,7 @@ it('uses the new daemon environment for the next child and retains the old proce
   expect(await screen(original.body['id'])).toContain('marker=absent');
 });
 
-it.each(['envNames', 'agents.passEnv'])('selects caller values from accepted %s on the next start', async section => {
+it.each(['envNames', 'agents.passEnv'])('selects caller values from the saved %s on the next start', async section => {
   td = await startTestDaemon();
   const marker = 'SP_LIVE_CALLER';
   const file = join(td.home, 'marker.json');
@@ -136,9 +136,6 @@ it.each(['envNames', 'agents.passEnv'])('selects caller values from accepted %s 
     "require('fs').writeFileSync(" + JSON.stringify(file) + ",JSON.stringify(!!process.env.SP_LIVE_CALLER))"],
     { env: { ...process.env, SHELLPUPPET_HOME: td.home, [marker]: 'present' }, windowsHide: true });
   await save(section === 'envNames' ? { envNames: [marker] } : { agents: { passEnv: { codex: [marker] } } });
-  // The following disk contents are refused. The admitted revision still supplies the name.
-  writeFileSync(join(td.home, 'config.json'), JSON.stringify({ launcher: { launchesPerMinute: 0 } }));
-  await td.daemon['configWatcher']!.request();
   await run();
   await eventually(() => existsSync(file), 5000);
   expect(readFileSync(file, 'utf8')).toBe('true');
@@ -220,23 +217,6 @@ it('serves the current default font to the next authenticated dashboard document
     }).on('error', reject);
   });
   expect(page).toContain('name="sp-dashboard-font-size" content="22"');
-});
-
-it('rechecks the accepted environment revision between client selection and spawn', async () => {
-  td = await startTestDaemon();
-  await save({ envNames: ['SP_SAMPLE'] });
-  const handle = td.daemon['handleStart'].bind(td.daemon);
-  let admissions = 0;
-  td.daemon['handleStart'] = async (...args) => {
-    if (++admissions === 1) await save({});
-    return handle(...args);
-  };
-  const command = promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), 'start',
-    '--env-name', 'SP_SAMPLE', '--no-viewer', '--no-shell', process.execPath, '-v'],
-    { env: { ...process.env, SHELLPUPPET_HOME: td.home, SP_SAMPLE: 'fixture' }, windowsHide: true });
-  await expect(command).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('not listed') as string });
-  expect(admissions).toBe(1);
-  expect(td.daemon['manager'].size()).toBe(0);
 });
 
 it('completes an admitted launch when its grant and template change before startup finishes', async () => {
