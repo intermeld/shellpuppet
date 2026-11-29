@@ -42,7 +42,7 @@ it.each(['\r', '\x15'])('delivers after a person submits or clears their draft w
 it('applies a person’s typing after the nudge has been submitted', async () => {
   const f = await mailFixture('editor');
   const mail = await f.send();
-  const delivering = f.tick();
+  const delivering = f.confirmed(mail.id);
   await eventually(() => f.input() === mail.line, 5000, 5);
   await Promise.all([f.session.write('my reply'), delivering]);
   await eventually(() => f.session.nudgeReadyWithLine('my reply'));

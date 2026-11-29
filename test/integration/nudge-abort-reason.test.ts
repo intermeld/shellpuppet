@@ -5,7 +5,7 @@ import { mailFixture } from './nudge-fixture.js';
 it('submits the visible nudge through a resize and a click during delivery', async () => {
   const f = await mailFixture('mouse-ready');
   const mail = await f.send();
-  const delivering = f.tick();
+  const delivering = f.confirmed(mail.id);
   await eventually(() => f.input() === mail.line, 5000, 5);
   await f.session.resize(120, 34);
   const click = '\x1b[<0;12;7M';
