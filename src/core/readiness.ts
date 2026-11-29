@@ -1,4 +1,4 @@
-import type { AgentModule } from '../agents/types.js';
+import type { AgentModule, NudgeView } from '../agents/types.js';
 import { DEFAULT_START_READY_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS } from './types.js';
 import type { SessionOptions, StartReadyResult } from './types.js';
 import type { WaitTarget } from './waiter.js';
@@ -20,16 +20,18 @@ export function readinessFor(options: SessionOptions, module?: AgentModule): Rea
   return readiness;
 }
 
-export function readinessMatches(readiness: Readiness, screen: string, target: Pick<WaitTarget, 'hasPainted' | 'lastChangeAt'>, now: number): boolean {
+export function readinessMatches(readiness: Readiness, screen: string,
+  target: Pick<WaitTarget, 'hasPainted' | 'lastChangeAt'>, now: number, view?: () => NudgeView): boolean {
   if (readiness.readyText !== undefined) {
     return readiness.readyText.some(text => screen.toLowerCase().includes(text.toLowerCase()));
   }
-  if (readiness.readyScreen !== undefined) return readiness.readyScreen(screen);
+  if (readiness.readyScreen !== undefined) return readiness.readyScreen(screen, view);
   return readiness.readyQuietMs !== undefined && target.hasPainted() && now - target.lastChangeAt() >= readiness.readyQuietMs;
 }
 
 /** Track for five minutes independently of the shorter start call. */
-export function trackReadiness(target: WaitTarget, readiness: Readiness, checkPrompts: boolean, deadline = Date.now() + MAX_WAIT_TIMEOUT_MS): Promise<boolean> {
+export function trackReadiness(target: WaitTarget, readiness: Readiness, checkPrompts: boolean,
+  deadline = Date.now() + MAX_WAIT_TIMEOUT_MS, view?: () => NudgeView): Promise<boolean> {
   let heldSince: number | undefined;
   return new Promise(resolve => {
     const tick = (): void => {
@@ -37,7 +39,7 @@ export function trackReadiness(target: WaitTarget, readiness: Readiness, checkPr
       if (target.isExited() || now >= deadline) { resolve(false); return; }
       const screen = target.getScreen();
       const blocked = checkPrompts && target.answerablePrompt?.(screen, now) != null;
-      if (!blocked && readinessMatches(readiness, screen, target, now)) {
+      if (!blocked && readinessMatches(readiness, screen, target, now, view)) {
         heldSince ??= now;
         if (now - heldSince >= (readiness.settleMs ?? 0)) { resolve(true); return; }
       } else heldSince = undefined;

@@ -161,7 +161,7 @@ export interface AgentModule {
     /** Alternative literal ready signals recorded in agent-profiles.md. */
     readyText?: string[];
     /** A composer whose position matters as well as its text. */
-    readyScreen?: (screen: string) => boolean;
+    readyScreen?: (screen: string, view?: () => NudgeView) => boolean;
     readyQuietMs?: number;
     settleMs?: number;
   };

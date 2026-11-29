@@ -124,7 +124,7 @@ it('recognises the planning suggestion after a queued reply', async () => {
   expect(nudgeVerdict(hermes, view)).toEqual({ ready: true });
   const styled = view.styled.map(row => ({ ...row, text: row.text.replace('Plan a feature', 'Read a feature') }));
   expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(row => row.text) }))
-    .toEqual({ ready: false, reason: 'unknown' });
+    .toEqual({ ready: true });
 });
 
 it('reads the selected denial above the compact busy footer', async () => {

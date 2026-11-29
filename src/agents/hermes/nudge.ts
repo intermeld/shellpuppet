@@ -1,10 +1,14 @@
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { busyHint, composer, hints, ink } from './frame.js';
+import { busyHint, composer, CREAM, ink } from './frame.js';
 import type { Composer } from './frame.js';
-import type { StyledLine } from '../../core/renderer.js';
+import type { CellStyle, StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
+
+function draftInk(s: CellStyle, busy: boolean): boolean {
+  return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;
+}
 
 export function confirmQueued(view: NudgeView): boolean {
   const frame = view.styled && composer(view.styled);
@@ -40,8 +44,7 @@ function exactDraft(view: NudgeView, lines: readonly StyledLine[], frame: Compos
   for (let i = frame.first; i <= last; i++) {
     const row = lines[i]!;
     const from = i === frame.first ? (frame.busy ? 4 : 2) : 0;
-    if (row.text.length > from && !ink(row, from, row.text.length, s =>
-      s.fg === null && !s.bold && !s.dim && !s.italic && !s.inverse)) return false;
+    if (row.text.length > from && !ink(row, from, row.text.length, s => draftInk(s, frame.busy))) return false;
     text += (i === last ? tail : row.text + ' '.repeat(row.wrapPadding ?? 0)).slice(from);
   }
   return text === view.expectedDraft;
@@ -65,10 +68,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (frame.bottom !== frame.first + 1) return 'draft';
   if (view.cursor?.y !== frame.first) return 'unknown';
   const body = first.text.slice(2);
-  if (body !== '' && ink(first, 2, first.text.length, s => s.fg === '#b8860b' && s.italic && !s.inverse)) {
-    return hints.has(body) && view.cursor.x === 2 ? 'ready' : 'unknown';
-  }
   if (body === '') return view.cursor.x > 2 ? 'draft' : 'unknown';
-  return ink(first, 2, first.text.length, s => s.fg === null && !s.bold && !s.dim && !s.italic && !s.inverse)
-    ? 'draft' : 'unknown';
+  if (view.cursor.x === 2 && ['#888888', '#b8860b'].some(fg =>
+    ink(first, 2, first.text.length, s => s.fg === fg && s.italic && !s.bold && !s.dim && !s.inverse))) return 'ready';
+  return ink(first, 2, first.text.length, s => draftInk(s, false)) ? 'draft' : 'unknown';
 }

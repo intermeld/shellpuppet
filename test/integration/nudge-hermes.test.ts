@@ -2,10 +2,73 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
+import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
-import { batch, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+
+const reportedHint = 'Explain this error and how to fix it';
+const greyHint = '\x1b[38;2;136;136;136;3m';
+const cream = '\x1b[38;2;255;248;220m';
+
+/** Synthetic 112 by 25 welcome frame, with the cursor placed independently of the ink. */
+function welcomeFrame(text: string, ink: string, cursorX = 2): string {
+  const rule = '\x1b[38;2;139;134;130m' + '─'.repeat(111);
+  return '\x1b[2J\x1b[19;1HWelcome to Hermes Agent! Type your message or /help for commands.' +
+    '\x1b[20;1H✦ Tip: Synthetic tip.\x1b[22;1H' + rule + '\x1b[23;1H' + cream + '❯ ' + ink + text +
+    '\x1b[0m\x1b[24;1H' + rule + '\x1b[25;1H\x1b[38;2;192;192;192m ☤ \x1b[1;38;2;255;215;0mexample' +
+    '\x1b[22;38;2;138;122;74m · ctx -- · [░░░░░░░░░░] -- · 7s · ⏲ 7s · test  / commands · @ files · ! shell' +
+    '\x1b[0m\x1b[23;' + (cursorX + 1) + 'H';
+}
+
+it.each([reportedHint, 'Summarise the example in one sentence'])('nudges the grey placeholder "%s" with Enter', async hint => {
+  const f = recordedSession('hermes', { cols: 112, rows: 25, waitReady: true });
+  const idle = welcomeFrame(hint, greyHint);
+  f.bytes(idle);
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(data === '\r' ? idle : welcomeFrame(data, cream, data.length + 2));
+  expect((await f.deliver()).outcome).toBe('sent');
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect((await f.session.waitUntilReady(1000)).reason).toBe('condition-met');
+});
+
+it('leaves the same words in cream as a draft, even with the cursor at the prefix', async () => {
+  const f = recordedSession('hermes', { cols: 112, rows: 25, waitReady: true });
+  f.bytes(welcomeFrame(reportedHint, cream));
+  await f.session.snapshot();
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000).reason).toBe('draft');
+  expect((await f.deliver()).outcome).toBe('wait');
+  expect(f.writes).toEqual([]);
+  expect((await f.session.waitUntilReady(200)).reason).toBe('timeout');
+});
+
+it('audits each waiting ID once after an unknown composer persists', async () => {
+  const f = recordedSession('hermes', { cols: 112, rows: 25 });
+  f.bytes(welcomeFrame(reportedHint, greyHint, 3));
+  await f.session.snapshot();
+  let now = f.session.lastChangeAt();
+  const mail = recordedMailbox(f.session, () => now);
+  const ids = Array.from({ length: 4 }, () => mail.send());
+  await mail.tick();
+  now += NUDGE_QUIET_MS - 1;
+  await mail.tick();
+  expect(mail.audits).toEqual([]);
+  now++;
+  await mail.tick();
+  const held = (id: string) => ({ action: 'nudge-held', meta: {
+    reason: 'unknown-composer', messageIds: [id], count: 1,
+  } });
+  expect(mail.audits).toEqual(ids.map(held));
+  ids.push(mail.send());
+  await mail.tick();
+  now += NUDGE_QUIET_MS;
+  await mail.tick();
+  await mail.tick();
+  expect(mail.audits).toEqual(ids.map(held));
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).every(m => m.state === 'waiting')).toBe(true);
+  expect(f.writes).toEqual([]);
+});
 
 it.each(['idle', 'busy', 'finishing'] as const)('delivers one fixed line with the measured keys on the %s Hermes PTY', async state => {
   const home = makeTempHome('nudge-hermes-');
