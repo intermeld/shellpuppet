@@ -23,7 +23,7 @@
 
 import { spawnSync } from 'node:child_process';
 import console from 'node:console';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -34,16 +34,15 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const isWindows = process.platform === 'win32';
 const given = process.argv[2];
 
-// The tools the source registers. The installed MCP server must list exactly
-// these: a package that loses or renames one is not the one this tree builds.
-// The session_* messaging tools are offered only when messaging is switched on
-// in config.json, and this check runs with the default config, where it is off.
-const registeredTools = [
-  ...readFileSync(path.join(repoRoot, 'src', 'mcp', 'tools.ts'), 'utf8').matchAll(/registerTool\(\s*'([a-z_]+)'/g),
-]
-  .map((match) => match[1])
-  .filter((name) => !name.startsWith('session_'))
-  .sort();
+// README.md lists the terminal tools. “Session messages” in docs/reference/mcp.md
+// lists the messaging tools, which stay discoverable even with messaging off.
+const expectedTools = [
+  'terminal_start', 'terminal_snapshot', 'terminal_type', 'terminal_key',
+  'terminal_wait', 'terminal_find', 'terminal_result', 'terminal_list',
+  'terminal_resize', 'terminal_screenshot', 'terminal_viewer_url', 'terminal_kill',
+  'session_send', 'session_inbox', 'session_outbox', 'session_directory',
+  'session_wait_message', 'session_claim', 'session_release',
+];
 
 const work = mkdtempSync(path.join(tmpdir(), 'sp-package-'));
 const prefix = path.join(work, 'global');
@@ -226,13 +225,13 @@ try {
   });
   const initialised = replies.find((message) => message?.id === 1)?.result !== undefined;
   const tools = (replies.find((message) => message?.id === 2)?.result?.tools ?? []).map((tool) => tool.name);
-  const missingTools = registeredTools.filter((name) => !tools.includes(name));
-  const unexpectedTools = tools.filter((name) => !registeredTools.includes(name));
-  const toolsMatch = registeredTools.length > 0 && missingTools.length === 0 && unexpectedTools.length === 0;
+  const missingTools = expectedTools.filter((name) => !tools.includes(name));
+  const unexpectedTools = tools.filter((name) => !expectedTools.includes(name));
+  const toolsMatch = tools.length === expectedTools.length && missingTools.length === 0 && unexpectedTools.length === 0;
   const mcpDetail = [
     toolsMatch
-      ? `${tools.length} tools, as the source registers`
-      : `${tools.length} listed, ${registeredTools.length} registered in the source`,
+      ? `${tools.length} tools, as documented`
+      : `${tools.length} listed, ${expectedTools.length} expected`,
     missingTools.length > 0 ? `missing ${missingTools.join(', ')}` : '',
     unexpectedTools.length > 0 ? `unexpected ${unexpectedTools.join(', ')}` : '',
     initialised ? '' : 'no initialize result',
