@@ -361,13 +361,10 @@ describe('geometry in the browser (design §5)', () => {
         // The session starts at 100 columns. Wait for the wide page's own fit
         // to be acknowledged before another document can become its driver.
         probe: `(() => { const label = ${size}; return /^[0-9]+×[0-9]+$/.test(label) && parseInt(label, 10) !== 100; })()`,
-        interact: async ({ evaluate: first, send }) => {
+        interact: async ({ evaluate: first, send, openPage }) => {
           const wide = String(await first(size));
-          const { targetId } = await send('Target.createTarget', { url: 'about:blank' }, true) as { targetId: string };
+          const { targetId, sessionId } = await openPage({ url: await freshViewerUrl(id), viewport: { width: 380, height: 640 } });
           try {
-            const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true }, true) as { sessionId: string };
-            await send('Emulation.setDeviceMetricsOverride', { width: 380, height: 640, deviceScaleFactor: 1, mobile: false }, sessionId);
-            await send('Page.navigate', { url: await freshViewerUrl(id) }, sessionId);
             const second = async (expression: string) => {
               const reply = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId) as {
                 result: { value: unknown }; exceptionDetails?: unknown;

@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureViewer } from '../../src/daemon/screenshot.js';
 
 const commands: string[] = [];
-let stalled = false;
+let navigationMs = 0;
+let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
+let created = 0;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
@@ -31,22 +33,23 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
     if (method === 'Target.setDiscoverTargets') this.emit('message', JSON.stringify({
       method: 'Target.targetCreated', params: { targetInfo: { targetId: 'initial', type: 'page', url: 'about:blank' } },
     }));
-    if (stalled && method === 'Page.enable' && sessionId === 'initial') return;
-    const delay = method === 'Page.navigate' && !stalled ? 86_000 : params.expression === 'interaction' ? 8_000 : 0;
+    if (method === 'Target.createTarget') created++;
+    if (stallCommand?.(method, sessionId)) return;
+    const delay = method === 'Page.navigate' ? navigationMs : params.expression === 'interaction' ? 8_000 : 0;
     if (method === 'Page.navigate') setTimeout(() => this.emit('message', JSON.stringify({
       method: 'Page.frameNavigated', sessionId, params: { frame: { loaderId: 'viewer' } },
     })), delay + 1);
     setTimeout(() => this.emit('message', JSON.stringify({ id, result: {
-      targetId: 'fresh', sessionId: params.targetId, loaderId: 'viewer', result: { value: true },
+      targetId: 'fresh-' + created, sessionId: params.targetId, loaderId: 'viewer', result: { value: true },
     } })), delay);
   }
 } }));
 
-beforeEach(() => { commands.length = 0; stalled = false; vi.useFakeTimers({ now: 0 }); });
+beforeEach(() => { commands.length = 0; created = 0; navigationMs = 0; stallCommand = undefined; vi.useFakeTimers({ now: 0 }); });
 afterEach(() => { vi.useRealTimers(); });
 
 it('replaces a blank target that never enables its page before navigating once', async () => {
-  stalled = true;
+  stallCommand = (method, sessionId) => method === 'Page.enable' && sessionId === 'initial';
   const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
     drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000 });
   await vi.advanceTimersByTimeAsync(999);
@@ -55,11 +58,54 @@ it('replaces a blank target that never enables its page before navigating once',
     .toEqual(['Page.enable', 'Target.createTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate']);
 });
 
+it('uses the registered page even when discovery omits the command reply', async () => {
+  stallCommand = method => method === 'Target.setDiscoverTargets';
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000 });
+  await vi.advanceTimersByTimeAsync(999);
+  expect((await capture).probe).toBe(true);
+  expect(created).toBe(0);
+});
+
+it.each([true, false])('handles an unanswered navigation with replayable file set to %s', async replayableFile => {
+  stallCommand = (method, sessionId) => method === 'Page.navigate' && sessionId === 'initial';
+  const interact = vi.fn(() => Promise.resolve('mouse reports'));
+  const capture = captureViewer({ browser: 'test', width: 800, height: 600, replayableFile,
+    viewerUrl: replayableFile ? 'file:///fixture.html' : 'http://localhost/viewer?grant=once',
+    drive: true, probeOnly: true, probe: 'ready', interact, timeoutMs: 1000 })
+    .then(result => result.probe, (error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(1000);
+  if (replayableFile) {
+    expect(await capture).toBe('mouse reports');
+    expect(commands.filter(method => ['Page.navigate', 'Target.createTarget', 'Target.closeTarget'].includes(method)))
+      .toEqual(['Page.navigate', 'Target.createTarget', 'Target.closeTarget', 'Page.navigate']);
+    expect(interact).toHaveBeenCalledOnce();
+  } else {
+    expect(await capture).toContain('DevTools did not answer Page.navigate in time');
+    expect(created).toBe(0);
+    expect(commands.filter(method => method === 'Page.navigate')).toHaveLength(1);
+    expect(interact).not.toHaveBeenCalled();
+  }
+});
+
+it('configures a replacement secondary page before sending its URL', async () => {
+  stallCommand = (method, sessionId) => method === 'Page.addScriptToEvaluateOnNewDocument' && sessionId === 'fresh-1';
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000,
+    interact: ({ openPage }) => openPage({ url: 'http://localhost/dashboard', newWindow: true, beforeNavigateScript: 'observe()' }) });
+  await vi.advanceTimersByTimeAsync(999);
+  expect((await capture).probe).toEqual({ targetId: 'fresh-2', sessionId: 'fresh-2' });
+  expect(commands.filter(method => ['Target.createTarget', 'Target.closeTarget', 'Page.addScriptToEvaluateOnNewDocument', 'Page.navigate'].includes(method)))
+    .toEqual(['Page.navigate', 'Target.createTarget', 'Page.addScriptToEvaluateOnNewDocument', 'Target.createTarget',
+      'Target.closeTarget', 'Page.addScriptToEvaluateOnNewDocument', 'Page.navigate']);
+});
+
 it.each([
   { setupTimeoutMs: 45_000, completes: false },
   { setupTimeoutMs: 90_000, completes: true },
   { setupTimeoutMs: undefined, completes: false },
 ])('attributes a slow navigation with setup budget $setupTimeoutMs', async ({ setupTimeoutMs, completes }) => {
+  navigationMs = 86_000;
   const interact = vi.fn((page: { evaluate: (expression: string) => Promise<unknown> }) => page.evaluate('interaction'));
   const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
     drive: true, probeOnly: true, probe: 'ready', interact, setupTimeoutMs, timeoutMs: 90_000 })

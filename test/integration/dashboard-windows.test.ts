@@ -56,10 +56,8 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
         const targets = async (): Promise<Target[]> => ((await primary.send('Target.getTargets', {}, true)) as
           { targetInfos: Target[] }).targetInfos.filter((target) => target.type === 'page');
         const existing = new Set((await targets()).map((target) => target.targetId));
-        const attach = async (target: Target, windowCount: number): Promise<Child> => {
-          existing.add(target.targetId);
-          const { sessionId } = await primary.send('Target.attachToTarget',
-            { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
+        const connectedChild = async (targetId: string, sessionId: string, windowCount: number): Promise<Child> => {
+          existing.add(targetId);
           const evaluate = async (expression: string): Promise<unknown> => ((await primary.send('Runtime.evaluate',
             { expression, returnByValue: true, awaitPromise: true }, sessionId)) as { result: { value?: unknown } }).result.value;
           await until(async () => {
@@ -73,23 +71,25 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
           });
           await until(async () => await primary.evaluate(`document.getElementById('share-count').textContent
             .includes('${windowCount} windows')`) ? true : null);
-          return { id: target.targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
+          return { id: targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
         };
         const openChild = async (useButton = false): Promise<Child> => {
           const current = String(await primary.evaluate(`document.getElementById('share-count').textContent`));
           const windowCount = Number(/(\d+) windows?/.exec(current)?.[1] ?? 1) + 1;
           if (!useButton) {
-            const target = await primary.send('Target.createTarget', {
+            const { targetId, sessionId } = await primary.openPage({
               url: `http://127.0.0.1:${String(daemon.port)}/dashboard#screen=test-${Date.now().toString(36)}`,
-            }, true) as Target;
-            return attach({ ...target, url: 'dashboard' }, windowCount);
+            });
+            return connectedChild(targetId, sessionId, windowCount);
           }
           expect(await primary.evaluate(`!!document.getElementById('new-window')`)).toBe(true);
           await primary.send('Runtime.evaluate', { expression: "document.getElementById('new-window').click()",
             userGesture: true, returnByValue: true });
           const target = await until(async () => (await targets()).find((entry) =>
             !existing.has(entry.targetId) && entry.url.includes('/dashboard#screen=')) ?? null);
-          return attach(target, windowCount);
+          const { sessionId } = await primary.send('Target.attachToTarget',
+            { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
+          return connectedChild(target.targetId, sessionId, windowCount);
         };
         return action(primary, openChild, start, daemon);
       },

@@ -125,7 +125,7 @@ it.for(['viewer', 'dashboard'])('%s avoids layout reads during output and after 
 for (const rows of [24, 150]) for (const ended of [false, true]) {
   it(`places the ${ended ? 'ended' : 'live'} pane on Pop out and reattachment at 80x${String(rows)}`, async context => {
     if (!browser) { context.skip(); return; }
-    const result = await withNoticePage(browser, 'dashboard', async ({ evaluate, send }, ids, input) => {
+    const result = await withNoticePage(browser, 'dashboard', async ({ evaluate, send, openPage }, ids, input) => {
       const id = JSON.stringify(ids[0]);
       await evaluate(`window.original = streams.get(${id}); parts(${id}).button.click()`);
       if (ended) {
@@ -134,7 +134,7 @@ for (const rows of [24, 150]) for (const ended of [false, true]) {
       }
       await evaluate(`parts(${id}).root.querySelector('[data-action=pop]').click()`);
       const url = await evaluate('window.openedURL');
-      const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true }, true) as { targetId: string };
+      const { targetId, sessionId } = await openPage({ url: String(url), newWindow: true, beforeNavigateScript: observeNotices });
       const ready = `terminals.has(${id}) && parts(${id}).term.rows === ${String(rows)} &&
         parts(${id}).term.buffer.active.getLine(0)?.translateToString().includes('Permission Required') &&
         ${ended ? `parts(${id}).root.classList.contains('ended')` : `!!streams.get(${id})?.prompt`}`;
@@ -145,10 +145,6 @@ for (const rows of [24, 150]) for (const ended of [false, true]) {
       })()`;
       let popup;
       try {
-        const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true }, true) as { sessionId: string };
-        await send('Page.enable', {}, sessionId);
-        await send('Page.addScriptToEvaluateOnNewDocument', { source: observeNotices }, sessionId);
-        await send('Page.navigate', { url }, sessionId);
         const inspect = async (expression: string) => {
           const reply = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId) as { result: { value?: unknown } };
           return reply.result.value;

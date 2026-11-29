@@ -30,6 +30,11 @@ it('distinguishes an unanswered page from an unanswered readiness poll on a resp
   expect(() => checkCaptureTransport(timeout + '; dashboard diagnostics: page did not answer')).toThrow('runner stalled');
 });
 
+it('names the unanswered setup method without including its URL or parameters', () => {
+  expect(() => checkCaptureTransport('DevTools did not answer Page.navigate in time.; private fixture'))
+    .toThrow(/^runner stalled: Page\.navigate unanswered$/);
+});
+
 it('samples only the new profile and keeps the last matching browser reply', async () => {
   const root = mkdtempSync(join(tmpdir(), 'capture-monitor-'));
   const previous = 'shellpuppet-capture-AAAAAA';
