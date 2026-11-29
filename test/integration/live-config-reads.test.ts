@@ -248,7 +248,7 @@ it('honours a name granted to its current free-form holder on each launcher requ
   } finally { await td.stop(); }
 });
 
-it('clears the conversation ID when a catalogue refresh replaces the selected profile', async (context) => {
+for (const change of ['removed', 'new command']) it('clears the conversation ID after a catalogue edit: ' + change, async context => {
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
   let url = '';
@@ -263,8 +263,11 @@ it('clears the conversation ID when a catalogue refresh replaces the selected pr
     const result = await captureDashboard({ browser, viewerUrl: url, width: 1000, height: 700, drive: true, probeOnly: true,
       timeoutMs: 35_000, probe: "document.getElementById('profile')?.value === 'first'", interact: async ({ evaluate }) => {
         await evaluate("document.getElementById('resume-id').value = 'first-conversation'");
-        await save(td, { launcher: { profiles: [profile('second')] } });
-        await eventually(async () => await evaluate("document.getElementById('profile')?.value") === 'second');
+        const replacement = change === 'removed' ? profile('second') : { ...profile('first'), command: 'claude', label: 'Replacement' };
+        await save(td, { launcher: { profiles: [replacement] } });
+        await eventually(async () => change === 'removed'
+          ? await evaluate("document.getElementById('profile')?.value") === 'second'
+          : String(await evaluate("document.getElementById('profile').selectedOptions[0]?.textContent")).includes('Replacement'));
         return evaluate("document.getElementById('resume-id').value");
       } });
     expect(result.probe).toBe('');
