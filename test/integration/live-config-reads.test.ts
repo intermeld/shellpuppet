@@ -26,7 +26,10 @@ function latch() {
 }
 const customDialog = { name: 'local', title: '^Local decision', choices: '^Approve +Decline' };
 
-it('retains the name of a free-form start already admitted by the manager', async () => {
+it.each([
+  ['launcher grant', { launcher: { profiles: [], sessionLaunch: ['desk'] } }],
+  ['outside member', { messaging: { enabled: true, allow: [{ group: 'office', members: ['desk'] }] } }],
+] as const)('retains the admitted name when a save adds this reservation: %s', async (kind, config) => {
   const td = await startTestDaemon();
   onTestFinished(td.stop);
   const reached = latch(), release = latch();
@@ -44,7 +47,11 @@ it('retains the name of a free-form start already admitted by the manager', asyn
     await Promise.race([reached.wait, pending.then(result => {
       throw new Error('Start returned HTTP ' + String(result.status) + ' before admission.');
     })]);
-    await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
+    await save(td, config);
+    if (kind === 'outside member') {
+      const attempt = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
+      expect.soft(attempt.status).toBe(409);
+    }
   } finally { release.signal(); }
   const result = await pending;
   expect(result.status).toBe(200);
