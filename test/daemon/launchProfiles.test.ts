@@ -289,12 +289,12 @@ describe('a bad profile is named and left out; its siblings load', () => {
   it('drops an invalid envFromDaemon name but keeps the profile', () => {
     const { launcher, problems } = parse({
       profiles: [
-        { name: 'shell', command: 'cmd.exe', envFromDaemon: ['GOOD', 'NOT A NAME', '__proto__'] },
+        { name: 'shell', command: 'cmd.exe', envFromDaemon: ['GOOD', 'BAD=NAME', '__proto__'] },
       ],
     });
     expect(launcher.profiles).toHaveLength(1);
     expect(launcher.profiles[0]?.envFromDaemon).toEqual(['GOOD']);
-    expect(problems.join('\n')).toContain('NOT A NAME');
+    expect(problems).toContain('launcher.profiles[0].envFromDaemon[1] is not a valid variable name.');
   });
 
   it('warns when a profile lists a session identity name', () => {
@@ -485,7 +485,7 @@ describe('the daemon environment copy', () => {
     source['SHELLPUPPET_TOKEN'] = 'made-up-token';
     source['NODE_OPTIONS'] = '--no-warnings';
     source['=C:'] = 'made-up-drive';
-    source['ODD-NAME'] = 'made-up-malformed';
+    source['ODD=NAME'] = 'made-up-malformed';
     const result = copyDaemonEnv('all', source, new Set(['FEATURE_CREDENTIAL']));
     expect(result.copied).toEqual(['UNLISTED']);
     expect(result.env['UNLISTED'] === 'made-up-value').toBe(true);

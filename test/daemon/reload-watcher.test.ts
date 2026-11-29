@@ -9,7 +9,7 @@ import { ConfigReload, parseConfigCandidate } from '../../src/daemon/configReloa
 it.each([
   { launcher: { launchesPerMinute: 4, sessionLaunch: [42] } }, { mcp: null }, { mcp: { unknown: true } },
   { audit: { unknown: true } }, { policy: { mode: 'allow-all', deny: ['['] } },
-  { sessionEnv: ['bad name'] }, { launcher: { profiles: [{ name: 'desk', command: 'node', envFromDaemon: [42] }] } },
+  { sessionEnv: ['bad=name'] }, { launcher: { profiles: [{ name: 'desk', command: 'node', envFromDaemon: [42] }] } },
   { agents: { signatures: [{ name: 'desk', measured: 42, answer: { start: { text: 'x' } }, composer: { text: '>' } }] } },
   { prompts: { dialogs: [{ name: 'x', title: 'x', choices: 'x', unknown: true }] } },
   { daemon: { startWithOnlyIfEnvContains: false } },
@@ -28,15 +28,15 @@ it.each([
 
 it('retains independent diagnostics when invalid settings get safe defaults', () => {
   const policy = { maxSessions: 0, allow: [false, '[example'], deny: ['valid', '[example'] };
-  const candidate = parseConfigCandidate(JSON.stringify({ policy, sessionEnv: [false, 'invalid name'] }));
+  const candidate = parseConfigCandidate(JSON.stringify({ policy, sessionEnv: [false, 'invalid=name'] }));
   expect(candidate.config.policy?.configError).toBeDefined();
   expect(candidate.config.sessionEnv).toBe('clean');
   expect(candidate.diagnostics).toEqual(expect.arrayContaining([
     'policy.allow contains an invalid value.', 'policy.maxSessions contains an invalid value.',
     'policy.allow[1] does not compile.', 'policy.deny[1] does not compile.',
-    'sessionEnv contains an invalid variable name.',
+    'sessionEnv[0] is not a valid variable name.', 'sessionEnv[1] is not a valid variable name.',
   ]));
-  expect(candidate.diagnostics.join(' ')).not.toMatch(/example|invalid name/);
+  expect(candidate.diagnostics.join(' ')).not.toMatch(/example|invalid=name/);
 });
 
 it('coalesces rename bursts, retries a failed watch, notices lost events and cancels outstanding reads', async () => {

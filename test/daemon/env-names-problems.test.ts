@@ -15,7 +15,7 @@ describe('config envNames problems', () => {
   });
 
   it('counts the bad-entries problem as an envNames problem', () => {
-    const { problems } = parseDaemonConfig({ envNames: ['SP_TEST_A', 'BAD-NAME'] });
+    const { problems } = parseDaemonConfig({ envNames: ['SP_TEST_A', 'BAD=NAME'] });
     expect(problems).toHaveLength(1);
     expect(isEnvNamesProblem(problems[0]!)).toBe(true);
   });
@@ -55,7 +55,7 @@ describe('config envNames problems name the config key', () => {
   });
 
   it('the bad-entries problem says it is about config.json', () => {
-    const { problems } = parseDaemonConfig({ envNames: ['SP_TEST_A', 'BAD-NAME'] });
+    const { problems } = parseDaemonConfig({ envNames: ['SP_TEST_A', 'BAD=NAME'] });
     expect(problems[0]).toMatch(/config\.json/);
   });
 

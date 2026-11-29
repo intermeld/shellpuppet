@@ -57,7 +57,7 @@ import { WaitConditionError } from '../core/waiter.js';
 import { agentNames, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
 import type { CompiledSignature, FilteredLines } from '../core/reasoning.js';
 import type { Session } from '../core/session.js';
-import { validResumeId, DEFAULT_WAIT_TIMEOUT_MS, ENV_NAME_PATTERN, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
+import { validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
 import type {
   Logger,
   PolicyConfig,
@@ -623,8 +623,8 @@ function startShapeError(body: JsonBody): string | null {
       return 'env must be an object mapping variable names to string values.';
     }
     for (const [name, value] of Object.entries(env)) {
-      if (!ENV_NAME_PATTERN.test(name)) {
-        return `env name ${JSON.stringify(name)} must be letters, digits and underscores, not starting with a digit.`;
+      if (!isEnvName(name)) {
+        return `env name ${JSON.stringify(name)} is not a valid variable name.`;
       }
       if (typeof value !== 'string' || value.includes('\0')) {
         return `env value for ${name} must be a string with no NUL characters.`;

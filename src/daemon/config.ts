@@ -39,7 +39,7 @@ import { compileDialogs } from '../core/dialogs.js';
 import type { DialogSignature } from '../core/dialogs.js';
 import { BUILT_IN_SIGNATURES, compileSignatures } from '../core/reasoning.js';
 import type { AgentSignature } from '../core/reasoning.js';
-import { ENV_NAME_PATTERN, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { parseEnvNames, type ReportEnvProblem } from './envNames.js';
 import type { PolicyConfig, PolicyMode, SessionEnvMode } from '../core/types.js';
 import { NAME_PATTERN } from '../core/mailbox.js';
 import type { MessagingPolicy, ParticipantRef } from '../core/mailbox.js';
@@ -234,13 +234,14 @@ function parseAgentPassEnv(
   value: unknown,
   known: ReadonlySet<string>,
   problems: string[],
+  report: ReportEnvProblem,
 ): Record<string, string[]> | undefined {
   if (!isRecord(value)) {
     problems.push('agents.passEnv must be an object of agent names to lists of variable names: passing none');
     return undefined;
   }
   const lists: Record<string, string[]> = {};
-  for (const [agent, names] of Object.entries(value)) {
+  for (const [index, [agent, names]] of Object.entries(value).entries()) {
     if (!known.has(agent)) {
       problems.push(`agents.passEnv names ${agent}, which has no agent signature: that entry is ignored`);
       continue;
@@ -249,13 +250,10 @@ function parseAgentPassEnv(
       problems.push(`agents.passEnv.${agent} must be a list of variable names: that entry is ignored`);
       continue;
     }
-    const valid = names.filter((name): name is string => typeof name === 'string' && ENV_NAME_PATTERN.test(name));
-    if (valid.length !== names.length) {
-      problems.push(`agents.passEnv.${agent}: ignoring entries that are not variable names`);
-    }
-    const reserved = valid.filter((name) => SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
-    if (reserved.length > 0) problems.push(`agents.passEnv.${agent}: ${SESSION_IDENTITY_ENV_RULE} Ignoring ${reserved.join(', ')}.`);
-    lists[agent] = valid.filter((name) => !SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
+    const field = `agents.passEnv.${agent}`;
+    // Custom agent names come from the file. Keep them out of reload diagnostics.
+    const safeField = BUILT_IN_SIGNATURES.some(signature => signature.name === agent) ? field : `agents.passEnv[${String(index)}]`;
+    lists[agent] = parseEnvNames(names, field, report, safeField);
   }
   return lists;
 }
@@ -494,6 +492,10 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
   const config: DaemonConfig = {};
   let scheduleDiagnostics: string[] | undefined;
   const diagnosticsByProblem = new Map<number, string[]>();
+  const reportEnvProblem: ReportEnvProblem = (problem, diagnostic) => {
+    diagnosticsByProblem.set(problems.length, [diagnostic]);
+    problems.push(problem);
+  };
   for (const key of Object.keys(raw)) {
     if (!TOP_LEVEL_KEYS.has(key)) {
       problems.push(`config.json has an unknown key "${key}": ignored (typo?)`);
@@ -546,12 +548,11 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
 
   const sessionEnv = raw['sessionEnv'];
   if (sessionEnv !== undefined) {
-    if (sessionEnv === 'passthrough' || sessionEnv === 'clean' || isStringArray(sessionEnv)) {
-      if (Array.isArray(sessionEnv)) {
-        const reserved = sessionEnv.filter((name) => SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
-        if (reserved.length > 0) problems.push(`sessionEnv: ${SESSION_IDENTITY_ENV_RULE} Ignoring ${reserved.join(', ')}.`);
-        config.sessionEnv = sessionEnv.filter((name) => !SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
-      } else config.sessionEnv = sessionEnv;
+    if (sessionEnv === 'passthrough' || sessionEnv === 'clean') {
+      config.sessionEnv = sessionEnv;
+    } else if (Array.isArray(sessionEnv)) {
+      const allowed = parseEnvNames(sessionEnv, 'sessionEnv', reportEnvProblem);
+      config.sessionEnv = isStringArray(sessionEnv) ? allowed : 'clean';
     } else {
       config.sessionEnv = 'clean';
       problems.push(
@@ -650,7 +651,7 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
           ...BUILT_IN_SIGNATURES.map((signature) => signature.name),
           ...(config.agentSignatures ?? []).map((signature) => signature.name),
         ]);
-        const passEnv = parseAgentPassEnv(agents['passEnv'], known, problems);
+        const passEnv = parseAgentPassEnv(agents['passEnv'], known, problems, reportEnvProblem);
         if (passEnv !== undefined) config.agentPassEnv = passEnv;
       }
     }
@@ -663,7 +664,10 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
       ...BUILT_IN_SIGNATURES.map((signature) => signature.name),
       ...(config.agentSignatures ?? []).map((signature) => signature.name),
     ]);
-    const parsed = parseLauncher(raw['launcher'], known);
+    const offset = problems.length;
+    const parsed = parseLauncher(raw['launcher'], known, (index, diagnostic) => {
+      diagnosticsByProblem.set(offset + index, [diagnostic]);
+    });
     config.launcher = parsed.launcher;
     problems.push(...parsed.problems);
   }
@@ -675,24 +679,7 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
     if (!Array.isArray(envNames)) {
       problems.push('envNames in config.json must be an array of variable names: passing none');
     } else {
-      const malformed: number[] = [];
-      const reserved: { index: number; name: string }[] = [];
-      const allowed: string[] = [];
-      for (const [index, name] of (envNames as unknown[]).entries()) {
-        if (typeof name !== 'string' || !ENV_NAME_PATTERN.test(name)) malformed.push(index);
-        else if (SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase())) reserved.push({ index, name });
-        else allowed.push(name);
-      }
-      if (malformed.length) {
-        diagnosticsByProblem.set(problems.length, malformed.map(index => `envNames[${String(index)}] is not a valid variable name.`));
-        problems.push('envNames in config.json: ignoring entries that are not variable names');
-      }
-      if (reserved.length) {
-        diagnosticsByProblem.set(problems.length, reserved.map(({ index }) => `envNames[${String(index)}] is reserved for the daemon.`));
-        const names = reserved.map(({ name }) => name);
-        problems.push(`envNames: ${SESSION_IDENTITY_ENV_RULE} Ignoring ${names.join(', ')}.`);
-      }
-      config.envNames = allowed;
+      config.envNames = parseEnvNames(envNames, 'envNames', reportEnvProblem);
     }
   }
   // Messages between sessions. A broken section leaves messaging off; a
