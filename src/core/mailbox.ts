@@ -206,6 +206,7 @@ export class Mailbox extends EventEmitter {
   private claimIdleMs: number;
 
   private readonly participants = new Map<string, ParticipantRecord>();
+  private readonly pendingNames = new Map<string, string>();
   private readonly byName = new Map<string, string>();
   private readonly messages: StoredMessage[] = [];
   private readonly waiters = new Set<Waiter>();
@@ -272,13 +273,21 @@ export class Mailbox extends EventEmitter {
     if (CLAIM_ID_PATTERN.test(session.id) || this.participants.has(session.id)) {
       throw new MailboxError('duplicate-id', `A participant with the id "${session.id}" is already live.`);
     }
-    this.checkName(session.name);
-    if (this.reservedNames.has(session.name)) throw new MailboxError('invalid-name', `The name "${session.name}" is reserved for an outside claim.`);
+    const admitted = this.pendingNames.get(session.name) === session.id;
+    this.checkName(session.name, session.id);
+    if (!admitted && this.reservedNames.has(session.name)) throw new MailboxError('invalid-name', `The name "${session.name}" is reserved for an outside claim.`);
     this.participants.set(session.id, { kind: 'session', id: session.id, name: session.name, role: session.role ?? 'delegate', generation: ++this.generation });
     this.byName.set(session.name, session.id);
   }
 
-  nameTaken(name: string): boolean { return this.byName.has(name) || this.reservedNames.has(name); }
+  /** Hold a name across native startup without publishing a participant. */
+  reserveSessionName(name: string, id: string): () => void {
+    this.checkName(name);
+    this.pendingNames.set(name, id);
+    return () => { if (this.pendingNames.get(name) === id) this.pendingNames.delete(name); };
+  }
+
+  nameTaken(name: string): boolean { return this.byName.has(name) || this.pendingNames.has(name) || this.reservedNames.has(name); }
 
   sessionIdByName(name: string): string | undefined {
     const id = this.byName.get(name);
@@ -322,14 +331,15 @@ export class Mailbox extends EventEmitter {
     if (record?.kind === 'claim') record.lastActivity = this.now();
   }
 
-  private checkName(name: string): void {
+  private checkName(name: string, admittedId?: string): void {
     if (typeof name !== 'string' || !NAME_PATTERN.test(name)) {
       throw new MailboxError(
         'invalid-name',
         'A participant name is 1 to 40 characters of letters, digits, dots, underscores or hyphens.',
       );
     }
-    if (this.byName.has(name)) {
+    const pending = this.pendingNames.get(name);
+    if (this.byName.has(name) || (pending !== undefined && pending !== admittedId)) {
       throw new MailboxError('duplicate-name', `The name "${name}" is already held by a live participant.`);
     }
   }

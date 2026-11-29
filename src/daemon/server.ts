@@ -2415,13 +2415,15 @@ export class Daemon {
       return;
     }
     // Reserve before yielding. Only a confirmed program starts its rolling minute.
+    const mailboxName = this.reserveMailboxName(session, requestedName);
     const reserved = session;
     this.pendingProfileStarts.add(reserved);
-    const releaseReservation = (): void => { this.pendingProfileStarts.delete(reserved); };
+    const releaseReservation = (): void => { this.pendingProfileStarts.delete(reserved); mailboxName.release(); };
     try {
       const started = await this.programStarted(session, options, res, 'dashboard session start failed', releaseReservation);
       if (started === null) return;
       session = started;
+      this.registerMailboxSession(session, mailboxName.name);
       this.launchTimes.push(this.now());
     } finally {
       releaseReservation();
@@ -2430,7 +2432,6 @@ export class Daemon {
     // that has just started is not reaped sooner than `idleMinutes` allows.
     this.lastActivity = Date.now();
 
-    this.registerMailboxSession(session, requestedName);
     if (launchingWindow && launchingWindow.socket.readyState === launchingWindow.socket.OPEN &&
         this.dashboardWindowIds.has(launchingWindow.socket)) {
       const { pair } = launchingWindow;
@@ -3186,9 +3187,10 @@ export class Daemon {
     return { outcome: queued ? 'queued' : 'sent' };
   }
 
-  private registerMailboxSession(session: Session, profileName?: string, labelGrantedAtAdmission = false): void {
+  private reserveMailboxName(session: Session, profileName?: string) {
     const label = profileName ?? session.label;
-    let name = !labelGrantedAtAdmission && NAME_PATTERN.test(label) &&
+    const granted = profileName === undefined && this.launchProfiles.sessionLaunch?.includes(label);
+    let name = !granted && NAME_PATTERN.test(label) &&
       (!/^s[0-9]+$/.test(label) || label === session.id) &&
       !this.mailbox.nameTaken(label) ? label : session.id;
     if (profileName !== undefined && name === session.id && NAME_PATTERN.test(label) &&
@@ -3198,6 +3200,10 @@ export class Daemon {
         if (!this.mailbox.nameTaken(candidate)) { name = candidate; break; }
       }
     }
+    return { name, release: this.mailbox.reserveSessionName(name, session.id) };
+  }
+
+  private registerMailboxSession(session: Session, name: string): void {
     this.mailbox.register({ kind: 'session', id: session.id, name, role: session.role });
     if (NAME_PATTERN.test(session.label)) session.label = name;
     session.onExit(() => this.endMailboxParticipant(session.id));
@@ -4339,14 +4345,13 @@ export class Daemon {
     // its output worker has connected, a few hundred milliseconds after the
     // spawn returns, and reports pid 0 until then. The start contract is what
     // it always was: a started session has a program, and its pid is real.
-    const labelGrantedAtAdmission = this.launchProfiles.sessionLaunch?.includes(session.label);
-    const startedSession = await this.programStarted(session, options, res, 'session start failed');
-    if (startedSession === null) return;
-    session = startedSession;
-
-    // Registration is synchronous with creation, before any asynchronous
-    // viewer launch or readiness work can publish a change for this id.
-    this.registerMailboxSession(session, undefined, labelGrantedAtAdmission);
+    const mailboxName = this.reserveMailboxName(session);
+    try {
+      const started = await this.programStarted(session, options, res, 'session start failed', mailboxName.release);
+      if (!started) return;
+      session = started;
+      this.registerMailboxSession(session, mailboxName.name);
+    } finally { mailboxName.release(); }
     this.sessionFeed.add(this.summaryWithPrompt(session.summary()));
     session.onExit(() => {
       this.clearPromptGraceCheck(session.id);
