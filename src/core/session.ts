@@ -66,7 +66,7 @@ interface MailAttempt extends MailNudge {
   editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
-  lastKey?: { output: number; draftSeen: boolean };
+  lastKey?: { output: number; draftSeen: boolean; retried: boolean };
   audited: boolean;
 }
 type MailNudgeResult = { outcome: 'wait' } | { outcome: 'done' } |
@@ -1564,6 +1564,12 @@ export class Session implements WaitTarget {
       if (previous?.lastKey && composer?.empty && !composer.ownDraft) this.unconfirmedNudge = undefined;
       return { outcome: 'wait' };
     }
+    // A slow drain can end the retry's confirmation window. Finish that
+    // observation on the next scan before sending any further key.
+    if (previous?.lastKey?.retried && !previous.audited && composer?.exact) {
+      previous.audited = true;
+      return { outcome: 'unconfirmed', ids: previous.ids, queued: previous.queued };
+    }
     const resume = previous !== undefined && (!previous.lastKey || composer?.exact === true);
     let attempt = resume ? previous : undefined;
     if (!attempt) {
@@ -1656,7 +1662,7 @@ export class Session implements WaitTarget {
     attempt.queued = before.queued;
     const output = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
-    attempt.lastKey = { output, draftSeen: before.ownDraft };
+    attempt.lastKey = { output, draftSeen: before.ownDraft, retried: attempt.lastKey !== undefined };
     const confirmUntil = performance.now() + settleMs;
     onWrite?.();
     let exact = before.exact;
