@@ -605,7 +605,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       title: 'Press a key',
       description:
         `Press a semantic key. Known keys: ${knownKeys().join(', ')}. ` +
-        'After typing in Codex, Enter waits out the paste window and reports whether the composer showed submission. ' +
+        'Use terminal_type with submit: true to submit text in Codex. ' +
         'escape is the standard focus reset when a TUI panel is swallowing input, but agent CLIs ' +
         'bind it to cancel: take a snapshot first, and press it only when the text is absent and ' +
         'the app is idle.',
@@ -617,10 +617,9 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     async ({ session, key }) =>
       run(async () => {
         const { payload, warnings } = await call('POST', `/sessions/${session}/key`, { key });
-        if (typeof payload['outcome'] === 'string') {
-          const message = typeof payload['message'] === 'string' ? ` ${payload['message']}` : '';
-          return { ...text(withWarnings(warnings, `Sent ${String(payload['key'])}. Submit outcome: ${payload['outcome']}.${message}`),
-            payload['submitted'] === false), structuredContent: payload };
+        if (payload['outcome'] === 'not-sent') {
+          return { ...text(withWarnings(warnings, `Key not sent (${String(payload['reason'])}).`), true),
+            structuredContent: payload };
         }
         return text(withWarnings(warnings, `Sent ${String(payload['key'])}.`));
       }),

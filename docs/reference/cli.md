@@ -29,12 +29,12 @@ fallback; `--no-enter` uses the old body. CLI JSON keeps its legacy fields on
 fallback. A marked request is not replayed if the daemon changes after
 preflight.
 
-In Codex, `type <id> <text> --no-enter` followed by `key <id> enter` waits
-only for the time left in the paste window. Once the window has passed, Enter
-is written immediately. ShellPuppet then checks the composer. If the same
-draft remains, it can send Enter once more. The key result and audit record
-say `submitted` when the screen shows the submission, or `unconfirmed` when
-ShellPuppet cannot tell. A retry is marked with `submitRetried: true`.
+For Codex, use `type <id> <text> --enter` to submit a draft with the composer
+checks and one possible retry. After `--no-enter`, a separate `key <id> enter`
+requested inside the paste window waits for the time remaining, up to 1,500 ms.
+Other input can proceed during the wait. ShellPuppet writes Enter once if the
+same draft still owns the composer. Otherwise the result and audit record say
+`not-sent` and give the reason. After the paste window, Enter acts immediately.
 
 ## Scheduled prompts
 

@@ -1,6 +1,31 @@
-import { expect, it } from 'vitest';
-import { eventually } from './helpers.js';
+import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, it, vi } from 'vitest';
+import { api, eventually } from './helpers.js';
 import { mailFixture } from './nudge-fixture.js';
+
+it.each(['codex-hidden', 'codex-visible'])('protects buffered personal input across an unrelated turn (%s)', async mode => {
+  const f = await mailFixture(mode);
+  const path = '/sessions/' + f.session.id;
+  await f.session.resize(194, 101); // Dimensions of the recorded independent turn.
+  const personal = 'unfinished personal text';
+  await api(f.td.port, f.td.token, path + '/input', { body: { data: personal }, headers: { 'x-shellpuppet-submit': 'off' } });
+  const result = await api(f.td.port, f.td.token, path + '/key', { body: { key: 'enter' } });
+  writeFileSync(f.file + '.busy', '');
+  await eventually(() => f.session.getScreen().includes('esc to interrupt'));
+  writeFileSync(f.file + '.idle', '');
+  await eventually(() => f.session['pendingComposerVerdict']().ready);
+  await delay(1650); // The idle screen now qualifies for delivery apart from the person's input.
+  const mail = await f.send();
+  await f.tick();
+  const later = Date.now() + 10_001;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+  try { await f.tick(); } finally { clock.mockRestore(); }
+  expect(f.input()).toBe(personal + (mode === 'codex-visible' ? '\r' : ''));
+  expect(existsSync(f.file + '.consumed')).toBe(false);
+  expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
+  expect(result.body).toMatchObject(mode === 'codex-visible' ? { ok: true } : { outcome: 'not-sent' });
+}, 45_000);
 
 it.each(['\r', '\x15'])('delivers after a person submits or clears their draft with %j', async key => {
   const f = await mailFixture('editor');

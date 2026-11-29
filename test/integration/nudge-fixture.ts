@@ -27,11 +27,11 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
   recipients: Record<string, string>) {
   const profiles = Object.entries(recipients).map(([name, mode]) => ({
     name, role: 'chair', command: process.execPath, shell: false, cwd: options.home,
-    args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures/nudge-tui.mjs'), mode,
+    args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures', mode.startsWith('codex-') ? 'buffered-codex.mjs' : 'nudge-tui.mjs'), mode,
       join(options.home, name + '.input'), join(options.home, name + '.read')],
-    ...(mode === 'shell' ? {} : { agent: 'claude' }),
+    ...(mode === 'shell' ? {} : { agent: mode.startsWith('codex-') ? 'codex' : 'claude' }),
   }));
-  const { launcher, problems } = parseLauncher({ profiles }, new Set(['claude']));
+  const { launcher, problems } = parseLauncher({ profiles }, new Set(['claude', 'codex']));
   if (problems.length) throw new Error(problems.join('\n'));
   const td: TestDaemon = await startTestDaemon({ ...options, launchProfiles: launcher,
     dashboardSessionFactory: session => td.daemon['manager'].create({ ...session, cols: 120, rows: 34 }),
