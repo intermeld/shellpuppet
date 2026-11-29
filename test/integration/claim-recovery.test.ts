@@ -166,7 +166,7 @@ it.each(adapters)('clears an expired ordinary claim before release with the $lab
     const directory = await call('session_directory');
     expect(directory.isError).toBe(true);
     if (entry === comparisonAdapter) {
-      expect((directory.content as { text: string }[])[0]?.text).toBe('Not a messaging participant.');
+      expect((directory.content as { text: string }[])[0]).toEqual({ type: 'text', text: 'Not a messaging participant.' });
     } else expect(directory.content).toEqual([{ type: 'text', text: refusal }, { type: 'text', text: hint }]);
     const release = await call('session_release');
     expect(release.isError).toBeFalsy();
