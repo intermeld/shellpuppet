@@ -224,3 +224,19 @@ it('refreshes catalogue problems after a valid save repairs degraded startup', a
   expect(reload.status.reason).toBeUndefined();
   expect(changed.mock.calls[0]?.[0]).toEqual(['launcher']);
 });
+
+it('publishes the current watcher health after asynchronous grant preparation', async () => {
+  let finish!: () => void;
+  const preparation = new Promise<void>(resolve => { finish = resolve; });
+  const reload = new ConfigReload(parseConfigCandidate('{}'), {
+    ownsHome: () => true, audit: vi.fn(), changed: vi.fn(), log: vi.fn(),
+    saveGrants: async (_names, _read, audit) => { await preparation; audit(); return true; },
+  });
+  reload.status.watcher = 'watching';
+  const saving = reload.reconcile({ text: JSON.stringify({ launcher: { profiles: [], sessionLaunch: ['desk'] } }),
+    current: () => true });
+  reload.status.watcher = 'polling';
+  finish();
+  await saving;
+  expect(reload.status).toMatchObject({ revision: 2, outcome: 'applied', watcher: 'polling' });
+});

@@ -237,23 +237,19 @@ export class ConfigReload {
       messaging: desired.messaging,
       launchesPerMinute: desired['launcher.launchesPerMinute'],
       schedules: changed.includes('schedules') ? this.state.schedules.withSchedules(desired.schedules) : this.state.schedules };
-    const now = new Date().toISOString();
-    const status: ConfigReloadStatus = { revision: Math.max(1, this.status.revision + Number(applied)),
-      lastAttempt: now, lastAccepted: now, watcher: this.status.watcher, needsDaemonRestart: pending.filter(key => key.startsWith('daemon.')),
-      needsMcpRestart: pending.filter(key => key.startsWith('mcp.')),
-      outcome: applied ? 'applied' : sections.length ? 'pending' : 'unchanged' };
     if (!this.hooks.ownsHome() || !read.current()) return;
+    const savingGrants = changed.includes('launcher.sessionLaunch') && this.hooks.saveGrants !== undefined;
     if (sections.length) {
       const stale = new Error('Configuration changed during preparation.');
       const auditFailure = new Error('Could not append the required configuration audit record.');
       const audit = () => {
         if (!read.current() || !this.hooks.ownsHome()) throw stale;
-        try { this.hooks.audit(applied ? 'config-reload' : 'config-pending', sections); }
+        try { this.hooks.audit(savingGrants ? 'config-reload-attempt' : applied ? 'config-reload' : 'config-pending', sections); }
         catch { throw auditFailure; }
       };
       try {
-        if (changed.includes('launcher.sessionLaunch') && this.hooks.saveGrants) {
-          if (!await this.hooks.saveGrants(desired['launcher.sessionLaunch'], read, audit)) return;
+        if (savingGrants) {
+          if (!await this.hooks.saveGrants!(desired['launcher.sessionLaunch'], read, audit)) return;
         } else {
           audit();
         }
@@ -265,11 +261,21 @@ export class ConfigReload {
     const previousAgents = this.state.agents;
     this.state = state;
     this.desired = desired;
-    this.status = status;
+    const now = new Date().toISOString();
+    this.status = { revision: Math.max(1, this.status.revision + Number(applied)),
+      lastAttempt: now, lastAccepted: now, watcher: this.status.watcher, needsDaemonRestart: pending.filter(key => key.startsWith('daemon.')),
+      needsMcpRestart: pending.filter(key => key.startsWith('mcp.')),
+      outcome: applied ? 'applied' : sections.length ? 'pending' : 'unchanged' };
     this.hadFile ||= read.text !== undefined;
     this.previousText = read.text;
     this.readFailed = false;
     if (sections.length) {
+      if (savingGrants) {
+        // The required attempt was recorded while the accepted claims were still in place.
+        // Once the rename commits, an unavailable completion log cannot undo the grant.
+        try { this.hooks.audit('config-reload', sections); }
+        catch { this.hooks.log('Could not record completion of the audited grant change.'); }
+      }
       try { this.hooks.changed(sections, changed, previousAgents); }
       catch { this.hooks.log('Could not notify every configuration subscriber.'); }
       this.hooks.log(applied ? 'Configuration applied' : 'Configuration needs a restart');
