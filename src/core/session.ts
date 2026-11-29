@@ -69,7 +69,7 @@ interface MailAttempt extends MailNudge {
   lastKey?: { output: number; draftSeen: boolean; retried: boolean };
   audited: boolean;
 }
-type MailNudgeResult = { outcome: 'wait' } | { outcome: 'done' } |
+type MailNudgeResult = { outcome: 'wait' | 'unknown' } | { outcome: 'done' } |
   { outcome: 'sent' | 'unconfirmed'; ids: string[]; queued: boolean };
 
 export class MailNudgeWriteError extends Error {
@@ -1453,11 +1453,13 @@ export class Session implements WaitTarget {
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
   deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
     onConfirmed?: (ids: string[], queued: boolean) => void): Promise<MailNudgeResult> {
-    if (!this.painted || !this.agentModule?.nudge || !this.agentModule.input?.submit) {
-      return Promise.resolve({ outcome: 'wait' });
+    if (!this.painted) return Promise.resolve({ outcome: 'wait' });
+    if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
+      return Promise.resolve({ outcome: 'unknown' });
     }
-    if (batch && !this.hasUnconfirmedMail && !this.nudgeState(now(), undefined, true).ready) {
-      return Promise.resolve({ outcome: 'wait' });
+    if (batch && !this.hasUnconfirmedMail) {
+      const state = this.nudgeState(now(), undefined, true);
+      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait' });
     }
     const confirmed = this.confirmedMailVersion;
     this.submissionsQueued++;
@@ -1506,7 +1508,7 @@ export class Session implements WaitTarget {
     if (!attempt) {
       // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), undefined, true);
-      if (!state.ready) return { outcome: 'wait' };
+      if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait' };
       this.unconfirmedNudge = undefined;
       if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines } = this.renderer.snapshot();
@@ -2591,7 +2593,7 @@ export class Session implements WaitTarget {
   private trackStartupReadiness(): void {
     if (this.startupReadiness === undefined) return;
     // Restart after a question without extending the session's tracking budget.
-    void trackReadiness(this, this.startupReadiness, true, this.createdAt.getTime() + MAX_WAIT_TIMEOUT_MS)
+    void trackReadiness(this, this.startupReadiness, true, this.createdAt.getTime() + MAX_WAIT_TIMEOUT_MS, () => this.nudgeView())
       .then(matched => this.recordReadiness(matched, matched ? 'condition-met' : this.exited ? 'exited' : 'timeout'));
   }
 

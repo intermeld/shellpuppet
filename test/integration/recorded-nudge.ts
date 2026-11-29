@@ -7,21 +7,22 @@ import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
-export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude') {
+export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude',
+  options?: { cols: number; rows: number; waitReady?: boolean }) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];
   const observed: { write(data: string): void } = { write() {} };
   const [cols, rows] = { claude: [120, 34], hermes: [105, 37], grok: [187, 14] }[agent] as [number, number];
   const pty = {
-    pid: 0, cols, rows,
+    pid: 0, cols: options?.cols ?? cols, rows: options?.rows ?? rows,
     process: 'nudge-recorder', handleFlowControl: false,
     onData(fn) { dataListener = fn; return { dispose() {} }; },
     onExit(fn) { exitListener = fn; return { dispose() {} }; },
     write(data) { const text = data.toString(); writes.push(text); observed.write(text); },
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols: pty.cols, rows: pty.rows },
+  const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols, rows, ...options },
     { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
@@ -42,8 +43,8 @@ export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude') 
     bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
 }
 
-export function recordedMailbox(session: Session) {
-  const mailbox = new Mailbox({ enabled: true, policy: () => true });
+export function recordedMailbox(session: Session, now = () => session.lastChangeAt() + 2000) {
+  const mailbox = new Mailbox({ enabled: true, policy: () => true, now });
   mailbox.register({ kind: 'session', id: session.id, name: 'recipient' });
   const sender = mailbox.claim('sender');
   const daemon = Object.create(Daemon.prototype) as Daemon;
@@ -51,7 +52,7 @@ export function recordedMailbox(session: Session) {
     deliver: (id, wrote) => daemon['deliverNudge'](id, wrote) });
   const audits: { action: string; meta: unknown }[] = [];
   Object.assign(daemon, { mailbox, manager: { get: () => session }, nudges: scheduler,
-    now: () => session.lastChangeAt() + 2000, pendingSchedules: new Map(),
+    now, pendingSchedules: new Map(),
     audit: { record(_actor: string, action: string, _id: string, meta: unknown) { audits.push({ action, meta }); } } });
   const send = () => {
     const { id } = mailbox.send(sender.claimId, 'recipient', 'mail');

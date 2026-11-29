@@ -17,5 +17,5 @@ export const hermes: AgentModule = {
   },
   input: { submit: { key: '\r', auto: true, delayMs: 150, matches: data => submittingText(data) || /^ +\r$/u.test(data) } },
   nudge: { readiness, composerBlock, confirmQueued, queueKey: '\t' },
-  readiness: { readyScreen },
+  readiness: { readyScreen: (screen, view) => view ? readiness(view()) === 'ready' : readyScreen(screen) },
 };

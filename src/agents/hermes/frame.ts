@@ -3,10 +3,11 @@ import type { CellStyle, StyledLine } from '../../core/renderer.js';
 export const GOLD = '#ffbf00';
 export const CREAM = '#fff8dc';
 const GREY = '#8b8682';
-export const hints = new Set([
+const hints = new Set([
   'Set a reminder or schedule a recurring task',
   'Draft a reply to the last email in my inbox',
   'Plan a feature, then build it step by step',
+  'Explain this error and how to fix it',
 ]);
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
 const welcome = 'Welcome to Hermes Agent! Type your message or /help for commands.';
@@ -65,7 +66,7 @@ function welcomeAbove(rows: readonly string[], top: number): boolean {
   return top >= 3 && rows[top - 3] === welcome && rows[top - 2]!.startsWith('✦ Tip: ') && rows[top - 1] === '';
 }
 
-/** The start wait receives text only. Input additionally requires the live ink and cursor. */
+/** Text-only callers can recognise the recorded phrases within the full idle frame. */
 export function readyScreen(screen: string): boolean {
   const rows = screen.trimEnd().split('\n').map(row => row.trimEnd());
   const [top, input, bottom, footer] = rows.slice(-4);
@@ -120,7 +121,8 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
     // The classic input widget explicitly starts a new row one cell before
     // the physical margin. Its continuation has no prefix or indentation.
     if (!row.wrapped && !(previous.text.length === edge.text.length && /^[\x20-\x7e❯☤]+$/u.test(previous.text) &&
-      row.text !== '' && ink(row, 0, row.text.length, s => s.fg === null && !s.bold && !s.italic))) break;
+      row.text !== '' && ink(row, 0, row.text.length, s => (s.fg === null || (kind !== 'busy' && s.fg === CREAM)) &&
+        !s.bold && !s.italic))) break;
     first--;
   }
   const top = first - 1;

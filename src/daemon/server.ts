@@ -3016,6 +3016,16 @@ export class Daemon {
   }
 
   private async deliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done'> {
+    const result = await this.tryDeliverNudge(id, onWrite, confirmOnly);
+    if (!confirmOnly) {
+      for (const messageId of this.mailbox.observeNudgeHold(id, result === 'unknown')) {
+        this.audit.record('daemon', 'nudge-held', id, { reason: 'unknown-composer', messageIds: [messageId], count: 1 });
+      }
+    }
+    return result === 'unknown' ? 'wait' : result;
+  }
+
+  private async tryDeliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done' | 'unknown'> {
     const session = this.manager.get(id);
     if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return 'wait';

@@ -271,9 +271,9 @@ and clarification output. It hides the dim reasoning blocks, the spinner
 caption and transcript rows whose source is unclear. A result needs a
 completed turn and the idle composer.
 
-The grey input rules, usage footer and cursor identify the composer. A
-known suggestion appears in italic dark gold on the welcome screen and
-after a completed turn. Typed input uses the default foreground. Enter
+The grey input rules, usage footer and cursor identify the composer. Rotating
+suggestions such as `Explain this error and how to fix it` appear in italic
+grey or dark gold. Typed input uses the default foreground or cream. Enter
 requires the exact draft through its final cursor position, including
 wrapped rows. During a turn, Enter redirects it. ShellPuppet queues a nudge
 with Tab after the empty redirect hint settles and the typed line appears.

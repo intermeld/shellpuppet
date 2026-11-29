@@ -27,6 +27,7 @@
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { NUDGE_QUIET_MS } from './nudge.js';
 
 /** A participant name: 1 to 40 letters, digits, dots, underscores or hyphens. */
 export const NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
@@ -158,6 +159,7 @@ export interface SavedClaim {
 }
 
 interface ParticipantRecord {
+  unknownComposerSince?: number;
   kind: ParticipantKind;
   id: string;
   name: string;
@@ -169,6 +171,7 @@ interface ParticipantRecord {
 }
 
 interface StoredMessage {
+  unknownHoldReported?: true;
   id: string;
   /** Send order, monotonic for the life of the module. */
   seq: number;
@@ -590,6 +593,22 @@ export class Mailbox extends EventEmitter {
         this.emit('state', { id: message.id, state: 'nudged' });
       }
     }
+  }
+
+  /** Report each waiting ID once after consecutive scans find an unknown composer. */
+  observeNudgeHold(readerId: string, unknownComposer: boolean): string[] {
+    const recipient = this.participants.get(readerId);
+    if (!recipient) return [];
+    if (!unknownComposer) {
+      delete recipient.unknownComposerSince;
+      return [];
+    }
+    const now = this.now();
+    recipient.unknownComposerSince ??= now;
+    if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
+    const newlyHeld = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' && !m.unknownHoldReported);
+    for (const message of newlyHeld) message.unknownHoldReported = true;
+    return newlyHeld.map(m => m.id);
   }
 
   // ------------------------------------------------------------------ reading

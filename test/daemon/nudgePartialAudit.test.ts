@@ -15,6 +15,7 @@ function failingDelivery(error: Error): { daemon: Daemon; session: Session;
   const daemon = Object.create(Daemon.prototype) as Daemon;
   Object.assign(daemon, { manager: { get: () => session }, mailbox: {
     participant: () => ({ kind: 'session' }),
+    observeNudgeHold: () => [],
     inbox: () => [{ id: 'm1', state: 'waiting', from: { name: 'sender' } }],
   }, audit: { record: (_actor: string, action: string, _id: string,
     meta: Record<string, unknown>) => { audit.push({ action, meta }); } } });
