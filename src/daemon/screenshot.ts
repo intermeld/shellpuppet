@@ -226,7 +226,7 @@ export class DevTools {
         return;
       }
       if (typeof message.id !== 'number') {
-        if (message.method && message.sessionId) this.events.emit(message.sessionId + ':' + message.method, message.params);
+        if (message.method) this.events.emit((message.sessionId ?? '') + ':' + message.method, message.params);
         return;
       }
       const waiter = this.pending.get(message.id);
@@ -260,7 +260,7 @@ export class DevTools {
     return () => { this.events.off(key, listener); };
   }
 
-  send<T>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
+  send<T>(method: string, params: Record<string, unknown> = {}, sessionId?: string, deadline = this.deadline): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       // Every call shares the capture's deadline: a browser that accepts the
@@ -273,7 +273,7 @@ export class DevTools {
             reject(new Error(`DevTools did not answer ${method} in time.`));
           }
         },
-        Math.max(0, this.deadline - Date.now()),
+        Math.max(0, Math.min(deadline, this.deadline) - Date.now()),
       );
       this.pending.set(id, {
         method,
@@ -383,21 +383,80 @@ export function captureBrowserArgs(profileDir: string, width: number, height: nu
 }
 
 /** Reuse the launch page once registered; retain the old path if it never appears. */
-export async function capturePageTarget(cdp: Pick<DevTools, 'send'>, deadline: number): Promise<string> {
-  const pageDeadline = Math.min(deadline, Date.now() + 2_000);
-  for (;;) {
-    const reply = await cdp.send<{ targetInfos?: { targetId: string; type: string; url: string }[] }>(
-      'Target.getTargets',
-    );
-    const initial = Array.isArray(reply?.targetInfos) ? reply.targetInfos.find(
-      (target) => target?.type === 'page' && target.url === 'about:blank' && typeof target.targetId === 'string',
-    ) : undefined;
-    if (initial !== undefined) return initial.targetId;
-    if (Date.now() >= pageDeadline) break;
-    await sleep(Math.min(50, pageDeadline - Date.now()));
-  }
+export async function capturePageTarget(cdp: Pick<DevTools, 'send' | 'onEvent'>, deadline: number): Promise<string> {
+  let announce!: (target?: string) => void;
+  const page = new Promise<string | undefined>(resolve => { announce = resolve; });
+  const register = ({ targetInfo }: Record<string, unknown>) => {
+    const target = targetInfo as { type?: string; url?: string; targetId?: string } | undefined;
+    if (target?.type === 'page' && target.url === 'about:blank' && typeof target.targetId === 'string') {
+      announce(target.targetId);
+    }
+  };
+  const created = cdp.onEvent('', 'Target.targetCreated', register);
+  const changed = cdp.onEvent('', 'Target.targetInfoChanged', register);
+  const timer = setTimeout(announce, Math.min(2000, Math.max(0, deadline - Date.now())));
+  try {
+    await cdp.send('Target.setDiscoverTargets', { discover: true });
+    const target = await page;
+    if (target !== undefined) return target;
+  } finally { clearTimeout(timer); created(); changed(); }
   const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
   return targetId;
+}
+
+async function openCapturePage(cdp: DevTools, deadline: number, options: CaptureOptions): Promise<string> {
+  let target = await capturePageTarget(cdp, deadline);
+  const prepare = async (until: number) => {
+    const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget',
+      { targetId: target, flatten: true }, undefined, until);
+    const send = (method: string, params = {}) => cdp.send(method, params, sessionId, until);
+    await send('Page.enable');
+    await send('Page.bringToFront');
+    if (options.cpuThrottlingRate !== undefined) await send('Emulation.setCPUThrottlingRate', { rate: options.cpuThrottlingRate });
+    if (options.beforeNavigateScript !== undefined) {
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: options.beforeNavigateScript });
+    }
+    await send('Emulation.setDeviceMetricsOverride',
+      { width: options.width, height: options.height, deviceScaleFactor: 1, mobile: false });
+    return sessionId;
+  };
+  try {
+    // Reserve half the remaining budget for a fresh renderer and navigation.
+    return await prepare(Date.now() + (deadline - Date.now()) / 2);
+  } catch (error) {
+    if (!(error instanceof Error) || !/^DevTools did not answer [\w.]+ in time\.$/.test(error.message) ||
+      Date.now() >= deadline) throw error;
+    // No URL or grant has been sent yet. Keep one tab alive while discarding
+    // the unresponsive blank target, then configure the replacement once.
+    const replacement = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
+    await cdp.send('Target.closeTarget', { targetId: target });
+    target = replacement.targetId;
+    return prepare(deadline);
+  }
+}
+
+async function navigateCapturePage(cdp: DevTools, sessionId: string, url: string, deadline: number) {
+  const committed = new Set<string>();
+  let wanted: string | undefined;
+  let observed: (() => void) | undefined;
+  const unsubscribe = cdp.onEvent(sessionId, 'Page.frameNavigated', ({ frame }) => {
+    const main = frame as { parentId?: string; loaderId: string };
+    if (main.parentId !== undefined) return;
+    committed.add(main.loaderId);
+    if (wanted === main.loaderId) observed?.();
+  });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const reply = await cdp.send<{ loaderId?: string; errorText?: string }>('Page.navigate', { url }, sessionId);
+    if (reply.errorText) throw new Error('The capture page navigation failed: ' + reply.errorText);
+    wanted = reply.loaderId;
+    if (wanted === undefined || committed.has(wanted)) return;
+    await new Promise<void>((resolve, reject) => {
+      observed = resolve;
+      timer = setTimeout(() => reject(new Error('The capture page did not commit its navigation in time.')),
+        Math.max(0, deadline - Date.now()));
+    });
+  } finally { clearTimeout(timer); unsubscribe(); }
 }
 
 /**
@@ -437,42 +496,14 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
     ws = await connect(endpoint, deadline);
     cdp = new DevTools(ws, deadline);
 
-    // The command-line page can register after DevTools accepts a connection.
-    // Reuse it when present rather than leaving the capture in a background tab.
-    const targetId = await capturePageTarget(cdp, deadline);
-    const attached = await cdp.send<{ sessionId: string }>('Target.attachToTarget', {
-      targetId,
-      flatten: true,
-    });
-    sessionId = attached.sessionId;
     stage = 'page setup';
-    await cdp.send('Page.enable', {}, sessionId);
-    // The launch page may exist without being the active tab. Keyboard input
-    // and clipboard access need the capture page to have window focus.
-    await cdp.send('Page.bringToFront', {}, sessionId);
-    if (options.cpuThrottlingRate !== undefined) {
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: options.cpuThrottlingRate }, sessionId);
-    }
-    if (options.beforeNavigateScript !== undefined) {
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument',
-        { source: options.beforeNavigateScript }, sessionId);
-    }
-    // The window size is an OUTER size, and Chromium enforces a minimum of
-    // its own, so a window size alone gives a picture smaller than asked for
-    // or, below the minimum, a different shape altogether (200×200 asked,
-    // 504×104 drawn). The viewport is set directly instead, at one CSS pixel
-    // per device pixel.
-    await cdp.send(
-      'Emulation.setDeviceMetricsOverride',
-      { width: options.width, height: options.height, deviceScaleFactor: 1, mobile: false },
-      sessionId,
-    );
+    sessionId = await openCapturePage(cdp, deadline, options);
 
     const url =
       options.drive === true
         ? options.viewerUrl
         : `${options.viewerUrl}${options.viewerUrl.includes('?') ? '&' : '?'}capture=1${options.hiddenRows === undefined ? '' : '&redact=1'}`;
-    await cdp.send('Page.navigate', { url }, sessionId);
+    await navigateCapturePage(cdp, sessionId, url, deadline);
     timings['navigationMs'] = Date.now() - started;
     stage = 'readiness probe';
 

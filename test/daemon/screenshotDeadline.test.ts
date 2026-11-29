@@ -19,37 +19,42 @@ import {
 describe('capture page selection', () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  function discovery() {
+    const events = new EventEmitter();
+    const send = vi.fn((method: string) => Promise.resolve(method === 'Target.createTarget' ? { targetId: 'fallback' } : {}));
+    const cdp = { send, onEvent(_session: string, method: string, listener: () => void) {
+      events.on(method, listener);
+      return () => { events.off(method, listener); };
+    } } as unknown as Pick<DevTools, 'send' | 'onEvent'>;
+    return { cdp, events, send };
+  }
+
   it('waits for the initial page before creating another target', async () => {
     vi.useFakeTimers();
-    const send = vi.fn((method: string): Promise<unknown> => {
-      if (method !== 'Target.getTargets') throw new Error(`Unexpected ${method}`);
-      return Promise.resolve({ targetInfos: send.mock.calls.length === 1 ? [] :
-        [{ targetId: 'initial', type: 'page', url: 'about:blank' }] });
-    });
-    const selected = capturePageTarget({ send } as unknown as Pick<DevTools, 'send'>, Date.now() + 5_000);
+    const { cdp, events, send } = discovery();
+    const selected = capturePageTarget(cdp, Date.now() + 5_000);
     await vi.advanceTimersByTimeAsync(50);
+    events.emit('Target.targetInfoChanged', { targetInfo: { targetId: 'initial', type: 'page', url: 'about:blank' } });
     expect(await selected).toBe('initial');
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.map(([method]) => method)).toEqual(['Target.setDiscoverTargets']);
   });
 
   it('falls back to creating a page when the initial page never registers', async () => {
     vi.useFakeTimers();
-    const send = vi.fn((method: string): Promise<unknown> => Promise.resolve(method === 'Target.getTargets'
-      ? { targetInfos: [] } : { targetId: 'fallback' }));
-    const selected = capturePageTarget({ send } as unknown as Pick<DevTools, 'send'>, Date.now() + 5_000);
+    const { cdp, send } = discovery();
+    const selected = capturePageTarget(cdp, Date.now() + 5_000);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await selected).toBe('fallback');
     expect(send.mock.calls.at(-1)?.[0]).toBe('Target.createTarget');
-    expect(send.mock.calls.length).toBeGreaterThan(2);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it.each([undefined, {}, { targetInfos: null }, { targetInfos: 'invalid' },
-    { targetInfos: [null, { type: 'page', url: 'about:blank' }] }])(
-    'falls back when target discovery returns %j', async reply => {
+  it.each([undefined, {}, null, 'invalid', { type: 'page', url: 'about:blank' }])(
+    'falls back when target discovery announces %j', async targetInfo => {
       vi.useFakeTimers();
-      const send = vi.fn((method: string): Promise<unknown> => Promise.resolve(method === 'Target.getTargets'
-        ? reply : { targetId: 'fallback' }));
-      const selected = capturePageTarget({ send } as unknown as Pick<DevTools, 'send'>, Date.now() + 5_000);
+      const { cdp, events, send } = discovery();
+      const selected = capturePageTarget(cdp, Date.now() + 5_000);
+      events.emit('Target.targetCreated', { targetInfo });
       await vi.advanceTimersByTimeAsync(2_000);
       expect(await selected).toBe('fallback');
       expect(send.mock.calls.at(-1)?.[0]).toBe('Target.createTarget');
