@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { eventually } from './helpers.js';
 
 it('records the queued audit flag when Grok paints the occupied busy composer', async () => {
   const f = recordedSession('grok');
@@ -20,7 +21,10 @@ it('records the queued audit flag when Grok paints the occupied busy composer', 
   const mail = recordedMailbox(f.session);
   mail.send();
   f.observed.write = data => paint(data === '\r' ? '' : data);
-  await mail.tick();
+  await eventually(async () => {
+    await mail.tick();
+    return mail.audits.length > 0;
+  });
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: batch.ids, count: 1, queued: true } }]);
 });

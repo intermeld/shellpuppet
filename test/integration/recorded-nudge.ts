@@ -5,6 +5,7 @@ import { Session } from '../../src/core/session.js';
 import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
+import { eventually } from './helpers.js';
 
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
 export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude',
@@ -30,6 +31,12 @@ export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude',
   const line = (draft: string) => dataListener('\x1b[31;1H\x1b[J❯\u00a0' + draft +
     '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
   const deliver = () => session.deliverMailNudge(batch, () => session.lastChangeAt() + 2000);
+  const expectSent = () => eventually(async () => {
+    const result = await deliver();
+    if (result.outcome === 'wait') return false;
+    expect(result).toMatchObject({ outcome: 'sent', ids: batch.ids });
+    return true;
+  });
   const settle = async () => {
     await session.snapshot();
     session.nudgeState(session.lastChangeAt());
@@ -39,7 +46,7 @@ export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude',
     paint(file);
     await settle();
   };
-  return { session, writes, observed, paint, line, deliver, prepare, settle,
+  return { session, writes, observed, paint, line, deliver, expectSent, prepare, settle,
     bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
 }
 

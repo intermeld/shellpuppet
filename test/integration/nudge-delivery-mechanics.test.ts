@@ -217,7 +217,7 @@ it('recovers a buffered paste after a pre-key drain times out without repeating 
   } finally { held = false; release(); drain.mockRestore(); }
   // The programme has the body buffered but the composer still looks empty.
   f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-thinking'); };
-  expect((await f.deliver()).outcome).toBe('sent');
+  await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
