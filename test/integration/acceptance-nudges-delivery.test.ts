@@ -31,7 +31,7 @@ it('1. keeps mail waiting after an empty repaint, nudges again, and retries only
 
   const retried = body + '\r' + body;
   await expect.poll(s.bytes, { timeout: 12_000 }).toContain(retried + '\r\r\r');
-  expect(await s.screen()).toContain(body);
+  await expect.poll(s.screen, { timeout: 5000 }).toContain(body);
   expect(await s.state(id)).toBe('waiting');
   expect(s.audits('nudge')).toHaveLength(0);
 

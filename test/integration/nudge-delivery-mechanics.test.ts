@@ -12,13 +12,30 @@ it.each([
   { mode: 'unpainted', interval: 1, perMinute: 1, name: 'global cap' },
 ])('charges an unconfirmed operation against the $name', async ({ mode, interval, perMinute }) => {
   const f = await mailFixture(mode);
-  f.td.daemon['nudges'].setLimits(interval, perMinute);
+  const scheduler = f.td.daemon['nudges'];
+  scheduler.setLimits(interval, perMinute);
+  let now = Date.now();
+  vi.spyOn(scheduler['options'], 'now').mockImplementation(() => now);
   const mail = await f.send();
-  await f.tick();
-  const first = f.input();
-  expect(first).toBe(mail.line + (mode === 'withhold' ? '\r\r' : '\r'));
+  await eventually(async () => { await f.tick(); return f.session.hasUnconfirmedMail; });
+  expect(scheduler['lastSent'].get(f.session.id)).toBe(now);
+  // A busy renderer can defer a key to the next eligible scan. Advance only
+  // the limiter's clock until the daemon records its decision for this ID.
+  const decided = () => mode === 'withhold'
+    ? f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(mail.id))
+    : f.session['unconfirmedNudge']?.lastKey !== undefined;
+  await eventually(async () => {
+    if (decided()) return true;
+    now += 60_000;
+    await f.tick();
+    return decided();
+  });
+  const first = mail.line + (mode === 'withhold' ? '\r\r' : '\r');
+  await expect.poll(f.input).toBe(first);
   if (mode === 'unpainted') await eventually(() => f.session.nudgeReady(Date.now()));
+  const deliver = vi.spyOn(scheduler['options'], 'deliver');
   await f.tick();
+  expect(deliver).not.toHaveBeenCalled();
   expect(f.input()).toBe(first);
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
 });
