@@ -157,7 +157,7 @@ it.for(['keep', 'drop', 'dismiss', 'reload', 'pop'])(
     drive: true, probeOnly: true, timeoutMs: 80_000,
     probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
       document.querySelector('.pane-size')?.textContent.includes('×') ? true : null)()`,
-    interact: async ({ evaluate, send }) => {
+    interact: async ({ evaluate, send, openPage }) => {
       await evaluate(`(() => {
         window.__humanStream = __dashboardDiagnostics.streams.findLast(entry =>
           entry.socket.readyState === 1 && entry.url.endsWith('/sessions/${id}/stream'));
@@ -167,19 +167,14 @@ it.for(['keep', 'drop', 'dismiss', 'reload', 'pop'])(
       await eventually(async () => await evaluate(
         "__humanStream.geometry.slice(__beforeFit).some(frame => frame.control === 'yours')") === true,
         10_000, 50, 'acknowledged human Fit');
-      const target = await send('Target.createTarget', { url: 'about:blank', newWindow: true }, true) as { targetId: string };
-      const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
+      const { sessionId } = await openPage({ url: `${new URL(urls.at(-1)!).origin}/dashboard`, newWindow: true,
+        viewport: { width: 1400, height: 900 }, beforeNavigateScript: dashboardDiagnosticsScript });
       const second = async (expression: string): Promise<unknown> => {
         const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true },
-          attached.sessionId) as { result: { value?: unknown }; exceptionDetails?: { text: string } };
+          sessionId) as { result: { value?: unknown }; exceptionDetails?: { text: string } };
         if (response.exceptionDetails) throw new Error(response.exceptionDetails.text);
         return response.result.value;
       };
-      await send('Page.enable', {}, attached.sessionId);
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: dashboardDiagnosticsScript }, attached.sessionId);
-      await send('Emulation.setDeviceMetricsOverride',
-        { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false }, attached.sessionId);
-      await send('Page.navigate', { url: `${new URL(urls.at(-1)!).origin}/dashboard` }, attached.sessionId);
       await eventually(async () => (await second(`!!window.ShellPuppetPane &&
         !!document.querySelector('meta[name="sp-csrf"]')`)) === true, 10_000);
       await second(`(() => {
@@ -733,19 +728,14 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
       [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics.streams.some(entry =>
         entry.url.endsWith('/sessions/' + pane.dataset.session + '/stream') &&
         entry.socket.readyState === 1 && entry.geometry.at(-1)?.control === 'yours')) ? true : null)()`,
-    interact: async ({ evaluate, send }) => {
-      const target = await send('Target.createTarget', { url: 'about:blank', newWindow: true }, true) as { targetId: string };
-      const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
+    interact: async ({ evaluate, send, openPage }) => {
+      const { sessionId } = await openPage({ url: `${new URL(urls.at(-1)!).origin}/dashboard`, newWindow: true,
+        viewport: { width: 1920, height: 1080 }, beforeNavigateScript: dashboardDiagnosticsScript });
       const evaluateSecond = async (expression: string): Promise<unknown> => {
         const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true },
-          attached.sessionId) as { result: { value?: unknown } };
+          sessionId) as { result: { value?: unknown } };
         return response.result.value;
       };
-      await send('Page.enable', {}, attached.sessionId);
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: dashboardDiagnosticsScript }, attached.sessionId);
-      await send('Emulation.setDeviceMetricsOverride',
-        { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false }, attached.sessionId);
-      await send('Page.navigate', { url: `${new URL(urls.at(-1)!).origin}/dashboard` }, attached.sessionId);
       const waitFor = async (step: string, read: () => Promise<unknown>, ready: (value: unknown) => boolean) => {
         let last: unknown;
         const started = Date.now();
@@ -811,7 +801,7 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
       };
       const readFirst = () => evaluate(state), readSecond = () => evaluateSecond(state);
       await waitFor('acknowledged restored takes', readFirst, value => owns(value, 4));
-      await send('Page.bringToFront', {}, attached.sessionId);
+      await send('Page.bringToFront', {}, sessionId);
       await waitFor('acknowledged second window fit', readSecond, value => owns(value, 1));
       await evaluate(`window.__recordFitStep('after acknowledgements')`);
       const first = await readFirst();
@@ -862,20 +852,15 @@ it('takes only the final grid when two window assignments arrive in separate ste
       [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics.streams.some(entry =>
         entry.url.endsWith('/sessions/' + pane.dataset.session + '/stream') &&
         entry.socket.readyState === 1 && entry.geometry.at(-1)?.control === 'yours')) ? true : null)()`,
-    interact: async ({ evaluate, send }) => {
-      const target = await send('Target.createTarget', { url: 'about:blank', newWindow: true }, true) as { targetId: string };
-      const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
+    interact: async ({ evaluate, send, openPage }) => {
+      const { sessionId } = await openPage({ url: `${new URL(urls.at(-1)!).origin}/dashboard`, newWindow: true,
+        viewport: { width: 1920, height: 1080 }, beforeNavigateScript: dashboardDiagnosticsScript });
       const evaluateSecond = async (expression: string): Promise<unknown> => {
         const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true },
-          attached.sessionId) as { result: { value?: unknown }; exceptionDetails?: { text: string; exception?: { description?: string } } };
+          sessionId) as { result: { value?: unknown }; exceptionDetails?: { text: string; exception?: { description?: string } } };
         if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
         return response.result.value;
       };
-      await send('Page.enable', {}, attached.sessionId);
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: dashboardDiagnosticsScript }, attached.sessionId);
-      await send('Emulation.setDeviceMetricsOverride',
-        { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false }, attached.sessionId);
-      await send('Page.navigate', { url: `${new URL(urls.at(-1)!).origin}/dashboard` }, attached.sessionId);
       type Grid = { cols: number; rows: number; control: string };
       type WindowState = { share: string; panes: { id: string; size: string }[];
         resizes: { url: string; cols: number; rows: number; take: boolean }[];
@@ -922,7 +907,7 @@ it('takes only the final grid when two window assignments arrive in separate ste
       // window foreground time to finish its own fit before checking both.
       await send('Page.bringToFront');
       await waitForQuietFit('settled initial primary fit', evaluate);
-      await send('Page.bringToFront', {}, attached.sessionId);
+      await send('Page.bringToFront', {}, sessionId);
       await waitForQuietFit('settled initial second fit', evaluateSecond);
       const clearResizes = 'window.__dashboardDiagnostics.streams.forEach(entry => { entry.resizes.length = 0; })';
       await evaluate(clearResizes);
@@ -952,7 +937,7 @@ it('takes only the final grid when two window assignments arrive in separate ste
             JSON.stringify(state.panes?.map(pane => pane.id)) === JSON.stringify([...ids.slice(0, 3), ids[4]]);
         });
       await waitForQuietFit('settled final primary fit', evaluate);
-      await send('Page.bringToFront', {}, attached.sessionId);
+      await send('Page.bringToFront', {}, sessionId);
       // Assignment is synchronous, but a take needs a daemon round trip. A
       // fitted second window says nothing about the primary window's reply.
       await waitFor('both final assignments and acknowledged fits',

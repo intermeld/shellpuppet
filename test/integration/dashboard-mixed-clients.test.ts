@@ -35,16 +35,11 @@ it('bounds resize frames across two dashboards and a passive single-session view
   await captureDashboard({ browser, viewerUrl: urls[0]!, width: 1400, height: 900, drive: true, probeOnly: true,
     beforeNavigateScript: `localStorage.setItem('shellpuppet.dashboard', JSON.stringify({ autoFit: false }))`,
     probe: `document.querySelector('.pane-size')?.textContent.includes('×')`, timeoutMs: 150_000,
-    interact: async ({ evaluate, send }) => {
+    interact: async ({ evaluate, send, openPage }) => {
       // All three documents share one browser. The new dashboard inherits the cookie
       // and has its own empty assignment. Only the passive viewer also sees the grid.
-      const openPage = async (url: string, width: number, height: number) => {
-        const { targetId } = await send('Target.createTarget', { url: 'about:blank' }, true) as { targetId: string };
-        const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true }, true) as { sessionId: string };
-        await send('Page.enable', {}, sessionId);
-        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId);
-        await send('Page.addScriptToEvaluateOnNewDocument', { source: dashboardDiagnosticsScript }, sessionId);
-        await send('Page.navigate', { url }, sessionId);
+      const instrumentPage = async (url: string, width: number, height: number) => {
+        const { sessionId } = await openPage({ url, viewport: { width, height }, beforeNavigateScript: dashboardDiagnosticsScript });
         const evaluatePage = async (expression: string) => {
           const response = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId) as {
             result: { value?: unknown }; exceptionDetails?: unknown };
@@ -54,9 +49,9 @@ it('bounds resize frames across two dashboards and a passive single-session view
         return { evaluatePage, resize: (w: number, h: number) => send('Emulation.setDeviceMetricsOverride',
           { width: w, height: h, deviceScaleFactor: 1, mobile: false }, sessionId) };
       };
-      const { evaluatePage: other } = await openPage(`http://127.0.0.1:${String(daemon.port)}/dashboard`, 1200, 800);
+      const { evaluatePage: other } = await instrumentPage(`http://127.0.0.1:${String(daemon.port)}/dashboard`, 1200, 800);
       await eventually(async () => await other(`document.getElementById('share-count')?.textContent.includes('0 of 1 here, 2 windows')`) === true);
-      const { evaluatePage: viewer, resize } = await openPage(viewerUrl, 1400, 900);
+      const { evaluatePage: viewer, resize } = await instrumentPage(viewerUrl, 1400, 900);
       const stream = `window.__dashboardDiagnostics?.streams.find(s => s.url.includes('/stream'))`;
       const geometry = `${stream}?.geometry.at(-1)`;
       await eventually(async () => await viewer(`!!${stream}?.geometry.length`) === true);

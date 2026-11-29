@@ -11,7 +11,8 @@ function transportFailure(message: string): string | undefined {
   if (message.includes('DevTools did not answer Runtime.evaluate in time')) {
     return message.includes('page did not answer') ? 'page evaluation unanswered' : undefined;
   }
-  if (message.includes('DevTools did not answer Page.enable in time')) return 'Page.enable unanswered';
+  const setup = /DevTools did not answer (Target\.(?:setDiscoverTargets|createTarget|attachToTarget|closeTarget)|Page\.(?:enable|bringToFront|addScriptToEvaluateOnNewDocument|navigate)|Emulation\.(?:setCPUThrottlingRate|setDeviceMetricsOverride)) in time\./.exec(message);
+  if (setup) return setup[1] + ' unanswered';
   if (/DevTools did not answer [\w.]+ in time/.test(message)) return 'DevTools command unanswered';
 }
 

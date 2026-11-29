@@ -115,6 +115,7 @@ it.skipIf(!browser)('replays cell and pixel mode changes with the same mouse rep
     }
     const result = await captureViewer({ browser: browser!,
       viewerUrl: new URL('../fixtures/mouse-encoding.html', import.meta.url).href,
+      replayableFile: true,
       width: 1000, height: 700, drive: true, probeOnly: true, probe: 'typeof mouseReport === "function"',
       interact: ({ evaluate }) => evaluate(`(async () => {
         const reports = [];
