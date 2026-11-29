@@ -11,15 +11,14 @@ it('4. delivers through mouse traffic and a click in the composer during paste (
   try {
     await expect.poll(() => s.audits('report').some(row => row.meta?.data === move), { timeout: 5000 }).toBe(true);
     const clicked = () => s.audits('report').find(row => row.meta?.data === click);
-    let clickDuringPaste = false;
-    s.observeSubmit(() => {
+    const clickDuringPaste = s.observeSubmit(() => {
       viewer.send(click);
       viewer.send('\x1b[<0;12;31m');
-    }, () => { clickDuringPaste = clicked() !== undefined; });
+    }, () => clicked() !== undefined, 5000);
     const id = await s.accepted('click');
     await expect.poll(clicked, { timeout: 5000 }).toBeDefined();
     await expect.poll(() => s.state(id), { timeout: 5000 }).toBe('nudged');
-    expect(clickDuringPaste, 'click reached the daemon during paste').toBe(true);
+    expect(clickDuringPaste(), 'click reached the daemon during paste').toBe(true);
     await s.scan(2000);
     // eslint-disable-next-line no-control-regex
     expect(s.bytes().replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '')).toBe(line(id) + '\r');

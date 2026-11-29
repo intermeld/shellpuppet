@@ -80,11 +80,10 @@ it('applies a person’s keystroke after the in-flight submit', async () => {
   const s = await station();
   await s.paint();
   const viewer = await s.viewer();
-  let inputDuringPaste = false;
-  s.observeSubmit(() => viewer.send('x'), () => { inputDuringPaste = s.audits('input').length > 0; });
+  const inputDuringPaste = s.observeSubmit(() => viewer.send('x'), () => s.audits('input').length > 0, 12_000);
   const body = line(await s.accepted('serial input'));
   await s.typed(body + '\rx');
-  expect(inputDuringPaste).toBe(true);
+  expect(inputDuringPaste()).toBe(true);
   await expect.poll(s.screen).toMatch(/^❯\s*x\s*$/mu);
 });
 
