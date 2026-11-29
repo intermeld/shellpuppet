@@ -261,11 +261,16 @@ it('submits a slowly painted paste within the original input operation', async (
       f.line(data.slice(0, 35));
     } else if (data === '\r') f.paint('reasoning/claude-answered');
   };
+  // The partial paints and the input deadline share a clock. Descheduling the
+  // test worker cannot consume the slot between two recorded renderer drains.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   try {
-    expect((await f.deliver()).outcome).toBe('sent');
+    const delivery = f.deliver();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await delivery).outcome).toBe('sent');
     expect(partialPolls).toBeGreaterThanOrEqual(3);
     expect(f.writes).toEqual([batch.line, '\r']);
-  } finally { drain.mockRestore(); }
+  } finally { vi.useRealTimers(); drain.mockRestore(); }
 });
 
 it('leaves mail waiting when an independent turn starts after an ignored submit', async () => {
