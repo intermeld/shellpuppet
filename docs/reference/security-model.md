@@ -285,11 +285,11 @@ from the profile's working directory. The folder's contents never choose the
 program, and a command that cannot be resolved refuses the launch with a 400.
 The audit line records both the written command and the file that ran.
 Global policy runs first; a profile `deny` can refuse a line the global mode
-allowed, and a profile `allow`, when present, must also match. A profile that
-does not parse is left out and named in `daemon.log`; the rest of the file
-still loads. With no profiles, the dashboard has nothing to start, and it can
-still watch and type. The page does not grow a way to edit profiles or
-policy: both are configuration, read when the daemon starts.
+allowed, and a profile `allow`, when present, must also match. At startup the daemon leaves out malformed profiles and
+records the problem in `daemon.log`. While running, it validates the whole
+file and keeps the last accepted configuration if an edit is invalid. With no
+profiles, the dashboard can still watch and type. Edit profiles and policy in
+the configuration file. A valid save updates both for subsequent launches.
 
 Under the Windows default shell, arguments are shell text: a metacharacter in
 a configured argument (`&`, `|`, `<`, `>`, `^`, `%`) is interpreted by
