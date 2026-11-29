@@ -468,6 +468,10 @@ it('uses the accepted idle limit on the next claim check against the original ac
     fs.writeFileSync(join(home, 'config.json'), JSON.stringify({ messaging: { ...messaging, claimIdleMinutes: 1 } }));
     await td.daemon['configWatcher']!.request();
     expect((await api(td.port, td.token, '/messages/inbox', { headers })).status).toBe(403);
+    const design = fs.readFileSync(join(repoRoot, 'docs/architecture/design.md'), 'utf8');
+    const guidance = design.split(/\r?\n\r?\n/).find(paragraph => paragraph.includes('`messaging.claimIdleMinutes`'));
+    expect(guidance).toBeDefined();
+    expect(guidance).not.toMatch(/next\s+daemon start/i);
   } finally { await td.stop(); }
 });
 
