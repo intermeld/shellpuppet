@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, onTestFinished, vi } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { parseDaemonConfig, type MessagingConfig } from '../../src/daemon/config.js';
-import { api, connectWs, makeTempHome, repoRoot, startTestDaemon, type ApiOptions } from './helpers.js';
+import { api, connectWs, eventually, makeTempHome, repoRoot, startTestDaemon, type ApiOptions } from './helpers.js';
 import { stopNudgeFixtures } from './nudge-fixture.js';
 
 export const peers: MessagingConfig = { enabled: true, nudgeIntervalMs: 250,
@@ -58,6 +58,20 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
   expect(launched.status, JSON.stringify(launched.body)).toBe(200);
   const session = String(launched.body['id']);
   const recipient = td.daemon['manager'].get(session)!;
+  // Place the other participant's action within the paste. The production
+  // drain deadline still bounds this wait and can yield to another scan.
+  function holdSubmitUntil(received: () => boolean, timeout: number) {
+    const renderer = recipient['renderer'];
+    const flush = renderer.flush.bind(renderer);
+    const drain = vi.spyOn(renderer, 'flush').mockImplementation(async () => {
+      if (recipient.hasUnconfirmedMail && !received()) await eventually(received, timeout, 5);
+      await flush();
+    });
+    onTestFinished(() => drain.mockRestore());
+  }
+  if (mode === 'acceptance-wait' || mode === 'acceptance-wait-only') {
+    holdSubmitUntil(() => existsSync(input + '.wait'), poll.timeout);
+  }
   const scan = async (advanceMs = 0) => {
     clockOffset += advanceMs;
     await td.daemon['nudges'].tick();
@@ -71,13 +85,15 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
       await scan();
     } finally { clock.mockRestore(); }
   }
-  function observeSubmit(onPaste: () => void, beforeEnter: () => void) {
+  function observeSubmit(onPaste: () => void, received: () => boolean, timeout: number) {
     const pty = recipient['pty'];
     const write = pty.write.bind(pty);
     let pasted = false;
+    let receivedBeforeEnter = false;
+    holdSubmitUntil(received, timeout);
     const spy = vi.spyOn(pty, 'write').mockImplementation(data => {
       if (pasted && data === '\r') {
-        beforeEnter();
+        receivedBeforeEnter = received();
         spy.mockRestore();
       }
       write(data);
@@ -87,6 +103,7 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
       }
     });
     onTestFinished(() => spy.mockRestore());
+    return () => receivedBeforeEnter;
   }
   const size = hermes ? { cols: 105, rows: 37 } : { cols: 120, rows: 34 };
   expect((await request('/sessions/' + session + '/resize', { body: { ...size, hold: true } })).status).toBe(200);
