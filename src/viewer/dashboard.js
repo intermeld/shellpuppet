@@ -1601,7 +1601,7 @@
     }
   }
 
-  function renderProfiles() {
+  function renderProfiles(previousProfile) {
     const previous = profileSelect.value;
     profileSelect.textContent = '';
     for (const profile of profiles) {
@@ -1618,8 +1618,10 @@
     document.getElementById('start').disabled = !loaded || !daemonWindows.includes(ownPair());
     watchOnly.hidden = loaded;
     renderFolders();
+    const selected = selectedProfile();
+    if (!retained || previousProfile?.command !== selected?.command || previousProfile?.canResume !== selected?.canResume ||
+      JSON.stringify(previousProfile?.args) !== JSON.stringify(selected?.args)) resumeId.value = '';
     if (!retained) {
-      resumeId.value = '';
       sessionName.value = selectedProfile()?.name || '';
     }
   }
@@ -1642,11 +1644,12 @@
     let body;
     try { body = await response.json(); } catch { body = {}; }
     if (request !== profileRequest) return;
+    const previousProfile = selectedProfile();
     profiles = Array.isArray(body.profiles) ? body.profiles : [];
     const problems = Array.isArray(body.problems) ? body.problems.filter((line) => typeof line === 'string') : [];
     profileProblems.textContent = problems.join(' ');
     profileProblems.hidden = problems.length === 0;
-    renderProfiles();
+    renderProfiles(previousProfile);
   }
 
   function startSelected() {
