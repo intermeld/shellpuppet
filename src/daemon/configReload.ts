@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { type CompiledSignature, agentReadings } from '../core/reasoning.js';
 import { dialogReadings } from '../core/dialogs.js';
 import { compilePolicy, compilePolicyExpression } from '../core/policy.js';
-import { ENV_NAME_PATTERN } from '../core/types.js';
 import { DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE, DEFAULT_VIEWER_LAUNCH_MODE,
   parseDaemonConfig, jsonErrorLocation, unknowableConfig } from './config.js';
 import type { DaemonConfig, MessagingConfig } from './config.js';
@@ -74,8 +73,6 @@ function* extraProblems(raw: Record<string, unknown>): Generator<string> {
       }
     }
   }
-  const sessionEnv = raw['sessionEnv'];
-  if (Array.isArray(sessionEnv) && sessionEnv.some(n => typeof n === 'string' && !ENV_NAME_PATTERN.test(n))) yield 'sessionEnv contains an invalid variable name.';
   const dialogs = record(raw['prompts']) ? raw['prompts']['dialogs'] : undefined;
   if (Array.isArray(dialogs) && dialogs.some(d => record(d) && Object.keys(d).some(k =>
     !['name', 'title', 'choices', 'within', 'below'].includes(k)))) yield 'prompts.dialogs contains an unsupported key.';

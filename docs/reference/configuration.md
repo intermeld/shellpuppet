@@ -556,6 +556,12 @@ start, never its value. Without a parent-session marker, passthrough keeps
 
 The daemon applies `sessionEnv` at the next session start. `shellpuppet daemon status` shows the mode in use.
 
+The same variable names work in `sessionEnv`, `envNames`, `agents.passEnv`
+and a launch profile's `envFromDaemon`. Windows accepts names such as
+`ProgramFiles(x86)`. A name must be non-empty and contain neither `=` nor
+NUL. On POSIX, names must match `^[A-Za-z_][A-Za-z0-9_]*$`. ShellPuppet
+also excludes `__proto__`.
+
 Every started session also receives `SHELLPUPPET_SESSION`,
 `SHELLPUPPET_SESSION_TOKEN`, `SHELLPUPPET_DAEMON_INSTANCE` and
 `SHELLPUPPET_CLI`. The daemon assigns its own id, secret, instance and CLI path
@@ -881,9 +887,8 @@ Windows and exactly elsewhere. No session marker is excluded for Qoder,
 Antigravity or Goose. Other valid names, including agent CLI settings, API
 keys, model choices and `CLAUDE_CONFIG_DIR`, pass through. Use an explicit
 array to pass one of the listed markers when needed. The `"all"` form also
-excludes `NODE_OPTIONS` and names that do not match
-`^[A-Za-z_][A-Za-z0-9_]*$`, including Windows drive pseudo-variables such as
-`=C:`. The unsafe `__proto__` name is excluded as well.
+excludes `NODE_OPTIONS`, invalid names such as the Windows drive
+pseudo-variable `=C:`, and `__proto__`.
 If a known parent-session marker and `NO_COLOR` were present when the daemon
 started, `"all"` also omits inherited `NO_COLOR`. A profile that explicitly
 lists `NO_COLOR` still copies it. No other colour setting is filtered by

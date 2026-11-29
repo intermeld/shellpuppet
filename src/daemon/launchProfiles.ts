@@ -24,7 +24,8 @@ import * as path from 'node:path';
 import { envValue } from '../core/environment.js';
 import { NAME_PATTERN } from '../core/mailbox.js';
 import { hasAgentShellNoColor, SESSION_MARKERS } from '../agents/index.js';
-import { ENV_NAME_PATTERN, RESERVED_FEATURE_CREDENTIALS, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { isEnvName, RESERVED_FEATURE_CREDENTIALS, SESSION_IDENTITY_ENV_NAMES } from '../core/types.js';
+import { parseEnvNames, type ReportEnvProblem } from './envNames.js';
 import { compilePolicy } from '../core/policy.js';
 import type { CompiledPolicy } from '../core/policy.js';
 
@@ -303,6 +304,8 @@ function parseFolders(raw: unknown): { folders: LaunchFolder[] } | { problem: st
 export function parseLaunchProfile(
   raw: unknown,
   knownAgents: ReadonlySet<string>,
+  index = 0,
+  reportEnvProblem?: ReportEnvProblem,
 ): { profile: LaunchProfile; problem?: string } | { problem: string } {
   if (!isRecord(raw)) return { problem: 'the entry must be an object' };
 
@@ -382,11 +385,11 @@ export function parseLaunchProfile(
   if (envNames !== undefined) {
     if (envNames === 'all') {
       envFromDaemon = 'all';
-    } else if (isStringArray(envNames)) {
-      envFromDaemon = envNames.filter((entry) => ENV_NAME_PATTERN.test(entry)
-        && !SESSION_IDENTITY_ENV_NAMES.has(entry.toUpperCase()));
     } else {
-      return { problem: 'envFromDaemon must be "all" or an array of variable names' };
+      if (Array.isArray(envNames)) {
+        envFromDaemon = parseEnvNames(envNames, `launcher.profiles[${String(index)}].envFromDaemon`, reportEnvProblem);
+      }
+      if (!isStringArray(envNames)) return { problem: 'envFromDaemon must be "all" or an array of variable names' };
     }
   }
 
@@ -462,6 +465,7 @@ export function parseLaunchProfile(
 export function parseLauncher(
   raw: unknown,
   knownAgents: ReadonlySet<string>,
+  recordDiagnostic?: (problemIndex: number, diagnostic: string) => void,
 ): { launcher: LauncherConfig; problems: string[] } {
   const problems: string[] = [];
   const profiles: LaunchProfile[] = [];
@@ -493,8 +497,12 @@ export function parseLauncher(
   }
 
   const names = new Set<string>();
+  const reportEnvProblem: ReportEnvProblem = (problem, diagnostic) => {
+    recordDiagnostic?.(problems.length, diagnostic);
+    problems.push(problem);
+  };
   for (const [index, entry] of entries.entries()) {
-    const parsed = parseLaunchProfile(entry, knownAgents);
+    const parsed = parseLaunchProfile(entry, knownAgents, index, reportEnvProblem);
     if (!('profile' in parsed)) {
       problems.push(leftOut(index, entry, parsed.problem));
       continue;
@@ -511,23 +519,6 @@ export function parseLauncher(
     }
     names.add(profile.name);
 
-    const configured = isRecord(entry) ? entry['envFromDaemon'] : undefined;
-    if (Array.isArray(configured)) {
-      const reserved = configured.filter((name): name is string =>
-        typeof name === 'string' && SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase()));
-      if (reserved.length > 0) problems.push(
-        `launcher.profiles[${String(index)}] ("${profile.name}"): ${SESSION_IDENTITY_ENV_RULE} Ignoring ${reserved.join(', ')}.`,
-      );
-      const dropped = configured.filter(
-        (name): name is string => typeof name === 'string' && !ENV_NAME_PATTERN.test(name),
-      );
-      if (dropped.length > 0) {
-        problems.push(
-          `launcher.profiles[${String(index)}] ("${profile.name}"): ignoring envFromDaemon ` +
-            `entries that are not variable names: ${dropped.map((name) => `"${name}"`).join(', ')}`,
-        );
-      }
-    }
     profiles.push({ ...profile, configIndex: index });
   }
 
@@ -560,7 +551,7 @@ export function copyDaemonEnv(
   for (const name of names === 'all' ? Object.keys(source) : names) {
     const upperName = name.toUpperCase();
     if (names === 'all'
-      && (!ENV_NAME_PATTERN.test(name) || ALL_PROFILE_ENV_EXCLUSIONS.has(process.platform === 'win32' ? upperName : name)
+      && (!isEnvName(name) || ALL_PROFILE_ENV_EXCLUSIONS.has(process.platform === 'win32' ? upperName : name)
         || (omitInheritedNoColor && (process.platform === 'win32' ? upperName : name) === 'NO_COLOR'))) continue;
     if (SESSION_IDENTITY_ENV_NAMES.has(upperName)
       || upperName.startsWith('SHELLPUPPET_')

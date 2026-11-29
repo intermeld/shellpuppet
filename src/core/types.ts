@@ -387,16 +387,13 @@ export interface PolicyDecision {
  */
 export type SessionEnvMode = 'passthrough' | 'clean' | string[];
 
-/**
- * A variable name a session's own environment may carry (`SessionOptions.env`)
- * and config `envNames` or `agents.passEnv` may list: letters, digits and
- * underscores, not starting with a digit. That is every name an API key or
- * setting is given in practice, and it keeps out names that a shell or an
- * environment block would read some other way. `__proto__` is refused too: an
- * ordinary object would swallow it rather than store it, and the variable would
- * silently not pass.
- */
-export const ENV_NAME_PATTERN = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_]*$/;
+/** Names a session can carry. An ordinary environment object would swallow `__proto__`. */
+export function isEnvName(name: unknown): name is string {
+  if (typeof name !== 'string' || name === '__proto__') return false;
+  return process.platform === 'win32'
+    ? name.length > 0 && !name.includes('=') && !name.includes('\0')
+    : /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+}
 
 /**
  * Names reserved for a connected feature's own credential (ADR-007). No

@@ -315,13 +315,13 @@ describe('the variables each agent receives', () => {
     const { config, problems } = parseDaemonConfig({
       agents: {
         signatures: [MINE],
-        passEnv: { qoder: ['GOOD', 'not a name', 7], nobody: ['X'], codex: 'CODEX_KEY', opencode: ['OC_KEY'] },
+        passEnv: { qoder: ['GOOD', 'bad=name', 7], nobody: ['X'], codex: 'CODEX_KEY', opencode: ['OC_KEY'] },
       },
     });
     expect(config.agentSignatures).toEqual([MINE]);
     expect(config.agentPassEnv).toEqual({ qoder: ['GOOD'], opencode: ['OC_KEY'] });
     const text = problems.join(' | ');
-    expect(text).toContain('agents.passEnv.qoder: ignoring entries that are not variable names');
+    expect(text).toContain('agents.passEnv.qoder[1] is not a valid variable name.');
     expect(text).toContain('agents.passEnv names nobody, which has no agent signature');
     expect(text).toContain('agents.passEnv.codex must be a list of variable names');
   });
@@ -348,9 +348,9 @@ describe('the variables a caller may name at start (envNames)', () => {
   });
 
   it('drops entries that are not variable names, and says so', () => {
-    const { config, problems } = parseDaemonConfig({ envNames: ['GOOD_KEY', 'BAD-KEY', 7, '', '__proto__'] });
+    const { config, problems } = parseDaemonConfig({ envNames: ['GOOD_KEY', 'BAD=KEY', 7, '', '__proto__'] });
     expect(config.envNames).toEqual(['GOOD_KEY']);
-    expect(problems).toEqual(['envNames in config.json: ignoring entries that are not variable names']);
+    expect(problems).toEqual([1, 2, 3, 4].map(index => `envNames in config.json: envNames[${String(index)}] is not a valid variable name.`));
   });
 
   it('passes nothing when envNames is not a list, and says so', () => {

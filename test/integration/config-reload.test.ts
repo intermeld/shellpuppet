@@ -11,6 +11,7 @@ import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { credentialShapedNames } from '../../src/core/session.js';
+import { childEnv } from '../../src/core/environment.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { expect, it, vi } from 'vitest';
 import { viewerCookie } from '../../src/daemon/auth.js';
@@ -18,6 +19,58 @@ import { createAuditor } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
 import { api, eventually, makeTempHome, removeTempHome, distDaemonEntry, repoRoot, startTestDaemon } from './helpers.js';
+
+const windowsNames = ['ProgramFiles(x86)', 'CommonProgramFiles(x86)'];
+
+it.runIf(process.platform === 'win32')('accepts Windows platform variable names at startup, on reload and in a CLI child', async () => {
+  const home = makeTempHome();
+  const file = join(home, 'config.json');
+  const config = { sessionEnv: windowsNames, viewer: { launchMode: 'no-window' } };
+  fs.writeFileSync(file, JSON.stringify(config));
+  const td = await startTestDaemon({ home });
+  const status = async () => (await api(td.port, td.token, '/environment?include=config')).body['configReload'] as { revision: number };
+  try {
+    expect(await status()).toMatchObject({ revision: 1, outcome: 'unchanged', lastAccepted: expect.any(String) as string });
+    vi.stubEnv('SP_TEST_DAEMON(x86)', 'from the daemon');
+    fs.writeFileSync(file, JSON.stringify({ ...config, sessionEnv: [...windowsNames, 'Sp_Test_Daemon(x86)'], envNames: windowsNames }));
+    await eventually(async () => (await status()).revision === 2, 8000);
+    expect(await status()).toMatchObject({ revision: 2, outcome: 'applied' });
+
+    // The CLI's value must override the same variable from the daemon's clean baseline.
+    const output = join(home, 'child-env');
+    const env = childEnv('win32', process.env, { SHELLPUPPET_HOME: home, 'ProgramFiles(x86)': 'from the CLI' });
+    const script = "require('node:fs').writeFileSync(process.argv[1], [process.env['ProgramFiles(x86)'], process.env['Sp_Test_Daemon(x86)']].join('|'))";
+    await promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), 'start', '--no-shell', '--no-viewer',
+      '--env-name', 'PROGRAMFILES(X86)', process.execPath, '-e', script, output], { env, windowsHide: true });
+    await eventually(() => fs.existsSync(output) && fs.statSync(output).size > 0, 5000);
+    expect(fs.readFileSync(output, 'utf8')).toBe('from the CLI|from the daemon');
+  } finally { vi.unstubAllEnvs(); await td.stop(); }
+});
+
+it.each(['win32', 'linux'])('checks platform variable names and reports their list indices on %s', platform => {
+  const actual = process.platform;
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    const configWithNames = (names: unknown[]) => JSON.stringify({
+      sessionEnv: names, envNames: names, agents: { passEnv: { codex: names } },
+      launcher: { profiles: [{ name: 'desk', command: 'node', envFromDaemon: names }] },
+    });
+    const platformNames = ['GOOD', ...windowsNames, '2nd name', 'a.b-c'];
+    const platformConfig = parseConfigCandidate(configWithNames(platformNames));
+    if (platform === 'win32') {
+      expect(platformConfig.reason).toBeUndefined();
+      expect(platformConfig.config).toMatchObject({ sessionEnv: platformNames, envNames: platformNames,
+        agentPassEnv: { codex: platformNames }, launcher: { profiles: [{ envFromDaemon: platformNames }] } });
+    } else expect(platformConfig.reason).toBeDefined();
+    const candidate = parseConfigCandidate(configWithNames(['GOOD', ...windowsNames, 'with=equals', '', 'with\0nul', 42, 'shellpuppet_home']));
+    const invalid = platform === 'win32' ? [3, 4, 5, 6] : [1, 2, 3, 4, 5, 6];
+    for (const list of ['sessionEnv', 'envNames', 'agents.passEnv.codex', 'launcher.profiles[0].envFromDaemon']) {
+      expect(candidate.diagnostics.filter(message => message.startsWith(list + '['))).toEqual(
+        [...invalid.map(index => `${list}[${String(index)}] is not a valid variable name.`), `${list}[7] is reserved for the daemon.`]);
+    }
+    expect(candidate.reason).toBeDefined();
+  } finally { Object.defineProperty(process, 'platform', { value: actual }); }
+});
 
 it('accepts one whole revision, preserves rejected and pending state, and redacts diagnostics', async () => {
   const home = makeTempHome();
@@ -261,7 +314,7 @@ it('reads its own boot configuration even when given obsolete prepared settings'
 it('records every startup diagnostic before publishing embedded discovery', async () => {
   const home = makeTempHome();
   const log = join(home, 'daemon.log');
-  const envNames = ['SP_VALID_NAME', 'malformed-private-marker', 'SHELLPUPPET_SESSION_TOKEN'];
+  const envNames = ['SP_VALID_NAME', 'malformed=private-marker', 'SHELLPUPPET_SESSION_TOKEN'];
   fs.writeFileSync(join(home, 'config.json'), JSON.stringify({ envNames, launcher: { launchesPerMinute: 0 },
     viewer: { browserPath: 1, profileDir: 2 },
     mcp: { unknown: true, untrustedFraming: 'invalid' }, audit: { unknown: false },

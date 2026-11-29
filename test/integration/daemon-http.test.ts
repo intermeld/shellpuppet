@@ -672,9 +672,9 @@ describe('session lifecycle over HTTP', () => {
 
     // A session's own variables are names mapped to string values (§4.6). A
     // refusal names the variable and never repeats its value.
-    const badName = await send({ env: { 'BAD-NAME': 'value-never-echoed' } });
+    const badName = await send({ env: { 'BAD=NAME': 'value-never-echoed' } });
     expect(badName.status).toBe(400);
-    expect(String(badName.body['error'])).toContain('BAD-NAME');
+    expect(String(badName.body['error'])).toContain('BAD=NAME');
     expect(String(badName.body['error'])).not.toContain('value-never-echoed');
     const badValue = await send({ env: { GOOD_NAME: 42 } });
     expect(badValue.status).toBe(400);

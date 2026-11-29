@@ -24,6 +24,7 @@ let td: TestDaemon;
 const PASSED_VALUE = 'passed-value-c41d';
 const UNNAMED_VALUE = 'unnamed-value-9b2e';
 const AGENT_VALUE = 'agent-value-5a07';
+const AGENT_ENV_NAME = process.platform === 'win32' ? 'Sp_Test_Agent(x86)' : 'SP_TEST_AGENT';
 
 let client: Client;
 let serverStderr = '';
@@ -45,7 +46,7 @@ async function startReporter(envNames?: string[], agent?: string): Promise<{ id:
       command: process.execPath,
       args: [
         '-e',
-        "console.log('REPORT listed:' + (process.env.SP_TEST_PASSED ?? 'none') + ' other:' + (process.env.SP_TEST_UNNAMED ?? 'none') + ' agent:' + (process.env.SP_TEST_AGENT ?? 'none'));",
+        `console.log('REPORT listed:' + (process.env.SP_TEST_PASSED ?? 'none') + ' other:' + (process.env.SP_TEST_UNNAMED ?? 'none') + ' agent:' + (process.env[${JSON.stringify(AGENT_ENV_NAME)}] ?? 'none'));`,
       ],
       shell: false,
       ...(envNames !== undefined ? { envNames } : {}),
@@ -64,7 +65,7 @@ async function screenOf(id: string): Promise<string> {
   return resultText(waited);
 }
 
-const AGENT_LISTS = { qoder: ['SP_TEST_AGENT', 'SP_TEST_AGENT_UNSET'], codex: [] as string[] };
+const AGENT_LISTS = { qoder: [AGENT_ENV_NAME, 'SP_TEST_AGENT_UNSET'], codex: [] as string[] };
 
 function writeConfig(agentLists: Record<string, string[]> = AGENT_LISTS): void {
   fs.writeFileSync(
@@ -88,7 +89,7 @@ beforeAll(async () => {
   env['SHELLPUPPET_HOME'] = home;
   env['SP_TEST_PASSED'] = PASSED_VALUE;
   env['SP_TEST_UNNAMED'] = UNNAMED_VALUE;
-  env['SP_TEST_AGENT'] = AGENT_VALUE;
+  env[AGENT_ENV_NAME.toUpperCase()] = AGENT_VALUE;
   delete env['SP_TEST_LISTED_UNSET'];
   delete env['SP_TEST_AGENT_UNSET'];
 
@@ -109,7 +110,7 @@ describe('the variables each agent receives (agents.passEnv)', () => {
   it('passes an agent\'s listed variables with no envNames, reports one not set, and passes nothing else', async () => {
     const { id, started } = await startReporter(undefined, 'qoder');
     const text = resultText(started);
-    expect(text).toContain("Passed for qoder from this MCP server's environment: SP_TEST_AGENT.");
+    expect(text).toContain(`Passed for qoder from this MCP server's environment: ${AGENT_ENV_NAME}.`);
     expect(text).toContain("Listed for qoder but not set in this MCP server's environment, so not passed: SP_TEST_AGENT_UNSET.");
     expect(text).not.toContain(AGENT_VALUE);
     const screen = await screenOf(id);
@@ -145,10 +146,10 @@ describe('the variables each agent receives (agents.passEnv)', () => {
   });
 
   it('reads the lists at every start: a name added to an agent\'s list passes on the next start, with no restart', async () => {
-    writeConfig({ ...AGENT_LISTS, codex: ['SP_TEST_AGENT'] });
+    writeConfig({ ...AGENT_LISTS, codex: [AGENT_ENV_NAME] });
     try {
       const { id, started } = await startReporter(undefined, 'codex');
-      expect(resultText(started)).toContain("Passed for codex from this MCP server's environment: SP_TEST_AGENT.");
+      expect(resultText(started)).toContain(`Passed for codex from this MCP server's environment: ${AGENT_ENV_NAME}.`);
       expect(await screenOf(id)).toContain(`agent:${AGENT_VALUE}`);
     } finally {
       writeConfig();
@@ -156,7 +157,7 @@ describe('the variables each agent receives (agents.passEnv)', () => {
   }, 60_000);
 
   it('accepts envNames already on the agent\'s list', async () => {
-    const { id, started } = await startReporter(['SP_TEST_AGENT'], 'qoder');
+    const { id, started } = await startReporter([AGENT_ENV_NAME.toUpperCase()], 'qoder');
     expect((started as TextResult).isError).not.toBe(true);
     expect(await screenOf(id)).toContain(`agent:${AGENT_VALUE}`);
   }, 60_000);

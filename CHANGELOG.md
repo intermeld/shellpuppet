@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, environment variable names such as `ProgramFiles(x86)` now work in session and launch profile settings, so the daemon accepts the configuration at startup and applies later edits live.
+
 ## [0.5.3] - 2026-11-29
 
 Configuration changes apply to the running daemon without a restart, and message nudges are typed and submitted as one confirmed operation. Wrapped Antigravity drafts are submitted and a separate Codex Enter warns about the paste window.
