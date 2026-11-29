@@ -74,6 +74,13 @@ export async function mailFixture(mode = 'ready') {
     .map(row => JSON.parse(row) as { action: string; meta: { messageIds: string[] } })
     .filter(row => row.action === action);
   const tick = () => td.daemon['nudges'].tick();
+  const scanUntil = (decided: () => boolean) => eventually(async () => {
+    if (!decided()) await tick();
+    return decided();
+  });
+  const unconfirmed = (id: string) => scanUntil(() =>
+    audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(id)));
+  const confirmed = (id: string) => scanUntil(() => audit('nudge').some(entry => entry.meta.messageIds.includes(id)));
   await eventually(() => session.nudgeReady(Date.now()));
-  return { td, session, home, messaging, headers, recipient, file, input, audit, send, tick };
+  return { td, session, home, messaging, headers, recipient, file, input, audit, send, tick, scanUntil, unconfirmed, confirmed };
 }

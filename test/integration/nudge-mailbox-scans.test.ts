@@ -1,7 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
@@ -70,11 +69,8 @@ it.each(['generic', 'unpainted', 'draft'] as const)('continues the scan past a %
     scheduler.queue(session.id);
     scheduler.queue('next-recipient');
     const scan = scheduler.tick();
-    await delay(150);
-    const beforeRelease = visited;
-    release();
-    await scan;
-    expect(beforeRelease).toBe(true);
+    try { await expect.poll(() => visited, { timeout: 150, interval: 5 }).toBe(true); }
+    finally { release(); await scan; }
   } finally { release(); await session.kill(); }
 });
 
@@ -90,45 +86,47 @@ it('protects a buffered person draft when a busy Codex turn ends', async () => {
     await f.session.write('unfinished', { humanInput: true });
     f.paint('codex-answered');
     await f.session.snapshot();
-    await delay(1650);
-    const ready = f.session.nudgeState(Date.now(), undefined, true).ready;
-    if (ready) await f.session.deliverMailNudge({ line: line('m1'), ids: ['m1'] }, Date.now);
-    expect(ready).toBe(false);
-    expect(submitted).toBe('');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(f.session.lastChangeAt() + 1650);
+    try {
+      const ready = f.session.nudgeState(Date.now(), undefined, true).ready;
+      if (ready) await f.session.deliverMailNudge({ line: line('m1'), ids: ['m1'] }, Date.now);
+      expect(ready).toBe(false);
+      expect(submitted).toBe('');
+    } finally { clock.mockRestore(); }
   } finally { await f.session.kill(); }
 });
 
 it('retains ownership of an exact untouched line across an empty input request', async () => {
   const f = await mailFixture('withhold');
   const mail = await f.send();
-  await f.tick();
-  expect(f.input()).toBe(mail.line + '\r\r');
+  await f.unconfirmed(mail.id);
+  await expect.poll(f.input).toBe(mail.line + '\r\r');
   const empty = await api(f.td.port, f.td.token, '/sessions/' + f.session.id + '/input', { body: { data: '' } });
   expect(empty.status).toBe(200);
   const later = await f.send();
   writeFileSync(f.file + '.accept', '');
-  await f.tick();
-  expect(f.input()).toBe(mail.line + '\r\r\r');
-  await eventually(async () => { await f.tick(); return f.audit('nudge').length === 2; });
+  await f.confirmed(mail.id);
+  await expect.poll(f.input).toBe(mail.line + '\r\r\r');
+  await f.confirmed(later.id);
   const states = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]);
-  expect(f.input()).toBe(mail.line + '\r\r\r' + later.line + '\r');
+  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r');
   expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
 });
 
 it('names each ID marked by a confirmed nudge', async () => {
   const f = await mailFixture('ready');
-  const items = [];
+  const items: Awaited<ReturnType<typeof f.send>>[] = [];
   for (let i = 0; i < 4; i++) items.push(await f.send());
-  await f.tick();
+  await f.confirmed(items[0]!.id);
   const named = items.map(m => f.input().includes(m.id + ' from'));
   const marked = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => m.state);
   expect(named).toEqual([true, true, true, false]);
   expect(marked).toEqual(['nudged', 'nudged', 'nudged', 'waiting']);
-  await eventually(async () => { await f.tick(); return f.audit('nudge').length === 2; });
+  await f.confirmed(items[3]!.id);
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([
     items.slice(0, 3).map(item => item.id), [items[3]!.id],
   ]);
-  expect(f.input().endsWith(items[3]!.line + '\r')).toBe(true);
+  await expect.poll(() => f.input().endsWith(items[3]!.line + '\r')).toBe(true);
 });
 
 it('delivers a due schedule after the mailbox draft is visibly consumed between mail scans', async () => {
@@ -149,7 +147,10 @@ it('delivers a due schedule after the mailbox draft is visibly consumed between 
     writeFileSync(file + '.start', '');
     await eventually(() => s.nudgeReady(Date.now()), 10_000);
     td.daemon['mailbox'].send(claim.claimId, 'recipient', 'mail');
-    await td.daemon['nudges'].tick();
+    await eventually(async () => {
+      await td.daemon['nudges'].tick();
+      return s['unconfirmedNudge']?.lastKey?.draftSeen === true;
+    });
     writeFileSync(file + '.dismiss', '');
     await eventually(() => !s.nudgeReadyWithLine(line('m1')) && s.nudgeReady(Date.now()), 10_000);
     const result = await td.daemon['deliverScheduled']({ name: 'scheduled', session: 'recipient', message: 'ordinary schedule',
