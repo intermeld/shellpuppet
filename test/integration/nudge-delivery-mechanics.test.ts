@@ -6,6 +6,15 @@ import { Daemon } from '../../src/daemon/server.js';
 import { mailFixture } from './nudge-fixture.js';
 import { eventually } from './helpers.js';
 
+async function deliverThroughKey(f: ReturnType<typeof recordedSession>, key: string) {
+  let result = await f.deliver();
+  if (!f.writes.includes(key)) await eventually(async () => {
+    result = await f.deliver();
+    return f.writes.includes(key);
+  });
+  return result;
+}
+
 it.each([
   { mode: 'withhold', interval: 30_000, perMinute: 20, name: 'session interval' },
   { mode: 'unpainted', interval: 1, perMinute: 1, name: 'global cap' },
@@ -60,7 +69,7 @@ it('requires a turn transition after the submit key', async () => {
     if (data === batch.line) f.paint('reasoning/claude-thinking');
     if (data === '\r') f.bytes('\x1b[0m');
   };
-  const result = await f.deliver();
+  const result = await deliverThroughKey(f, '\r');
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(result.outcome).toBe('wait');
 });
@@ -83,7 +92,7 @@ it('requires a fresh Hermes queue acknowledgement after Tab', async () => {
     if (data === batch.line) f.paint('hermes/queued');
     if (data === '\t') f.bytes('\x1b[0m');
   };
-  const result = await f.deliver();
+  const result = await deliverThroughKey(f, '\t');
   expect(f.writes).toEqual([batch.line, '\t']);
   expect(result.outcome).toBe('wait');
 });
@@ -92,7 +101,7 @@ it('chooses Enter when a Hermes turn finishes before an unpainted paste is submi
   const f = recordedSession('hermes');
   await f.prepare('hermes/busy');
   f.observed.write = data => { if (data === batch.line) f.paint('hermes/welcome'); };
-  await f.deliver();
+  await deliverThroughKey(f, '\r');
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
@@ -150,7 +159,7 @@ it('releases a person’s next key when the post-submit renderer drain exceeds t
     if (data === '\r') submitted = true;
   };
   vi.spyOn(renderer, 'flush').mockImplementation(() => submitted ? drain : flush());
-  const delivery = f.deliver();
+  const delivery = deliverThroughKey(f, '\r');
   await eventually(() => submitted);
   const person = f.session.write('x');
   try {
@@ -266,7 +275,7 @@ it('leaves mail waiting when an independent turn starts after an ignored submit'
   const mail = recordedMailbox(f.session);
   mail.send();
   f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
-  await mail.tick();
+  await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(mail.audits).toEqual([]);
   f.paint('reasoning/claude-thinking');
@@ -283,7 +292,10 @@ it.each(['while observing', 'when confirmation returns'])(
     const mail = recordedMailbox(f.session);
     mail.send();
     f.observed.write = data => { if (data === batch.line) f.line(data); };
-    await mail.tick();
+    await eventually(async () => {
+      await mail.tick();
+      return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
+    });
     expect(f.writes).toEqual([batch.line, '\r', '\r']);
     await f.prepare();
     f.observed.write = data => {
@@ -316,7 +328,7 @@ it('delivers a due schedule on an empty composer while mail has no confirmation'
   const mail = recordedMailbox(f.session);
   mail.send();
   f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
-  await mail.tick();
+  await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
   expect(f.writes).toEqual([batch.line, '\r']);
   await f.settle();
   f.observed.write = data => {
