@@ -10,7 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - On Windows, environment variable names such as `ProgramFiles(x86)` now work in session and launch profile settings, so the daemon accepts the configuration at startup and applies later edits live.
-- Idle Hermes sessions now receive mail when their placeholder changes, and the audit log explains when an unknown composer holds a waiting message.
+- Idle Hermes sessions now receive mail across rotating placeholders and initial screens without a welcome banner, and the audit log explains when an unknown composer holds a waiting message.
 
 ## [0.5.3] - 2026-11-29
 

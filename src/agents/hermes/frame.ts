@@ -8,9 +8,9 @@ const hints = new Set([
   'Draft a reply to the last email in my inbox',
   'Plan a feature, then build it step by step',
   'Explain this error and how to fix it',
+  'Ask anything, or type / for commands…',
 ]);
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
-const welcome = 'Welcome to Hermes Agent! Type your message or /help for commands.';
 const activity = String.raw`(?:updated \d+ memor(?:y|ies)|ran \d+ commands?|called \d+ tools?|(?:edited|read) \d+ files?|searched \d+ paths?)`;
 export const summary = new RegExp(String.raw`^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:${activity} · )*(?:\+\d+ more · )?\d{1,2}:\d{2} [AP]M$`, 'u');
 const plainRule = /^─{4,}$/u;
@@ -50,8 +50,8 @@ export function completed(line: StyledLine | undefined): boolean {
   return !!line && summary.test(line.text) && ink(line, 0, line.text.length, s => s.dim && s.fg === null);
 }
 
-function footerKind(text: string): 'welcome' | 'idle' | 'busy' | undefined {
-  if (initialFooter.test(text)) return 'welcome';
+function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
+  if (initialFooter.test(text)) return 'initial';
   const prefix = usage.exec(text);
   if (prefix) {
     const time = text.slice(prefix[0].length);
@@ -62,10 +62,6 @@ function footerKind(text: string): 'welcome' | 'idle' | 'busy' | undefined {
   if (/^ ☤ \S+ · ctx -- · \[░{10}\] -- · \d+[smh] · ⏱ \d+s +enter interrupt · tab queue · ctrl\+c stop$/u.test(text)) return 'busy';
 }
 
-function welcomeAbove(rows: readonly string[], top: number): boolean {
-  return top >= 3 && rows[top - 3] === welcome && rows[top - 2]!.startsWith('✦ Tip: ') && rows[top - 1] === '';
-}
-
 /** Text-only callers can recognise the recorded phrases within the full idle frame. */
 export function readyScreen(screen: string): boolean {
   const rows = screen.trimEnd().split('\n').map(row => row.trimEnd());
@@ -74,8 +70,7 @@ export function readyScreen(screen: string): boolean {
       !(input.startsWith('❯ ') && hints.has(input.slice(2))) ||
       !bottom || !plainRule.test(bottom) || bottom.length !== top.length || !footer) return false;
   const kind = footerKind(footer);
-  return kind === 'welcome' ? welcomeAbove(rows, rows.length - 4) :
-    kind === 'idle' && summary.test(rows.at(-5) ?? '');
+  return kind === 'initial' || (kind === 'idle' && summary.test(rows.at(-5) ?? ''));
 }
 
 function upperRule(line: StyledLine): boolean {
@@ -109,11 +104,12 @@ export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<
 }
 
 export function composer(lines: readonly StyledLine[]): Composer | undefined {
-  const foot = lines.length - 1;
+  let foot = lines.length - 1;
+  while (foot >= 0 && lines[foot]!.text.trim() === '') foot--;
   const edge = lines[foot - 1];
   if (!edge) return;
   const kind = paintedFooter(lines[foot]!, edge);
-  if (!kind) return;
+  if (!kind || (foot !== lines.length - 1 && kind !== 'initial')) return;
   let first = foot - 2;
   while (first > 0) {
     const row = lines[first]!;
@@ -134,7 +130,6 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   }
   if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
-  const idle = kind === 'welcome' ? welcomeAbove(lines.slice(Math.max(0, top - 3), top).map(l => l.text), 3) :
-    completed(lines[top - 1]);
+  const idle = kind === 'initial' || completed(lines[top - 1]);
   return { top, first, bottom: foot - 1, busy: false, idle };
 }

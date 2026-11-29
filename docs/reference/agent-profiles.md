@@ -273,7 +273,9 @@ completed turn and the idle composer.
 
 The grey input rules, usage footer and cursor identify the composer. Rotating
 suggestions such as `Explain this error and how to fix it` appear in italic
-grey or dark gold. Typed input uses the default foreground or cream. Enter
+grey or dark gold. The initial composer can sit near the top of the screen
+or below earlier output, with blank rows beneath its footer. Typed input
+uses the default foreground or cream. Enter
 requires the exact draft through its final cursor position, including
 wrapped rows. During a turn, Enter redirects it. ShellPuppet queues a nudge
 with Tab after the empty redirect hint settles and the typed line appears.
