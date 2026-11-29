@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -17,13 +16,12 @@ const idle = clear + '› \x1b[2mAsk Codex to do anything\x1b[0m';
 const draft = (body: string) => clear + '› ' + body.match(/.{1,77}/g)!.join('\r\n  ') +
   '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const picker = clear + '? Select a template: (Use arrow keys)\r\n> minimal\r\n  full';
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 let td: TestDaemon;
 let session: Session;
 
 beforeAll(async () => { td = await startTestDaemon(); });
 afterEach(async () => {
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   await session['renderer'].dispose();
 });
@@ -70,53 +68,23 @@ const type = (submit: 'off' | 'on' = 'off', data = line) => api(td.port, td.toke
   { body: { data }, headers: { 'x-shellpuppet-submit': submit } });
 const key = (name = 'enter') => api(td.port, td.token, '/sessions/s1/key', { body: { key: name } });
 
-// Keep network, child process and xterm timers live. Only the Enter handler
-// uses the controlled timer, so a slow HTTP round trip cannot age the paste.
-function pasteClock(advanceOnRequest = false) {
-  const inEnter = new AsyncLocalStorage<boolean>();
-  const realTimeout = globalThis.setTimeout;
-  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout'] });
-  const fakeTimeout = globalThis.setTimeout;
-  let pending = 0;
-  vi.stubGlobal('setTimeout', (...args: Parameters<typeof setTimeout>) => {
-    if (!inEnter.getStore()) return realTimeout(...args);
-    pending++;
-    const handle = fakeTimeout(...args);
-    if (advanceOnRequest) queueMicrotask(() => { vi.advanceTimersToNextTimer(); });
-    return handle;
-  });
-  const enter = session.writeEnter.bind(session);
-  vi.spyOn(session, 'writeEnter').mockImplementation(() => inEnter.run(true, enter));
-  const write = session.write.bind(session);
-  vi.spyOn(session, 'write').mockImplementation((...args) => inEnter.run(true, () => write(...args)));
-  const waiting = async () => {
-    await expect.poll(() => pending, { timeout: 2000, interval: 5 }).toBeGreaterThan(0);
-    pending--;
-  };
-  return { waiting, advance: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
-}
+const warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
 
-it('submits once when a separate Enter follows a five-row Codex draft by 200 ms', async () => {
+it('writes Enter immediately inside the paste window and warns about the ignored key', async () => {
   const f = await composer();
-  const clock = pasteClock();
   await type();
-  await session['renderer'].flush();
-  await clock.advance(200);
-  const result = key();
-  await clock.waiting();
-  await clock.advance(windowMs - 200);
-  expect((await result).body).toEqual({ ok: true, key: 'enter' });
-  expect(f.turns()).toBe(1);
+  const result = await key();
   expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
-  expect(f.writes[1]!.at - f.writes[0]!.at).toBeGreaterThanOrEqual(windowMs);
+  expect(f.writes[1]!.at - f.writes[0]!.at).toBeLessThan(windowMs);
+  expect(f.turns()).toBe(0);
+  expect(result.body).toEqual({ ok: true, key: 'enter', warning });
   expect(f.audit.mock.calls.find(call => call[1] === 'key')?.[3]).toEqual({ key: 'enter' });
 });
 
 it('writes a late Enter immediately as an ordinary key', async () => {
   const f = await composer();
-  const clock = pasteClock();
   await type();
-  await clock.advance(windowMs + 100);
+  await pause(windowMs + 100);
   const askedAt = Date.now();
   const result = await key();
   expect(f.writes[1]!.at - askedAt).toBeLessThan(windowMs / 2);
@@ -127,7 +95,6 @@ it('writes a late Enter immediately as an ordinary key', async () => {
 it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m', '\r']])(
   'keeps %s %s immediate with its ordinary key result', async (agent, name, bytes) => {
     const f = await composer(agent);
-    pasteClock();
     await type();
     const askedAt = Date.now();
     expect((await key(name)).body).toEqual({ ok: true, key: name });
@@ -135,79 +102,55 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
     expect(f.writes[1]!.at - askedAt).toBeLessThan(windowMs / 2);
   });
 
-it('returns after writing an ignored Enter once, even if the draft is still visible', async () => {
-  const f = await composer('codex', 1);
-  const clock = pasteClock();
+it('writes Enter to the current field even when a picker is on screen', async () => {
+  const f = await composer();
   await type();
+  f.paint(picker);
   await session['renderer'].flush();
-  const result = key();
-  await clock.waiting();
-  await clock.advance(windowMs);
-  expect((await result).body).toEqual({ ok: true, key: 'enter' });
-  expect(Date.now() - f.writes[1]!.at).toBeLessThan(700); // Codex's confirmation wait is 800 ms.
+  expect((await key()).body).toEqual({ ok: true, key: 'enter', warning });
   expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
 });
 
-it.each([['picker', picker, 'prompt'], ['replacement draft', draft('recalled draft'), 'line-not-seen'],
-  ['stall', '', 'stalled']])('withholds Enter when a %s takes over during the wait', async (change, frame, reason) => {
+it('keeps the longer paste window when a short suffix is appended', async () => {
   const f = await composer();
-  const clock = pasteClock();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
-  const result = key();
-  await clock.waiting();
-  if (change === 'stall') vi.spyOn(session, 'getStalled').mockReturnValue({
-    reason: 'server-lost', description: 'The server disconnected.', since: new Date().toISOString(),
-  });
-  else f.paint(frame);
-  await session['renderer'].flush();
-  await clock.advance(windowMs);
-  expect((await result).body).toEqual({ ok: false, key: 'enter', outcome: 'not-sent', reason });
-  expect(f.writes.map(w => w.data)).toEqual([line]);
-  expect(f.audit.mock.calls.find(call => call[1] === 'key')?.[3]).toEqual({ key: 'enter', outcome: 'not-sent', reason });
+  clock.mockReturnValue(1010);
+  await type('off', 'z');
+  clock.mockReturnValue(1300);
+  expect((await key()).body).toEqual({ ok: true, key: 'enter', warning });
+  expect(f.writes.map(w => w.data)).toEqual([line, 'z', '\r']);
 });
 
-it('lets a later arrow through during the paste window and cancels the delayed Enter', async () => {
+it('writes Enter in queue order with an empty input request behind it', async () => {
   const f = await composer();
-  const clock = pasteClock();
   await type();
-  const result = key();
-  await clock.waiting();
-  await key('right');
-  await clock.advance(windowMs);
-  expect((await result).body).toMatchObject({ outcome: 'not-sent', reason: 'other-input-arrived' });
-  expect(f.writes.map(w => w.data)).toEqual([line, '\x1b[C']);
-  expect(f.writes[1]!.at - f.writes[0]!.at).toBeLessThan(windowMs);
+  // Enqueue both operations before either gets its input slot.
+  const enter = session.writeEnter();
+  const empty = session.writeWithResult('', { submitMode: 'off' });
+  await Promise.all([enter, empty]);
+  expect(f.writes.filter(w => w.data).map(w => w.data)).toEqual([line, '\r']);
 });
 
-it('caps the wait for a long paste at 1,500 ms', async () => {
-  const f = await composer();
-  const clock = pasteClock();
-  const long = 'z'.repeat(1000); // Uncapped, this paste would wait 3,000 ms.
-  await type('off', long);
-  const requested = Date.now();
-  await session['renderer'].flush();
-  const result = key();
-  await clock.waiting();
-  await clock.advance(1999);
-  await result;
-  const elapsed = f.writes.find(w => w.data === '\r')!.at - requested;
-  expect(elapsed).toBeGreaterThanOrEqual(1490);
-  expect(elapsed).toBeLessThan(2000);
-});
-
-it('writes one Enter for consecutive typing and lets a terminal focus report through', async () => {
+it('holds mail after an ignored Enter and an empty repaint without the submitted turn', async () => {
   const f = await composer('codex', 1);
-  const clock = pasteClock();
-  await type('off', 'first');
-  await session['renderer'].flush();
   await type();
-  const result = key();
-  await clock.waiting();
-  await type('off', '\x1b[I');
+  await key();
+  f.paint(idle);
   await session['renderer'].flush();
-  await clock.advance(windowMs);
-  expect((await result).body).toEqual({ ok: true, key: 'enter' });
-  expect(f.writes.map(w => w.data)).toEqual(['first', line, '\x1b[I', '\r']);
+  const later = Date.now() + 60_000;
+  vi.spyOn(Date, 'now').mockReturnValue(later);
+  const delivery = await session.deliverMailNudge({ ids: ['m1'], line: 'mail reminder' }, () => later);
+  expect(delivery).toEqual({ outcome: 'wait' });
+  expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
+});
+
+it('preserves the warning across a terminal focus report', async () => {
+  const f = await composer();
+  await type();
+  await type('off', '\x1b[I');
+  expect((await key()).body).toEqual({ ok: true, key: 'enter', warning });
+  expect(f.writes.map(w => w.data)).toEqual([line, '\x1b[I', '\r']);
 });
 
 it('keeps combined Codex submission timing and its guarded retry', async () => {
@@ -219,26 +162,30 @@ it('keeps combined Codex submission timing and its guarded retry', async () => {
   expect(result.body).toMatchObject({ submitted: true, submitRetried: true, outcome: 'unconfirmed' });
 });
 
-it('reports a withheld key and its reason through the CLI and MCP', async () => {
-  const f = await composer();
-  pasteClock(true);
+it('returns the paste warning through both the CLI and MCP', async () => {
+  await composer();
   const env = { ...process.env, SHELLPUPPET_HOME: td.home };
-  await type('off', 'x'.repeat(4000));
-  f.paint(picker);
-  await session['renderer'].flush();
-  await expect(promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), 'key', 's1', 'enter'], { env }))
-    .rejects.toMatchObject({ code: 1, stdout: 'Key not sent (prompt).\n' });
+  const cli = (...args: string[]) => promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), ...args], { env });
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  await type();
+  const json = await cli('key', 's1', 'enter', '--json');
+  expect(JSON.parse(json.stdout)).toEqual({ ok: true, key: 'enter', warning });
+  await type();
+  expect((await cli('key', 's1', 'enter')).stdout).toContain(warning);
   const client = new Client({ name: 'codex-key-test', version: '1' });
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [join(repoRoot, 'dist/mcp/index.js')], env, stderr: 'pipe',
     }));
+    const enter = () => client.callTool({ name: 'terminal_key', arguments: { session: 's1', key: 'enter' } });
     await type();
-    f.paint(picker);
-    await session['renderer'].flush();
-    const result = await client.callTool({ name: 'terminal_key', arguments: { session: 's1', key: 'enter' } });
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent).toEqual({ ok: false, key: 'enter', outcome: 'not-sent', reason: 'prompt' });
-    expect(result.content).toEqual([{ type: 'text', text: 'Key not sent (prompt).' }]);
+    const result = await enter();
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ ok: true, key: 'enter', warning });
+    expect(result.content).toEqual([{ type: 'text', text: 'WARNING: ' + warning + '\n\nSent enter.' }]);
+    await type();
+    clock.mockReturnValue(3000);
+    expect((await enter()).content).toEqual([{ type: 'text', text: 'Sent enter.' }]);
+    expect((await cli('key', 's1', 'enter')).stdout.trim()).toBe('sent enter');
   } finally { await client.close(); }
 });

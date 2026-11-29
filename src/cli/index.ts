@@ -713,7 +713,10 @@ async function main(): Promise<void> {
       const result = await call(connection, 'POST', `/sessions/${id}/key`, { key });
       if (wantJson) printJson(result);
       else if (result['outcome'] === 'not-sent') console.log(`Key not sent (${String(result['reason'])}).`);
-      else console.log(`sent ${String(result['key'])}`);
+      else {
+        console.log(`sent ${String(result['key'])}`);
+        if (typeof result['warning'] === 'string') console.log(result['warning']);
+      }
       if (result['outcome'] === 'not-sent') process.exit(1);
       break;
     }

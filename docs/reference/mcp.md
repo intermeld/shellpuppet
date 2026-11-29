@@ -35,13 +35,9 @@ replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 
 For Codex, use `terminal_type` with `submit: true` to submit a draft with the
-composer checks and one possible retry. After `submit: false`, a separate
-`terminal_key` with `key: "enter"` requested inside the paste window waits for
-the time remaining, up to 1,500 ms. Other input can proceed during the wait.
-ShellPuppet writes Enter once if the same draft still owns the composer.
-Otherwise the tool reports `not-sent` with a reason in its structured result
-and the daemon records the reason in the audit. After the window, Enter acts
-immediately.
+composer checks and one possible retry. A separate `terminal_key` with `key: "enter"` sends Enter
+immediately. If the Codex paste window is still open after typing, the tool
+warns that Codex may absorb the key.
 
 ## Session messages
 

@@ -1,4 +1,5 @@
 import { readiness as nudgeReadiness } from './nudge.js';
+import { submittedDrafts } from './draft.js';
 import { draftRepertoire } from './lineBreaks.js';
 import { prompts } from './prompts.js';
 import type { AgentModule } from '../types.js';
@@ -13,7 +14,7 @@ export const codex: AgentModule = {
     pastePlaceholderBody: draftRepertoire,
     matches: submittingText } },
   readiness: { readyText: ['Ask Codex'] },
-  nudge: { readiness: nudgeReadiness },
+  nudge: { readiness: nudgeReadiness, submittedDrafts },
   resumeIdMarkers: ['CODEX_THREAD_ID', 'CODEX_SESSION_ID'],
   env: {
     // Codex child-session variables: codex-rs/protocol/src/shell_environment.rs,

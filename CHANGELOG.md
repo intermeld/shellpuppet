@@ -21,7 +21,7 @@ version may change behaviour, and every such change is listed here.
 
 - A nudge line left in a composer no longer blocks later nudges, and a message read through a wait while its nudge is being typed no longer strands the line.
 - Wrapped text in Antigravity composers is recognised, so typed text and scheduled prompts that wrap are submitted.
-- A separate Enter during the Codex paste window waits up to 1,500 ms. ShellPuppet sends it once if the composer still shows the same draft and reports a reason if it withholds the key.
+- A separate Enter is sent immediately. During the Codex paste window, the key result warns that Codex may absorb Enter and recommends typing with submit.
 - A live claim is never told to reclaim its name, on the launcher routes, the event stream or MCP.
 
 ## [0.5.2] - 2026-11-27

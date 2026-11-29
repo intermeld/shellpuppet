@@ -38,6 +38,22 @@ function* wrappedRows(words: readonly string[], width: number): Generator<string
   yield row;
 }
 
+export function submittedDrafts(screen: string, body: string, cols: number): number {
+  const lines = screen.split('\n');
+  let composer = lines.length - 1;
+  while (composer >= 0 && !lines[composer]!.startsWith('› ')) composer--;
+  if (composer < 1 || cols <= 3) return 0;
+  const words = draftWords(body);
+  const expected = words ? Array.from(wrappedRows(words, cols - 3), (row, i) => (i === 0 ? '› ' : '  ') + row)
+    : ['› ' + body];
+  let copies = 0;
+  for (let i = 0; i + expected.length <= composer; i++) {
+    if (expected.every((row, j) => row === lines[i + j]) &&
+      !/^ {2}.*\S/u.test(lines[i + expected.length] ?? '')) copies++;
+  }
+  return copies;
+}
+
 export function matchesDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number): boolean {
   if (!expected) return false;
   const words = draftWords(expected);

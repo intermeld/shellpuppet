@@ -248,17 +248,8 @@ export interface TypedWriteResult {
   /** Internal accounting for a marked request. */
   submitApplied?: boolean;
   inputBytes?: number;
+  warning?: string;
 }
-
-interface PendingPaste {
-  body: string;
-  windowEnd: number;
-  revision: number;
-  placeholdersBefore: ReadonlySet<string> | null;
-}
-
-const MAX_SEPARATE_ENTER_WAIT_MS = 1_500;
-type EnterRefusal = 'other-input-arrived' | 'screen-updating' | 'prompt' | 'stalled' | 'line-not-seen';
 
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
@@ -882,9 +873,10 @@ export class Session implements WaitTarget {
   private lastChange = Date.now();
   /** When typing or a nudge was last accepted, excluding terminal reports. */
   private lastInputAt = 0;
-  private pendingPaste?: PendingPaste;
+  private pasteWindowEnd = 0;
+  private pendingPaste?: { body: string; revision: number };
   /** Mail must not append to a retained personal draft after the quiet period. */
-  private personalEnter?: 'withheld' | { body: string; before: string; directClear: boolean };
+  private personalEnter?: { body: string; before: string; cols: number; output: number; revision: number };
   private recentInputUntil = 0;
   /** Sticky: the rendered screen has shown something at least once. */
   private painted = false;
@@ -1109,13 +1101,15 @@ export class Session implements WaitTarget {
       this.outputVersion++;
       const rendered = this.renderer.write(data);
       const personal = this.personalEnter;
-      if (personal && personal !== 'withheld' && personal.directClear) {
+      if (personal) {
         void rendered.then(() => {
-          if (this.personalEnter !== personal || !personal.directClear) return;
-          // Only a direct return from the owned draft to an idle composer
-          // can release mail. A busy turn or another screen breaks that link.
-          if (this.pendingComposerVerdict().ready) this.personalEnter = undefined;
-          else personal.directClear = this.nudgeReadyWithLine(personal.body);
+          if (this.personalEnter !== personal) return;
+          const count = this.agentModule?.nudge?.submittedDrafts;
+          if (count && count(this.getScreen(), personal.body, this.renderer.cols) >
+            count(personal.before, personal.body, personal.cols)) {
+            this.personalEnter = undefined;
+            if (this.promptInputRevision === personal.revision) this.outputBeforeClear = personal.output;
+          }
         });
       }
       if (this.agentModule?.stalls !== undefined) {
@@ -1390,9 +1384,14 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer): void {
-    this.personalEnter = undefined;
     this.outputBeforeClear = undefined;
     const key = data.length === 1 ? data.toString() : '';
+    if (key === '\r' && this.pendingPaste?.revision === this.promptInputRevision) {
+      this.personalEnter = { body: this.pendingPaste.body, before: this.getScreen(), cols: this.renderer.cols,
+        output: this.outputVersion, revision: this.promptInputRevision + 1 };
+    } else if (key === '\x15') {
+      this.personalEnter = undefined;
+    }
     if (key === '\x15' || key === this.nudgeSubmit() || key === this.nudgeSubmit(true)) {
       const module = this.agentModule?.nudge;
       const view = this.nudgeView();
@@ -1421,7 +1420,7 @@ export class Session implements WaitTarget {
 
   /** Write and report what a module can establish about a typed submission. */
   writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean;
-    submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' } = {}): Promise<TypedWriteResult> {
+    submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
     this.writeQueueVersion++;
     if (options.terminalReport !== true) this.inputQueueVersion++;
     const delayedSubmit = this.delayedSubmission(data) || options.submitMode === 'on' ||
@@ -1436,23 +1435,27 @@ export class Session implements WaitTarget {
       result.inputBytes = effective.length;
       const submit = this.agentModule?.input?.submit;
       const paste = this.pendingPaste;
-      if (!options.terminalReport && effective.length > 0) this.pendingPaste = undefined;
-      const trackPaste = submit?.perCharacterMs !== undefined && options.kind === undefined &&
-        !options.terminalReport && effective.length > 0 && !effective.endsWith(submit.key);
-      // Adjacent writes can reach Codex before the first one paints. Only
-      // accumulate text that can still fit in the viewport as an exact draft.
+      const trackPaste = submit?.perCharacterMs !== undefined && !options.terminalReport &&
+        (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key);
       const previousBody = trackPaste && paste?.revision === this.promptInputRevision &&
         paste.body.length + effective.length <= this.renderer.cols * this.renderer.rows &&
-        (performance.now() < paste.windowEnd || this.nudgeReadyWithLine(paste.body)) ? paste.body : '';
-      const placeholdersBefore = trackPaste && this.pasteBaselineSettled() ? this.visiblePastePlaceholders() : null;
+        (performance.now() < this.pasteWindowEnd || this.nudgeReadyWithLine(paste.body)) ? paste.body : '';
+      if (options.kind === 'enter' && performance.now() < this.pasteWindowEnd) {
+        result.warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
+      }
       result.before = (await this.writeInput(effective, options.terminalReport === true,
         undefined, undefined, undefined, () => 'line-not-seen',
         (outcome) => Object.assign(result, outcome))) ?? '';
-      if (trackPaste) this.pendingPaste = {
-        body: previousBody + effective, windowEnd: performance.now() + this.typedSubmitDelay(effective),
-        revision: this.promptInputRevision, placeholdersBefore,
-      };
-      if (result.submitted === true) this.recentInputUntil = 0;
+      if (trackPaste) {
+        this.pendingPaste = { body: previousBody + effective, revision: this.promptInputRevision };
+        this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(effective));
+      } else if (!options.terminalReport && effective.length > 0) {
+        this.pendingPaste = undefined;
+      }
+      if (result.submitted === true) {
+        this.recentInputUntil = 0;
+        this.personalEnter = undefined;
+      }
       return result;
     });
     // The chain must survive a failed write, or one rejection would wedge every
@@ -1464,49 +1467,8 @@ export class Session implements WaitTarget {
     return queued;
   }
 
-  /** Only the decision and the eventual key write need the serial input slot. */
-  async writeEnter(): Promise<EnterRefusal | undefined> {
-    const key = '\r';
-    const submit = this.agentModule?.input?.submit;
-    if (submit?.perCharacterMs === undefined || key !== submit.key) {
-      await this.write(key);
-      return;
-    }
-    const requestedAt = performance.now();
-    this.writeQueueVersion++;
-    const version = ++this.inputQueueVersion;
-    const paste = await this.queueInput(async () => {
-      const pending = this.pendingPaste;
-      if (pending && pending.revision === this.promptInputRevision && requestedAt < pending.windowEnd) return pending;
-      this.pendingPaste = undefined;
-      await this.writeInput(key, false);
-      return undefined;
-    });
-    if (!paste) return;
-    const due = Math.min(paste.windowEnd, requestedAt + MAX_SEPARATE_ENTER_WAIT_MS);
-    const remaining = Math.ceil(due - performance.now());
-    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
-    return this.queueInput(async () => {
-      this.refuseIfInputFailed();
-      this.refuseIfEnded();
-      if (version !== this.inputQueueVersion || paste.revision !== this.promptInputRevision) return 'other-input-arrived';
-      // We know the body was written. Until Enter is safe or the person
-      // acts again, even a settled empty screen can hide those bytes.
-      this.personalEnter = 'withheld';
-      if (this.renderer.hasPendingWrites) return 'screen-updating';
-      if (this.getStalled()) return 'stalled';
-      const before = this.getScreen();
-      if (this.answerablePrompt(before)) return 'prompt';
-      if (!this.typedDraftVisible(paste.body, paste.placeholdersBefore)) return 'line-not-seen';
-      this.pendingPaste = undefined;
-      this.noteRawInput(key);
-      this.outputBeforeClear = undefined;
-      this.lastInputData = key;
-      this.personalEnter = { body: paste.body, before, directClear: true };
-      await this.writeData(key);
-      if (this.scheduleDraft !== null) this.pendingTurnSubmitted = true;
-      return undefined;
-    });
+  async writeEnter(): Promise<string | undefined> {
+    return (await this.writeWithResult('\r', { kind: 'enter' })).warning;
   }
 
   /** The stored command precedes ShellPuppet's own one-shot shell wrapper. */
@@ -1787,8 +1749,6 @@ export class Session implements WaitTarget {
     // Only a clear or submit of an occupied composer can release mail early.
     // A subsequent editing write may still be buffered behind the empty repaint.
     const afterClear = this.outputBeforeClear !== undefined && this.outputVersion !== this.outputBeforeClear;
-    if (mailbox && this.personalEnter && this.personalEnter !== 'withheld' &&
-      this.typedLineInTranscript(this.personalEnter.body, this.personalEnter.before, true)) this.personalEnter = undefined;
     if ((mailbox && this.personalEnter) || (this.recentInput && (!mailbox || !afterClear))) {
       return { ready: false, reason: 'recent-input', queued: false, paneQuiet: pane !== undefined, regionKey: key };
     }
@@ -2076,7 +2036,7 @@ export class Session implements WaitTarget {
     return screen;
   }
 
-  private typedLineInTranscript(body: string, beforeScreen: string, exactPrompt = false): boolean {
+  private typedLineInTranscript(body: string, beforeScreen: string): boolean {
     const signature = this.agentModule?.reading.composer.text;
     if (signature === undefined) return false;
     const composer = new RegExp(signature, 'u');
@@ -2087,11 +2047,6 @@ export class Session implements WaitTarget {
       return at < 0 ? '' : lines.slice(0, at).join('\n');
     };
     const after = transcript(this.renderer.snapshot().screen);
-    if (exactPrompt) {
-      const containsPrompt = (text: string) => text.split('\n').some(line =>
-        composer.test(line) && line.replace(composer, '') === body);
-      return containsPrompt(after) && !containsPrompt(transcript(beforeScreen));
-    }
     return after.includes(body) && !transcript(beforeScreen).includes(body);
   }
 
