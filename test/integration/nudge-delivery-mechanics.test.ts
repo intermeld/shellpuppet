@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
@@ -19,6 +18,13 @@ it.each([
   const mail = await f.send();
   await eventually(async () => { await f.tick(); return f.session.hasUnconfirmedMail; });
   expect(scheduler['lastSent'].get(f.session.id)).toBe(now);
+  const deliver = vi.spyOn(scheduler['options'], 'deliver');
+  const checkLimit = async () => {
+    deliver.mockClear();
+    await f.tick();
+    expect(deliver).not.toHaveBeenCalled();
+  };
+  await checkLimit();
   // A busy renderer can defer a key to the next eligible scan. Advance only
   // the limiter's clock until the daemon records its decision for this ID.
   const decided = () => mode === 'withhold'
@@ -28,14 +34,16 @@ it.each([
     if (decided()) return true;
     now += 60_000;
     await f.tick();
+    if (scheduler['lastSent'].get(f.session.id) === now) await checkLimit();
     return decided();
   });
   const first = mail.line + (mode === 'withhold' ? '\r\r' : '\r');
   await expect.poll(f.input).toBe(first);
-  if (mode === 'unpainted') await eventually(() => f.session.nudgeReady(Date.now()));
-  const deliver = vi.spyOn(scheduler['options'], 'deliver');
-  await f.tick();
-  expect(deliver).not.toHaveBeenCalled();
+  if (mode === 'unpainted') {
+    await eventually(() => f.session.nudgeReady(Date.now()));
+    now += interval; // The session is eligible, leaving only the global cap.
+    await checkLimit();
+  }
   expect(f.input()).toBe(first);
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
 });
@@ -87,14 +95,19 @@ it('validates the exact line after the final renderer drain on a later retry', a
   const f = recordedSession();
   await f.prepare();
   f.observed.write = data => { if (data === batch.line) f.line(data); };
-  expect((await f.deliver()).outcome).toBe('unconfirmed');
+  await eventually(async () => (await f.deliver()).outcome === 'unconfirmed');
   expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  f.bytes('\x1b[0m');
-  // The first drain in the queued scan covers the marker. The new output that arrives
-  // as that drain completes is included in the second drain just before the retry key.
-  const replacement = f.session['renderer'].flush().then(() => f.line('recalled draft'));
-  await f.deliver();
-  await replacement;
+  // The queued scan has accepted the old line. Put new output in the
+  // parser just as the final key check starts, before it drains the renderer.
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  const replacement = vi.fn(() => { f.line('recalled draft'); return flush(); });
+  const drains = vi.spyOn(renderer, 'flush').mockImplementationOnce(flush).mockImplementationOnce(replacement);
+  try {
+    expect((await f.deliver()).outcome).toBe('wait');
+    expect(replacement).toHaveBeenCalledOnce();
+  } finally { drains.mockRestore(); }
+  await f.session.snapshot();
   expect(f.session.nudgeReadyWithLine('recalled draft')).toBe(true);
   expect(f.writes).toEqual([batch.line, '\r', '\r']);
 });
@@ -136,8 +149,7 @@ it('releases a person’s next key when the post-submit renderer drain exceeds t
   await eventually(() => submitted);
   const person = f.session.write('x');
   try {
-    await delay(1300); // Claude has two 300 ms confirmation windows, plus polling tolerance.
-    expect(f.writes).toContain('x');
+    await expect.poll(() => f.writes, { timeout: 1300 }).toContain('x');
   } finally { release(); await Promise.all([delivery, person]); vi.restoreAllMocks(); }
   expect(f.writes).toEqual([batch.line, '\r', 'x']);
 });
@@ -150,7 +162,8 @@ it('does not recreate scheduler state when the recipient exits during confirmati
   const sender = mailbox.claim('sender');
   const actions: string[] = [];
   const daemon = Object.create(Daemon.prototype) as Daemon;
-  const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: 30_000, perMinute: 1,
+  let now = Date.now();
+  const scheduler = new NudgeScheduler({ now: () => now, intervalMs: 30_000, perMinute: 1,
     deliver: (id, onWrite) => daemon['deliverNudge'](id, onWrite) });
   Object.assign(daemon, { mailbox, manager: { get: () => f.session }, nudges: scheduler,
     now: () => f.session.lastChangeAt() + 2000, audit: { record(_actor: string, action: string) { actions.push(action); } } });
@@ -158,13 +171,18 @@ it('does not recreate scheduler state when the recipient exits during confirmati
   mailbox.send(sender.claimId, 'recipient', 'test');
   f.observed.write = data => {
     if (data === batch.line) f.line(data);
-    if (data === '\r') setTimeout(() => {
+    if (data === '\r') queueMicrotask(() => {
       f.paint('reasoning/claude-answered');
       f.exit();
-    }, 10);
+    });
   };
   scheduler.queue(f.session.id);
-  await scheduler.tick();
+  await eventually(async () => {
+    now += 60_000;
+    await scheduler.tick();
+    return f.session.exited;
+  });
+  expect(f.writes).toEqual([batch.line, '\r']);
   expect(f.session.exited).toBe(true);
   expect(mailbox.outbox(sender.claimId)[0]?.state).toBe('not-delivered');
   expect({ actions, retained: scheduler['lastSent'].has(f.session.id) }).toEqual({ actions: [], retained: false });
@@ -189,20 +207,52 @@ it('recovers a buffered paste after a pre-key drain times out without repeating 
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
+it('records a still-visible retry before another key when its confirmation drain times out', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let keys = 0;
+  f.observed.write = data => {
+    if (data === batch.line) f.line(data);
+    if (data === '\r') keys++;
+  };
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => keys === 2 ? blocked : flush());
+  try {
+    await eventually(async () => {
+      expect((await f.deliver()).outcome).toBe('wait');
+      return keys === 2;
+    });
+  } finally { release(); drain.mockRestore(); }
+  expect((await f.deliver()).outcome).toBe('unconfirmed');
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+});
+
 it('submits a slowly painted paste within the original input operation', async () => {
   const f = recordedSession();
   await f.prepare();
-  let completed: NodeJS.Timeout | undefined;
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  let completed = false;
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => {
+    if (!completed && f.session['unconfirmedNudge']?.needsDraft) {
+      completed = true;
+      f.line(batch.line);
+    }
+    return flush();
+  });
   f.observed.write = data => {
     if (data === batch.line) {
       f.line(data.slice(0, 35));
-      completed = setTimeout(() => f.line(data), 280);
     } else if (data === '\r') f.paint('reasoning/claude-answered');
   };
   try {
     expect((await f.deliver()).outcome).toBe('sent');
+    expect(completed).toBe(true);
     expect(f.writes).toEqual([batch.line, '\r']);
-  } finally { clearTimeout(completed); }
+  } finally { drain.mockRestore(); }
 });
 
 it('leaves mail waiting when an independent turn starts after an ignored submit', async () => {
