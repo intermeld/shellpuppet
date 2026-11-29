@@ -482,7 +482,8 @@ it('removes an enlarged pane from its source and scopes keyboard enlargement to 
     await primary.evaluate(`document.querySelector('[data-session="${b}"] button[aria-label="Enlarge"]').click()`);
     await sendMove(primary, b);
     await until(async () => (await ids(child.evaluate) as string[]).includes(b) ? true : null);
-    expect(await ids(primary.evaluate)).toEqual([a]);
+    await until(async () => JSON.stringify(await ids(primary.evaluate)) === JSON.stringify([a]) ? true : null);
+    await child.send('Page.bringToFront');
     await child.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'A',ctrlKey:true,shiftKey:true,bubbles:true}));
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'m',bubbles:true}));`);
     expect(await ids(child.evaluate)).toEqual([b]);
@@ -520,11 +521,13 @@ it('moves left and right across a gap in the global catalogue', async (context) 
     const [a, b, c] = await ids(primary.evaluate) as [string, string, string];
     await sendMove(primary, b);
     await until(async () => (await ids(child.evaluate) as string[]).includes(b) ? true : null);
+    await primary.send('Page.bringToFront');
+    await until(async () => JSON.stringify(await ids(primary.evaluate)) === JSON.stringify([a,c]) ? true : null);
     for (const [label, expected] of [['Move left', [c, a]], ['Move right', [a, c]]] as const) {
       await primary.evaluate(`document.querySelector('[data-session="${c}"] button[aria-label="${label}"]').click()`);
       await until(async () => JSON.stringify(await primary.evaluate(`${feedEntry}.windowState.assignments[${feedEntry}.windowState.designated]`))
         === JSON.stringify(expected) ? true : null);
-      expect(await ids(primary.evaluate)).toEqual(expected);
+      await until(async () => JSON.stringify(await ids(primary.evaluate)) === JSON.stringify(expected) ? true : null);
     }
     return true;
   });
