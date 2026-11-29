@@ -43,7 +43,9 @@ watcher health, last attempt, last acceptance and any rejected edit. The daemon
 checks the whole file, including settings that need a restart. Invalid JSON, a
 malformed entry, an unreadable replacement or a missing file keeps the previous
 settings. Omit a section in a valid file to restore its defaults, or save `{}`
-to reset all live settings. The audit records the changed section names.
+to reset all live settings. The audit records the changed section names. A launcher grant edit requires a
+`config-reload-attempt` entry before the daemon replaces the saved claims.
+The daemon records `config-reload` after the replacement succeeds.
 Authenticated API clients can request `GET /environment?include=config` for the
 same reload status and the effective messaging switch. `GET /environment` returns
 the session environment mode and exposed variable names.

@@ -492,7 +492,7 @@ it('preserves saved claims and launch access when a grant edit cannot be audited
   const audit = createAuditor(home);
   const td = await startTestDaemon({ home, messaging: initial.messaging,
     launchProfiles: parseDaemonConfig(initial).config.launcher, audit: { ...audit, recordRequired(...args) {
-      if (args[1] === 'config-reload') {
+      if (args[1] === 'config-reload-attempt') {
         claimsAtAudit = fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8');
         throw new Error('Audit unavailable');
       }
@@ -510,4 +510,33 @@ it('preserves saved claims and launch access when a grant edit cannot be audited
     expect(JSON.parse(fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8'))).toMatchObject([{ id: claim['claimId'] }]);
     expect(claimsAtAudit === accepted).toBe(true);
   } finally { await td.stop(); }
+});
+
+it.skipIf(process.platform !== 'win32')('records no successful reload when the claims file cannot be replaced', async () => {
+  const home = makeTempHome();
+  const config = join(home, 'config.json');
+  const claims = join(home, 'launcher-claims.json');
+  const initial = { messaging: { enabled: true, allow: [] }, launcher: { profiles: [], sessionLaunch: ['desk'] } };
+  fs.writeFileSync(config, JSON.stringify(initial));
+  const td = await startTestDaemon({ home, messaging: initial.messaging,
+    launchProfiles: parseDaemonConfig(initial).config.launcher, audit: createAuditor(home) });
+  try {
+    expect((await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).status).toBe(201);
+    const accepted = fs.readFileSync(claims, 'utf8');
+    fs.chmodSync(claims, 0o444);
+    fs.writeFileSync(config, JSON.stringify({ ...initial, launcher: { profiles: [] } }));
+    await td.daemon['configWatcher']!.request();
+    expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'rejected', revision: 1, reason: 'Could not save launcher claims.' });
+    expect(fs.readFileSync(claims, 'utf8') === accepted).toBe(true);
+    const actions = () => fs.readFileSync(join(home, 'audit.log'), 'utf8').trim().split('\n')
+      .map(line => (JSON.parse(line) as { action: string }).action);
+    expect(actions()).not.toContain('config-reload');
+    fs.chmodSync(claims, 0o600);
+    await td.daemon['configWatcher']!.request();
+    expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'applied', revision: 2 });
+    expect(actions().filter(action => action === 'config-reload')).toHaveLength(1);
+  } finally {
+    if (fs.existsSync(claims)) fs.chmodSync(claims, 0o600);
+    await td.stop();
+  }
 });
