@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, peers, station } from './acceptance-nudges.js';
 
@@ -87,7 +86,7 @@ it.each([
   await expect.poll(() => s.state(first)).toBe('nudged');
   expect((await s.inbox()).messages).toMatchObject([{ id: first }]);
   const second = await s.accepted('waiting for limit');
-  await delay(2500);
+  await s.scan(2500);
   expect(s.bytes()).toBe(line(first) + '\r');
   expect(await s.state(second)).toBe('waiting');
   await s.revise(peers);

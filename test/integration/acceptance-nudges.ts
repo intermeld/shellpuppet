@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { expect, onTestFinished } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { parseDaemonConfig, type MessagingConfig } from '../../src/daemon/config.js';
 import { api, connectWs, makeTempHome, repoRoot, startTestDaemon, type ApiOptions } from './helpers.js';
+import { stopNudgeFixtures } from './nudge-fixture.js';
 
 export const peers: MessagingConfig = { enabled: true, nudgeIntervalMs: 250,
   allow: [{ group: 'peers', members: ['sender'], roles: ['chair'] }] };
@@ -22,7 +22,7 @@ export type Proof = Record<string, string>;
 type Audit = { action: string; session?: string; time: string; meta?: { data?: string } };
 type Reload = { revision: number; outcome: string; lastAccepted: string | null };
 
-export async function station(mode = 'acceptance-idle', initial = peers) {
+export async function station(mode = 'acceptance-idle', initial = peers, manualScans = false) {
   const home = makeTempHome('acceptance-nudges-');
   const input = join(home, 'recipient.input');
   const readSignal = join(home, 'recipient.read');
@@ -38,14 +38,14 @@ export async function station(mode = 'acceptance-idle', initial = peers) {
   save(initial);
   const { config, problems } = parseDaemonConfig({ ...settings, messaging: initial });
   expect(problems).toEqual([]);
+  let clockOffset = 0;
   const td = await startTestDaemon({ home, viewer: config.viewer, messaging: config.messaging,
-    launchProfiles: config.launcher, audit: createAuditor(home, { captureContent: true }), promptScanIntervalMs: 250 });
+    now: () => Date.now() + clockOffset, launchProfiles: config.launcher, audit: createAuditor(home, { captureContent: true }),
+    promptScanIntervalMs: manualScans ? 120_000 : 250 });
   const viewers: Awaited<ReturnType<typeof connectWs>>[] = [];
   onTestFinished(async () => {
     for (const viewer of viewers) viewer.close();
-    writeFileSync(join(home, 'nudge-fixture-finished'), '');
-    await delay(250);
-    await td.stop();
+    await stopNudgeFixtures(td, 250);
   });
   const request = (path: string, options?: ApiOptions) => api(td.port, td.token, path, options);
   async function claim(name: string): Promise<Proof> {
@@ -57,6 +57,37 @@ export async function station(mode = 'acceptance-idle', initial = peers) {
   const launched = await request('/launcher/launch', { headers: sender, body: { profile: 'recipient' } });
   expect(launched.status, JSON.stringify(launched.body)).toBe(200);
   const session = String(launched.body['id']);
+  const recipient = td.daemon['manager'].get(session)!;
+  const scan = async (advanceMs = 0) => {
+    clockOffset += advanceMs;
+    await td.daemon['nudges'].tick();
+  };
+  const afterScan = <T>(sample: () => T) => async () => { await scan(); return sample(); };
+  const firstSubmit = () => expect.poll(afterScan(() => recipient['unconfirmedNudge']?.lastKey), poll).toBeDefined();
+  async function scanAfterInputSettles() {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11_000);
+    try {
+      expect(recipient.recentInput).toBe(false);
+      await scan();
+    } finally { clock.mockRestore(); }
+  }
+  function observeSubmit(onPaste: () => void, beforeEnter: () => void) {
+    const pty = recipient['pty'];
+    const write = pty.write.bind(pty);
+    let pasted = false;
+    const spy = vi.spyOn(pty, 'write').mockImplementation(data => {
+      if (pasted && data === '\r') {
+        beforeEnter();
+        spy.mockRestore();
+      }
+      write(data);
+      if (data.toString().startsWith('[ShellPuppet]')) {
+        pasted = true;
+        onPaste();
+      }
+    });
+    onTestFinished(() => spy.mockRestore());
+  }
   const size = hermes ? { cols: 105, rows: 37 } : { cols: 120, rows: 34 };
   expect((await request('/sessions/' + session + '/resize', { body: { ...size, hold: true } })).status).toBe(200);
   const screen = async () => (await request('/sessions/' + session + '/snapshot')).body['screen'];
@@ -114,5 +145,6 @@ export async function station(mode = 'acceptance-idle', initial = peers) {
     }
   }
   return { home, port: td.port, token: td.token, input, session, sender, claim, request, paint,
-    accepted, send, state, bytes, consumeAfterIgnoredSubmits, typed, audits, events, viewer, inbox, environment, revise, screen };
+    accepted, send, state, bytes, consumeAfterIgnoredSubmits, typed, audits, events, viewer, inbox, environment, revise, screen,
+    scan, afterScan, firstSubmit, scanAfterInputSettles, observeSubmit };
 }
