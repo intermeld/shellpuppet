@@ -177,6 +177,14 @@ function normalise(text: string): string {
 /** Leading whitespace and box-drawing borders (U+2500 to U+257F). */
 const LEADING_BORDER = /^[\s─-╿]+/u;
 
+const matchedRules = new WeakMap<DetectedPrompt, CompiledDialog>();
+
+/** A held prompt loses its repaint grace when its own dialog rule is replaced. */
+export function dialogRuleRemoved(prompt: DetectedPrompt, current: readonly CompiledDialog[]): boolean {
+  const rule = matchedRules.get(prompt);
+  return rule !== undefined && !current.includes(rule);
+}
+
 /** A recognised dialog on screen, or null. `now` is the time of the scan. */
 export function dialogPrompt(
   raw: readonly string[],
@@ -201,7 +209,10 @@ export function dialogPrompt(
       if (context) context.overBudget('dialog', dialog.name, dialog.builtIn);
       else reportOverBudget(dialog.name, dialog.builtIn);
     }
-    if (found !== null) return found;
+    if (found !== null) {
+      matchedRules.set(found, dialog);
+      return found;
+    }
   }
   return null;
 }

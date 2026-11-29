@@ -48,6 +48,7 @@ import { keyToBytes, knownKeys } from '../core/keys.js';
 import { findOnScreen } from '../core/find.js';
 import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
+import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
@@ -1008,7 +1009,9 @@ export class Daemon {
             const session = this.manager.get(id);
             if (session && !session.exited) {
               session.refreshReadingRules();
-              this.updatePromptState(session, session.answerablePrompt(session.getScreen()), true);
+              const held = this.promptStates.get(id);
+              const removed = held !== undefined && dialogRuleRemoved(held.prompt, this.readings.dialogs());
+              this.updatePromptState(session, session.answerablePrompt(session.getScreen()), removed);
             }
           }
         }
@@ -4793,7 +4796,7 @@ export class Daemon {
     await this.nudges.tick();
   }
 
-  private updatePromptState(session: Session, detected: DetectedPrompt | null, rulesChanged = false): void {
+  private updatePromptState(session: Session, detected: DetectedPrompt | null, ruleRemoved = false): void {
     const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
     const previous = this.promptStates.get(session.id);
 
@@ -4801,7 +4804,7 @@ export class Daemon {
       // A snapshot may land midway through a repaint. Keep the prompt and
       // its clock for a short wall-clock grace period, independent of the
       // scan interval; a lasting disappearance still clears it.
-      if (previous !== undefined && !rulesChanged) {
+      if (previous !== undefined && !ruleRemoved) {
         if (previous.missingSince === null) previous.missingSince = this.now();
         const remaining = previous.missingSince + PROMPT_REPAINT_GRACE_MS - this.now();
         if (remaining > 0) {
