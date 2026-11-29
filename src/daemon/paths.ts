@@ -7,7 +7,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -163,6 +164,13 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
   }
 }
 
+function privateFileAclArgs(temporary: string, security: WindowsHome): string[][] {
+  const args = [[temporary, '/inheritance:r', '/grant:r', '*' + security.sid + ':F', '/L', '/Q']];
+  // An elevated token can create files owned by its Administrators group.
+  if (security.setFileOwner) args.push([temporary, '/setowner', '*' + security.sid, '/L', '/Q']);
+  return args;
+}
+
 /** Prepare and write the private inode before linking or renaming it into place. */
 function withPrivateTemp(target: string, contents: string, publish: (temporary: string) => void): void {
   const temporary = target + '.' + randomUUID() + '.tmp';
@@ -176,12 +184,9 @@ function withPrivateTemp(target: string, contents: string, publish: (temporary: 
       if (process.platform === 'win32') {
         // The new empty file inherits only the verified home ACL. Replace
         // inheritance with an explicit grant before writing the first byte.
-        const security = privateWindowsHome!;
-        const icacls = systemTool('icacls.exe');
-        const options = { windowsHide: true, stdio: 'pipe' as const, timeout: 15_000 };
-        execFileSync(icacls, [temporary, '/inheritance:r', '/grant:r', '*' + security.sid + ':F', '/L', '/Q'], options);
-        // An elevated token can create files owned by its Administrators group.
-        if (security.setFileOwner) execFileSync(icacls, [temporary, '/setowner', '*' + security.sid, '/L', '/Q'], options);
+        for (const args of privateFileAclArgs(temporary, privateWindowsHome!)) {
+          execFileSync(systemTool('icacls.exe'), args, { windowsHide: true, stdio: 'pipe', timeout: 15_000 });
+        }
       }
       fs.writeFileSync(fd, contents);
     } finally { fs.closeSync(fd); }
@@ -194,6 +199,41 @@ export function writePrivateRecord(target: string, value: unknown, beforePublish
     beforePublish?.();
     fs.renameSync(temporary, target);
   });
+}
+
+/** Stage an owner-only record while the accepted record remains at its canonical path. */
+export async function writeVerifiedRecord(home: VerifiedHome, name: string, value: () => unknown,
+  verify: () => Promise<boolean>, beforePublish: () => void): Promise<boolean> {
+  const target = path.join(home.verifiedHome(), name);
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  let published = false;
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      if (process.platform === 'win32') {
+        // secureHome established this process's user SID before the watcher started.
+        for (const args of privateFileAclArgs(temporary, privateWindowsHome!)) {
+          await promisify(execFile)(systemTool('icacls.exe'), args, { windowsHide: true, timeout: 15_000 });
+        }
+      }
+      if (!await verify()) return false;
+      home.verifiedHome();
+      const opened = fs.fstatSync(fd, { bigint: true });
+      const named = fs.lstatSync(temporary, { bigint: true });
+      if (named.dev !== opened.dev || named.ino !== opened.ino || named.nlink !== 1n) return false;
+      // Include claims made or released while the permission check was pending.
+      fs.writeFileSync(fd, JSON.stringify(value()));
+    } finally { fs.closeSync(fd); }
+    beforePublish();
+    fs.renameSync(temporary, target);
+    published = true;
+    return true;
+  } finally {
+    if (!published) {
+      home.verifiedHome();
+      fs.rmSync(temporary, { force: true });
+    }
+  }
 }
 
 export function daemonLogPath(home: string): string {

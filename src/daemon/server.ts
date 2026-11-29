@@ -98,6 +98,7 @@ import {
   readHomeRecord,
   daemonStatePath,
   writePrivateRecord,
+  writeVerifiedRecord,
   inspectDaemonState,
   readDaemonState,
   removeDaemonStateIf,
@@ -996,7 +997,10 @@ export class Daemon {
       ownsHome,
       log: (message, reason) => reason ? this.logger.warn(message, { reason }) : this.logger.info(message),
       audit: (action, sections) => append('daemon', action, undefined, { sections }),
-      saveGrants: (names, accept) => this.withLauncherGrants(names, accept),
+      saveGrants: (names, read, audit) => {
+        if (!this.claimsRestored || !read.recheckDirectory) throw new Error('Cannot prepare launcher claims.');
+        return writeVerifiedRecord(permissions, 'launcher-claims.json', () => this.mailbox.savedClaims(names), read.recheckDirectory, audit);
+      },
       changed: (sections, fields, previousAgents) => {
         this.applyStartSettings();
         if (sections.includes('messaging')) this.applyMessaging();
@@ -2923,8 +2927,8 @@ export class Daemon {
     writePrivateRecord(path.join(this.configPermissions!.homePath, 'previous-sessions.json'), { version: 1, outgoingInstanceId: this.instanceId, sessions });
   }
 
-  private saveLauncherClaims(excludeId?: string, next?: SavedClaim, beforePublish?: () => void,
-    grants: readonly string[] = this.launchProfiles.sessionLaunch ?? []): void {
+  private saveLauncherClaims(excludeId?: string, next?: SavedClaim, beforePublish?: () => void): void {
+    const grants = this.launchProfiles.sessionLaunch ?? [];
     const file = path.join(this.configPermissions!.homePath, 'launcher-claims.json');
     if (!this.claimsRestored) throw new Error('Saved launcher claims could not be restored.');
     if (grants.length || fs.existsSync(file)) {
@@ -2937,56 +2941,6 @@ export class Daemon {
       });
       if (!this.stopping && (discovery.kind === 'missing' || discovery.kind === 'not-a-record')) {
         void this.keepStatePublished();
-      }
-    }
-  }
-
-  /** Keep the exact accepted inode available until the new grant revision is audited. */
-  private withLauncherGrants(names: readonly string[], accept: () => void): void {
-    const home = this.configPermissions!.verifiedHome();
-    const file = path.join(home, 'launcher-claims.json');
-    const backup = path.join(home, 'launcher-claims.' + randomUUID() + '.bak');
-    let backedUp = false;
-    let replaced = false;
-    let retainBackup = false;
-    try {
-      this.saveLauncherClaims(undefined, undefined, () => {
-        try {
-          fs.linkSync(file, backup);
-          backedUp = true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        replaced = true;
-      }, names);
-      try {
-        accept();
-      } catch (error) {
-        if (replaced) {
-          // A failed rollback leaves the previous, owner-only record available
-          // for recovery. Never restore into a successor's home.
-          retainBackup = true;
-          try {
-            this.requireHomeOwner();
-            if (backedUp) {
-              fs.renameSync(backup, file);
-              backedUp = false;
-            } else {
-              fs.unlinkSync(file);
-            }
-            retainBackup = false;
-          } catch (restoreError) {
-            this.logger.error('Could not restore the previous launcher claims record.',
-              backedUp ? { backup: path.basename(backup) } : undefined);
-            throw restoreError;
-          }
-        }
-        throw error;
-      }
-    } finally {
-      if (backedUp && !retainBackup) {
-        try { this.configPermissions!.verifiedHome(); fs.rmSync(backup, { force: true }); }
-        catch { this.logger.warn('Could not remove the previous launcher claims backup.'); }
       }
     }
   }

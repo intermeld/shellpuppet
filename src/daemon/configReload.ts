@@ -192,7 +192,7 @@ export class ConfigReload {
     audit(action: string, sections: string[]): void;
     log(message: string, reason?: string): void;
     ownsHome(): boolean;
-    saveGrants?(names: readonly string[], accept: () => void): void;
+    saveGrants?(names: readonly string[], read: ConfigRead, audit: () => void): Promise<boolean>;
     changed(sections: string[], fields: string[], previousAgents: readonly CompiledSignature[]): void;
   }, private readonly defaultViewer: ViewerLaunchMode = DEFAULT_VIEWER_LAUNCH_MODE) {
     this.desired = this.boot = fields(candidate, this.defaultViewer);
@@ -214,7 +214,7 @@ export class ConfigReload {
     this.status = { ...this.status, outcome: 'rejected', lastAttempt: new Date().toISOString(), reason };
   }
 
-  reconcile(read: ConfigRead): void {
+  async reconcile(read: ConfigRead): Promise<void> {
     if (!this.hooks.ownsHome()) return;
     if (read.text === undefined && this.hadFile) { this.reject('config.json missing, previous settings active.'); return; }
     if (read.text === this.previousText && !this.readFailed) return;
@@ -246,16 +246,16 @@ export class ConfigReload {
     if (sections.length) {
       const stale = new Error('Configuration changed during preparation.');
       const auditFailure = new Error('Could not append the required configuration audit record.');
-      const audit = (prepared: boolean) => {
-        if (!read.current(prepared) || !this.hooks.ownsHome()) throw stale;
+      const audit = () => {
+        if (!read.current() || !this.hooks.ownsHome()) throw stale;
         try { this.hooks.audit(applied ? 'config-reload' : 'config-pending', sections); }
         catch { throw auditFailure; }
       };
       try {
         if (changed.includes('launcher.sessionLaunch') && this.hooks.saveGrants) {
-          this.hooks.saveGrants(desired['launcher.sessionLaunch'], () => audit(true));
+          if (!await this.hooks.saveGrants(desired['launcher.sessionLaunch'], read, audit)) return;
         } else {
-          audit(false);
+          audit();
         }
       } catch (error) {
         if (error !== stale) this.reject(error === auditFailure ? auditFailure.message : 'Could not save launcher claims.');

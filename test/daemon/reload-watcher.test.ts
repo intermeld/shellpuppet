@@ -183,16 +183,16 @@ it('holds an in-flight schedule through invalid siblings and invalidates it on a
   try {
     now = 60_000;
     const tick = scheduler.tick();
-    save({ schedules: [entry, { ...entry, name: 'bad', cron: 'invalid' }] });
+    await save({ schedules: [entry, { ...entry, name: 'bad', cron: 'invalid' }] });
     expect(current()).toBe(true);
     expect(reload.status.outcome).toBe('rejected');
-    save({ schedules: [entry], launcher: { launchesPerMinute: 9 } });
+    await save({ schedules: [entry], launcher: { launchesPerMinute: 9 } });
     expect(current()).toBe(true);
     owns = false;
-    save({});
+    await save({});
     expect(current()).toBe(true);
     owns = true;
-    save({});
+    await save({});
     expect(current()).toBe(false);
     expect(audit).toHaveBeenCalledTimes(2);
     finish();
@@ -200,14 +200,14 @@ it('holds an in-flight schedule through invalid siblings and invalidates it on a
   } finally { scheduler.stop(); }
 });
 
-it('keeps degraded startup distinct from a successful repair', () => {
+it('keeps degraded startup distinct from a successful repair', async () => {
   const initial = JSON.stringify({ schedules: [], messaging: { enabled: true, allow: 7 }, policy: { allow: 3 } });
   const reload = new ConfigReload(parseConfigCandidate(initial),
     { ownsHome: () => true, audit: vi.fn(), changed: () => undefined, log: () => undefined });
-  reload.reconcile({ text: initial, current: () => true });
+  await reload.reconcile({ text: initial, current: () => true });
   expect(reload.status).toMatchObject({ revision: 0, outcome: 'degraded startup', lastAccepted: null });
   const repaired = { messaging: { enabled: true }, launcher: { launchesPerMinute: 7 } };
-  reload.reconcile({ text: JSON.stringify(repaired), current: () => true });
+  await reload.reconcile({ text: JSON.stringify(repaired), current: () => true });
   expect(reload.state.launchesPerMinute).toBe(7);
   expect(reload.state.messaging.enabled).toBe(true);
   expect(reload.status.lastAccepted).toBeTypeOf('string');
@@ -215,12 +215,12 @@ it('keeps degraded startup distinct from a successful repair', () => {
     needsDaemonRestart: [] });
 });
 
-it('refreshes catalogue problems after a valid save repairs degraded startup', () => {
+it('refreshes catalogue problems after a valid save repairs degraded startup', async () => {
   const candidate = parseConfigCandidate(JSON.stringify({ launcher: { profiles: [{ name: 'broken' }] } }));
   expect(candidate.reason).toBeDefined();
   const changed = vi.fn();
   const reload = new ConfigReload(candidate, { ownsHome: () => true, audit: vi.fn(), changed, log: vi.fn() });
-  reload.reconcile({ text: JSON.stringify({ launcher: { profiles: [] } }), current: () => true });
+  await reload.reconcile({ text: JSON.stringify({ launcher: { profiles: [] } }), current: () => true });
   expect(reload.status.reason).toBeUndefined();
   expect(changed.mock.calls[0]?.[0]).toEqual(['launcher']);
 });
