@@ -15,12 +15,24 @@ function placeholderInk(line: StyledLine): boolean {
 function matchesWrap(view: NudgeView, composer: number, bottom: number, expected: string): boolean {
   const rows = view.rows.slice(composer, bottom);
   if (!rows[0]!.startsWith('> ') || !rows.slice(1).every(row => /^ {2}\S/u.test(row))) return false;
+  const width = stringWidth(view.rows[composer - 1]!);
+  const last = rows.length - 1;
+  const tail = rows[last]!;
+  const cursor = view.cursor!;
+  const trailing = cursor.x - stringWidth(tail);
+  if (trailing < 0 || cursor.x > width) return false;
+  if (trailing > 0) {
+    const physical = view.untrimmedRow?.(cursor.y)?.text;
+    // Plain views trim padding. The cursor bounds the spaces that belong to the draft.
+    const toCursor = tail + ' '.repeat(trailing);
+    if (view.untrimmedRow && (!physical?.startsWith(toCursor) || !/^ *$/u.test(physical.slice(tail.length)))) return false;
+    rows[last] = toCursor;
+  }
   const pieces = rows.map(row => row.slice(2));
   if (!expected.startsWith(pieces[0]!) || !matchesWrappedDraft(pieces, expected)) return false;
 
   // At a word boundary the separator can disappear. Inside a word the next
   // character must have been too wide for the cells left on the previous row.
-  const width = stringWidth(view.rows[composer - 1]!);
   let offset = pieces[0]!.length;
   let cells = stringWidth(rows[0]!);
   for (let i = 1; i < rows.length; i++) {

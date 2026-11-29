@@ -33,3 +33,13 @@ it('reads a word split at the edge, including a continuation shaped like a rule'
   expect(readiness(split)).toBe('ready');
   expect(readiness({ ...split, expectedDraft: word.slice(1) + rest })).not.toBe('ready');
 });
+
+it('counts literal spaces up to the cursor after a wrapped wide word', () => {
+  const last = rows[2]!;
+  const draft = { ...view, expectedDraft: expected + '  ', cursor: { ...cursor, x: cursor.x + 2 },
+    untrimmedRow: () => ({ text: last + ' '.repeat(72), spans: [] }) };
+  expect(readiness(draft)).toBe('ready');
+  expect(readiness({ ...draft, untrimmedRow: undefined })).toBe('ready');
+  expect(readiness({ ...draft, cursor })).not.toBe('ready');
+  expect(readiness({ ...draft, untrimmedRow: () => ({ text: last + ' x', spans: [] }) })).not.toBe('ready');
+});
