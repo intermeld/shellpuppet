@@ -43,3 +43,14 @@ it('counts literal spaces up to the cursor after a wrapped wide word', () => {
   expect(readiness({ ...draft, cursor })).not.toBe('ready');
   expect(readiness({ ...draft, untrimmedRow: () => ({ text: last + ' x', spans: [] }) })).not.toBe('ready');
 });
+
+it('requires a full preceding row and an indented cursor for a final wrapped separator', () => {
+  const body = 'b'.repeat(78);
+  const frame = { ...view, rows: [rule, '> ' + body, '', rule, '? for shortcuts'],
+    cursor: { x: 2, y: 2 }, expectedDraft: body + ' ' };
+  expect(readiness(frame)).toBe('ready');
+  expect(readiness({ ...frame, expectedDraft: body })).not.toBe('ready');
+  expect(readiness({ ...frame, expectedDraft: body + '  ' })).not.toBe('ready');
+  expect(readiness({ ...frame, cursor: { x: 1, y: 2 } })).not.toBe('ready');
+  expect(readiness({ ...frame, rows: [rule, '> b', '', rule, '? for shortcuts'], expectedDraft: 'b ' })).not.toBe('ready');
+});
