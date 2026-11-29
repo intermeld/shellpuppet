@@ -38,26 +38,6 @@ function* wrappedRows(words: readonly string[], width: number): Generator<string
   yield row;
 }
 
-export function submittedDrafts(screen: string, body: string, cols: number): number {
-  const lines = screen.split('\n');
-  let composer = lines.length - 1;
-  while (composer >= 0 && !lines[composer]!.startsWith('› ')) composer--;
-  if (composer < 1 || cols <= 3 || (body.length > screen.length && body.length > cols * composer)) return 0;
-  const words = draftWords(body);
-  const expected = words ? Array.from(wrappedRows(words, cols - 3), (row, i) => (i === 0 ? '› ' : '  ') + row)
-    : ['› ' + body];
-  let copies = 0;
-  for (let i = 0; i + expected.length <= composer; i++) {
-    // ConPTY can paint a space in the right margin before continuing on the next row.
-    const matches = expected.every((row, j) => {
-      const actual = lines[i + j]!;
-      return row === (j + 1 < expected.length ? actual.replace(/ +$/u, '') : actual);
-    });
-    if (matches && !/^ {2}.*\S/u.test(lines[i + expected.length] ?? '')) copies++;
-  }
-  return copies;
-}
-
 export function matchesDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number): boolean {
   if (!expected) return false;
   const words = draftWords(expected);
