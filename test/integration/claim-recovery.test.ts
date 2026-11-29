@@ -64,7 +64,7 @@ function fixture() {
   const cli = (args: string[], proof?: string) => exec(process.execPath,
     [join(repoRoot, 'dist', 'cli', 'index.js'), ...args],
     { env: { ...env, SHELLPUPPET_CLAIM: proof ?? '' } });
-  return { home, options, env, cli, advance: (ms: number) => { now += ms; } };
+  return { home, settings, options, env, cli, advance: (ms: number) => { now += ms; } };
 }
 
 it('keeps a CLI claim active through 31 minutes of messaging silence', async () => {
@@ -574,14 +574,13 @@ it('keeps the MCP claim through switch-off and a temporary release failure', asy
       args: [join(repoRoot, 'dist', 'mcp', 'index.js')], env: f.env, stderr: 'pipe' }));
     expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
     const config = join(f.home, 'config.json');
-    const original = readFileSync(config, 'utf8');
-    writeFileSync(config, JSON.stringify({ messaging: { enabled: false } }));
+    writeFileSync(config, JSON.stringify({ ...f.settings, messaging: { ...f.settings.messaging, enabled: false } }));
     await eventually(() => !td.daemon['reload']!.state.messaging.enabled);
     expect((await call('session_send', { to: 'peer', text: 'hello' })).content)
       .toEqual([{ type: 'text', text: 'Messaging is off.' }]);
     expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
     expect((await call('session_inbox')).isError).toBeFalsy();
-    writeFileSync(config, original);
+    writeFileSync(config, JSON.stringify(f.settings));
     await eventually(() => td.daemon['reload']!.state.messaging.enabled);
     const saved = join(f.home, 'launcher-claims.json');
     renameSync(saved, saved + '.saved');
