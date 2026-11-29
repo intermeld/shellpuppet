@@ -11,10 +11,10 @@ import type { TestDaemon } from './helpers.js';
 
 export const nudgeExitArgs = ['--import', new URL('../fixtures/nudge-fixture-exit.mjs', import.meta.url).href];
 
-export async function stopNudgeFixtures(td: TestDaemon): Promise<void> {
+export async function stopNudgeFixtures(td: TestDaemon, graceMs = 2_000): Promise<void> {
   try {
     writeFileSync(join(td.home, 'nudge-fixture-finished'), '');
-    const until = performance.now() + 2_000;
+    const until = performance.now() + graceMs;
     while (td.daemon['manager'].liveCount() && performance.now() < until) await delay(25);
   } finally {
     // Normal daemon teardown also handles any programme that missed the signal.

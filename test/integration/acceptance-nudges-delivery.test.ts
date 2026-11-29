@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
 
@@ -9,6 +7,7 @@ it('1. submits once on an idle composer without waiting for a slow paste repaint
   const id = await s.accepted('idle');
   const body = line(id);
   await s.typed(body + '\r');
+  await expect.poll(() => s.events().some(e => e.data.includes('\r'))).toBe(true);
   const events = s.events();
   const enter = events.find(e => e.data.includes('\r'))!;
   // Claude's measured paste window is 150 ms. PTY reception may coalesce
@@ -16,27 +15,28 @@ it('1. submits once on an idle composer without waiting for a slow paste repaint
   // scheduling allowance this cannot pass by waiting for the 1200 ms repaint.
   expect(enter.at - events[0]!.at, 'body to Enter at the PTY (ms)').toBeLessThanOrEqual(400);
   await expect.poll(() => s.state(id)).toBe('nudged');
-  await delay(2200);
+  await s.scan(2200);
   expect(s.bytes()).toBe(body + '\r');
 });
 
 it('1. keeps mail waiting after an empty repaint, nudges again, and retries only Enter on the visible line', async () => {
-  const s = await station('acceptance-no-signal');
+  const s = await station('acceptance-no-signal', undefined, true);
   await s.paint();
   const id = await s.accepted('no submit signal');
   const body = line(id);
+  await s.firstSubmit();
   await s.typed(body + '\r');
   expect(await s.state(id)).toBe('waiting');
-  expect(await s.screen()).not.toContain(body);
+  await expect.poll(s.screen).not.toContain(body);
 
   const retried = body + '\r' + body;
-  await expect.poll(s.bytes, { timeout: 12_000 }).toContain(retried + '\r\r\r');
+  await expect.poll(s.afterScan(s.bytes), { timeout: 12_000 }).toContain(retried + '\r\r\r');
   await expect.poll(s.screen, { timeout: 5000 }).toContain(body);
   expect(await s.state(id)).toBe('waiting');
   expect(s.audits('nudge')).toHaveLength(0);
 
   await s.consumeAfterIgnoredSubmits(3);
-  await expect.poll(() => s.state(id), { timeout: 12_000 }).toBe('nudged');
+  await expect.poll(s.afterScan(() => s.state(id)), { timeout: 12_000 }).toBe('nudged');
   const recorded = s.bytes();
   expect(recorded.slice(0, retried.length)).toBe(retried);
   expect(recorded.slice(retried.length)).toMatch(/^\r{4,}$/u);
@@ -47,8 +47,7 @@ it('2. finishes the line after an in-flight wait reads the mail, then delivers l
   const s = await station('acceptance-wait');
   await s.paint();
   const first = await s.accepted('read during paste');
-  await expect.poll(() => existsSync(s.input + '.wait'), { timeout: 12_000 }).toBe(true);
-  expect(JSON.parse(read(s.input + '.wait'))).toMatchObject({
+  await expect.poll(() => JSON.parse(read(s.input + '.wait') || 'null') as unknown, { timeout: 12_000 }).toMatchObject({
     wait: { message: { id: first, text: 'read during paste' } }, submits: 0,
   });
   expect(await s.state(first)).toBe('read');
@@ -68,7 +67,7 @@ it.each([['clears', '\x15'], ['submits', '\r']])(
     const id = await s.accepted('after draft');
     // Longer than main's 10 s input quiet period: a timer alone cannot
     // protect a person who is still composing but has paused typing.
-    await delay(11_000);
+    await s.scanAfterInputSettles();
     expect(s.bytes()).toBe(draft);
     expect(await s.state(id)).toBe('waiting');
     viewer.send(key);
@@ -81,10 +80,11 @@ it('applies a person’s keystroke after the in-flight submit', async () => {
   const s = await station();
   await s.paint();
   const viewer = await s.viewer();
+  let inputDuringPaste = false;
+  s.observeSubmit(() => viewer.send('x'), () => { inputDuringPaste = s.audits('input').length > 0; });
   const body = line(await s.accepted('serial input'));
-  await expect.poll(s.bytes, { timeout: 12_000, interval: 5 }).toBe(body);
-  viewer.send('x');
   await s.typed(body + '\rx');
+  expect(inputDuringPaste).toBe(true);
   await expect.poll(s.screen).toMatch(/^❯\s*x\s*$/mu);
 });
 
@@ -100,6 +100,6 @@ it('5. queues each new ID once with Tab during one busy Hermes turn (#274)', asy
   const both = line(first) + '\t' + line(second) + '\t';
   await s.typed(both);
   await expect.poll(() => s.state(second)).toBe('nudged');
-  await delay(2200);
+  await s.scan(2200);
   expect(s.bytes()).toBe(both);
 });

@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
 
@@ -12,6 +11,6 @@ it('2. a wait alone returns the message during paste and the nudge still submits
   });
   await s.typed(line(id) + '\r');
   await expect.poll(s.screen).not.toContain(line(id));
-  await delay(2200);
+  await s.scan(2200);
   expect(s.bytes()).toBe(line(id) + '\r');
 });

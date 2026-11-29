@@ -15,6 +15,7 @@ it.each([
   scheduler.setLimits(interval, perMinute);
   let now = Date.now();
   vi.spyOn(scheduler['options'], 'now').mockImplementation(() => now);
+  const writes = vi.spyOn(f.session['pty'], 'write');
   const mail = await f.send();
   await eventually(async () => { await f.tick(); return f.session.hasUnconfirmedMail; });
   expect(scheduler['lastSent'].get(f.session.id)).toBe(now);
@@ -33,8 +34,12 @@ it.each([
   await eventually(async () => {
     if (decided()) return true;
     now += 60_000;
+    const before = writes.mock.calls.length;
     await f.tick();
-    if (scheduler['lastSent'].get(f.session.id) === now) await checkLimit();
+    if (writes.mock.calls.length > before) {
+      expect(scheduler['lastSent'].get(f.session.id)).toBe(now);
+      await checkLimit();
+    }
     return decided();
   });
   const first = mail.line + (mode === 'withhold' ? '\r\r' : '\r');
