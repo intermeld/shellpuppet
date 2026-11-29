@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-11-29
+
+Configuration changes apply to the running daemon without a restart, and message nudges are typed and submitted as one confirmed operation. Wrapped Antigravity drafts are submitted and a separate Codex Enter warns about the paste window.
+
 ### Added
 
 - Configuration changes apply to the running daemon without a restart. The daemon validates the whole file, keeps every setting if an edit is rejected, and uses an accepted change from its next use: messaging, schedules, the launch rate, launch profiles and grants, command policy, the session environment, agent readings, prompt dialogs, idle time, audit capture, the viewer and the dashboard. Running sessions keep what they were started with. Only the daemon start wrapper and the MCP adapter settings still take effect at their next start. `shellpuppet daemon status` reports the accepted revision, rejected edits and those two settings.
