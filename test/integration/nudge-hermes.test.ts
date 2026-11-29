@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { DEFAULT_NUDGE_INTERVAL_MS } from '../../src/daemon/config.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
@@ -70,9 +71,12 @@ it('audits each waiting ID once after an unknown composer persists', async () =>
   expect(f.writes).toEqual([]);
 });
 
-it.each(['idle', 'busy', 'finishing'] as const)('delivers one fixed line with the measured keys on the %s Hermes PTY', async state => {
+it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers one fixed line with the measured keys on the %s Hermes PTY', async scenario => {
+  const state = scenario === 'deferred finishing' ? 'finishing' : scenario;
   const home = makeTempHome('nudge-hermes-');
-  const td = await startTestDaemon({ home, audit: createAuditor(home),
+  let clockOffset = 0;
+  const now = () => Date.now() + clockOffset;
+  const td = await startTestDaemon({ home, now, audit: createAuditor(home), promptScanIntervalMs: 120_000,
     messaging: { enabled: true, allow: ['parent-child'] } });
   onTestFinished(() => stopNudgeFixtures(td));
   const input = join(home, 'received.input');
@@ -90,16 +94,39 @@ it.each(['idle', 'busy', 'finishing'] as const)('delivers one fixed line with th
   const manager = td.daemon['manager'];
   await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
   const session = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
+  if (scenario === 'deferred finishing') {
+    const pty = session['pty'];
+    const renderer = session['renderer'];
+    const write = pty.write.bind(pty);
+    const flush = renderer.flush.bind(renderer);
+    vi.spyOn(pty, 'write').mockImplementation(data => {
+      write(data);
+      // The PTY receives Tab, but its repaint drains after this delivery slot returns.
+      if (data === '\t') vi.spyOn(renderer, 'flush').mockImplementationOnce(() => session['writeChain'].then(flush));
+    });
+  }
   const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
     JSON.parse(row) as { action: string; meta: { messageIds: string[]; queued?: boolean } })
     .filter(entry => entry.action === 'nudge');
-  await eventually(() => nudges().length > 0, 20_000, 100, 'Hermes nudge confirmation', () => ({
-    inputBytes: existsSync(input) ? readFileSync(input).length : 0,
-    recipient: session.nudgeState(Date.now()).reason,
-    messages: td.daemon['mailbox'].inbox(session.id, { markRead: false }).map(entry => entry.state),
-  }));
+  const inbox = () => td.daemon['mailbox'].inbox(session.id, { markRead: false });
+  await eventually(async () => {
+    await td.daemon['nudges'].tick();
+    if (nudges().length > 0) return true;
+    // A slow renderer can defer the key to the next eligible scan.
+    if (session.hasUnconfirmedMail) clockOffset += DEFAULT_NUDGE_INTERVAL_MS;
+    return false;
+  }, 20_000, 100, 'Hermes nudge confirmation', () => {
+    const messages = inbox();
+    return {
+      inputBytes: existsSync(input) ? readFileSync(input).length : 0,
+      recipient: session.nudgeState(now()).reason, pending: session.hasUnconfirmedMail,
+      exactIdleLine: session.nudgeReadyWithLine(buildNudge(messages)),
+      messages: messages.map(entry => entry.state),
+    };
+  });
   expect(nudges()).toHaveLength(1);
   const meta = nudges()[0]!.meta;
+  expect(inbox().map(entry => [entry.id, entry.state])).toEqual([[meta.messageIds[0], 'nudged']]);
   expect(meta.queued).toBe(state === 'busy' ? true : undefined);
   const line = buildNudge([{ id: meta.messageIds[0]!, from: { name: 'sender', id: String(sender.body['id']) } }]);
   const keys = { idle: '\r', busy: '\t', finishing: '\t\r' };
