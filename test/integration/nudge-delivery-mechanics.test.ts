@@ -249,10 +249,9 @@ it('submits a slowly painted paste within the original input operation', async (
   await f.prepare();
   const renderer = f.session['renderer'];
   const flush = renderer.flush.bind(renderer);
-  let completed = false;
+  let partialPolls = 0;
   const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => {
-    if (!completed && f.session['unconfirmedNudge']?.needsDraft) {
-      completed = true;
+    if (f.session['unconfirmedNudge']?.needsDraft && ++partialPolls === 3) {
       f.line(batch.line);
     }
     return flush();
@@ -264,7 +263,7 @@ it('submits a slowly painted paste within the original input operation', async (
   };
   try {
     expect((await f.deliver()).outcome).toBe('sent');
-    expect(completed).toBe(true);
+    expect(partialPolls).toBeGreaterThanOrEqual(3);
     expect(f.writes).toEqual([batch.line, '\r']);
   } finally { drain.mockRestore(); }
 });

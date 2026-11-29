@@ -1,8 +1,18 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { line, station } from './acceptance-nudges.js';
 
 async function unconfirmed() {
   const s = await station('acceptance-sticky', undefined, true);
+  const writes = vi.spyOn(s.recipient['pty'], 'write');
+  const atUnconfirmed: string[] = [];
+  const record = s.audit.record.bind(s.audit);
+  const audit = vi.spyOn(s.audit, 'record').mockImplementation((...args) => {
+    record(...args);
+    if (args[1] === 'nudge-unconfirmed' && args[2] === s.session) {
+      atUnconfirmed.push(writes.mock.calls.map(([bytes]) => bytes.toString()).join(''));
+    }
+  });
+  onTestFinished(() => { audit.mockRestore(); writes.mockRestore(); });
   await s.paint();
   const id = await s.accepted('composer keeps the pasted line');
   const body = line(id);
@@ -16,7 +26,7 @@ async function unconfirmed() {
     if (!failures().length) await s.scan();
     return failures().length;
   }, { timeout: 10_000 }).toBe(1);
-  // No later scan can write while the fixture records the audited operation.
+  expect(atUnconfirmed).toEqual([body + '\r\r']);
   await s.typed(body + '\r\r');
   expect(await s.state(id)).toBe('waiting');
   return { s, id, body, failures };
