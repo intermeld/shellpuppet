@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import { codex } from '../../src/agents/codex/index.js';
-import { matchesDraft, submittedDrafts } from '../../src/agents/codex/draft.js';
+import { matchesDraft } from '../../src/agents/codex/draft.js';
 import { draftWords, lineBreaks } from '../../src/agents/codex/lineBreaks.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
 import { nudgeVerdict, type NudgeObservation } from '../../src/core/nudge.js';
@@ -85,15 +85,4 @@ it('matches every Unicode and Codex word boundary in the external oracle corpus'
     }
   }
   expect(mismatches, JSON.stringify(examples)).toBe(0);
-});
-
-it('reads a submitted Codex turn across padded rows up to its exact final character', () => {
-  const body = 'x'.repeat(80);
-  const first = '› ' + body.slice(0, 77) + ' ';
-  const last = '  xxx';
-  const screen = (tail: string) => [first, tail, '• Done', '› Ask Codex to do anything'].join('\n');
-  expect(submittedDrafts(screen(last), body, 80)).toBe(1);
-  expect(submittedDrafts(screen(last + ' '), body, 80)).toBe(0);
-  expect(submittedDrafts(screen(last + '\n  extra'), body, 80)).toBe(0);
-  expect(submittedDrafts(first + '\n' + last, body, 80)).toBe(0);
 });

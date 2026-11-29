@@ -16,7 +16,6 @@ const idle = clear + '› \x1b[2mAsk Codex to do anything\x1b[0m';
 const draft = (body: string) => clear + '› ' + body.match(/.{1,77}/g)!.join('\r\n  ') +
   '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const picker = clear + '? Select a template: (Use arrow keys)\r\n> minimal\r\n  full';
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 let td: TestDaemon;
 let session: Session;
 
@@ -41,10 +40,10 @@ async function composer(agent = 'codex', ignoreEnters = 0) {
       const at = Date.now();
       writes.push({ data, at });
       if (data && !data.includes('\r') && !data.includes('\x1b')) {
-        typedAt = at;
+        typedAt = performance.now();
         body += data;
         output(draft(body));
-      } else if (data === '\r' && (agent !== 'codex' || at - typedAt >= windowMs)) {
+      } else if (data === '\r' && (agent !== 'codex' || performance.now() - typedAt >= windowMs)) {
         if (ignoreEnters > 0) ignoreEnters--;
         else {
           turns++;
@@ -72,10 +71,10 @@ const warning = "Enter may be absorbed by the agent's paste window. Type with su
 
 it('writes Enter immediately inside the paste window and warns about the ignored key', async () => {
   const f = await composer();
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
   const result = await key();
   expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
-  expect(f.writes[1]!.at - f.writes[0]!.at).toBeLessThan(windowMs);
   expect(f.turns()).toBe(0);
   expect(result.body).toEqual({ ok: true, key: 'enter', warning });
   expect(f.audit.mock.calls.find(call => call[1] === 'key')?.[3]).toEqual({ key: 'enter' });
@@ -83,8 +82,9 @@ it('writes Enter immediately inside the paste window and warns about the ignored
 
 it('writes a late Enter immediately as an ordinary key', async () => {
   const f = await composer();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
-  await pause(windowMs + 100);
+  clock.mockReturnValue(1000 + windowMs);
   const askedAt = Date.now();
   const result = await key();
   expect(f.writes[1]!.at - askedAt).toBeLessThan(windowMs / 2);
@@ -104,6 +104,7 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
 
 it('writes Enter to the current field even when a picker is on screen', async () => {
   const f = await composer();
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
   f.paint(picker);
   await session['renderer'].flush();
@@ -132,21 +133,32 @@ it('writes Enter in queue order with an empty input request behind it', async ()
   expect(f.writes.filter(w => w.data).map(w => w.data)).toEqual([line, '\r']);
 });
 
-it('holds mail after an ignored Enter and an empty repaint without the submitted turn', async () => {
-  const f = await composer('codex', 1);
+it('writes and completes an in-window Enter while paste and confirmation timers are stopped', async () => {
+  const f = await composer();
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
-  await key();
-  f.paint(idle);
   await session['renderer'].flush();
-  const later = Date.now() + 60_000;
-  vi.spyOn(Date, 'now').mockReturnValue(later);
-  const delivery = await session.deliverMailNudge({ ids: ['m1'], line: 'mail reminder' }, () => later);
-  expect(delivery).toEqual({ outcome: 'wait' });
-  expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
+  const screen = vi.spyOn(session, 'getScreen');
+  const viewport = vi.spyOn(session['renderer'], 'styledLines');
+  const completed = vi.fn();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const enter = session.writeEnter().then(completed);
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
+    expect(completed).toHaveBeenCalledWith(warning);
+    expect(screen).not.toHaveBeenCalled();
+    expect(viewport).not.toHaveBeenCalled();
+  } finally {
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+    await enter;
+  }
 });
 
 it('preserves the warning across a terminal focus report', async () => {
   const f = await composer();
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
   await type();
   await type('off', '\x1b[I');
   expect((await key()).body).toEqual({ ok: true, key: 'enter', warning });

@@ -17,7 +17,8 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => {
   appendFileSync(file, chunk);
   for (const char of chunk) {
-    if (char !== '\r') buffered += char;
+    if (char === '\x7f') buffered = buffered.slice(0, -1);
+    else if (char !== '\r') buffered += char;
     else if (mode === 'codex-echo') {
       transcript = echoRows(buffered) + '\r\n';
       buffered = '';

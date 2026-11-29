@@ -874,9 +874,6 @@ export class Session implements WaitTarget {
   /** When typing or a nudge was last accepted, excluding terminal reports. */
   private lastInputAt = 0;
   private pasteWindowEnd = 0;
-  private pendingPaste?: { body: string; revision: number };
-  /** Mail must not append to a retained personal draft after the quiet period. */
-  private personalEnter?: { body: string; before: string; cols: number; output: number; revision: number };
   private recentInputUntil = 0;
   /** Sticky: the rendered screen has shown something at least once. */
   private painted = false;
@@ -1100,18 +1097,6 @@ export class Session implements WaitTarget {
       this.modeScanTail = scan.slice(-MODE_SCAN_TAIL_CHARS);
       this.outputVersion++;
       const rendered = this.renderer.write(data);
-      const personal = this.personalEnter;
-      if (personal) {
-        void rendered.then(() => {
-          if (this.personalEnter !== personal) return;
-          const count = this.agentModule?.nudge?.submittedDrafts;
-          if (count && count(this.getScreen(), personal.body, this.renderer.cols) >
-            count(personal.before, personal.body, personal.cols)) {
-            this.personalEnter = undefined;
-            if (this.promptInputRevision === personal.revision) this.outputBeforeClear = personal.output;
-          }
-        });
-      }
       if (this.agentModule?.stalls !== undefined) {
         void rendered.then(() => {
           if (this.stallTracker.tracking || this.stallInk?.possible) this.deferStall();
@@ -1384,23 +1369,18 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer): void {
+    this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
+    const module = this.agentModule?.nudge;
+    if (!module || module.waitAfterPersonInput) return;
     const key = data.length === 1 ? data.toString() : '';
-    if (key === '\r' && this.pendingPaste?.revision === this.promptInputRevision) {
-      this.personalEnter = { body: this.pendingPaste.body, before: this.getScreen(), cols: this.renderer.cols,
-        output: this.outputVersion, revision: this.promptInputRevision + 1 };
-    } else if (key === '\x15') {
-      this.personalEnter = undefined;
-    }
     if (key === '\x15' || key === this.nudgeSubmit() || key === this.nudgeSubmit(true)) {
-      const module = this.agentModule?.nudge;
       const view = this.nudgeView();
-      if (module?.readiness({ ...view, whenBusy: 'queue' }) === 'draft' &&
+      if (module.readiness({ ...view, whenBusy: 'queue' }) === 'draft' &&
         (key === '\x15' || key === this.nudgeSubmit(module.readiness(view) === 'busy'))) {
         this.outputBeforeClear = this.outputVersion;
       }
     }
-    this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
   }
 
   /** The human-input bookkeeping a text write does, for raw bytes that are not a terminal report. */
@@ -1434,28 +1414,17 @@ export class Session implements WaitTarget {
       result.submitApplied = effective !== data;
       result.inputBytes = effective.length;
       const submit = this.agentModule?.input?.submit;
-      const paste = this.pendingPaste;
-      const trackPaste = submit?.perCharacterMs !== undefined && !options.terminalReport &&
-        (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key);
-      const previousBody = trackPaste && paste?.revision === this.promptInputRevision &&
-        paste.body.length + effective.length <= this.renderer.cols * this.renderer.rows &&
-        (performance.now() < this.pasteWindowEnd || this.nudgeReadyWithLine(paste.body)) ? paste.body : '';
       if (options.kind === 'enter' && performance.now() < this.pasteWindowEnd) {
         result.warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
       }
       result.before = (await this.writeInput(effective, options.terminalReport === true,
         undefined, undefined, undefined, () => 'line-not-seen',
         (outcome) => Object.assign(result, outcome))) ?? '';
-      if (trackPaste) {
-        this.pendingPaste = { body: previousBody + effective, revision: this.promptInputRevision };
+      if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
+        (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(effective));
-      } else if (!options.terminalReport && effective.length > 0) {
-        this.pendingPaste = undefined;
       }
-      if (result.submitted === true) {
-        this.recentInputUntil = 0;
-        this.personalEnter = undefined;
-      }
+      if (result.submitted === true) this.recentInputUntil = 0;
       return result;
     });
     // The chain must survive a failed write, or one rejection would wedge every
@@ -1749,7 +1718,7 @@ export class Session implements WaitTarget {
     // Only a clear or submit of an occupied composer can release mail early.
     // A subsequent editing write may still be buffered behind the empty repaint.
     const afterClear = this.outputBeforeClear !== undefined && this.outputVersion !== this.outputBeforeClear;
-    if ((mailbox && this.personalEnter) || (this.recentInput && (!mailbox || !afterClear))) {
+    if (this.recentInput && (!mailbox || !afterClear)) {
       return { ready: false, reason: 'recent-input', queued: false, paneQuiet: pane !== undefined, regionKey: key };
     }
     const verdict = nudgeVerdict(this.agentModule, {
