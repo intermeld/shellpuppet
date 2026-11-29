@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-11-29
+
+Configuration files that name Windows variables such as ProgramFiles(x86) are accepted again, so live configuration works on Windows, and idle Hermes sessions receive message nudges across rotating placeholders.
+
 ### Fixed
 
 - On Windows, environment variable names such as `ProgramFiles(x86)` now work in session and launch profile settings, so the daemon accepts the configuration at startup and applies later edits live.
