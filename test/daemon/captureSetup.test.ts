@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureViewer } from '../../src/daemon/screenshot.js';
 
 const commands: string[] = [];
+let stalled = false;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
@@ -23,20 +24,36 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
   constructor() { super(); queueMicrotask(() => this.emit('open')); }
   close() { this.emit('close'); }
   send(data: string) {
-    const { id, method, params } = JSON.parse(data) as {
-      id: number; method: string; params: { expression?: string };
+    const { id, method, params, sessionId } = JSON.parse(data) as {
+      id: number; method: string; params: { expression?: string; targetId?: string }; sessionId?: string;
     };
     commands.push(method);
-    const delay = method === 'Page.navigate' ? 86_000 : params.expression === 'interaction' ? 8_000 : 0;
+    if (method === 'Target.setDiscoverTargets') this.emit('message', JSON.stringify({
+      method: 'Target.targetCreated', params: { targetInfo: { targetId: 'initial', type: 'page', url: 'about:blank' } },
+    }));
+    if (stalled && method === 'Page.enable' && sessionId === 'initial') return;
+    const delay = method === 'Page.navigate' && !stalled ? 86_000 : params.expression === 'interaction' ? 8_000 : 0;
+    if (method === 'Page.navigate') setTimeout(() => this.emit('message', JSON.stringify({
+      method: 'Page.frameNavigated', sessionId, params: { frame: { loaderId: 'viewer' } },
+    })), delay + 1);
     setTimeout(() => this.emit('message', JSON.stringify({ id, result: {
-      targetInfos: [{ targetId: 'page', type: 'page', url: 'about:blank' }],
-      targetId: 'page', sessionId: 'session', result: { value: true },
+      targetId: 'fresh', sessionId: params.targetId, loaderId: 'viewer', result: { value: true },
     } })), delay);
   }
 } }));
 
-beforeEach(() => { commands.length = 0; vi.useFakeTimers({ now: 0 }); });
+beforeEach(() => { commands.length = 0; stalled = false; vi.useFakeTimers({ now: 0 }); });
 afterEach(() => { vi.useRealTimers(); });
+
+it('replaces a blank target that never enables its page before navigating once', async () => {
+  stalled = true;
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000 });
+  await vi.advanceTimersByTimeAsync(999);
+  expect((await outcome).probe).toBe(true);
+  expect(commands.filter(method => ['Page.enable', 'Target.createTarget', 'Target.closeTarget', 'Page.navigate'].includes(method)))
+    .toEqual(['Page.enable', 'Target.createTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate']);
+});
 
 it.each([
   { setupTimeoutMs: 45_000, completes: false },
