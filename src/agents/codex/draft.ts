@@ -42,14 +42,18 @@ export function submittedDrafts(screen: string, body: string, cols: number): num
   const lines = screen.split('\n');
   let composer = lines.length - 1;
   while (composer >= 0 && !lines[composer]!.startsWith('› ')) composer--;
-  if (composer < 1 || cols <= 3) return 0;
+  if (composer < 1 || cols <= 3 || (body.length > screen.length && body.length > cols * composer)) return 0;
   const words = draftWords(body);
   const expected = words ? Array.from(wrappedRows(words, cols - 3), (row, i) => (i === 0 ? '› ' : '  ') + row)
     : ['› ' + body];
   let copies = 0;
   for (let i = 0; i + expected.length <= composer; i++) {
-    if (expected.every((row, j) => row === lines[i + j]) &&
-      !/^ {2}.*\S/u.test(lines[i + expected.length] ?? '')) copies++;
+    // ConPTY can paint a space in the right margin before continuing on the next row.
+    const matches = expected.every((row, j) => {
+      const actual = lines[i + j]!;
+      return row === (j + 1 < expected.length ? actual.replace(/ +$/u, '') : actual);
+    });
+    if (matches && !/^ {2}.*\S/u.test(lines[i + expected.length] ?? '')) copies++;
   }
   return copies;
 }
