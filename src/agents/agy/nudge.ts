@@ -14,7 +14,7 @@ function placeholderInk(line: StyledLine): boolean {
 
 function matchesWrap(view: NudgeView, composer: number, bottom: number, expected: string): boolean {
   const rows = view.rows.slice(composer, bottom);
-  if (!rows[0]!.startsWith('> ') || !rows.slice(1).every(row => /^ {2}\S/u.test(row))) return false;
+  if (!rows[0]!.startsWith('> ') || !rows.slice(1, -1).every(row => /^ {2}\S/u.test(row))) return false;
   const width = stringWidth(view.rows[composer - 1]!);
   const last = rows.length - 1;
   const tail = rows[last]!;
@@ -28,6 +28,7 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
     if (view.untrimmedRow && (!physical?.startsWith(toCursor) || !/^ *$/u.test(physical.slice(tail.length)))) return false;
     rows[last] = toCursor;
   }
+  if (rows[last] !== '  ' && !/^ {2}\S/u.test(rows[last]!)) return false;
   const pieces = rows.map(row => row.slice(2));
   if (!expected.startsWith(pieces[0]!) || !matchesWrappedDraft(pieces, expected)) return false;
 
@@ -38,6 +39,8 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
   for (let i = 1; i < rows.length; i++) {
     const spaces = /^ */u.exec(expected.slice(offset))![0].length;
     const piece = pieces[i]!;
+    // A separator after a full row wraps to the insertion point at the indent.
+    if (piece === '') return i === last && cells === width && cursor.x === 2 && expected.slice(offset) === ' ';
     const next = spaces ? /^\S+/u.exec(piece)![0] : String.fromCodePoint(piece.codePointAt(0)!);
     if (cells > width || cells + spaces + stringWidth(next) <= width) return false;
     offset += spaces + piece.length;

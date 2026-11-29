@@ -10,6 +10,7 @@ it.each([
   { cols: 120, rows: 34, layout: 'three rows', text: message },
   { cols: 159, rows: 79, layout: 'two rows', text: 'apricot '.repeat(19) + 'harvest', scheduled: true },
   { cols: 80, rows: 24, layout: 'trailing space', text: 'a'.repeat(75) + ' pear ' },
+  { cols: 80, rows: 24, layout: 'space on its own row', text: 'a'.repeat(75) + ' ' + 'b'.repeat(78) + ' ' },
   { cols: 80, rows: 24, layout: 'wrong-indent', text: message },
   { cols: 120, rows: 34, layout: 'inside-word', text: message },
 ])('checks Antigravity submission at $cols x $rows ($layout)', async ({ cols, rows, layout, text, scheduled }) => {
