@@ -5,7 +5,11 @@ import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 
-it('nudges a waiting message on the long-clock welcome screen through a recording PTY', async () => {
+it.each([
+  ['welcome-long', 129, 47],
+  ['initial-top-112', 112, 25],
+  ['initial-transcript-112', 112, 25],
+] as const)('starts ready and submits waiting mail with Enter on the %s Hermes PTY', async (state, cols, rows) => {
   const home = makeTempHome('nudge-hermes-welcome-');
   const td = await startTestDaemon({ home, audit: createAuditor(home),
     messaging: { enabled: true, allow: ['parent-child'] } });
@@ -15,14 +19,18 @@ it('nudges a waiting message on the long-clock welcome screen through a recordin
     const parent = [
       "const cli = (...args) => require('node:child_process').execFileSync(process.execPath, [process.env.SHELLPUPPET_CLI, ...args]);",
       "cli('start', '--no-shell', '--no-viewer', '--label', 'recipient', '--agent', 'hermes',",
-      "  '--cols', '129', '--rows', '47', process.execPath, ...process.argv.slice(1));",
+      `  '--cols', '${cols}', '--rows', '${rows}', '--wait-ready', '--ready-timeout', '5000', process.execPath, ...process.argv.slice(1));`,
       "cli('msg', 'send', 'recipient', 'ok');",
       'setInterval(() => {}, 1000);',
     ].join('\n');
     const sender = await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
-      args: ['-e', parent, receiver, input, 'welcome-long'], label: 'sender', shell: false, openViewer: false } });
+      args: ['-e', parent, receiver, input, state], label: 'sender', shell: false, openViewer: false } });
     expect(sender.status).toBe(200);
-    await eventually(() => td.daemon['manager'].list().some(s => s.label === 'recipient'), 10_000);
+    const manager = td.daemon['manager'];
+    await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
+    const recipient = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
+    const started = await recipient.waitUntilReady(5000);
+    expect(started.reason, recipient.nudgeState(Date.now()).reason).toBe('condition-met');
     const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
       JSON.parse(row) as { action: string; meta: { messageIds: string[] } })
       .filter(entry => entry.action === 'nudge');

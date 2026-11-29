@@ -49,15 +49,31 @@ it('opens on the welcome banner with an empty suggestion and the cursor at the p
   expect(nudgeVerdict(hermes, view)).toEqual({ ready: true });
   expect(nudgeVerdict(hermes, { ...view, cursor: { x: 0, y: 34 } }).ready).toBe(false);
   expect(nudgeVerdict(hermes, { ...view, queueDraft: true }).ready).toBe(false);
-  const styled = view.styled.map((row, i) => i === 30 ? { ...row, text: 'Other banner' } : row);
-  expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(row => row.text) }))
-    .toEqual({ ready: false, reason: 'unknown' });
   const bare = view.styled.map((row, i) => i === 34 ? { ...row, text: '❯' } : row);
   expect(nudgeVerdict(hermes, { ...view, styled: bare, rows: bare.map(row => row.text) }))
     .toEqual({ ready: false, reason: 'unknown' });
   expect(hermes?.input?.submit?.matches?.('  \r')).toBe(true);
   expect(hermes?.input?.submit?.matches?.('\r')).toBe(false);
 });
+
+it.each([['initial-top-112', 2], ['initial-transcript-112', 10]] as const)(
+  'recognises the initial composer in a full %s viewport', async (name, inputRow) => {
+    const view = await frame(name);
+    expect(view.cursor).toEqual({ x: 2, y: inputRow });
+    const padded = Array.from({ length: view.viewportRows }, (_, i) => view.styled[i] ?? { text: '', spans: [] });
+    const verdict = (styled: StyledLine[], cursor = view.cursor) =>
+      nudgeVerdict(hermes, { ...view, cursor, styled, rows: styled.map(row => row.text) });
+    expect(hermes?.readiness?.readyScreen?.(padded.map(row => row.text).join('\n'))).toBe(true);
+    expect(verdict(padded)).toEqual({ ready: true });
+    const unknown = { ready: false, reason: 'unknown' };
+    expect(verdict(padded, { x: 3, y: inputRow })).toEqual(unknown);
+    // Each part of the labelled rule, input, plain rule and initial footer needs its ink.
+    for (const i of [inputRow - 1, inputRow, inputRow + 1, inputRow + 2]) {
+      expect(verdict(padded.map((row, y) => y === i ? { ...row, spans: [] } : row))).toEqual(unknown);
+    }
+    expect(verdict([...view.styled, { text: 'Later output', spans: [] }])).toEqual(unknown);
+  },
+);
 
 it.each(['welcome-long-129', 'welcome-seconds-129'])('recognises the synthetic %s welcome footer', async name => {
   const view = await frame(name);
