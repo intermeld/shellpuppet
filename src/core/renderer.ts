@@ -178,6 +178,8 @@ export class ScreenRenderer {
     return this.pending;
   }
 
+  get hasPendingWrites(): boolean { return this.pendingCount > 0; }
+
   resize(cols: number, rows: number): void {
     if (this.closed) return;
     this.width = cols;

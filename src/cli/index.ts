@@ -712,12 +712,9 @@ async function main(): Promise<void> {
       const key = parsed.positionals[1] ?? fail(2, `key needs a key name: ${knownKeys().join(', ')}`);
       const result = await call(connection, 'POST', `/sessions/${id}/key`, { key });
       if (wantJson) printJson(result);
-      else if (typeof result['outcome'] === 'string') {
-        console.log(`sent ${String(result['key'])}. Submit outcome: ${result['outcome']}.`);
-        if (typeof result['message'] === 'string') console.log(result['message']);
-        if (result['submitted'] === false) process.exit(1);
-      }
+      else if (result['outcome'] === 'not-sent') console.log(`Key not sent (${String(result['reason'])}).`);
       else console.log(`sent ${String(result['key'])}`);
+      if (result['outcome'] === 'not-sent') process.exit(1);
       break;
     }
 

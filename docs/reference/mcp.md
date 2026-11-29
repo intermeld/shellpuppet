@@ -34,13 +34,14 @@ daemon instance changes after preflight, a marked input is refused without
 replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 
-When `terminal_type` uses `submit: false` in Codex, a following
-`terminal_key` with `key: "enter"` waits out the rest of the paste window.
-After the window, Enter goes through immediately. ShellPuppet checks whether
-a turn started or the draft left the composer. If the same draft remains,
-it can send Enter once more. The key result and audit record report the
-screen observation as `submitted` or `unconfirmed`, with `submitRetried: true`
-when a retry was sent.
+For Codex, use `terminal_type` with `submit: true` to submit a draft with the
+composer checks and one possible retry. After `submit: false`, a separate
+`terminal_key` with `key: "enter"` requested inside the paste window waits for
+the time remaining, up to 1,500 ms. Other input can proceed during the wait.
+ShellPuppet writes Enter once if the same draft still owns the composer.
+Otherwise the tool reports `not-sent` with a reason in its structured result
+and the daemon records the reason in the audit. After the window, Enter acts
+immediately.
 
 ## Session messages
 
