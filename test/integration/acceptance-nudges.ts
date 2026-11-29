@@ -161,7 +161,7 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
       await expect.poll(reload, window).toMatchObject({ revision: before.revision, outcome: 'rejected' });
     }
   }
-  return { home, port: td.port, token: td.token, input, session, sender, claim, request, paint,
+  return { home, port: td.port, token: td.token, input, session, sender, claim, request, paint, recipient, audit: td.daemon['audit'],
     accepted, send, state, bytes, consumeAfterIgnoredSubmits, typed, audits, events, viewer, inbox, environment, revise, screen,
     scan, afterScan, firstSubmit, scanAfterInputSettles, observeSubmit };
 }

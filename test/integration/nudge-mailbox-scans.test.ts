@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
@@ -107,9 +107,16 @@ it('retains ownership of an exact untouched line across an empty input request',
   writeFileSync(f.file + '.accept', '');
   await f.confirmed(mail.id);
   await expect.poll(f.input).toBe(mail.line + '\r\r\r');
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
+  // Hold the next line until the daemon records its retry, even if the PTY paints slowly.
+  unlinkSync(f.file + '.accept');
+  await f.unconfirmed(later.id);
+  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r');
+  writeFileSync(f.file + '.accept', '');
   await f.confirmed(later.id);
   const states = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]);
-  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r');
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id], [later.id]]);
+  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r\r');
   expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
 });
 
