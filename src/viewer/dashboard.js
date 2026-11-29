@@ -1620,7 +1620,8 @@
     renderFolders();
     const selected = selectedProfile();
     if (!retained || previousProfile?.command !== selected?.command || previousProfile?.canResume !== selected?.canResume ||
-      JSON.stringify(previousProfile?.args) !== JSON.stringify(selected?.args)) resumeId.value = '';
+      JSON.stringify(previousProfile?.args) !== JSON.stringify(selected?.args) ||
+      JSON.stringify(previousProfile?.resumeArgs) !== JSON.stringify(selected?.resumeArgs)) resumeId.value = '';
     if (!retained) {
       sessionName.value = selectedProfile()?.name || '';
     }
