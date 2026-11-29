@@ -499,7 +499,10 @@ it('holds settings while discovery is uncertain and accepts edits after the owne
   save(3);
   const td = await startTestDaemon({ home, statePublishCheckMs: 60_000 });
   try {
-    await new Promise(resolve => setTimeout(resolve, 1_200));
+    // Give the owner live work. The startup check can then run at any point
+    // without mistaking this simulated record replacement for a lost start.
+    expect((await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, openViewer: false } })).status).toBe(200);
     const original = readDaemonState(home)!;
     fs.unlinkSync(join(home, 'daemon.json'));
     save(4);

@@ -27,10 +27,14 @@ let waited = false;
 let submits = 0;
 
 function paintDraft() {
-  process.stdout.write('\x1b[2J\x1b[H');
-  process.stdout.write(initialScreen);
-  if (draft) process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+  process.stdout.write('\x1b[2J\x1b[H' + initialScreen + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
+    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m' : ''));
+}
+
+// The existence of these files signals completion to the other process.
+function publish(file, value) {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(value));
+  fs.renameSync(file + '.tmp', file);
 }
 
 async function readDuringPaste() {
@@ -47,7 +51,7 @@ async function readDuringPaste() {
   // consuming case also marks the entry read on daemons where a wait peeks.
   const wait = await get('wait?timeoutMs=0');
   if (mode === 'acceptance-wait') await get('inbox');
-  fs.writeFileSync(inputFile + '.wait', JSON.stringify({ wait, submits }));
+  publish(inputFile + '.wait', { wait, submits });
 }
 
 function acceptanceInput(data) {
@@ -69,7 +73,7 @@ function acceptanceInput(data) {
   }
   if ((mode === 'acceptance-wait' || mode === 'acceptance-wait-only') && !waited && draft.includes('session_inbox')) {
     waited = true;
-    void readDuringPaste().catch(error => fs.writeFileSync(inputFile + '.wait', JSON.stringify({ error: String(error) })));
+    void readDuringPaste().catch(error => publish(inputFile + '.wait', { error: String(error) }));
   }
   clearTimeout(paintTimer);
   if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
@@ -110,20 +114,14 @@ process.stdin.on('data', (bytes) => {
   const data = mode === 'mouse-ready'
     ? bytes.toString().replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '') : bytes.toString();
   if (data === '') return;
-  if (mode === 'queueing') {
-    if (data === '\r') {
-      process.stdout.write('\x1b[2J\x1b[H');
-      process.stdout.write(initialScreen);
-    } else {
-      process.stdout.write('\x1b[31;1H\x1b[2K❯\u00a0' + data);
-    }
-    return;
+  for (const ch of data) {
+    if (ch === '\r' || ch === '\x15') draft = '';
+    else draft += ch;
   }
-  if (data === '\r' || data === '\x15') {
-    process.stdout.write('\x1b[2J\x1b[H');
-    process.stdout.write(initialScreen);
-  } else {
-    process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + data + '\r\n' +
+  if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+  else if (mode === 'queueing') process.stdout.write('\x1b[31;1H\x1b[2K❯\u00a0' + draft);
+  else {
+    process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
       '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
   }
 });
@@ -141,5 +139,5 @@ setInterval(async () => {
       'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
     },
   });
-  fs.writeFileSync(`${readSignal}.result`, JSON.stringify(await response.json()));
+  publish(`${readSignal}.result`, await response.json());
 }, 50).unref();

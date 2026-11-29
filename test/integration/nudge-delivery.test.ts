@@ -55,7 +55,9 @@ describe('fixed message nudges through a real terminal', () => {
   it('types once only to an idle covered session and records a text-free audit', async () => {
     const home = makeTempHome('nudge-delivery-');
     const logFile = path.join(home, 'daemon.log');
+    let elapsed = 0;
     const td = await startNudgeDaemon({ home, logger: createFileLogger(logFile),
+      now: () => Date.now() + elapsed,
       audit: createAuditor(home, { captureContent: true }), promptScanIntervalMs: 250,
       messaging: { enabled: true, allow: [{ group: 'peers',
         members: ['sender', 'outside'], roles: ['chair'] }], nudgeIntervalMs: 1_000 } }, { ready: 'ready', draft: 'draft', shell: 'shell' });
@@ -113,7 +115,10 @@ describe('fixed message nudges through a real terminal', () => {
         { id: String(second.body['id']), from: { id: String(claim.body['claimId']), name: 'sender' } },
       ]);
       await eventually(() => fs.readFileSync(files('ready').input, 'utf8') === `${expected}\r${secondLine}\r`, 10_000);
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await eventually(async () => (await outbox()).find(entry => entry.id === second.body['id'])?.state === 'nudged');
+      elapsed += 2_000;
+      await td.daemon['nudges'].tick();
+      expect(writes.map(event => event.data)).toEqual([expected, '\r', secondLine, '\r']);
       expect(fs.readFileSync(files('ready').input, 'utf8')).toBe(`${expected}\r${secondLine}\r`);
       expect((await outbox()).find((entry) => entry.id === second.body['id'])?.state).toBe('nudged');
       expect(fs.existsSync(files('draft').input)).toBe(false);

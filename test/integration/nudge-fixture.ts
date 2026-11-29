@@ -3,13 +3,30 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DaemonOptions } from '../../src/daemon/server.js';
 import { parseLauncher } from '../../src/daemon/launchProfiles.js';
-import { expect, onTestFinished } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
+import type { Session } from '../../src/core/session.js';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 export const nudgeExitArgs = ['--import', new URL('../fixtures/nudge-fixture-exit.mjs', import.meta.url).href];
+
+/** Set up the visibly echoed draft required by the clear-on-submit scenarios. */
+export function echoBeforeSubmit(session: Session) {
+  const write = session['writeData'].bind(session);
+  const spy = vi.spyOn(session as unknown as { writeData: typeof write }, 'writeData')
+    .mockImplementation(async (data, ...options) => {
+      await write(data, ...options);
+      if (data.startsWith('[ShellPuppet]')) {
+        await eventually(async () => {
+          await session['renderer'].flush();
+          return session.nudgeReadyWithLine(data, true);
+        }, undefined, 5);
+      }
+    });
+  onTestFinished(() => spy.mockRestore());
+}
 
 export async function stopNudgeFixtures(td: TestDaemon, graceMs = 2_000): Promise<void> {
   try {
