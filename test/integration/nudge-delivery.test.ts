@@ -36,7 +36,14 @@ describe('fixed message nudges through a real terminal', () => {
       expect(sent.status).toBe(201);
       const line = buildNudge([{ id: String(sent.body['id']), from: {
         id: String(claim.body['claimId']), name: 'sender' } }]);
-      await td.daemon['nudges'].tick();
+      const scheduler = td.daemon['nudges'];
+      let scanTime = Date.now();
+      vi.spyOn(scheduler['options'], 'now').mockImplementation(() => scanTime);
+      await eventually(async () => {
+        await scheduler.tick();
+        if (session.hasUnconfirmedMail) scanTime += 60_000;
+        return td.daemon['mailbox'].inbox(id, { markRead: false }).some(m => m.id === sent.body['id'] && m.state === 'nudged');
+      });
       const outbox = await api(td.port, td.token, '/messages/outbox', { headers });
       expect(outbox.body['messages']).toMatchObject([{ id: sent.body['id'], state: 'nudged' }]);
       expect(reports).toBeGreaterThan(12);

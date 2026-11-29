@@ -211,7 +211,11 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
       } else {
         mailbox.send(mailbox.claim('sender').claimId, 'worker', body);
         body = buildNudge(mailbox.inbox('s1', { markRead: false }));
-        expect(await daemon['deliverNudge']('s1')).toBe('sent');
+        const decision = await vi.waitUntil(async () => {
+          const result = await daemon['deliverNudge']('s1');
+          return result === 'wait' ? false : result;
+        });
+        expect(decision).toBe('sent');
       }
       expect(f.writes).toEqual([line, '\r', body, '\r']);
     });

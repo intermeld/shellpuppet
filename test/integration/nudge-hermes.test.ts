@@ -28,8 +28,16 @@ it.each([reportedHint, 'Summarise the example in one sentence'])('nudges the gre
   const idle = welcomeFrame(hint, greyHint);
   f.bytes(idle);
   await f.session.snapshot();
-  f.observed.write = data => f.bytes(data === '\r' ? idle : welcomeFrame(data, cream, data.length + 2));
-  expect((await f.deliver()).outcome).toBe('sent');
+  f.observed.write = data => {
+    f.bytes(data === '\r' ? idle : welcomeFrame(data, cream, data.length + 2));
+    if (data === '\r') {
+      // The Enter reaches the PTY now, but this repaint drains after the scan returns.
+      const renderer = f.session['renderer'];
+      const flush = renderer.flush.bind(renderer);
+      vi.spyOn(renderer, 'flush').mockImplementationOnce(() => f.session['writeChain'].then(flush));
+    }
+  };
+  await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\r']);
   expect((await f.session.waitUntilReady(1000)).reason).toBe('condition-met');
 });
@@ -158,6 +166,6 @@ it('resumes a genuinely deferred finishing turn with Enter after the renderer dr
     expect((await f.deliver()).outcome).toBe('wait');
     expect(f.writes).toEqual([batch.line, '\t']);
   } finally { release(); drain.mockRestore(); }
-  expect((await f.deliver()).outcome).toBe('sent');
+  await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\t', '\r']);
 });
