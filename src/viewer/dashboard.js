@@ -1620,6 +1620,7 @@
     renderFolders();
     const selected = selectedProfile();
     if (!retained || previousProfile?.command !== selected?.command || previousProfile?.canResume !== selected?.canResume ||
+      previousProfile?.resumeCwd !== selected?.resumeCwd ||
       JSON.stringify(previousProfile?.args) !== JSON.stringify(selected?.args) ||
       JSON.stringify(previousProfile?.resumeArgs) !== JSON.stringify(selected?.resumeArgs)) resumeId.value = '';
     if (!retained) {

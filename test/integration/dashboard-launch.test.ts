@@ -19,6 +19,8 @@ import { parseDaemonConfig } from '../../src/daemon/config.js';
 import type { MessagingConfig } from '../../src/daemon/config.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { chooseFolder } from '../../src/daemon/folderPicker.js';
+import { findBrowser } from '../../src/daemon/viewerLauncher.js';
+import { captureDashboard } from './dashboardCapture.js';
 import { readDaemonState } from '../../src/daemon/paths.js';
 import type { LauncherConfig } from '../../src/daemon/launchProfiles.js';
 import type { PolicyConfig, SessionEnvMode } from '../../src/core/types.js';
@@ -37,6 +39,44 @@ import {
 import type { TestDaemon } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
+
+it('starts the replacement relative program without the previous conversation ID after a cwd edit', async context => {
+  const browser = await findBrowser();
+  if (!browser) { context.skip(); return; }
+  let viewerUrl = '';
+  const td = await startTestDaemon({ launcher: url => {
+    viewerUrl = url;
+    return Promise.resolve({ launched: true, mode: 'isolated-app' });
+  } });
+  try {
+    const configure = async (dir: string) => {
+      const cwd = path.join(td.home, dir);
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, 'resume.mjs'),
+        "import { writeFileSync } from 'node:fs'; writeFileSync('received.json', JSON.stringify(process.argv.slice(2)));");
+      const profile = { name: 'work', cwd, command: process.execPath, shell: false, args: ['resume.mjs'], resume: ['{id}'] };
+      fs.writeFileSync(path.join(td.home, 'config.json'), JSON.stringify({ launcher: { profiles: [profile] } }));
+      await td.daemon['configWatcher']!.request();
+      expect(td.daemon['reload']!.status.outcome).toBe('applied');
+    };
+    await configure('first');
+    expect((await api(td.port, td.token, '/dashboard/open', { body: {} })).status).toBe(200);
+    const result = await captureDashboard({ browser, viewerUrl, width: 1000, height: 700, drive: true, probeOnly: true,
+      timeoutMs: 35_000, probe: "document.getElementById('profile')?.value === 'work'", interact: async ({ evaluate }) => {
+        await evaluate("document.getElementById('resume-id').value = 'first-conversation'");
+        await evaluate("window.oldProfileOption = document.getElementById('profile').selectedOptions[0]");
+        await configure('second');
+        await eventually(async () => await evaluate('window.oldProfileOption.isConnected') === false);
+        const id = await evaluate("document.getElementById('resume-id').value");
+        await evaluate("document.getElementById('start').click()");
+        return id;
+      } });
+    const receipt = path.join(td.home, 'second', 'received.json');
+    await eventually(() => fs.existsSync(receipt), 12_000);
+    expect(JSON.parse(fs.readFileSync(receipt, 'utf8'))).toEqual([]);
+    expect(result.probe).toBe('');
+  } finally { await td.stop(); }
+});
 const ensureDaemonFixture = path.join(repoRoot, 'test', 'integration', 'fixtures', 'ensure-daemon.mjs');
 const argvEchoFixture = path.join(repoRoot, 'test', 'integration', 'fixtures', 'argv-echo.mjs');
 const argvValues = [
