@@ -60,7 +60,8 @@ it('fits a CLI session after its live controller leaves', async context => {
     });
     await captureDashboard({ browser, viewerUrl: await open(), width: 2000, height: 900,
       drive: true, probeOnly: true, beforeNavigateScript: gridMode, timeoutMs: 60_000,
-      probe: `!!${stream(id)} && !!${stream(peer)}`,
+      probe: `${stream(id)}?.geometry.some(frame => frame.owned && frame.control === 'adopt') &&
+        ${stream(peer)}?.geometry.some(frame => frame.acceptedTakeId !== undefined)`,
       interact: async ({ evaluate }) => {
         await eventually(async () => Number(String(await evaluate(badge(peer))).split('×')[0]) > 83);
         const peerSize = String(await evaluate(badge(peer)));

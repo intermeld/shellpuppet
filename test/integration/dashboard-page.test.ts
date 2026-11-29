@@ -628,75 +628,75 @@ describe('passive dashboard page', () => {
       expect((await api(daemon.port, daemon.token, `/sessions/${id}/resize`,
         { body: { cols: 100, rows: 30 } })).status).toBe(200);
     }
+    const history = await api(daemon.port, daemon.token, `/sessions/${ids[1]}/wait?text=line-2199&timeout=8000`);
+    expect(history.body['matched']).toBe(true);
     const url = await dashboardUrl();
     const shot = await captureDashboard({ browser, viewerUrl: url, width: 1280, height: 720,
       drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
-      probe: `(() => {
-        const state = (window.__geometryProbe ||= { phase: 0, at: 0 });
-        state.started ||= Date.now();
-        if (Date.now() - state.started > 8000) return JSON.stringify({ ...state,
-          cards: [...document.querySelectorAll('.pane')].map(c => ({ id: c.dataset.session, size: c.querySelector('.pane-size')?.textContent })),
-          sockets: window.__dashSockets?.map(s => ({url:s.url, ready:s.socket.readyState})),
-          frames: window.__dashResizes });
-        const cards = [...document.querySelectorAll('.pane')];
-        if (state.phase === 0 && (cards.length !== 2 ||
-          !cards.every(c => c.querySelector('.pane-size').textContent.includes('100×30')))) return null;
-        const first = document.querySelector('[data-session="' + state.firstId + '"]') || cards[0];
-        const secondSockets = () => window.__dashSockets.filter(s => s.url.includes('/sessions/' + state.secondId + '/stream'));
-        if (state.phase === 0) {
-          state.firstId = cards[0].dataset.session;
-          state.secondId = cards[1].dataset.session;
-          state.original = secondSockets().length;
-          first.querySelector('button[aria-label="Fit"]').click();
-          state.phase = 1; state.at = Date.now(); return null;
-        }
-        if (state.phase === 1 && Date.now() - state.at > 350) {
-          first.querySelector('button[aria-label="Enlarge"]').click();
-          state.phase = 2; state.at = Date.now(); return null;
-        }
-        if (state.phase === 2 && Date.now() - state.at > 350) {
-          state.coveredClosed = secondSockets()[0]?.socket.readyState === 3;
-          first.querySelector('button[aria-label="Restore"]').click();
-          state.phase = 3; state.at = Date.now(); return null;
-        }
-        if (state.phase === 3 && Date.now() - state.at > 500) {
-          state.returned = secondSockets().length > state.original && secondSockets().at(-1)?.socket.readyState === 1;
-          state.returnedSnapshotLines = secondSockets().at(-1)?.binaryFrames[0]?.match(/line-\\d+/g)?.length || 0;
-          document.getElementById('focus').click();
-          state.phase = 4; state.at = Date.now(); return null;
-        }
-        if (state.phase === 4 && Date.now() - state.at > 350) {
-          const strip = document.getElementById('strip');
-          strip.style.height = '80px'; strip.style.paddingTop = '180px';
-          strip.dispatchEvent(new Event('scroll'));
-          state.phase = 5; state.at = Date.now(); return null;
-        }
-        if (state.phase === 5 && Date.now() - state.at > 350) {
-          state.scrolledClosed = secondSockets().at(-1)?.socket.readyState === 3;
-          const strip = document.getElementById('strip');
-          strip.scrollTop = 180; strip.dispatchEvent(new Event('scroll'));
-          state.phase = 6; state.at = Date.now(); return null;
-        }
-        if (state.phase === 6 && Date.now() - state.at > 500) {
-          state.scrolledReturned = secondSockets().at(-1)?.socket.readyState === 1;
-          state.scrolledSnapshotLines = secondSockets().at(-1)?.binaryFrames[0]?.match(/line-\\d+/g)?.length || 0;
-          state.socketCount = secondSockets().length;
-          state.beforeFont = window.__dashResizes.length;
-          for (let i = 0; i < 50; i++) document.getElementById('text-smaller').click();
-          state.smallFont = first.querySelector('.pane-term').dataset.fontSize;
-          for (let i = 0; i < 50; i++) document.getElementById('text-larger').click();
-          state.largeFont = first.querySelector('.pane-term').dataset.fontSize;
-          state.chosenFont = JSON.parse(localStorage.getItem('shellpuppet.dashboard')).fontSize;
-          const screen = first.querySelector('.xterm-screen').getBoundingClientRect();
-          const wrap = first.querySelector('.pane-wrap').getBoundingClientRect();
-          state.whole = screen.left >= wrap.left && screen.top >= wrap.top &&
-            screen.right <= wrap.right && screen.bottom <= wrap.bottom;
-          state.transform = getComputedStyle(first.querySelector('.xterm')).transform;
-          state.afterFont = window.__dashResizes.length;
-          return JSON.stringify({ ...state, frames: window.__dashResizes });
-        }
-        return null;
-      })()`,
+      probe: `(async () => {
+        const deadline = performance.now() + 8000;
+        const wait = async (observation, predicate) => {
+          while (!predicate()) {
+            if (performance.now() >= deadline) throw new Error(observation);
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
+        };
+        const cards = () => [...document.querySelectorAll('.pane')];
+        await wait('both original grids', () => cards().length === 2 && cards().every(card =>
+          card.querySelector('.pane-size')?.textContent.includes('100×30')));
+        const [first, second] = cards();
+        const acknowledged = count => {
+          const sent = window.__dashResizes[count - 1];
+          const socket = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/sessions/' + first.dataset.session + '/stream'));
+          const reply = socket?.geometry.at(-1);
+          return window.__dashResizes.length === count && reply?.control === 'yours' &&
+            reply.cols === sent.cols && reply.rows === sent.rows &&
+            first.querySelector('.pane-size').textContent === sent.cols + '×' + sent.rows;
+        };
+        const secondSockets = () => window.__dashSockets.filter(s => s.url.includes('/sessions/' + second.dataset.session + '/stream'));
+        const ready = () => secondSockets().at(-1)?.socket.readyState === WebSocket.OPEN &&
+          !!secondSockets().at(-1).binaryFrames.length;
+        await wait('initial snapshot', ready);
+        const original = secondSockets().length;
+        const state = {};
+        first.querySelector('button[aria-label="Fit"]').click();
+        await wait('Fit acknowledgement', () => acknowledged(1));
+        first.querySelector('button[aria-label="Enlarge"]').click();
+        await wait('Enlarge take and covered socket closure',
+          () => acknowledged(2) && secondSockets().at(-1).socket.readyState === WebSocket.CLOSED);
+        state.coveredClosed = true;
+        first.querySelector('button[aria-label="Restore"]').click();
+        await wait('Restore acknowledgement and replacement snapshot', () => acknowledged(3) && secondSockets().length > original && ready());
+        state.returned = true;
+        const snapshotLines = () => secondSockets().at(-1).binaryFrames[0].match(/line-\\d+/g)?.length || 0;
+        state.returnedSnapshotLines = snapshotLines();
+        document.getElementById('focus').click();
+        await wait('Focus acknowledgement', () => acknowledged(4));
+        const strip = document.getElementById('strip');
+        strip.style.height = '80px'; strip.style.paddingTop = '180px';
+        strip.dispatchEvent(new Event('scroll'));
+        await wait('scrolled socket closure', () => secondSockets().at(-1).socket.readyState === WebSocket.CLOSED);
+        state.scrolledClosed = true;
+        const beforeScroll = secondSockets().length;
+        strip.scrollTop = 180; strip.dispatchEvent(new Event('scroll'));
+        await wait('scrolled replacement snapshot', () => secondSockets().length > beforeScroll && ready());
+        state.scrolledReturned = true;
+        state.scrolledSnapshotLines = snapshotLines();
+        state.socketCount = secondSockets().length;
+        state.beforeFont = window.__dashResizes.length;
+        for (let i = 0; i < 50; i++) document.getElementById('text-smaller').click();
+        state.smallFont = first.querySelector('.pane-term').dataset.fontSize;
+        for (let i = 0; i < 50; i++) document.getElementById('text-larger').click();
+        state.largeFont = first.querySelector('.pane-term').dataset.fontSize;
+        state.chosenFont = JSON.parse(localStorage.getItem('shellpuppet.dashboard')).fontSize;
+        const screen = first.querySelector('.xterm-screen').getBoundingClientRect();
+        const wrap = first.querySelector('.pane-wrap').getBoundingClientRect();
+        state.whole = screen.left >= wrap.left && screen.top >= wrap.top &&
+          screen.right <= wrap.right && screen.bottom <= wrap.bottom;
+        state.transform = getComputedStyle(first.querySelector('.xterm')).transform;
+        state.afterFont = window.__dashResizes.length;
+        return JSON.stringify({ ...state, frames: window.__dashResizes });
+      })().catch(error => JSON.stringify({ failedAt: error.message, frames: window.__dashResizes }))`,
     });
     const result = JSON.parse(String(shot.probe)) as {
       frames: { type: string; take?: boolean; cols: number; rows: number }[];
