@@ -210,7 +210,7 @@ export function dialogPrompt(
       else reportOverBudget(dialog.name, dialog.builtIn);
     }
     if (found !== null) {
-      matchedRules.set(found, dialog);
+      if (!dialog.builtIn) matchedRules.set(found, dialog);
       return found;
     }
   }
