@@ -564,11 +564,23 @@ describe('planned daemon restart hold', () => {
     const value = home();
     const stop = await cli(value, 'daemon', 'stop', '--hold', '5');
     expect(stop.code).toBe(0);
-    expect(fs.existsSync(restartHoldPath(value))).toBe(true);
+    const record = restartHoldPath(value);
+    const hold = JSON.parse(fs.readFileSync(record, 'utf8')) as { expiresAt: number };
+    const published = fs.statSync(record).mtimeMs;
     const began = Date.now();
-    const attempt = await cli(value, 'list');
-    expect(attempt.code).toBe(0);
-    expect(Date.now() - began).toBeGreaterThanOrEqual(4_000);
+    const probe = path.join(repoRoot, 'test/integration/fixtures/list-during-hold.mjs');
+    try {
+      const { stdout } = await execFileAsync(process.execPath, ['--import', pathToFileURL(probe).href, cliEntry, 'list'],
+        { env: { ...process.env, SHELLPUPPET_HOME: value }, timeout: 15_000 });
+      expect(stdout).toContain('no sessions');
+    } finally {
+      const state = readDaemonState(value);
+      if (state) started.set(value, state.pid);
+    }
+    expect(fs.readFileSync(path.join(value, 'peer-saw-hold'), 'utf8')).toBe('yes');
+    const decision = Number(fs.readFileSync(path.join(value, 'peer-start-decision'), 'utf8'));
+    expect(decision).toBeGreaterThanOrEqual(hold.expiresAt);
+    expect(decision - published).toBeGreaterThanOrEqual(4_000);
     expect(Date.now() - began).toBeLessThan(15_000);
     const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
     started.set(value, connection.pid);
