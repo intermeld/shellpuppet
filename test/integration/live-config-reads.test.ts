@@ -8,7 +8,7 @@ import { ConfigReload, parseConfigCandidate } from '../../src/daemon/configReloa
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
 import { serverLost } from '../fixtures/stalls/server-lost.mjs';
-import { api, eventually, startTestDaemon, type TestDaemon } from './helpers.js';
+import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 async function save(td: TestDaemon, value: object) {
   writeFileSync(join(td.home, 'config.json'), JSON.stringify(value));
@@ -83,6 +83,28 @@ it('reads an edited dialog immediately from the public session list', async () =
       sessions: [{ waitingOnPrompt: { question: 'Local decision' } }] });
   } finally { await td.stop(); }
 });
+
+it('preserves a held built-in prompt during its repaint grace when an unrelated dialog is added', async () => {
+  let now = 1000;
+  const td = await startTestDaemon({ now: () => now, promptStallMs: 0, promptScanIntervalMs: 300_000 });
+  onTestFinished(td.stop);
+  const child = await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
+    args: [join(repoRoot, 'test/fixtures/repaint-dialog.mjs')], shell: false, agent: 'opencode', openViewer: false } });
+  expect(child.status).toBe(200);
+  const id = String(child.body['id']);
+  const session = td.daemon['manager'].get(id)!;
+  const scan = () => td.daemon['scanForPromptStalls']();
+  const list = async () => ((await api(td.port, td.token, '/sessions')).body['sessions'] as
+    { waitingOnPrompt?: { question: string; alerted: boolean; waitingMs: number } }[])[0]?.waitingOnPrompt;
+  await eventually(async () => { await scan(); return (await list())?.alerted === true; }, 15000);
+  now = 1700;
+  await session['renderer'].write('\x1b[2J\x1b[H');
+  await scan();
+  const before = await list();
+  expect(before).toMatchObject({ alerted: true, waitingMs: 700, question: 'Permission required' });
+  await save(td, { prompts: { dialogs: [{ name: 'unrelated', title: '^Colour choice$', choices: '^Red +Blue$' }] } });
+  expect(await list()).toEqual(before);
+}, 120_000);
 
 it('preserves the observed OpenCode stall across an unrelated dialog change', async () => {
   const td = await startTestDaemon();
