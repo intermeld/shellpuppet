@@ -1939,7 +1939,7 @@ export class Daemon {
       purpose: describeProfileText(profile.purpose ?? '', profile.name),
       command: profile.command,
       args: [...profile.args],
-      ...(profile.resume ? { canResume: true } : {}),
+      ...(profile.resume ? { canResume: true, resumeArgs: profile.resume } : {}),
       folderRequired: profile.askCwd,
       anyFolder: profile.anyFolder,
       folders: profile.folders.map((folder) => ({ name: folder.name, path: folder.path })),
