@@ -488,19 +488,26 @@ it('preserves saved claims and launch access when a grant edit cannot be audited
   const file = join(home, 'config.json');
   const initial = { messaging: { enabled: true, allow: [] }, launcher: { profiles: [], sessionLaunch: ['desk'] } };
   fs.writeFileSync(file, JSON.stringify(initial));
+  let claimsAtAudit: string | undefined;
   const audit = createAuditor(home);
   const td = await startTestDaemon({ home, messaging: initial.messaging,
     launchProfiles: parseDaemonConfig(initial).config.launcher, audit: { ...audit, recordRequired(...args) {
-      if (args[1] === 'config-reload') throw new Error('Audit unavailable');
+      if (args[1] === 'config-reload') {
+        claimsAtAudit = fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8');
+        throw new Error('Audit unavailable');
+      }
       audit.recordRequired!(...args);
     } } });
   try {
     const claim = (await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).body;
     const headers = { 'x-shellpuppet-claim': String(claim['claimId']), 'x-shellpuppet-claim-secret': String(claim['secret']) };
+    expect(typeof claim['claimId']).toBe('string');
+    const accepted = fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8');
     fs.writeFileSync(file, JSON.stringify({ ...initial, launcher: { profiles: [] } }));
     await td.daemon['configWatcher']!.request();
     expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'rejected', revision: 1 });
     expect((await api(td.port, td.token, '/launcher/previous', { headers })).status).toBe(409);
     expect(JSON.parse(fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8'))).toMatchObject([{ id: claim['claimId'] }]);
+    expect(claimsAtAudit === accepted).toBe(true);
   } finally { await td.stop(); }
 });

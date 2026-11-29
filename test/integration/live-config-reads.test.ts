@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { readingContext } from '../../src/core/readingContext.js';
@@ -173,12 +173,12 @@ it('checks the current signature before filtering a captured viewer screen', asy
   } finally { await td.stop(); }
 });
 
-it('clears the obsolete policy diagnostic on valid repair to an empty allowlist', () => {
+it('clears the obsolete policy diagnostic on valid repair to an empty allowlist', async () => {
   const reload = new ConfigReload(parseConfigCandidate(JSON.stringify({ policy: 'invalid' })), {
     ownsHome: () => true, audit() {}, changed() {}, log() {},
   });
   expect(reload.status.revision).toBe(0);
-  reload.reconcile({ text: JSON.stringify({ policy: { mode: 'allowlist', allow: [] } }), current: () => true });
+  await reload.reconcile({ text: JSON.stringify({ policy: { mode: 'allowlist', allow: [] } }), current: () => true });
   expect(reload.status.lastAccepted).toBeTruthy();
   expect(evaluateCommand(reload.state.policy, 'example')).toEqual({ allowed: false, reason: 'Command is not on the allowlist: example' });
 });
@@ -271,5 +271,25 @@ for (const change of ['removed', 'new command']) it('clears the conversation ID 
         return evaluate("document.getElementById('resume-id').value");
       } });
     expect(result.probe).toBe('');
+  } finally { await td.stop(); }
+});
+
+it.skipIf(process.platform !== 'win32')('uses the persistent ACL reader after staging a grant edit', async () => {
+  const td = await startTestDaemon();
+  try {
+    const permissions = td.daemon['configPermissions']!;
+    const reader = permissions['child'];
+    expect(reader).toBeDefined();
+    let checkedAfterStaging = false;
+    const check = permissions['check'].bind(permissions);
+    vi.spyOn(permissions as unknown as { check(file: boolean): Promise<void> }, 'check').mockImplementation(file => {
+      if (file && readdirSync(td.home).some(name => name.startsWith('launcher-claims.json.') && name.endsWith('.tmp'))) {
+        checkedAfterStaging = true;
+      }
+      return check(file);
+    });
+    await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
+    expect(checkedAfterStaging).toBe(true);
+    expect(permissions['child']).toBe(reader);
   } finally { await td.stop(); }
 });

@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
@@ -8,7 +8,9 @@ import { configPath, ensureWatchedHome, HomeIdentityError } from './paths.js';
 export interface ConfigRead {
   text?: string;
   /** Recheck the same directory and file after asynchronous verification and preparation. */
-  current(preparedPrivateFile?: boolean): boolean;
+  current(): boolean;
+  /** Revalidate the directory after creating a private staging file. */
+  recheckDirectory?: () => Promise<boolean>;
 }
 
 const permissionProblem = 'Cannot verify owner-only permissions for config.json or its directory.';
@@ -99,22 +101,16 @@ export class ConfigPermissions {
     if ((before && (!before.isFile() || before.nlink !== 1n)) ||
         (uid !== undefined && (dir.uid !== BigInt(uid) || (dir.mode & 0o077n) !== 0n ||
           (before && (before.uid !== BigInt(uid) || (before.mode & 0o022n) !== 0n))))) throw new Error(permissionProblem);
-    const current = (preparedPrivateFile = false) => {
+    let verifiedDir = dir;
+    const current = () => same(verifiedDir, fileStat(home)) && same(before, fileStat(file));
+    const recheckDirectory = async () => {
       const directory = fileStat(home);
-      if (!same(dir, directory)) {
-        // Staging a private record changes directory timestamps and size. Verify
-        // its identity and permissions again before accepting the original file.
-        if (!preparedPrivateFile || !directory || directory.dev !== dir.dev || directory.ino !== dir.ino ||
-          directory.mode !== dir.mode || directory.uid !== dir.uid || directory.gid !== dir.gid) return false;
-        if (process.platform === 'win32') {
-          if (!same(before, fileStat(file))) return false;
-          const result = execFileSync(powershell(), argsFor('[Console]::Write([int](Test-ConfigPermissions $true))'), {
-            env: aclEnv(home), windowsHide: true, encoding: 'utf8', timeout: 10_000,
-          });
-          if (result !== '1' || !same(directory, fileStat(home))) return false;
-        }
-      }
-      return same(before, fileStat(file));
+      if (!directory || directory.dev !== dir.dev || directory.ino !== dir.ino ||
+        directory.mode !== dir.mode || directory.uid !== dir.uid || directory.gid !== dir.gid ||
+        !same(before, fileStat(file))) return false;
+      if (process.platform === 'win32') await this.check(before !== undefined);
+      verifiedDir = directory;
+      return current();
     };
     // Permissions can change without changing the bytes. Verify them on every reread.
     if (process.platform === 'win32') {
@@ -123,7 +119,7 @@ export class ConfigPermissions {
       } catch { throw new Error(permissionProblem); }
     }
     if (!current()) throw new Error('config.json changed during the read.');
-    if (!before) return { current };
+    if (!before) return { current, recheckDirectory };
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
     const fd = fs.openSync(file, flags);
     try {
@@ -133,7 +129,7 @@ export class ConfigPermissions {
       let text: string;
       try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
       catch { throw new Error('config.json is not valid UTF-8.'); }
-      return { text, current };
+      return { text, current, recheckDirectory };
     } finally { fs.closeSync(fd); }
   }
 
@@ -218,7 +214,7 @@ export class ConfigWatcher {
   constructor(private readonly options: {
     watch(notify: (filename: string | null) => void): Watch;
     read(): Promise<ConfigRead>;
-    receive(read: ConfigRead): void;
+    receive(read: ConfigRead): void | Promise<void>;
     fail(reason: string): void;
     health(state: WatchHealth): void;
   }) {}
@@ -267,7 +263,7 @@ export class ConfigWatcher {
         const candidate = await this.options.read();
         if (this.stopped || this.dirty) continue;
         if (!candidate.current()) throw new Error('config.json changed during the read.');
-        this.options.receive(candidate);
+        await this.options.receive(candidate);
       } catch (error) {
         if (this.stopped) return;
         const message = error instanceof Error ? error.message : '';
