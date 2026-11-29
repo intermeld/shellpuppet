@@ -9,7 +9,7 @@ import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 it.each(['idle', 'busy', 'finishing'] as const)('delivers one fixed line with the measured keys on the %s Hermes PTY', async state => {
   const home = makeTempHome('nudge-hermes-');
   const td = await startTestDaemon({ home, audit: createAuditor(home),
-    messaging: { enabled: true, allow: ['parent-child'] } });
+    messaging: { enabled: true, allow: ['parent-child'], nudgeIntervalMs: 250 } });
   onTestFinished(() => stopNudgeFixtures(td));
   const input = join(home, 'received.input');
   const receiver = join(repoRoot, 'test', 'fixtures', 'hermes', 'composer.mjs');
@@ -44,5 +44,5 @@ it.each(['idle', 'busy', 'finishing'] as const)('delivers one fixed line with th
   const typed = await session.writeWithResult('sample\r');
   expect(typed.submitted).toBe(state !== 'busy');
   expect(typed.submitRetried).toBe(false);
-  expect(readFileSync(input, 'utf8')).toBe(expected + (state === 'busy' ? 'sample' : 'sample\r'));
+  await expect.poll(() => readFileSync(input, 'utf8')).toBe(expected + (state === 'busy' ? 'sample' : 'sample\r'));
 }, 45_000);

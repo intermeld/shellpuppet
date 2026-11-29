@@ -14,22 +14,28 @@ let body = '';
 process.stdin.setRawMode(true);
 process.stdin.on('data', bytes => {
   appendFileSync(input, bytes);
-  if (bytes.toString() === '\t' && state === 'finishing') {
+  // The PTY may deliver a paste and its submit key in one read.
+  for (const part of bytes.toString().split(/([\t\r])/u)) {
+    if (part) receive(part);
+  }
+});
+function receive(data) {
+  if (data === '\t' && state === 'finishing') {
     // The old turn finished with the unsubmitted text still in the idle composer.
     screen = readFileSync(new URL('welcome.ansi', import.meta.url), 'utf8');
     column = 2;
     process.stdout.write('\x1b[2J\x1b[H' + screen + '\x1b[35;3H\x1b[0m\x1b[K' + body);
     return;
   }
-  if (bytes.toString() === '\t' || bytes.toString() === '\r') {
+  if (data === '\t' || data === '\r') {
     body = '';
     // These recordings start on a blank terminal. Erase the old draft before replaying one.
     process.stdout.write('\x1b[2J\x1b[H' + screen);
     return;
   }
-  body += bytes.toString();
+  body += data;
   process.stdout.write('\x1b[' + inputRow + ';' + (column + 1) + 'H\x1b[0m\x1b[K' + body);
-});
+}
 if (state === 'busy-resized') {
   const start = setInterval(() => {
     if (!existsSync(input + '.start')) return;
