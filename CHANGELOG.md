@@ -9,11 +9,20 @@ version may change behaviour, and every such change is listed here.
 
 ### Added
 
-- The daemon applies schedules and the profile launch rate together after validating the whole configuration file. `shellpuppet daemon status` reports rejected edits and settings that need a restart.
+- Configuration changes apply to the running daemon without a restart. The daemon validates the whole file, keeps every setting if an edit is rejected, and uses an accepted change from its next use: messaging, schedules, the launch rate, launch profiles and grants, command policy, the session environment, agent readings, prompt dialogs, idle time, audit capture, the viewer and the dashboard. Running sessions keep what they were started with. Only the daemon start wrapper and the MCP adapter settings still take effect at their next start. `shellpuppet daemon status` reports the accepted revision, rejected edits and those two settings.
 
 ### Changed
 
+- Message nudges are typed and submitted as one operation and confirmed by the agent's own signal; an unconfirmed line is resubmitted with Enter only, never retyped or erased. A person's unsubmitted text holds delivery until the person submits or clears it, and clicks never interrupt a delivery.
+- Permission to message is decided when a message is sent: an accepted message is delivered and stays readable even if permissions or the messaging switch change afterwards.
 - Waiting notices now stay at the top of dashboard panes and the single-session viewer. Collapse the heading to see the whole terminal. The notice scrolls only when its content exceeds the available space.
+
+### Fixed
+
+- A nudge line left in a composer no longer blocks later nudges, and a message read through a wait while its nudge is being typed no longer strands the line.
+- Wrapped text in Antigravity composers is recognised, so typed text and scheduled prompts that wrap are submitted.
+- A separate Enter sent shortly after typed text to a Codex session waits for the end of the paste window, then confirms that the line was submitted and retries once if not.
+- A live claim is never told to reclaim its name, on the launcher routes, the event stream or MCP.
 
 ## [0.5.2] - 2026-11-27
 
