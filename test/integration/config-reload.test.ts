@@ -10,6 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { Daemon } from '../../src/daemon/server.js';
+import { credentialShapedNames } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { expect, it, vi } from 'vitest';
 import { viewerCookie } from '../../src/daemon/auth.js';
@@ -139,6 +140,13 @@ it('applies live settings together and identifies the daemon and adapter startup
     expect((await api(td.port, td.token, '/environment?include=config')).body).toMatchObject({
       mode: 'passthrough', messagingEnabled: true,
     });
+    try {
+      for (const name of credentialShapedNames()) vi.stubEnv(name, undefined);
+      vi.stubEnv('EXAMPLE_API_TOKEN', 'fixture');
+      const plain = await api(td.port, td.token, '/environment');
+      expect(plain.status).toBe(200);
+      expect(plain.body).toEqual({ mode: 'passthrough', exposed: ['EXAMPLE_API_TOKEN'] });
+    } finally { vi.unstubAllEnvs(); }
     const desk = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
     expect(desk.status).toBe(201);
     expect(typeof desk.body['claimId']).toBe('string');
