@@ -7,6 +7,9 @@ const busy = clear + readFileSync(new URL('./reasoning/codex-working.ansi', impo
 let buffered = '';
 let ignored = false;
 let working = false;
+let transcript = '';
+const echoRows = text => '› ' + text.match(new RegExp('.{1,' + (process.stdout.columns - 3) + '}', 'gu')).join('\r\n  ');
+const editor = () => clear + transcript + (buffered ? echoRows(buffered) + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u' : idle.slice(clear.length));
 const startTurn = () => { working = true; process.stdout.write(busy); };
 
 process.stdin.setRawMode(true);
@@ -15,12 +18,21 @@ process.stdin.on('data', chunk => {
   appendFileSync(file, chunk);
   for (const char of chunk) {
     if (char !== '\r') buffered += char;
-    else if (!ignored) { ignored = true; startTurn(); }
+    else if (mode === 'codex-echo') {
+      transcript = echoRows(buffered) + '\r\n';
+      buffered = '';
+      if (!ignored) {
+        ignored = true;
+        working = true;
+        process.stdout.write(clear + transcript + '• Working (2s • esc to interrupt)\r\n' + idle.slice(clear.length));
+      }
+    } else if (!ignored) { ignored = true; startTurn(); }
     else {
       appendFileSync(file + '.consumed', buffered + '\n');
       buffered = '';
     }
   }
+  if (!working && mode === 'codex-echo') process.stdout.write(editor());
   if (!working && mode === 'codex-visible') process.stdout.write(clear + '› ' + buffered);
 });
 process.stdout.write(idle);
@@ -28,6 +40,8 @@ const timer = setInterval(() => {
   if (!working && existsSync(file + '.busy')) startTurn();
   if (working && existsSync(file + '.idle')) {
     clearInterval(timer);
-    process.stdout.write(idle);
+    working = false;
+    if (mode === 'codex-echo') transcript += '• Done\r\n\r\n';
+    process.stdout.write(mode === 'codex-echo' ? editor() : idle);
   }
 }, 20);

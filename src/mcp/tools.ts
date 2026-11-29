@@ -621,6 +621,10 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
           return { ...text(withWarnings(warnings, `Key not sent (${String(payload['reason'])}).`), true),
             structuredContent: payload };
         }
+        if (typeof payload['warning'] === 'string') {
+          return { ...text(withWarnings([...warnings, payload['warning']], `Sent ${String(payload['key'])}.`)),
+            structuredContent: payload };
+        }
         return text(withWarnings(warnings, `Sent ${String(payload['key'])}.`));
       }),
   );

@@ -30,11 +30,9 @@ fallback. A marked request is not replayed if the daemon changes after
 preflight.
 
 For Codex, use `type <id> <text> --enter` to submit a draft with the composer
-checks and one possible retry. After `--no-enter`, a separate `key <id> enter`
-requested inside the paste window waits for the time remaining, up to 1,500 ms.
-Other input can proceed during the wait. ShellPuppet writes Enter once if the
-same draft still owns the composer. Otherwise the result and audit record say
-`not-sent` and give the reason. After the paste window, Enter acts immediately.
+checks and one possible retry. A separate `key <id> enter` sends Enter immediately.
+If the Codex paste window is still open after typing, the result warns that
+Codex may absorb the key. CLI JSON includes the warning in `warning`.
 
 ## Scheduled prompts
 

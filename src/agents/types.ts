@@ -171,6 +171,8 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
+    /** Complete copies of a submitted draft in the transcript above the live composer. */
+    submittedDrafts?: (screen: string, body: string, cols: number) => number;
     queueKey?: string;
     /** Positive acknowledgement when the busy queue has its own display. */
     confirmQueued?(view: NudgeView): boolean;
