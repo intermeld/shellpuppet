@@ -17,7 +17,7 @@ it('applies send permissions and nudge limits to live sessions and claims while 
   save({ ...f.messaging, allow: [] });
   await eventually(async () => JSON.stringify(await directory()) === JSON.stringify({ participants: [] }));
   expect(await send()).toMatchObject({ status: 403, body: { error: 'Messages from sender to recipient are not allowed by messaging.allow.' } });
-  await f.tick();
+  await f.confirmed(first.id);
   expect(f.input()).toBe(first.line + '\r');
   expect((await read()).body['messages']).toMatchObject([{ id: first.id, text: 'before removal' }]);
 
@@ -35,7 +35,7 @@ it('applies send permissions and nudge limits to live sessions and claims while 
   save({ ...f.messaging, enabled: false });
   await eventually(() => f.td.daemon['reload']!.state.messaging.enabled === false);
   expect(await send()).toEqual({ status: 403, body: { error: 'Messaging is off.' } });
-  await f.tick();
+  await f.confirmed(second.id);
   expect(f.input()).toBe(first.line + '\r' + second.line + '\r');
   expect((await read()).body['messages']).toMatchObject([{ id: second.id, text: 'before switch-off' }]);
   expect(await api(f.td.port, f.td.token, '/messages/claims', { body: { name: 'extra' } }))
