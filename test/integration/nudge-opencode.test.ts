@@ -4,11 +4,11 @@ import { expect, it } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
-import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
+import { nudgeExitArgs, scansForEchoedNudge, stopNudgeFixtures } from './nudge-fixture.js';
 
 it.each(['idle', 'busy', 'sidebar'])('submits one nudge while the OpenCode PTY is %s', async state => {
   const home = makeTempHome('nudge-opencode-');
-  const td = await startTestDaemon({ home, audit: createAuditor(home),
+  const td = await startTestDaemon({ home, audit: createAuditor(home), promptScanIntervalMs: 120_000,
     messaging: { enabled: true, allow: ['parent-child'] } });
   try {
     const input = join(home, 'chair.input');
@@ -26,9 +26,12 @@ it.each(['idle', 'busy', 'sidebar'])('submits one nudge while the OpenCode PTY i
       args: [...nudgeExitArgs, '-e', parent, '--', ...nudgeExitArgs, fixture, input, state],
       label: sender, shell: false, openViewer: false } });
     expect(start.status).toBe(200);
+    const manager = td.daemon['manager'];
+    await eventually(() => manager.list().some(s => s.label === 'chair'), 10_000);
+    const scan = scansForEchoedNudge(td, manager.get(manager.list().find(s => s.label === 'chair')!.id)!);
     const audit = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
       JSON.parse(row) as { action: string; meta?: { messageIds: string[]; queued?: boolean } });
-    await eventually(() => audit().some(entry => entry.action === 'nudge'), 20_000);
+    await eventually(async () => { await scan(); return audit().some(entry => entry.action === 'nudge'); }, 20_000);
     const nudges = audit().filter(entry => entry.action === 'nudge');
     expect(nudges).toHaveLength(1);
     const meta = nudges[0]!.meta!;

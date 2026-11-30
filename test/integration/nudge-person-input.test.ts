@@ -36,6 +36,7 @@ it.each(['\r', '\x15'])('delivers after a person submits or clears their draft w
   expect(f.input()).toBe('my draft');
   await f.session.write(key);
   await eventually(async () => { await f.tick(); return f.audit('nudge').length === 1; }, 5000);
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
   expect(f.input()).toBe('my draft' + key + mail.line + '\r');
 }, 45_000);
 
