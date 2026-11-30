@@ -1,9 +1,10 @@
 import { expect, it } from 'vitest';
 import { eventually } from './helpers.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 it('submits the visible nudge through a resize and a click during delivery', async () => {
   const f = await mailFixture('mouse-ready');
+  echoBeforeSubmit(f.session);
   const mail = await f.send();
   const delivering = f.confirmed(mail.id);
   await eventually(() => f.input() === mail.line, 5000, 5);

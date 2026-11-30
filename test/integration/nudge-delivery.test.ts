@@ -6,7 +6,7 @@ import { NUDGE_SUBMIT_DELAY_MS } from '../../src/core/session.js';
 import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { api, connectWs, eventually, makeTempHome } from './helpers.js';
-import { startNudgeDaemon } from './nudge-fixture.js';
+import { echoBeforeSubmit, startNudgeDaemon } from './nudge-fixture.js';
 
 describe('fixed message nudges through a real terminal', () => {
   it('delivers a nudge while a viewer forwards a continuing mouse-report flood', async () => {
@@ -85,7 +85,9 @@ describe('fixed message nudges through a real terminal', () => {
       const outside = await api(td.port, td.token, '/messages/claims', { body: { name: 'outside' } });
       expect(outside.status).toBe(201);
       const sent = new Map<string, string>();
-      const readyPty = td.daemon['manager'].get(started.get('ready')!)!['pty'];
+      const ready = td.daemon['manager'].get(started.get('ready')!)!;
+      echoBeforeSubmit(ready);
+      const readyPty = ready['pty'];
       const write = readyPty.write.bind(readyPty);
       const writes: { data: string | Buffer; at: number }[] = [];
       vi.spyOn(readyPty, 'write').mockImplementation(data => {

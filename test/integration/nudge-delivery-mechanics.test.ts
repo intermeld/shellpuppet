@@ -3,7 +3,7 @@ import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 import { eventually } from './helpers.js';
 
 async function deliverThroughKey(f: ReturnType<typeof recordedSession>, key: string) {
@@ -20,6 +20,7 @@ it.each([
   { mode: 'unpainted', interval: 1, perMinute: 1, name: 'global cap' },
 ])('charges an unconfirmed operation against the $name', async ({ mode, interval, perMinute }) => {
   const f = await mailFixture(mode);
+  if (mode === 'withhold') echoBeforeSubmit(f.session);
   const scheduler = f.td.daemon['nudges'];
   scheduler.setLimits(interval, perMinute);
   let now = Date.now();

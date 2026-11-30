@@ -30,8 +30,7 @@ export function echoBeforeSubmit(session: Session, queued = false) {
 }
 
 /** Drive a default-interval recording PTY through a deferred scan without ageing its screen. */
-export function scansForEchoedNudge(td: TestDaemon, session: Session, queued = false) {
-  echoBeforeSubmit(session, queued);
+export function scansForNudge(td: TestDaemon, session: Session) {
   const scheduler = td.daemon['nudges'];
   let offset = 0;
   const clock = vi.spyOn(scheduler['options'], 'now').mockImplementation(() => Date.now() + offset);
@@ -72,14 +71,7 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
   const headers = { cookie, origin: 'http://127.0.0.1:' + String(td.port), 'x-shellpuppet-csrf': tokens.issueDashboardProof()!,
     'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };
   return { ...td, stop: () => stopNudgeFixtures(td),
-    launch: async (name: string) => {
-      const launched = await api(td.port, null, '/dashboard/launch', { headers, body: { profile: name } });
-      const mode = recipients[name];
-      if (launched.status === 200 && mode && ['ready', 'editor', 'mouse-ready', 'queueing', 'withhold', 'codex-echo'].includes(mode)) {
-        echoBeforeSubmit(td.daemon['manager'].get(String(launched.body['id']))!, mode === 'queueing');
-      }
-      return launched;
-    } };
+    launch: (name: string) => api(td.port, null, '/dashboard/launch', { headers, body: { profile: name } }) };
 }
 
 /** One private recipient and an outside sender. Tests drive individual scans explicitly. */

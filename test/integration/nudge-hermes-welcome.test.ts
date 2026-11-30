@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
-import { scansForEchoedNudge } from './nudge-fixture.js';
+import { echoBeforeSubmit, scansForNudge } from './nudge-fixture.js';
 
 it.each([
   ['welcome-long', 129, 47],
@@ -30,7 +30,8 @@ it.each([
     const manager = td.daemon['manager'];
     await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
     const recipient = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
-    const scan = scansForEchoedNudge(td, recipient);
+    echoBeforeSubmit(recipient);
+    const scan = scansForNudge(td, recipient);
     const started = await recipient.waitUntilReady(5000);
     expect(started.reason, recipient.nudgeState(Date.now()).reason).toBe('condition-met');
     const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
