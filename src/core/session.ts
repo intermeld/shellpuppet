@@ -66,7 +66,7 @@ interface MailAttempt extends MailNudge {
   editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
-  lastKey?: { output: number; draftSeen: boolean; retried: boolean };
+  lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number };
   audited: boolean;
 }
 type MailNudgeResult = { outcome: 'wait' | 'unknown' } | { outcome: 'done' } |
@@ -1491,9 +1491,10 @@ export class Session implements WaitTarget {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
     }
-    // The empty frame from before the key can still be on screen while the PTY
-    // buffers our input. Keep ownership until the programme produces fresh output.
-    if (previous?.lastKey?.output === this.outputVersion && composer?.empty) return { outcome: 'wait' };
+    // A finishing Hermes turn can move the pasted line into its idle composer
+    // after Tab. Unrelated output tells us nothing about that handoff.
+    const repaintUntil = previous?.lastKey?.repaintUntil;
+    if (repaintUntil !== undefined && performance.now() < repaintUntil && !composer?.exact) return { outcome: 'wait' };
     if (batch === null) {
       // A submitted line with no signal can yield an empty composer to a due
       // schedule. Its IDs still wait for the next eligible mailbox scan.
@@ -1598,8 +1599,11 @@ export class Session implements WaitTarget {
     attempt.queued = before.queued;
     const output = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
-    attempt.lastKey = { output, draftSeen: before.ownDraft, retried: attempt.lastKey !== undefined };
-    const confirmUntil = performance.now() + settleMs;
+    const keyedAt = performance.now();
+    const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
+      ? keyedAt + NUDGE_QUIET_MS : undefined;
+    attempt.lastKey = { output, draftSeen: before.ownDraft, retried: attempt.lastKey !== undefined, repaintUntil };
+    const confirmUntil = keyedAt + settleMs;
     onWrite?.();
     let exact = before.exact;
     let observed = output;

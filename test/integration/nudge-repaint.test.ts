@@ -1,0 +1,119 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { buildNudge } from '../../src/core/mailbox.js';
+import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
+import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+
+// Advance the paste and confirmation timers along with their monotonic clock.
+function controlTime() {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+}
+
+async function advance<T>(operation: Promise<T>, ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  return operation;
+}
+
+async function silentTab() {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/busy');
+  controlTime();
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  let tabAt = 0;
+  f.observed.write = data => { if (data === '\t') tabAt = performance.now(); };
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\t']);
+  expect(mail.audits).toEqual([]);
+  return { f, mail, id, deadline: tabAt + NUDGE_QUIET_MS };
+}
+
+it('reselects waiting mail at the silent Hermes Tab deadline', async () => {
+  const { f, mail, id, deadline } = await silentTab();
+  const later = mail.send();
+  await vi.advanceTimersByTimeAsync(deadline - performance.now() - 1);
+  // Starting the grace at the paste would already have allowed another body.
+  const inspection = mail.tick();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.writes).toEqual([batch.line, '\t']);
+  await inspection;
+  const waiting = mail.mailbox.inbox(f.session.id, { markRead: false });
+  expect(waiting.map(m => [m.id, m.state])).toEqual([[id, 'waiting'], [later, 'waiting']]);
+  // The PTY has produced no bytes since the initial frame. It now accepts the next write.
+  f.observed.write = data => { if (data === '\t') f.paint('hermes/queued'); };
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\t', buildNudge(waiting), '\t']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged']);
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id, later], count: 2, queued: true } }]);
+});
+
+it('releases a silent Hermes Tab to a due schedule at its original deadline', async () => {
+  const { f, mail, id, deadline } = await silentTab();
+  f.observed.write = data => {
+    if (data === 'scheduled reminder') f.bytes('\x1b[35;5H\x1b[0m\x1b[K' + data);
+  };
+  expect(await advance(mail.due('queue'), 600)).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+  await vi.advanceTimersByTimeAsync(deadline - performance.now() - 1);
+  expect(await advance(mail.due('queue'), 1)).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+  expect(f.writes).toEqual([batch.line, '\t']);
+  expect(await advance(mail.due('queue'), 1000)).toMatchObject({ outcome: 'queued' });
+  expect(f.writes).toEqual([batch.line, '\t', 'scheduled reminder', '\t']);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  expect(mail.audits).toEqual([]);
+});
+
+it('keeps one finishing Hermes body across a style reset, then sends only Enter', async () => {
+  const { f, mail, id, deadline } = await silentTab();
+  const before = (await f.session.snapshot()).screen;
+  f.bytes('\x1b[0m');
+  await advance(f.session.snapshot(), 5);
+  expect(f.session.getScreen()).toBe(before);
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\t']);
+  expect(await advance(mail.due('queue'), 10)).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+
+  f.paint('hermes/welcome');
+  f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  let enterAt = Infinity;
+  f.observed.write = data => {
+    if (data === '\r') { enterAt = performance.now(); f.paint('hermes/welcome'); }
+  };
+  await advance(mail.tick(), 600);
+  await advance(mail.tick(), 1);
+  expect(f.writes).toEqual([batch.line, '\t', '\r']);
+  expect(enterAt).toBeLessThan(deadline);
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+});
+
+it('confirms a visibly cleared Hermes draft once during the Tab grace', async () => {
+  const { f, mail, id, deadline } = await silentTab();
+  f.paint('hermes/welcome');
+  f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  expect(await advance(mail.due(), 10)).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+  f.paint('hermes/welcome');
+  await advance(mail.tick(), 10);
+  await advance(mail.tick(), 10);
+  expect(performance.now()).toBeLessThan(deadline);
+  expect(f.writes).toEqual([batch.line, '\t']);
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+});
+
+it.each([
+  ['claude', 'reasoning/claude-answered'],
+  ['codex', 'reasoning/codex-answered'],
+  ['hermes', 'hermes/welcome'],
+] as const)('keeps the original bytes on silent idle %s delivery', async (agent, frame) => {
+  const f = recordedSession(agent);
+  await f.prepare(frame);
+  controlTime();
+  expect(await advance(f.deliver(), 1200)).toEqual({ outcome: 'wait' });
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(await advance(f.deliver(), 1200)).toEqual({ outcome: 'wait' });
+  expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
+  await advance(f.session.deliverMailNudge(null, Date.now), 1);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+  expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
+});

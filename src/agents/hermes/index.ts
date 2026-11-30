@@ -16,6 +16,6 @@ export const hermes: AgentModule = {
       lines.slice(start).some(line => signature.busy.some(test => context.matches(line, test))),
   },
   input: { submit: { key: '\r', auto: true, delayMs: 150, matches: data => submittingText(data) || /^ +\r$/u.test(data) } },
-  nudge: { readiness, composerBlock, confirmQueued, queueKey: '\t' },
+  nudge: { readiness, composerBlock, confirmQueued, queueKey: '\t', queueKeyMayRetainDraft: true },
   readiness: { readyScreen: (screen, view) => view ? readiness(view()) === 'ready' : readyScreen(screen) },
 };

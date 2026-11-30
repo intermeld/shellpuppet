@@ -687,8 +687,13 @@ records `nudge-unconfirmed` once if it still sees the line. Later scans can
 submit that same line until a person edits it. If the composer only redraws
 empty and the agent gives no sign of submission, the mail stays waiting.
 The next scan that finds the composer available can send the nudge again.
-While the terminal still shows the empty frame from before the key and has
-produced no further output, scans keep the original delivery pending.
+When Hermes queues mail with Tab, a finishing turn can leave the line in its
+idle composer. For up to 1,500 milliseconds after Tab, mail scans and due
+schedules leave that delivery pending while the composer is empty or unclear.
+If the exact untouched line appears in the idle composer, the daemon sends
+only Enter. A confirmed clear marks the mail as nudged immediately. Once the
+1,500 milliseconds have elapsed, an available empty composer can receive
+waiting mail again or take a due schedule, even if Hermes has stayed silent.
 Message bodies stay in the inbox.
 Changing permissions or switching messaging off affects new sends. A recipient
 can still receive a nudge and read mail that was already accepted.

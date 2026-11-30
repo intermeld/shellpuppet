@@ -8,13 +8,13 @@ import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { eventually } from './helpers.js';
 
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
-export function recordedSession(agent: 'claude' | 'hermes' | 'grok' = 'claude',
+export function recordedSession(agent: 'claude' | 'codex' | 'hermes' | 'grok' = 'claude',
   options?: { cols: number; rows: number; waitReady?: boolean }) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];
   const observed: { write(data: string): void } = { write() {} };
-  const [cols, rows] = { claude: [120, 34], hermes: [105, 37], grok: [187, 14] }[agent] as [number, number];
+  const [cols, rows] = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [187, 14] }[agent] as [number, number];
   const pty = {
     pid: 0, cols: options?.cols ?? cols, rows: options?.rows ?? rows,
     process: 'nudge-recorder', handleFlowControl: false,
@@ -66,7 +66,7 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
     scheduler.queue(session.id);
     return id;
   };
-  const due = () => daemon['deliverScheduled']({ name: 'notice', session: 'recipient', message: 'scheduled reminder',
-    enabled: true, whenBusy: 'skip', cron: '* * * * *' }, () => true);
+  const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
+    message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
   return { mailbox, audits, send, due, tick: () => scheduler.tick() };
 }
