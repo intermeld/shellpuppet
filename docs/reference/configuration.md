@@ -687,6 +687,8 @@ records `nudge-unconfirmed` once if it still sees the line. Later scans can
 submit that same line until a person edits it. If the composer only redraws
 empty and the agent gives no sign of submission, the mail stays waiting.
 The next scan that finds the composer available can send the nudge again.
+While the terminal still shows the empty frame from before the key and has
+produced no further output, scans keep the original delivery pending.
 Message bodies stay in the inbox.
 Changing permissions or switching messaging off affects new sends. A recipient
 can still receive a nudge and read mail that was already accepted.
