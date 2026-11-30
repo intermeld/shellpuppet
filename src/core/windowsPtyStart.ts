@@ -273,6 +273,22 @@ export function recordedExitCode(pty: unknown): number | undefined {
   return canReadExitCode(pty) ? (pty as ExitRecordingTerminal)._agent?.exitCode : undefined;
 }
 
+/** beta.18 clears the pending connection before reporting a worker timeout.
+ * Its ready callback cannot create the program once that field is cleared.
+ */
+export function conptyConnectionCancelled(pty: unknown): boolean {
+  if (!wrapped) return false;
+  const agent = (pty as { _agent?: {
+    _failPtyConnection?: unknown;
+    _pendingPtyInfo?: unknown;
+    innerPid?: number;
+    exitCode?: number;
+  } })._agent;
+  return typeof agent?._failPtyConnection === 'function' &&
+    Object.hasOwn(agent, '_pendingPtyInfo') && agent._pendingPtyInfo === undefined &&
+    agent.innerPid === 0 && agent.exitCode === -1;
+}
+
 /** node-pty exposes no error code for this bound in beta.18. Its agent's
  * error event is the only way to distinguish it from other pid-zero exits.
  * The exact text is pinned to the installed release, not a public API.

@@ -9,6 +9,7 @@
 import { Session, TREE_KILL_TIMEOUT_MS, taskkillTrees } from './session.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { SessionDeps } from './session.js';
+import type { SlowConsoleHostQuery } from './windowsConsoleHost.js';
 import { checkSessionCapacity, evaluateCommand } from './policy.js';
 import type { CompiledPolicy } from './policy.js';
 import { NULL_LOGGER } from './types.js';
@@ -25,6 +26,12 @@ export class SessionStartError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SessionStartError';
+  }
+}
+
+export class RetryableConptyStartError extends SessionStartError {
+  constructor(failure: string, readonly reason: SlowConsoleHostQuery) {
+    super(`${failure}. Retry the session start.`);
   }
 }
 
@@ -163,12 +170,17 @@ export class SessionManager {
         // out a retry immediately, even if renderer disposal is still busy.
         const [hostEnded] = await Promise.all([
           Promise.race([current.whenConsoleHostSettled().then(ended => {
-            if (!ended) releaseReservation();
+            if (ended !== true) releaseReservation();
             return ended;
           }), cancelled]),
           current.kill(),
         ]);
         if (hostEnded === null) throw new SessionStartError('Session start was cancelled.');
+        if (typeof hostEnded === 'string') {
+          if (!registered(true)) throw new SessionStartError('Session start was cancelled.');
+          discard();
+          throw new RetryableConptyStartError(failure, hostEnded);
+        }
         if (!hostEnded) {
           discard();
           throw new SessionStartError(failure);

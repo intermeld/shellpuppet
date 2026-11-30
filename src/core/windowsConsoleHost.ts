@@ -15,7 +15,7 @@
  * 16 ms guard. Ambiguous and failed items are retried up to three times;
  * a work cap or exhausted retry budget leaves the host running and logs why.
  *
- * The list is not on any path a caller waits on. It compiles nothing: no
+ * A failed worker start waits for its own host check. The list compiles nothing: no
  * `Add-Type`, no P/Invoke. Production tracking is on only for Windows.
  * POSIX never queues.
  *
@@ -45,6 +45,10 @@ export const CONSOLE_HOST_COALESCE_MS = 300;
  * about ten seconds on this machine, cold or warm.
  */
 export const CONSOLE_HOST_QUERY_TIMEOUT_MS = 45_000;
+/** How long a failed start waits for an outstanding list to answer. */
+const START_QUERY_WAIT_MS = 1_000;
+
+export type SlowConsoleHostQuery = 'console host query timed out' | 'console host query still pending';
 
 /** A Windows clock tick can be 15.625 ms; protect neighbouring live windows. */
 export const CONSOLE_HOST_GUARD_MS = 16;
@@ -79,6 +83,8 @@ export interface QueuedConsoleHost {
   log: (level: 'info' | 'warn', message: string, meta: Record<string, unknown>) => void;
   /** True once this host was ended or found gone; false if the queue gave up. */
   onSettled?: (ended: boolean) => void;
+  /** Observe the list itself, separately from any later work to end a host. */
+  onQuery?: (query: Promise<unknown>) => void;
 }
 
 export interface ConsoleHostQueue {
@@ -116,6 +122,15 @@ function queryTimedOut(error: unknown): boolean {
 export function queryFailureReason(error: unknown): string {
   if (queryTimedOut(error)) return 'console host query timed out';
   return `console host query failed: ${errorText(error)}`;
+}
+
+/** A slow query can end the caller's wait while cleanup continues with the same list. */
+export function observeSlowConsoleHostQuery(query: Promise<unknown>, report: (reason: SlowConsoleHostQuery) => void): void {
+  const timer = setTimeout(() => report('console host query still pending'), START_QUERY_WAIT_MS).unref();
+  void query.then(() => clearTimeout(timer), (error: unknown) => {
+    clearTimeout(timer);
+    if (queryTimedOut(error)) report('console host query timed out');
+  });
 }
 
 function matchingHosts(
@@ -325,7 +340,9 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
 
   const run = (batch: readonly QueuedConsoleHost[]): void => {
     running += 1;
-    void options.list(options.parentPid).then(
+    const query = options.list(options.parentPid);
+    for (const item of batch) item.onQuery?.(query);
+    void query.then(
       async (hosts) => {
         const batchIds = new Set(batch.map((item) => item.id));
         const others = (options.knownWindows?.() ?? []).filter((known) => !batchIds.has(known.id));
