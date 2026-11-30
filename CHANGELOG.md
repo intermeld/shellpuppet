@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On busy Windows machines, when a session's program fails to start because the console host check takes too long, ShellPuppet now says the start can safely be retried.
 - Hermes mailbox nudges no longer paste the message line a second time while a finishing turn repaints its composer, for up to 1.5 seconds after the queue key. A session that stays silent remains eligible for a later delivery.
 
 ## [0.5.4] - 2026-11-29

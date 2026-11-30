@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
-import { SessionManager, PolicyViolationError, SessionStartError } from '../core/manager.js';
+import { SessionManager, PolicyViolationError, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
 import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
@@ -4602,6 +4602,9 @@ export class Daemon {
       if (await session.startedProgramPid() !== null) return session;
       throw new SessionStartError(session.startFailure());
     } catch (error) {
+      if (error instanceof RetryableConptyStartError) {
+        this.audit.record('daemon', 'conpty-start-retryable', session.id, { reason: error.reason });
+      }
       const failure = `Failed to start session: Error: ${error instanceof Error ? error.message : String(error)}`;
       this.logger.error(logMessage, { id: session.id, error: failure });
       json(res, 500, { error: failure });

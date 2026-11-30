@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { childEnv, setEnvValue } from './environment.js';
 import type { IPty } from 'node-pty';
-import type { QueuedConsoleHost, SpawnWindow } from './windowsConsoleHost.js';
+import type { QueuedConsoleHost, SlowConsoleHostQuery, SpawnWindow } from './windowsConsoleHost.js';
 import { ensureSpawnHelperExecutable, explainSpawnFailure, loadNodePty } from './nativePty.js';
 import { ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
@@ -39,13 +39,14 @@ import type { WaitTarget } from './waiter.js';
 
 import {
   canReadExitCode,
+  conptyConnectionCancelled,
   listenForTerminalErrors,
   observeConptyStartError,
   recordedExitCode,
   releaseFailedStarts,
   temporaryResizeReady,
 } from './windowsPtyStart.js';
-import { queueConsoleHostEnd, registerConsoleHostWindow } from './windowsConsoleHost.js';
+import { observeSlowConsoleHostQuery, queueConsoleHostEnd, registerConsoleHostWindow } from './windowsConsoleHost.js';
 import {
   DEFAULT_COLS,
   DEFAULT_ROWS,
@@ -134,6 +135,7 @@ export function windowsArgument(arg: string): string {
  * either the pid arrives, or the session does.
  */
 const PROGRAM_PID_WAIT_MS = 8_000;
+const CONPTY_WORKER_TIMEOUT = 'Timed out waiting for ConPTY output worker';
 
 /** What a `taskkill` run reported when it did not simply succeed. */
 export interface TreeKillFailure {
@@ -890,6 +892,7 @@ export class Session implements WaitTarget {
   private exitCodeValue: number | null = null;
   private rendererFault: string | null = null;
   private conptyStartError: Error | null = null;
+  private conptyStartCancelled?: boolean;
   /** The tree kill under way for a program whose session ended with no exit code. */
   private endingProgram: Promise<void> | null = null;
   private readyFlag: boolean;
@@ -897,7 +900,7 @@ export class Session implements WaitTarget {
   private readonly startupReadiness: Readiness | undefined;
   private geometryHeldFlag: boolean;
   private killPromise: Promise<void> | null = null;
-  private consoleHostSettlement: Promise<boolean> | null = null;
+  private consoleHostSettlement: Promise<boolean | SlowConsoleHostQuery> | null = null;
   /**
    * Times taken immediately before and after the spawn, on Windows. ConPTY
    * creates the console host during that call. Null on any other platform.
@@ -1053,7 +1056,13 @@ export class Session implements WaitTarget {
       this.registerConsoleHost(this.id, this.consoleHostWindow, this.platform);
     }
     if (this.platform === 'win32') {
-      observeConptyStartError(this.pty, (error) => { this.conptyStartError = error; });
+      observeConptyStartError(this.pty, (error) => {
+        this.conptyStartError = error;
+        // Take the evidence from the agent's error, before teardown can change it.
+        if (!deps.retryAttempt && error.message === CONPTY_WORKER_TIMEOUT) {
+          this.conptyStartCancelled = this.pty.pid === 0 && conptyConnectionCancelled(this.pty);
+        }
+      });
     }
     // An error on a Windows terminal's pipes must not take the daemon down
     // (`windowsPtyStart.ts`). Logged once a stream: for the known cause, the
@@ -2749,8 +2758,8 @@ export class Session implements WaitTarget {
     const window = this.consoleHostWindow;
     if (window === null || this.consoleHostQueued) return;
     this.consoleHostQueued = true;
-    let settle: (ended: boolean) => void = () => undefined;
-    this.consoleHostSettlement = new Promise<boolean>((resolve) => { settle = resolve; });
+    let settle: (result: boolean | SlowConsoleHostQuery) => void = () => undefined;
+    this.consoleHostSettlement = new Promise((resolve) => { settle = resolve; });
     this.endConsoleHost({
       id: this.id,
       window,
@@ -2758,11 +2767,20 @@ export class Session implements WaitTarget {
         this.logger[level](message, meta);
       },
       onSettled: settle,
+      onQuery: query => {
+        // The terminal can publish its exit before our agent error listener runs.
+        const cancelled = this.conptyStartCancelled;
+        if (cancelled === undefined) return;
+        observeSlowConsoleHostQuery(query, reason => {
+          this.conptyStartCancelled = undefined;
+          settle(cancelled ? reason : false);
+        });
+      },
     });
   }
 
-  /** The failed attempt's own console-host result, after it has been queued. */
-  whenConsoleHostSettled(): Promise<boolean> {
+  /** The failed start's own host result, including a list too slow for the caller to await. */
+  whenConsoleHostSettled(): Promise<boolean | SlowConsoleHostQuery> {
     return this.consoleHostSettlement ?? Promise.resolve(false);
   }
 
@@ -2803,7 +2821,7 @@ export class Session implements WaitTarget {
   /** Only the pinned node-pty timeout, before a program exists, can be retried. */
   get conptyConnectionTimedOut(): boolean {
     return this.platform === 'win32' && this.exitedFlag && this.pty.pid <= 0 &&
-      this.conptyStartError?.message === 'Timed out waiting for ConPTY output worker';
+      this.conptyStartError?.message === CONPTY_WORKER_TIMEOUT;
   }
 
   /**

@@ -3,9 +3,12 @@ import * as path from 'node:path';
 import type { IPty } from 'node-pty';
 import { describe, expect, it, vi } from 'vitest';
 import * as consoleHosts from '../../src/core/windowsConsoleHost.js';
+import { releaseFailedStarts } from '../../src/core/windowsPtyStart.js';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
 import { Daemon } from '../../src/daemon/server.js';
+import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { api, makeTempHome, startTestDaemon } from '../integration/helpers.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Logger } from '../../src/core/types.js';
 
@@ -29,8 +32,9 @@ class StartPty implements IPty {
       setTimeout(() => { this.pid = pid; }, pidDelayMs);
     }
     if (error !== undefined) setTimeout(() => {
-      for (const listener of this.errors) listener(new Error(error));
+      // The terminal's own agent listener publishes the exit before ours hears the error.
       this.exit?.({ exitCode: -1 });
+      for (const listener of this.errors) listener(new Error(error));
     }, 0);
   }
   onData(): { dispose(): void } { return { dispose(): void {} }; }
@@ -47,6 +51,8 @@ function harness(errors: (string | undefined)[], options: {
   secondPidDelayMs?: number;
   onSecondSpawn?: () => void;
   hostEnded?: boolean;
+  hostQueue?: consoleHosts.ConsoleHostQueue;
+  agent?: Record<string, unknown>;
   onHostQueue?: (settle: (ended: boolean) => void) => void;
 } = {}) {
   const ptys: StartPty[] = [];
@@ -64,12 +70,14 @@ function harness(errors: (string | undefined)[], options: {
       const error = errors[ptys.length];
       const pty = new StartPty(error === undefined ? 12345 : 0, error,
         ptys.length === 1 ? options.secondPidDelayMs : 0);
+      Object.assign(pty._agent, options.agent);
       ptys.push(pty);
       if (ptys.length === 2) options.onSecondSpawn?.();
       return pty;
     },
     queueConsoleHostEnd: (item) => {
       queued.push(item.id);
+      if (options.hostQueue) return options.hostQueue.push(item);
       const settle = item.onSettled;
       if (options.onHostQueue !== undefined) options.onHostQueue((ended) => settle?.(ended));
       else settle?.(options.hostEnded ?? true);
@@ -80,6 +88,77 @@ function harness(errors: (string | undefined)[], options: {
 }
 
 const timeout = 'Timed out waiting for ConPTY output worker';
+
+const cancelledAgent = {
+  _failPtyConnection: () => undefined,
+  _pendingPtyInfo: undefined,
+  innerPid: 0,
+  exitCode: -1,
+};
+const workerFailure = 'the ConPTY output worker never connected, so node-pty never created the program';
+const timedOutList = Object.assign(new Error('private query details'), { killed: true });
+
+describe('ConPTY start failure advice', () => {
+  it.each([
+    ['timed out', cancelledAgent, 'console host query timed out'],
+    ['still pending', cancelledAgent, 'console host query still pending'],
+    ['missing cancellation method', { ...cancelledAgent, _failPtyConnection: undefined }, null],
+    ['connection still armed', { ...cancelledAgent, _pendingPtyInfo: {} }, null],
+    ['program already created', { ...cancelledAgent, innerPid: 12345 }, null],
+    ['ordinary list failure', cancelledAgent, null],
+  ] as const)('reports the caller error and audit for %s', async (state, agent, reason) => {
+    expect(releaseFailedStarts()).toBe(true);
+    let finishList!: () => void;
+    const outstanding = new Promise<[]>(resolve => { finishList = () => resolve([]); });
+    const list = vi.fn().mockRejectedValue(state === 'ordinary list failure'
+      ? new Error('console host query timed out') : timedOutList);
+    // Release a broken start that waits for background cleanup before replying.
+    let guard: ReturnType<typeof setTimeout> | undefined;
+    if (state === 'still pending') list.mockImplementationOnce(() => {
+      guard = setTimeout(finishList, 5_000);
+      return outstanding;
+    });
+    const queue = consoleHosts.createConsoleHostQueue({ parentPid: 4000, coalesceMs: 1, list, endProcess: vi.fn() });
+    const { manager, ptys } = harness([timeout], { hostQueue: queue, agent });
+    const home = makeTempHome();
+    const daemon = await startTestDaemon({ home, audit: createAuditor(home, { captureContent: true }) });
+    (daemon.daemon as unknown as { manager: SessionManager }).manager = manager;
+    try {
+      const response = await api(daemon.port, daemon.token, '/sessions', {
+        body: { command: 'cmd.exe', args: ['private-argument'], env: { PRIVATE: 'private-value' }, openViewer: false },
+      });
+      expect.soft(response.status).toBe(500);
+      const original = `Failed to start session: Error: ${workerFailure}`;
+      if (reason === null) expect.soft(response.body['error']).toBe(original);
+      else expect.soft(response.body['error']).toBe(`${original}. Retry the session start.`);
+      finishList();
+      await queue.whenSettled();
+      expect.soft(ptys.map(pty => pty.kills)).toEqual([1]);
+      expect.soft(manager.size()).toBe(0);
+      const file = auditLogPath(home);
+      const entries = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as { session?: string }) : [];
+      expect(entries.filter(entry => entry.session === 's1')).toEqual(reason === null ? [] : [{
+        time: expect.any(String) as string, actor: 'daemon', action: 'conpty-start-retryable', session: 's1', meta: { reason },
+      }]);
+    } finally {
+      clearTimeout(guard);
+      finishList();
+      await queue.whenSettled();
+      await daemon.stop();
+    }
+  }, 25_000);
+
+  it('reads cancellation evidence only after verifying the node-pty version', async () => {
+    vi.resetModules();
+    const native = await import('../../src/core/windowsPtyStart.js');
+    const terminal = { _agent: cancelledAgent };
+    expect(native.wrapIfKnownVersion('1.2.0', () => { throw new Error('unexpected agent load'); })).toBe(false);
+    expect(native.conptyConnectionCancelled(terminal)).toBe(false);
+    expect(native.releaseFailedStarts()).toBe(true);
+    expect(native.conptyConnectionCancelled(terminal)).toBe(true);
+  });
+});
 
 describe('ConPTY start retry', () => {
   it('retries one pre-program timeout under the same session id and cleans the first attempt', async () => {
