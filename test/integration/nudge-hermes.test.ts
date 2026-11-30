@@ -99,21 +99,26 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
   const manager = td.daemon['manager'];
   await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
   const session = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
-  const scan = scansForNudge(td, session);
+  const tick = scansForNudge(td, session);
+  let scan = tick;
   if (state !== 'finishing') echoBeforeSubmit(session, state === 'busy');
   if (scenario === 'deferred finishing') {
     const pty = session['pty'];
     const write = pty.write.bind(pty);
-    const writes = vi.spyOn(pty, 'write');
-    writes.mockImplementationOnce(data => { pty.pause(); write(data); });
-    try {
-      await eventually(async () => { await scan(); return writes.mock.calls.some(([key]) => key === '\t'); });
-      const line = session['unconfirmedNudge']!.line;
+    const writes = vi.spyOn(pty, 'write').mockImplementationOnce(data => { pty.pause(); write(data); });
+    onTestFinished(() => { if (scan !== tick) pty.resume(); writes.mockRestore(); });
+    scan = async () => {
+      await tick();
+      const pending = session['unconfirmedNudge'];
+      if (!pending?.lastKey) return;
+      const line = pending.line;
       expect(session.nudgeReadyWithLine(line)).toBe(false);
       // Inspect the pre-Tab frame once more while the real repaints are buffered.
-      await scan();
+      await tick();
       expect(writes.mock.calls.map(([data]) => data)).toEqual([line, '\t']);
-    } finally { pty.resume(); writes.mockRestore(); }
+      pty.resume();
+      scan = tick;
+    };
   }
   const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
     JSON.parse(row) as { action: string; meta: { messageIds: string[]; queued?: boolean } })
