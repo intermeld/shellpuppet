@@ -174,6 +174,8 @@ export interface AgentModule {
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
     queueKey?: string;
+    /** The queue key can leave its body in the idle composer when the turn finishes. */
+    queueKeyMayRetainDraft?: boolean;
     /** Positive acknowledgement when the busy queue has its own display. */
     confirmQueued?(view: NudgeView): boolean;
     /** The composer and footer text to compare across paints while a turn runs. */

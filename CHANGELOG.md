@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Hermes mailbox nudges no longer paste the message line twice while a finishing turn repaints. A session that stays silent remains eligible for a later delivery.
+
 ## [0.5.4] - 2026-11-29
 
 Configuration files that name Windows variables such as ProgramFiles(x86) are accepted again, so live configuration works on Windows, and idle Hermes sessions receive message nudges across rotating placeholders.
