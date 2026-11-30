@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome } from './helpers.js';
-import { echoBeforeSubmit, startNudgeDaemon } from './nudge-fixture.js';
+import { startNudgeDaemon } from './nudge-fixture.js';
 
 it('queues each new message once while the same turn is running', async () => {
   const home = makeTempHome('nudge-one-queued-');
@@ -18,7 +18,6 @@ it('queues each new message once while the same turn is running', async () => {
     expect(started.status).toBe(200);
     const id = String(started.body['id']);
     const session = td.daemon['manager'].get(id)!;
-    echoBeforeSubmit(session);
     await eventually(() => session.nudgeState(Date.now()).queued, 10_000);
     const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'sender' } });
     const headers = { 'x-shellpuppet-claim': String(claim.body['claimId']),

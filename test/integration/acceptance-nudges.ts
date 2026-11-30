@@ -4,7 +4,7 @@ import { expect, onTestFinished, vi } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { parseDaemonConfig, type MessagingConfig } from '../../src/daemon/config.js';
 import { api, connectWs, eventually, makeTempHome, repoRoot, startTestDaemon, type ApiOptions } from './helpers.js';
-import { stopNudgeFixtures } from './nudge-fixture.js';
+import { echoBeforeSubmit, stopNudgeFixtures } from './nudge-fixture.js';
 
 export const peers: MessagingConfig = { enabled: true, nudgeIntervalMs: 250,
   allow: [{ group: 'peers', members: ['sender'], roles: ['chair'] }] };
@@ -58,6 +58,9 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
   expect(launched.status, JSON.stringify(launched.body)).toBe(200);
   const session = String(launched.body['id']);
   const recipient = td.daemon['manager'].get(session)!;
+  if (hermes || ['acceptance-idle', 'acceptance-sticky', 'acceptance-wait', 'acceptance-wait-only'].includes(mode)) {
+    echoBeforeSubmit(recipient, hermes);
+  }
   // Place the other participant's action within the paste. The production
   // drain deadline still bounds this wait and can yield to another scan.
   function holdSubmitUntil(received: () => boolean, timeout: number) {

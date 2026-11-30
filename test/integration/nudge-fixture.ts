@@ -7,13 +7,14 @@ import { expect, onTestFinished, vi } from 'vitest';
 import type { Session } from '../../src/core/session.js';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { DEFAULT_NUDGE_INTERVAL_MS } from '../../src/daemon/config.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 export const nudgeExitArgs = ['--import', new URL('../fixtures/nudge-fixture-exit.mjs', import.meta.url).href];
 
 /** Set up the visibly echoed draft required by the clear-on-submit scenarios. */
-export function echoBeforeSubmit(session: Session) {
+export function echoBeforeSubmit(session: Session, queued = false) {
   const write = session['writeData'].bind(session);
   const spy = vi.spyOn(session as unknown as { writeData: typeof write }, 'writeData')
     .mockImplementation(async (data, ...options) => {
@@ -21,11 +22,24 @@ export function echoBeforeSubmit(session: Session) {
       if (data.startsWith('[ShellPuppet]')) {
         await eventually(async () => {
           await session['renderer'].flush();
-          return session.nudgeReadyWithLine(data, true);
+          return session.nudgeReadyWithLine(data, queued);
         }, undefined, 5);
       }
     });
   onTestFinished(() => spy.mockRestore());
+}
+
+/** Drive a default-interval recording PTY through a deferred scan without ageing its screen. */
+export function scansForEchoedNudge(td: TestDaemon, session: Session, queued = false) {
+  echoBeforeSubmit(session, queued);
+  const scheduler = td.daemon['nudges'];
+  let offset = 0;
+  const clock = vi.spyOn(scheduler['options'], 'now').mockImplementation(() => Date.now() + offset);
+  onTestFinished(() => clock.mockRestore());
+  return async () => {
+    if (session.hasUnconfirmedMail) offset += DEFAULT_NUDGE_INTERVAL_MS;
+    await scheduler.tick();
+  };
 }
 
 export async function stopNudgeFixtures(td: TestDaemon, graceMs = 2_000): Promise<void> {
@@ -58,7 +72,14 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
   const headers = { cookie, origin: 'http://127.0.0.1:' + String(td.port), 'x-shellpuppet-csrf': tokens.issueDashboardProof()!,
     'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };
   return { ...td, stop: () => stopNudgeFixtures(td),
-    launch: (name: string) => api(td.port, null, '/dashboard/launch', { headers, body: { profile: name } }) };
+    launch: async (name: string) => {
+      const launched = await api(td.port, null, '/dashboard/launch', { headers, body: { profile: name } });
+      const mode = recipients[name];
+      if (launched.status === 200 && mode && ['ready', 'editor', 'mouse-ready', 'queueing', 'withhold', 'codex-echo'].includes(mode)) {
+        echoBeforeSubmit(td.daemon['manager'].get(String(launched.body['id']))!, mode === 'queueing');
+      }
+      return launched;
+    } };
 }
 
 /** One private recipient and an outside sender. Tests drive individual scans explicitly. */
