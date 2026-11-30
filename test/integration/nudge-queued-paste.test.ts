@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { eventually } from './helpers.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 it('submits once even when the programme buffers the body without painting it', async () => {
   const f = await mailFixture('delayed');
@@ -28,6 +28,7 @@ it('reoffers an unpainted paste when the composer is ready and keeps it waiting 
 
 it('retries only the key, audits once, and delivers later mail after the stuck line leaves', async () => {
   const f = await mailFixture('withhold');
+  echoBeforeSubmit(f.session);
   const mail = await f.send();
   await f.unconfirmed(mail.id);
   await expect.poll(f.input).toBe(mail.line + '\r\r');
@@ -49,6 +50,7 @@ it('retries only the key, audits once, and delivers later mail after the stuck l
 
 it('leaves an edited unconfirmed line with its author, even when they restore its spelling', async () => {
   const f = await mailFixture('withhold');
+  echoBeforeSubmit(f.session);
   const mail = await f.send();
   await f.unconfirmed(mail.id);
   await expect.poll(f.input).toBe(mail.line + '\r\r');

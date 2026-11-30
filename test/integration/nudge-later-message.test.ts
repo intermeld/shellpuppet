@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { api, eventually } from './helpers.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 it('finishes the nudge when a wait returns its message and the inbox consumes it during typing', async () => {
   const f = await mailFixture();
+  echoBeforeSubmit(f.session);
   const first = await f.send();
   const renderer = f.session['renderer'];
   const flush = renderer.flush.bind(renderer);

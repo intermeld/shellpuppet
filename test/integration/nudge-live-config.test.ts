@@ -2,10 +2,11 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { api, eventually } from './helpers.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 it('applies send permissions and nudge limits to live sessions and claims while delivering accepted mail', async () => {
   const f = await mailFixture();
+  echoBeforeSubmit(f.session);
   const save = (messaging: unknown) => writeFileSync(join(f.home, 'config.json'), JSON.stringify({
     viewer: { launchMode: 'no-window' }, messaging,
   }));

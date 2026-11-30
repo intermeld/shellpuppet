@@ -8,7 +8,7 @@ import { Mailbox } from '../../src/core/mailbox.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { line, peers } from './acceptance-nudges.js';
-import { mailFixture, nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture, nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 
 function replay(agent: 'claude' | 'codex' | 'generic', write: (data: string) => void) {
   let output: (frame: string) => void = () => {};
@@ -98,6 +98,7 @@ it('protects a buffered person draft when a busy Codex turn ends', async () => {
 
 it('retains ownership of an exact untouched line across an empty input request', async () => {
   const f = await mailFixture('withhold');
+  echoBeforeSubmit(f.session);
   const mail = await f.send();
   await f.unconfirmed(mail.id);
   await expect.poll(f.input).toBe(mail.line + '\r\r');
@@ -122,6 +123,7 @@ it('retains ownership of an exact untouched line across an empty input request',
 
 it('names each ID marked by a confirmed nudge', async () => {
   const f = await mailFixture('ready');
+  echoBeforeSubmit(f.session);
   const items: Awaited<ReturnType<typeof f.send>>[] = [];
   for (let i = 0; i < 4; i++) items.push(await f.send());
   await f.confirmed(items[0]!.id);

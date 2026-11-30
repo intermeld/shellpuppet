@@ -45,7 +45,7 @@ it('1. keeps mail waiting after an empty repaint, nudges again, and retries only
 
 it('2. finishes the line after an in-flight wait reads the mail, then delivers later mail (#297)', async () => {
   const s = await station('acceptance-wait');
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   const first = await s.accepted('read during paste');
   await expect.poll(() => JSON.parse(read(s.input + '.wait') || 'null') as unknown, { timeout: 12_000 }).toMatchObject({
     wait: { message: { id: first, text: 'read during paste' } }, submits: 0,
@@ -59,7 +59,7 @@ it('2. finishes the line after an in-flight wait reads the mail, then delivers l
 it.each([['clears', '\x15'], ['submits', '\r']])(
   '3. leaves a draft alone until the person %s it, then delivers promptly', async (_action, key) => {
     const s = await station();
-    await s.paint();
+    await s.paint({ echoBeforeSubmit: true });
     const viewer = await s.viewer();
     const draft = 'my unfinished thought';
     viewer.send(draft);
@@ -89,7 +89,7 @@ it('applies a person’s keystroke after the in-flight submit', async () => {
 
 it('5. queues each new ID once with Tab during one busy Hermes turn (#274)', async () => {
   const s = await station('busy-resized');
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   const first = await s.accepted('first');
   await s.typed(line(first) + '\t');
   await expect.poll(() => s.state(first)).toBe('nudged');

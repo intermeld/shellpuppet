@@ -3,7 +3,7 @@ import { line, station } from './acceptance-nudges.js';
 
 it('4. delivers through mouse traffic and a click in the composer during paste (#269)', async () => {
   const s = await station();
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   const viewer = await s.viewer();
   const move = '\x1b[<35;12;31M';
   const click = '\x1b[<0;12;31M';

@@ -5,7 +5,7 @@ import { buildNudge } from '../../src/core/mailbox.js';
 import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
-import { nudgeExitArgs, scansForEchoedNudge, stopNudgeFixtures } from './nudge-fixture.js';
+import { echoBeforeSubmit, nudgeExitArgs, scansForNudge, stopNudgeFixtures } from './nudge-fixture.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 
 const reportedHint = 'Explain this error and how to fix it';
@@ -99,27 +99,27 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
   const manager = td.daemon['manager'];
   await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
   const session = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
-  const scan = scansForEchoedNudge(td, session, state !== 'idle');
+  const scan = scansForNudge(td, session);
+  if (state !== 'finishing') echoBeforeSubmit(session, state === 'busy');
   if (scenario === 'deferred finishing') {
     const pty = session['pty'];
-    const renderer = session['renderer'];
     const write = pty.write.bind(pty);
-    const flush = renderer.flush.bind(renderer);
-    vi.spyOn(pty, 'write').mockImplementation(data => {
-      write(data);
-      // The PTY receives Tab, but its repaint drains after this delivery slot returns.
-      if (data === '\t') vi.spyOn(renderer, 'flush').mockImplementationOnce(() => session['writeChain'].then(flush));
-    });
+    const writes = vi.spyOn(pty, 'write');
+    writes.mockImplementationOnce(data => { pty.pause(); write(data); });
+    try {
+      await eventually(async () => { await scan(); return writes.mock.calls.some(([key]) => key === '\t'); });
+      const line = session['unconfirmedNudge']!.line;
+      expect(session.nudgeReadyWithLine(line)).toBe(false);
+      // Inspect the pre-Tab frame once more while the real repaints are buffered.
+      await scan();
+      expect(writes.mock.calls.map(([data]) => data)).toEqual([line, '\t']);
+    } finally { pty.resume(); writes.mockRestore(); }
   }
   const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
     JSON.parse(row) as { action: string; meta: { messageIds: string[]; queued?: boolean } })
     .filter(entry => entry.action === 'nudge');
   const inbox = () => td.daemon['mailbox'].inbox(session.id, { markRead: false });
   await eventually(async () => {
-    const pending = session['unconfirmedNudge'];
-    // This fixture moves the draft to the idle composer on Tab. Let the PTY paint
-    // that handoff before advancing the limiter to the scan that can send Enter.
-    if (state === 'finishing' && pending?.queued && pending.lastKey && !session.nudgeReadyWithLine(pending.line)) return false;
     await scan();
     return nudges().length > 0;
   }, 20_000, 100, 'Hermes nudge confirmation', () => {

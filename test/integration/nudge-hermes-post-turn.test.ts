@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
-import { nudgeExitArgs, scansForEchoedNudge, stopNudgeFixtures } from './nudge-fixture.js';
+import { nudgeExitArgs, echoBeforeSubmit, scansForNudge, stopNudgeFixtures } from './nudge-fixture.js';
 
 it('nudges a waiting message on the clipped post-turn frame through a recording PTY', async () => {
   const home = makeTempHome('nudge-hermes-post-turn-');
@@ -26,7 +26,9 @@ it('nudges a waiting message on the clipped post-turn frame through a recording 
     expect(sender.status).toBe(200);
     const manager = td.daemon['manager'];
     await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
-    const scan = scansForEchoedNudge(td, manager.get(manager.list().find(s => s.label === 'recipient')!.id)!);
+    const recipient = manager.get(manager.list().find(s => s.label === 'recipient')!.id)!;
+    echoBeforeSubmit(recipient);
+    const scan = scansForNudge(td, recipient);
     const nudges = () => readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(row =>
       JSON.parse(row) as { action: string; meta: { messageIds: string[] } })
       .filter(entry => entry.action === 'nudge');

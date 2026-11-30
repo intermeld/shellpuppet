@@ -18,7 +18,7 @@ it('6. revoking permission preserves an accepted nudge and inbox entry and refus
   await s.revise(restricted);
   // The PTY was already running. Its first available composer is after the edit.
   expect(s.bytes()).toBe('');
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   await s.typed(line(id) + '\r');
   expect((await s.inbox()).messages).toMatchObject([{ id, text: 'accepted before removal' }]);
   expect.soft(await directory(s)).not.toContain(s.session);
@@ -32,7 +32,7 @@ it('6. adding permission admits the same existing claim and session', async () =
   await s.revise(peers);
   expect.soft(await directory(s)).toContain(s.session);
   const id = await s.accepted('after grant');
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   await s.typed(line(id) + '\r');
 });
 
@@ -41,7 +41,7 @@ it('6. switching off preserves accepted mail and switching on restores sends and
   const first = await s.accepted('accepted before switch');
   await s.revise({ ...peers, enabled: false });
   expect.soft((await s.environment())['messagingEnabled']).toBe(false);
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   await s.typed(line(first) + '\r');
   expect((await s.inbox()).messages).toMatchObject([{ id: first, text: 'accepted before switch' }]);
   expect.soft(await s.send('while off')).toEqual(off);
@@ -68,7 +68,7 @@ it('6. rejects the whole invalid revision and retains the working policy and mai
   expect((await s.environment())['messagingEnabled']).toBe(true);
   expect(await directory(s)).toContain(s.session);
   expect((await s.send('still refused', other)).status).toBe(403);
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   await s.typed(line(first) + '\r');
   expect((await s.inbox()).messages).toMatchObject([{ id: first, text: 'before rejected edit' }]);
   const second = await s.accepted('after rejected edit');
@@ -80,7 +80,7 @@ it.each([
   ['nudgesPerMinute', { ...peers, nudgesPerMinute: 1 }],
 ] as const)('6. applies a live %s change to a waiting nudge', async (_setting, initial) => {
   const s = await station('acceptance-idle', initial);
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   const first = await s.accepted('first');
   await s.typed(line(first) + '\r');
   await expect.poll(() => s.state(first)).toBe('nudged');

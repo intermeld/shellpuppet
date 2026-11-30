@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { api, connectWs, eventually } from './helpers.js';
-import { mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 it.each([['codex-hidden', 0], ['codex-visible', 0], ['codex-visible', 320]] as const)(
   'holds mail during the input guard across an unrelated Codex turn (%s, %i ms)', async (mode, wait) => {
@@ -29,6 +29,7 @@ it.each([['codex-hidden', 0], ['codex-visible', 0], ['codex-visible', 320]] as c
 
 it.each(['\r', '\x15'])('delivers after a person submits or clears their draft with %j', async key => {
   const f = await mailFixture('editor');
+  echoBeforeSubmit(f.session);
   await f.session.write('my draft');
   await eventually(() => f.session.nudgeReadyWithLine('my draft'));
   const mail = await f.send();
@@ -42,6 +43,7 @@ it.each(['\r', '\x15'])('delivers after a person submits or clears their draft w
 
 it('applies a person’s typing after the nudge has been submitted', async () => {
   const f = await mailFixture('editor');
+  echoBeforeSubmit(f.session);
   const mail = await f.send();
   const delivering = f.confirmed(mail.id);
   await eventually(() => f.input() === mail.line, 5000, 5);
@@ -58,6 +60,7 @@ it.each([
   { name: 'viewer Backspace', typed: 'my replyx\x7f' },
 ])('delivers mail after the Codex input guard expires for $name', async ({ name, typed }) => {
   const f = await mailFixture('codex-echo');
+  echoBeforeSubmit(f.session);
   const path = '/sessions/' + f.session.id;
   if (name === 'viewer Backspace') {
     const viewer = await connectWs(f.td.port, f.session.id, f.td.token);

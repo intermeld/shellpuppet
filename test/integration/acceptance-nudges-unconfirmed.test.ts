@@ -13,7 +13,7 @@ async function unconfirmed() {
     }
   });
   onTestFinished(() => { audit.mockRestore(); writes.mockRestore(); });
-  await s.paint();
+  await s.paint({ echoBeforeSubmit: true });
   const id = await s.accepted('composer keeps the pasted line');
   const body = line(id);
   await s.firstSubmit();
