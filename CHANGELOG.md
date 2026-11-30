@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- Hermes mailbox nudges no longer paste the message line twice while a finishing turn repaints. A session that stays silent remains eligible for a later delivery.
+- Hermes mailbox nudges no longer paste the message line a second time while a finishing turn repaints its composer, for up to 1.5 seconds after the queue key. A session that stays silent remains eligible for a later delivery.
 
 ## [0.5.4] - 2026-11-29
 
