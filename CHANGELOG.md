@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-11-30
+
+Hermes sessions no longer receive a message line twice while a finishing turn repaints, and a Windows session start that fails on a slow console host check now says it can safely be retried.
+
 ### Fixed
 
 - On busy Windows machines, when a session's program fails to start because the console host check takes too long, ShellPuppet now says the start can safely be retried.
