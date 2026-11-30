@@ -169,3 +169,26 @@ it('resumes a genuinely deferred finishing turn with Enter after the renderer dr
   await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\t', '\r']);
 });
+
+it('keeps one body in the finishing composer while its Tab repaint is in flight', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/busy');
+  // The PTY has buffered both writes. The renderer still shows the original empty composer.
+  await eventually(async () => {
+    expect((await f.deliver()).outcome).toBe('wait');
+    return f.writes.includes('\t');
+  });
+  expect(f.writes).toEqual([batch.line, '\t']);
+  // A due schedule may also inspect the pending delivery before the next mail scan.
+  await f.session.deliverMailNudge(null, Date.now);
+  expect((await f.deliver()).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line, '\t']);
+
+  f.paint('hermes/welcome');
+  f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  await f.session.snapshot();
+  expect(f.session.nudgeReadyWithLine(batch.line)).toBe(true);
+  f.observed.write = data => { if (data === '\r') f.paint('hermes/welcome'); };
+  await f.expectSent();
+  expect(f.writes).toEqual([batch.line, '\t', '\r']);
+});

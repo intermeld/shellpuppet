@@ -1491,6 +1491,9 @@ export class Session implements WaitTarget {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
     }
+    // The empty frame from before the key can still be on screen while the PTY
+    // buffers our input. Keep ownership until the programme produces fresh output.
+    if (previous?.lastKey?.output === this.outputVersion && composer?.empty) return { outcome: 'wait' };
     if (batch === null) {
       // A submitted line with no signal can yield an empty composer to a due
       // schedule. Its IDs still wait for the next eligible mailbox scan.
