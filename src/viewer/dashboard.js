@@ -22,6 +22,7 @@
   const messagesEmpty = document.getElementById('messages-empty');
   const shareCount = document.getElementById('share-count');
   const profileSelect = document.getElementById('profile');
+  const profilePurpose = document.getElementById('profile-purpose');
   const resumeField = document.getElementById('resume-field');
   const resumeId = document.getElementById('resume-id');
   const sessionName = document.getElementById('session-name');
@@ -1551,9 +1552,14 @@
     return profiles.find((profile) => profile && profile.name === profileSelect.value) || null;
   }
 
+  function renderProfileFields() {
+    profilePurpose.textContent = profileSelect.selectedOptions[0]?.title || '';
+    resumeField.hidden = !selectedProfile()?.canResume;
+    renderFolders();
+  }
+
   function renderFolders() {
     const profile = selectedProfile();
-    resumeField.hidden = !profile?.canResume;
     const free = !!profile?.anyFolder;
     boundedFolder.hidden = free;
     anyFolder.hidden = !free;
@@ -1609,6 +1615,7 @@
       const option = document.createElement('option');
       option.value = profile.name;
       option.textContent = ShellPuppetDashboardFolders.optionText(profile);
+      option.title = typeof profile.purpose === 'string' ? profile.purpose.trim() : '';
       profileSelect.append(option);
     }
     const retained = profiles.some(profile => profile?.name === previous);
@@ -1617,7 +1624,7 @@
     launcher.hidden = !loaded;
     document.getElementById('start').disabled = !loaded || !daemonWindows.includes(ownPair());
     watchOnly.hidden = loaded;
-    renderFolders();
+    renderProfileFields();
     const selected = selectedProfile();
     if (!retained || previousProfile?.command !== selected?.command || previousProfile?.canResume !== selected?.canResume ||
       previousProfile?.resumeCwd !== selected?.resumeCwd ||
@@ -1817,7 +1824,7 @@
     const waiting = shown().find((item) => attention(item) && item.id !== selected) || shown().find(attention);
     if (waiting) select(waiting.id);
   });
-  profileSelect.addEventListener('change', () => { resumeId.value = ''; sessionName.value = selectedProfile()?.name || ''; renderFolders(); });
+  profileSelect.addEventListener('change', () => { resumeId.value = ''; sessionName.value = selectedProfile()?.name || ''; renderProfileFields(); });
   folderFilter.addEventListener('input', renderFolders);
   folderFilter.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); startSelected(); } });
   folderPath.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); startSelected(); } });

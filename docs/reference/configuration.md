@@ -802,7 +802,7 @@ Each entry has these keys. Unknown keys refuse that entry.
 | `envFromDaemon` | no | An array of variable names copied from the daemon's environment, or `"all"` for its whole environment. |
 | `readyText` | no | A literal substring that marks the session ready. |
 | `readyQuiet` | no | Milliseconds of quiet that mark the session ready. Not with `readyText`. |
-| `label`, `purpose` | no | Non-empty text for the profile list. Placeholders: `{name}` and `{folder}`. The Name box defaults to the profile name. An explicit name overrides the session label and messaging name. |
+| `label`, `purpose` | no | The dashboard lists profiles by label, falling back to the profile name. Each option has its purpose as a tooltip. The selected profile's purpose also appears beside the list. Both fields accept non-empty text and the placeholders `{name}` and `{folder}`. The Name box defaults to the profile name. An explicit name overrides the session label and messaging name. |
 | `policy` | no | `{ "allow": [...], "deny": [...] }` regex lists. No `mode`, no `maxSessions`. |
 | `open` | no | `"grid"` (default), `"focus"` or `"window"`. Returned when the profile starts. |
 
