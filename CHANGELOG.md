@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Idle Hermes sessions receive mailbox nudges after turns with grouped tool counts or edited-file line totals, and when the idle footer shows days. The filtered reader keeps these summary and footer rows visible.
+
 ## [0.5.5] - 2026-11-30
 
 Hermes sessions no longer receive a message line twice while a finishing turn repaints, and a Windows session start that fails on a slow console host check now says it can safely be retried.
