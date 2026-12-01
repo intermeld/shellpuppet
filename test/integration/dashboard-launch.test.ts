@@ -7,12 +7,10 @@
  * page will call it.
  */
 
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
@@ -21,7 +19,7 @@ import { createFileLogger } from '../../src/daemon/logger.js';
 import { chooseFolder } from '../../src/daemon/folderPicker.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
-import { readDaemonState } from '../../src/daemon/paths.js';
+import { Daemon } from '../../src/daemon/server.js';
 import type { LauncherConfig } from '../../src/daemon/launchProfiles.js';
 import type { PolicyConfig, SessionEnvMode } from '../../src/core/types.js';
 import type { SessionOptions } from '../../src/core/types.js';
@@ -33,12 +31,11 @@ import {
   interactiveShell,
   makeTempHome,
   redeemViewerUrl,
+  removeTempHome,
   repoRoot,
   startTestDaemon,
 } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
-
-const execFileAsync = promisify(execFile);
 
 it('starts the replacement relative program without the previous conversation ID after a cwd edit', async context => {
   const browser = await findBrowser();
@@ -77,7 +74,6 @@ it('starts the replacement relative program without the previous conversation ID
     expect(result.probe).toBe('');
   } finally { await td.stop(); }
 });
-const ensureDaemonFixture = path.join(repoRoot, 'test', 'integration', 'fixtures', 'ensure-daemon.mjs');
 const argvEchoFixture = path.join(repoRoot, 'test', 'integration', 'fixtures', 'argv-echo.mjs');
 const argvValues = [
   'with space', 'x=with space', 'say "hello"', '"quoted space"', 'trailing\\', 'with space\\',
@@ -573,8 +569,6 @@ describe('a bad profile is left out and its siblings load', () => {
 
   it('the real daemon logs the index and reason for a bad profile at start', async () => {
     const home = makeTempHome('dash-launch-log-');
-    const tmp = path.join(home, 'tmp');
-    fs.mkdirSync(tmp, { recursive: true });
     fs.writeFileSync(
       path.join(home, 'config.json'),
       JSON.stringify({
@@ -587,11 +581,9 @@ describe('a bad profile is left out and its siblings load', () => {
         },
       }),
     );
+    const { daemon } = await Daemon.standalone(home, false);
     try {
-      await execFileAsync(process.execPath, [ensureDaemonFixture], {
-        env: { ...process.env, SHELLPUPPET_HOME: home, TEMP: tmp, TMP: tmp },
-        timeout: 30_000,
-      });
+      await daemon.start();
       const logPath = path.join(home, 'daemon.log');
       const problem = 'launcher.profiles[0] contains an unsupported key.';
       const log = fs.readFileSync(logPath, 'utf8');
@@ -601,19 +593,8 @@ describe('a bad profile is left out and its siblings load', () => {
       expect(log).not.toContain('surprise');
       expect(log).not.toContain('unknown key "launcher"');
     } finally {
-      const state = readDaemonState(home);
-      if (state !== null) {
-        try {
-          await api(state.port, state.token, '/daemon/shutdown', { body: { force: true } });
-        } catch {
-          // The daemon has already gone.
-        }
-      }
-      try {
-        fs.rmSync(home, { recursive: true, force: true });
-      } catch {
-        // Windows can hold the log open for a moment.
-      }
+      await daemon.stop();
+      removeTempHome(home);
     }
   });
 });
