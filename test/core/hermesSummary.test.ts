@@ -1,0 +1,183 @@
+import { stripVTControlCharacters } from 'node:util';
+import { expect, it } from 'vitest';
+import { hermes } from '../../src/agents/hermes/index.js';
+import { buildNudge } from '../../src/core/mailbox.js';
+import { nudgeVerdict } from '../../src/core/nudge.js';
+import { hideReasoning, signatureFor } from '../../src/core/reasoning.js';
+import { ScreenRenderer } from '../../src/core/renderer.js';
+
+const reset = '\x1b[0m';
+const dim = '\x1b[2m';
+const grey = '\x1b[38;2;139;134;130m';
+const cream = '\x1b[38;2;255;248;220m';
+const gold = '\x1b[38;2;255;191;0m';
+const model = '\x1b[38;2;192;192;192m ☤ \x1b[1;38;2;255;215;0mmodel' + reset;
+const hint = cream + '❯ \x1b[3;38;2;136;136;136mExplain this error and how to fix it';
+const gauge = '\x1b[38;2;138;122;74m';
+const usage = model + ' · 1K/1M pinned · ' + gauge + '[██░░░░░░░░]' + reset + ' 20% · ◎ 7% · ◷ 1s · ↑ 4 t/s · ';
+const clocks = '3h 5m · ⏲ 2m 7s · ✓ 9s';
+const legacy = '─ 8.2s · updated 1 memory · searched 2 paths · 09:10 AM';
+
+function reply(text: string, accent = gold) {
+  const rule = accent + '─'.repeat(40);
+  return [rule, accent + '\x1b[1m☤ Hermes', cream + text, rule, ''];
+}
+
+async function paint(rows: string[], cols: number, height: number, cursorX: number, expectedDraft?: string) {
+  const renderer = new ScreenRenderer({ agent: 'hermes', cols, rows: height });
+  try {
+    await renderer.write(rows.join(reset + '\r\n') + reset + '\x1b[2A\r\x1b[' + cursorX + 'C');
+    const styled = renderer.styledLines().lines;
+    const view = { styled, rows: styled.map(row => row.text), cursor: renderer.cursor, viewportRows: height,
+      viewportCols: cols, unchangedMs: 2000, composerUnchangedMs: 2000, expectedDraft,
+      untrimmedRow: (y: number) => renderer.untrimmedRow(y) };
+    return { verdict: nudgeVerdict(hermes, view), visible: hideReasoning(styled, signatureFor('hermes')!)!.lines,
+      footer: view.rows.at(-1) };
+  } finally { await renderer.dispose(); }
+}
+
+async function idle({ summary = legacy, times = clocks, before = reply('Synthetic answer'), cols = 132, height = 24,
+  draft = '', ink = dim, clipped = false } = {}) {
+  let footer = usage + times;
+  // Hermes paints a clipped footer in a single ink to the width of the lower rule.
+  if (clipped) {
+    const text = stripVTControlCharacters(footer);
+    cols = text.length + 1;
+    footer = grey + text;
+  }
+  const edge = grey + '─'.repeat(cols - 1);
+  return paint([...before, ink + summary, edge, draft ? cream + '❯ ' + reset + draft : hint, edge, footer],
+    cols, height, (draft.length + 2) % cols, draft || undefined);
+}
+
+const unknown = { ready: false, reason: 'unknown' };
+const ready = { ready: true };
+
+it.each([
+  '─ 21m57s · read 1 file · ran 2 commands, 14 scripts · updated 2 skills · called 36 tools · 12:58 PM',
+  '─ 22m46s · edited 10 files +35 -14 · read 1 file · ran 10 commands · called 1 tool · 01:56 PM',
+])('recognises the reported summary %s', async summary => {
+  const frame = await idle({ summary });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(summary);
+  expect((await idle({ summary, ink: reset })).verdict).toEqual(unknown);
+});
+
+it.each([
+  '1.1d · ⏲ 22m 45s · ✓ 4m',
+  '3h 5m · ⏲ 2m 7s · ✓ 1.2d',
+  '3h 5m · ⏲ 1d 2h 3m · ✓ 9s',
+  '3h 5m · ⏲ 1h 2m 3s · ✓ 9s',
+  '1.1d · ⏲ 1d 2h 3m · ✓ 1.2d',
+])('keeps the idle frame with clocks %s', async times => {
+  const frame = await idle({ times });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible).toEqual(expect.arrayContaining([legacy, frame.footer]));
+});
+
+it.each([
+  'read 1 skill, 2 files, 1 page · ran 1 script, 2 commands',
+  'updated 2 memories, 1 task list, 2 skills · listed skills 1 time',
+  'searched the web 2 times · searched sessions 1 time · browsed 2 pages · delegated 1 task',
+  'edited 1 file +0 -3', 'edited 2 files +3 -0',
+  'called 1 tool · updated 1 skill · +1 more',
+])('reads the expanded activity vocabulary in %s', async activity => {
+  const summary = '─ 8.2s · ' + activity + ' · 09:10 AM';
+  const frame = await idle({ summary, cols: 240 });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(summary);
+});
+
+it.each([
+  'ran 0 scripts', 'updated 1 skills', 'read 2 page', 'ran 2 commands, 1 pages', 'studied 1 file',
+  'edited 0 files +1 -0', 'edited 1 files +1 -0', 'edited 1 file +0 -0', 'edited 1 file +2',
+])('refuses the unrecognised activity %s', async activity => {
+  const summary = '─ 8.2s · ' + activity + ' · 09:10 AM';
+  const frame = await idle({ summary });
+  expect(frame.verdict).toEqual(unknown);
+  expect(frame.visible).not.toContain(summary);
+});
+
+it.each([
+  '1d 2h 3m · ⏲ 2m 7s · ✓ 9s', '2.0d · ⏲ 1.2d · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1h 2m 3s',
+  '1h 2m 3s · ⏲ 2m 7s · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1d 2h 3m',
+])('refuses a clock format in the wrong field (%s)', async times => {
+  const frame = await idle({ times });
+  expect(frame.verdict).toEqual(unknown);
+  expect(frame.visible).not.toContain(frame.footer);
+});
+
+it('uses compact age and frozen prompt clocks on clipped idle footers too', async () => {
+  const frame = await idle({ times: '1.1d · ⏲ 1d 2h 3m ·...', clipped: true });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
+  expect((await idle({ times: '1.1d · ⏲ 1.2d ·...', clipped: true })).verdict).toEqual(unknown);
+});
+
+it('keeps the summary ready when the transcript rule has scrolled out at 132 by 5', async () => {
+  const frame = await idle({ height: 5 });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(legacy);
+});
+
+it('recognises the empty composer and exact wrapped three-message draft at 105 by 7', async () => {
+  const draft = buildNudge(['m-one', 'm-two', 'm-three'].map(id => ({ id, from: { id: 'parent', name: 'sender' } })));
+  expect(draft.length).toBeGreaterThan(105);
+  for (const body of ['', draft]) {
+    const frame = await idle({ cols: 105, height: 7, draft: body });
+    expect(frame.verdict).toEqual(ready);
+    expect(frame.visible).toContain(legacy);
+  }
+});
+
+it.each([
+  ['post-stream addition', [...reply('Synthetic answer'), 'Synthetic post-stream addition']],
+  ['alternate accent', reply('Synthetic answer', '\x1b[38;2;255;153;0m')],
+])('keeps the verdict and summary after a %s', async (_, before) => {
+  const frame = await idle({ before });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(legacy);
+});
+
+it.each([1, 2, 3, 4, 5, 6, 0])('keeps the legacy summary with max_segments=%i', async limit => {
+  const groups = ['edited 1 file', 'read 1 file', 'ran 1 command', 'updated 1 memory', 'searched 1 path', 'called 1 tool'];
+  const count = limit || groups.length;
+  const parts = groups.slice(0, count);
+  if (count < groups.length) parts.push('+' + (groups.length - count) + ' more');
+  const summary = '─ 8.2s · ' + parts.join(' · ') + ' · 09:10 AM';
+  const frame = await idle({ summary, cols: 240 });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(summary);
+});
+
+it('keeps earlier-turn summaries and legacy counts visible', async () => {
+  const earlier = '─ 8.2s · updated 0 memory · 09:00 AM';
+  const rule = gold + '─'.repeat(40);
+  const before = [...reply('First answer'), dim + earlier, '', rule,
+    gold + '\x1b[1m❯ ' + reset + '\x1b[1mSecond question', rule, '', ...reply('Second answer')];
+  const frame = await idle({ before });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toEqual(expect.arrayContaining(['First answer', earlier, 'Second answer', legacy]));
+  expect((await idle({ summary: earlier })).verdict).toEqual(ready);
+});
+
+it.each(['running', 'running draft', 'welcome'])('keeps the main day-age verdict on the %s frame', async state => {
+  const edge = grey + '─'.repeat(131);
+  const spinner = grey + '── \x1b[1;38;2;255;191;0m⠹ ' + reset + 'Reading ───';
+  const busy = state !== 'welcome';
+  const draft = state === 'running draft';
+  const input = busy ? '\x1b[3;38;2;184;134;11m☤ ❯ ' +
+    (draft ? reset + 'sample' : 'type to redirect this turn · Tab queues it for after') : hint;
+  for (const age of ['5m', '1.2d']) {
+    const footer = busy ? usage + age + ' · ⏱ 2m 7s' : model + ' · ctx -- · ' + gauge + '[░░░░░░░░░░]' +
+      reset + ' -- · ' + age + ' · ⏲ 0s · test  / commands · @ files · ! shell';
+    const frame = await paint(['Synthetic transcript', busy ? spinner : edge, input, edge, footer], 132, 24,
+      draft ? 10 : busy ? 4 : 2);
+    if (age === '1.2d') {
+      expect(frame.verdict).toEqual(unknown);
+      expect(frame.visible).not.toContain(frame.footer);
+    } else {
+      expect(frame.verdict).toEqual(draft ? { ready: false, reason: 'busy' } : busy ? { ready: true, queued: true } : ready);
+    }
+  }
+});

@@ -11,17 +11,48 @@ const hints = new Set([
   'Ask anything, or type / for commands…',
 ]);
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
-const activity = String.raw`(?:updated \d+ memor(?:y|ies)|ran \d+ commands?|called \d+ tools?|(?:edited|read) \d+ files?|searched \d+ paths?)`;
+const legacyActivity = String.raw`(?:updated \d+ memor(?:y|ies)|ran \d+ commands?|called \d+ tools?|(?:edited|read) \d+ files?|searched \d+ paths?)`;
+
+function counted(noun: string): string {
+  const plural = noun === 'memory' ? 'memories' : noun + 's';
+  return String.raw`(?:1 ${noun}|(?:[2-9]|[1-9]\d+) ${plural})`;
+}
+
+// The collector prints each noun once, in first-seen order (at most three nouns).
+// A legacy singleton already has its own branch. Requiring its comma here keeps
+// repeated groups unambiguous and preserves the counts accepted on older screens.
+function nounList(nouns: readonly string[], legacySingleton?: string): string {
+  const choices = nouns.map(noun => {
+    const rest = nouns.filter(other => other !== noun);
+    if (!rest.length) return counted(noun);
+    const next = ', ' + nounList(rest);
+    return counted(noun) + (noun === legacySingleton ? next : `(?:${next})?`);
+  });
+  return '(?:' + choices.join('|') + ')';
+}
+
+const activity = '(?:' + [
+  legacyActivity,
+  String.raw`edited ${counted('file')} (?:\+0 -[1-9]\d*|\+[1-9]\d* -(?:0|[1-9]\d*))`,
+  'read ' + nounList(['file', 'page', 'skill'], 'file'),
+  'ran ' + nounList(['command', 'script'], 'command'),
+  'updated ' + nounList(['memory', 'task list', 'skill'], 'memory'),
+  '(?:searched the web|searched sessions|listed skills) ' + counted('time'),
+  'browsed ' + counted('page'),
+  'delegated ' + counted('task'),
+].join('|') + ')';
 export const summary = new RegExp(String.raw`^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:${activity} · )*(?:\+\d+ more · )?\d{1,2}:\d{2} [AP]M$`, 'u');
 const plainRule = /^─{4,}$/u;
 const labelledRule = /^(─{4,} )(\S.*?) (─)$/u;
 const spinner = /^── [⠀-⣿] .+ ─{3,}/u;
 const gauge = /\[[█░]{10}\]/u;
 const duration = String.raw`(?:\d+h(?: \d+m)?|\d+m(?: \d+s)?|\d+(?:\.\d+)?s)`;
+const compactDuration = String.raw`(?:${duration}|\d+\.\dd)`;
+const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`;
 const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · ${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
 const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · )?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
-const idleTime = new RegExp('^' + duration + ' · ⏲ ' + duration + ' · ✓ ' + duration + '$', 'u');
-const clippedIdleTime = new RegExp(String.raw`^${duration} · ⏲ (?:${duration} ·|\d+m [0-5]?\d)\.\.\.$`, 'u');
+const idleTime = new RegExp(`^${compactDuration} · ⏲ ${frozenDuration} · ✓ ${compactDuration}$`, 'u');
+const clippedIdleTime = new RegExp(String.raw`^${compactDuration} · ⏲ (?:${frozenDuration} ·|\d+m [0-5]?\d)\.\.\.$`, 'u');
 const busyClock = '^' + duration + ' · ⏱ ' + duration;
 const busyTime = new RegExp(busyClock + '(?: +enter interrupt · tab queue · ctrl\\+c stop)?$', 'u');
 const compactBusyTime = new RegExp(busyClock + '(?: · …[^\\s·]+)?$', 'u');
