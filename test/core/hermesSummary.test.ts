@@ -15,6 +15,8 @@ const model = '\x1b[38;2;192;192;192m ☤ \x1b[1;38;2;255;215;0mmodel' + reset;
 const hint = cream + '❯ \x1b[3;38;2;136;136;136mExplain this error and how to fix it';
 const gauge = '\x1b[38;2;138;122;74m';
 const usage = model + ' · 1K/1M pinned · ' + gauge + '[██░░░░░░░░]' + reset + ' 20% · ◎ 7% · ◷ 1s · ↑ 4 t/s · ';
+const reportedUsage = model + ' · ~473K/1M pinned · ' + gauge + '[█████░░░░░]' + reset +
+  ' ~47% · ◎ 95.7% · ◷ 18.3s · ↑ 66 t/s · ';
 const clocks = '3h 5m · ⏲ 2m 7s · ✓ 9s';
 const legacy = '─ 8.2s · updated 1 memory · searched 2 paths · 09:10 AM';
 
@@ -37,8 +39,8 @@ async function paint(rows: string[], cols: number, height: number, cursorX: numb
 }
 
 async function idle({ summary = legacy, times = clocks, before = reply('Synthetic answer'), cols = 132, height = 24,
-  draft = '', ink = dim, clipped = false } = {}) {
-  let footer = usage + times;
+  draft = '', ink = dim, clipped = false, usageRow = usage } = {}) {
+  let footer = usageRow + times;
   // Hermes paints a clipped footer in a single ink to the width of the lower rule.
   if (clipped) {
     const text = stripVTControlCharacters(footer);
@@ -70,9 +72,9 @@ it.each([
   '3h 5m · ⏲ 1h 2m 3s · ✓ 9s',
   '1.1d · ⏲ 1d 2h 3m · ✓ 1.2d',
 ])('keeps the idle frame with clocks %s', async times => {
-  const frame = await idle({ times });
+  const frame = await idle({ times, usageRow: reportedUsage });
   expect.soft(frame.verdict).toEqual(ready);
-  expect(frame.visible).toEqual(expect.arrayContaining([legacy, frame.footer]));
+  expect(frame.visible).toEqual(expect.arrayContaining([legacy, stripVTControlCharacters(reportedUsage) + times]));
 });
 
 it.each([
