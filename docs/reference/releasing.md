@@ -96,6 +96,9 @@ maintainer's own login.
    - Move the notes under "Unreleased" in `CHANGELOG.md` to a heading with the
      version and the date.
    - Update anything in the README that names a version.
+   - Add the release to the Releases list in `ROADMAP.md` with a one-line
+     summary, and move anything it delivered from Now, Next or Later to
+     Shipped.
 
    The pull request is reviewed and merged like any other.
 2. **Tag the merged commit:**
