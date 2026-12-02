@@ -6,6 +6,30 @@ import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
 import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
 
+// Capture the live boxes first. Only change sizing to measure the intrinsic
+// width of an offender, restoring its styles before measuring the next one.
+const headerWidths = `(() => {
+  const header = document.querySelector('header');
+  const style = getComputedStyle(header);
+  const left = header.getBoundingClientRect().left + header.clientLeft + parseFloat(style.paddingLeft);
+  const contentWidth = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const headerOverflow = header.scrollWidth - header.clientWidth;
+  const offenders = [...header.querySelectorAll('*')].filter(el => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && (box.left < left || box.right > left + contentWidth ||
+      (headerOverflow > 0 && el.scrollWidth > el.clientWidth));
+  }).map(el => {
+    const rectWidth = el.getBoundingClientRect().width;
+    const scrollWidth = el.scrollWidth;
+    const saved = el.style.cssText;
+    el.style.cssText += '; position: absolute; width: min-content; min-width: 0; max-width: none';
+    const minContentWidth = el.getBoundingClientRect().width;
+    el.style.cssText = saved;
+    return { tag: el.localName, id: el.id, class: el.className, scrollWidth, rectWidth, minContentWidth };
+  });
+  return headerOverflow || offenders.length ? { headerOverflow, contentWidth, offenders } : { headerOverflow };
+})()`;
+
 it('keeps the selected profile, purpose and folder within the dashboard header', async context => {
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
@@ -45,13 +69,12 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
         for (const width of [1280, 360]) {
           await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
           layouts.push(await evaluate(`(() => {
-            const header = document.querySelector('header');
             const page = document.documentElement;
             const profile = document.getElementById('profile');
             const hint = document.getElementById(profile.getAttribute('aria-describedby'));
             const range = document.createRange();
             if (hint) range.selectNodeContents(hint);
-            return { width: page.clientWidth, headerOverflow: header.scrollWidth - header.clientWidth,
+            return { width: page.clientWidth, ...${headerWidths},
               pageOverflow: page.scrollWidth - page.clientWidth, hint: hint?.textContent,
               wraps: range.getClientRects().length > 1, recent: document.querySelector('#recent-folders button')?.textContent };
           })()`));
@@ -140,10 +163,10 @@ it.for([
             }, 10_000, 100, script + ' ' + name + ' scrolls to the end');
           }
           samples.push(await evaluate(`(() => {
-            const el = ${element}, header = document.querySelector('header');
+            const el = ${element};
             return { width: innerWidth, name: ${JSON.stringify(name)}, label: el.textContent, title: el.title,
               focused: document.activeElement === el, reachedEnd: ${atEnd},
-              headerOverflow: header.scrollWidth - header.clientWidth,
+              ...${headerWidths},
               documentOverflow: document.documentElement.scrollWidth - innerWidth };
           })()`));
         }
@@ -180,12 +203,11 @@ it('fits two panes at 256 CSS pixels and the Shortcut chord at 120 CSS pixels', 
       // A 600 px window at 500% zoom has a 120 CSS pixel layout viewport.
       await send('Emulation.setDeviceMetricsOverride', { width: 120, height: 320, deviceScaleFactor: 1, mobile: false });
       const shortcut = await evaluate(`(() => {
-        const header = document.querySelector('header');
         const button = document.getElementById('shortcut');
         const range = document.createRange();
         range.selectNodeContents(button);
         const box = button.getBoundingClientRect();
-        return { chord: button.textContent, headerOverflow: header.scrollWidth - header.clientWidth,
+        return { chord: button.textContent, ...${headerWidths},
           fits: [...range.getClientRects()].every(line => line.left >= box.left && line.right <= box.right) };
       })()`);
       return { modes, shortcut };
@@ -201,17 +223,28 @@ it('fits two panes at 256 CSS pixels and the Shortcut chord at 120 CSS pixels', 
 it('wraps the ShellPuppet heading inside a 100 CSS pixel viewport', async context => {
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
+  const font = readFileSync(new URL('../fixtures/floor-metrics.ttf', import.meta.url)).toString('base64');
   const result = await captureHeader(browser, { width: 100,
-    probe: `(() => {
-      if (document.getElementById('watch-only')?.hidden !== false) return null;
-      const header = document.querySelector('header');
-      const heading = header.querySelector('h1');
-      const range = document.createRange();
-      range.selectNodeContents(heading);
-      return { width: innerWidth, title: heading.textContent, wraps: range.getClientRects().length > 1,
-        headerOverflow: header.scrollWidth - header.clientWidth,
-        documentOverflow: document.documentElement.scrollWidth - innerWidth };
-    })()`,
+    probe: "document.getElementById('watch-only')?.hidden === false && !document.getElementById('designated-window').disabled",
+    interact: ({ evaluate }) => evaluate(`(async () => {
+      function sample() {
+        const heading = document.querySelector('header h1');
+        const range = document.createRange();
+        range.selectNodeContents(heading);
+        return { width: innerWidth, title: heading.textContent, wraps: range.getClientRects().length > 1,
+          ...${headerWidths}, documentOverflow: document.documentElement.scrollWidth - innerWidth };
+      }
+      const native = sample();
+      const bytes = Uint8Array.from(atob('${font}'), char => char.charCodeAt(0));
+      const face = await new FontFace('HeaderTest', bytes).load();
+      document.fonts.add(face);
+      document.querySelector('header').style.fontFamily = 'HeaderTest, monospace';
+      document.getElementById('connection').textContent = 'Reconnecting';
+      document.getElementById('attention-count').textContent = '1 waiting';
+      document.getElementById('share-count').textContent = '1 of 12 here, 2 windows';
+      return { native, fontStatus: face.status, wide: sample() };
+    })()`),
   });
-  expect(result).toEqual({ width: 100, title: 'ShellPuppet', wraps: true, headerOverflow: 0, documentOverflow: 0 });
+  const fits = { width: 100, title: 'ShellPuppet', wraps: true, headerOverflow: 0, documentOverflow: 0 };
+  expect(result).toEqual({ native: fits, fontStatus: 'loaded', wide: fits });
 }, 120_000);
