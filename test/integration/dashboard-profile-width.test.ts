@@ -79,3 +79,121 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
     });
   } finally { await daemon.stop(); }
 }, 120_000);
+
+type HeaderCapture = Pick<Parameters<typeof captureDashboard>[0], 'width' | 'probe' | 'interact' | 'beforeNavigateScript'>;
+
+async function captureHeader(browser: string, options: HeaderCapture) {
+  let viewerUrl = '';
+  const daemon = await startTestDaemon({ launcher: url => {
+    viewerUrl = url;
+    return Promise.resolve({ launched: true, mode: 'isolated-app' });
+  } });
+  try {
+    expect((await api(daemon.port, daemon.token, '/dashboard/open', { body: {} })).status).toBe(200);
+    return (await captureDashboard({ browser, viewerUrl, height: 800, drive: true, probeOnly: true,
+      timeoutMs: 60_000, ...options })).probe;
+  } finally { await daemon.stop(); }
+}
+
+it.for([
+  ['Hangul Jamo', '\u1100'.repeat(40)],
+  ['Devanagari conjunct', 'क्'.repeat(60) + 'क'],
+] as const)('contains a %s purpose and recent folder and lets a keyboard user read both', { timeout: 120_000 }, async ([script, text], context) => {
+  const browser = await findBrowser();
+  if (!browser) { context.skip(); return; }
+  // Use a catalogue fixture so the host file system need not support these folder names.
+  const profiles = [{ name: 'purpose', purpose: text },
+    { name: 'folder', folderRequired: true, rootFolders: [{ name: text, rootIndex: 0 }] }];
+  const recent = JSON.stringify({ folder: ['root:0:' + text] });
+  const result = await captureHeader(browser, { width: 360,
+    beforeNavigateScript: `localStorage.setItem('shellpuppet.dashboard.recentFolders', ${JSON.stringify(recent)});
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (url, options) => url === '/dashboard/profiles'
+        ? Promise.resolve(Response.json({ profiles: ${JSON.stringify(profiles)} })) : nativeFetch(url, options);`,
+    probe: "document.getElementById('profile')?.value === 'purpose' && !document.getElementById('start').disabled",
+    interact: async ({ send, evaluate }) => {
+      const press = async (key: string, windowsVirtualKeyCode: number) => {
+        for (const type of ['rawKeyDown', 'keyUp']) {
+          await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+        }
+      };
+      const samples = [];
+      for (const width of [360, 1280]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+        for (const [name, selector, previous] of [
+          ['purpose', '#profile-purpose', '#profile'], ['folder', '#recent-folders button', '#folder'],
+        ] as const) {
+          await evaluate(`(() => {
+            const profile = document.getElementById('profile');
+            profile.value = ${JSON.stringify(name)};
+            profile.dispatchEvent(new Event('change'));
+            document.querySelector(${JSON.stringify(previous)}).focus();
+          })()`);
+          await press('Tab', 9);
+          const element = 'document.querySelector(' + JSON.stringify(selector) + ')';
+          const atEnd = `Math.ceil(${element}.scrollLeft + ${element}.clientWidth) >= ${element}.scrollWidth`;
+          if (await evaluate(`document.activeElement === ${element} && ['auto', 'scroll'].includes(getComputedStyle(${element}).overflowX)`)) {
+            await eventually(async () => {
+              if (await evaluate(atEnd)) return true;
+              await press('ArrowRight', 39);
+              return false;
+            }, 10_000, 100, script + ' ' + name + ' scrolls to the end');
+          }
+          samples.push(await evaluate(`(() => {
+            const el = ${element}, header = document.querySelector('header');
+            return { width: innerWidth, name: ${JSON.stringify(name)}, label: el.textContent, title: el.title,
+              focused: document.activeElement === el, reachedEnd: ${atEnd},
+              headerOverflow: header.scrollWidth - header.clientWidth,
+              documentOverflow: document.documentElement.scrollWidth - innerWidth };
+          })()`));
+        }
+      }
+      return samples;
+    },
+  });
+  const folder = text + ' (root 1)';
+  expect(result).toEqual([360, 1280].flatMap(width => [
+    { width, name: 'purpose', label: text, title: text, focused: true, reachedEnd: true, headerOverflow: 0, documentOverflow: 0 },
+    { width, name: 'folder', label: folder, title: 'Start in ' + folder, focused: true, reachedEnd: true, headerOverflow: 0, documentOverflow: 0 },
+  ]));
+});
+
+it('fits two panes at 256 CSS pixels and the Shortcut chord at 120 CSS pixels', async context => {
+  const browser = await findBrowser();
+  if (!browser) { context.skip(); return; }
+  const result = await captureHeader(browser, { width: 256,
+    probe: "!document.getElementById('watch-only')?.hidden && !document.getElementById('designated-window').disabled",
+    interact: async ({ send, evaluate }) => {
+      const modes = await evaluate(`(() => {
+        const diagnostics = window.__dashboardDiagnostics;
+        const feed = diagnostics.streams.find(stream => stream.url.endsWith('/dashboard/events'));
+        diagnostics.snapshot(feed.socket, ['one', 'two'].map(id => ({ id, label: id, cols: 80, rows: 24 })));
+        const panes = document.getElementById('panes');
+        return ['auto', 'focus', 'grid'].map(mode => {
+          document.getElementById(mode).click();
+          const boxes = [...panes.querySelectorAll('.pane')].map(pane => pane.getBoundingClientRect());
+          return { mode, layout: panes.dataset.layout, count: boxes.length,
+            fit: boxes.every(box => box.width > 0 && box.left >= 0 && box.right <= innerWidth),
+            documentOverflow: document.documentElement.scrollWidth - innerWidth };
+        });
+      })()`);
+      // A 600 px window at 500% zoom has a 120 CSS pixel layout viewport.
+      await send('Emulation.setDeviceMetricsOverride', { width: 120, height: 320, deviceScaleFactor: 1, mobile: false });
+      const shortcut = await evaluate(`(() => {
+        const header = document.querySelector('header');
+        const button = document.getElementById('shortcut');
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const box = button.getBoundingClientRect();
+        return { chord: button.textContent, headerOverflow: header.scrollWidth - header.clientWidth,
+          fits: [...range.getClientRects()].every(line => line.left >= box.left && line.right <= box.right) };
+      })()`);
+      return { modes, shortcut };
+    },
+  });
+  expect(result).toEqual({
+    modes: ['auto', 'focus', 'grid'].map(mode => ({ mode, layout: mode === 'grid' ? 'grid' : 'focus',
+      count: 2, fit: true, documentOverflow: 0 })),
+    shortcut: { chord: 'Shortcut: Ctrl+Shift+A', headerOverflow: 0, fits: true },
+  });
+}, 120_000);
