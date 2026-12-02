@@ -1526,6 +1526,11 @@ export class Session implements WaitTarget {
       if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines } = this.renderer.snapshot();
       if (this.answerablePrompt(screen)) return { outcome: 'wait' };
+      if (this.agentModule.nudge.mailboxLine) {
+        const line = this.agentModule.nudge.mailboxLine(this.nudgeView(), batch.line, batch.ids);
+        if (line === undefined) return { outcome: 'unknown' };
+        batch = { ids: batch.ids, line };
+      }
       const placeholdersBefore = submit.pastePlaceholder &&
         Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS
         ? this.visiblePastePlaceholders() : undefined;

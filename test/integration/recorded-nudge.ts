@@ -61,8 +61,8 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   Object.assign(daemon, { mailbox, manager: { get: () => session }, nudges: scheduler,
     now, pendingSchedules: new Map(),
     audit: { record(_actor: string, action: string, _id: string, meta: unknown) { audits.push({ action, meta }); } } });
-  const send = () => {
-    const { id } = mailbox.send(sender.claimId, 'recipient', 'mail');
+  const send = (from = sender.claimId) => {
+    const { id } = mailbox.send(from, 'recipient', 'mail');
     scheduler.queue(session.id);
     return id;
   };

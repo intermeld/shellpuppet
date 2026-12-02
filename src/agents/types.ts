@@ -171,6 +171,8 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
+    /** Select a notice for a ready mailbox composer, or hold this batch for a later scan. */
+    mailboxLine?(view: NudgeView, full: string, ids: readonly string[]): string | undefined;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
     queueKey?: string;
