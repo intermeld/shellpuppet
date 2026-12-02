@@ -417,8 +417,9 @@ message whom, and a clock.
   nudged messages for live recipients are never evicted.
 - **Memory only.** Messages live in memory; a daemon restart clears every
   mailbox.
-- **The nudge.** The one line the daemon may type is fixed wording: the
-  message id, the sender and how to read the mailbox, and nothing else. A
+- **The nudge.** The daemon types fixed wording with the message ID, the
+  sender and how to read the mailbox. If the full line would wrap in Hermes,
+  a shorter notice names all the IDs and the inbox tool. A
   sender's name appears only when it is a plain name (letters, digits, dots,
   underscores, hyphens, at most 40 characters); anything else is replaced by
   the participant id. A plain name may read like an instruction; the session

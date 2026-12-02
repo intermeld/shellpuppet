@@ -3,8 +3,24 @@ import { busyHint, composer, CREAM, ink } from './frame.js';
 import type { Composer } from './frame.js';
 import type { CellStyle, StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
+import { stringWidth } from '../../core/stringWidth.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
+
+export function mailboxLine(view: NudgeView, full: string, ids: readonly string[]): string | undefined {
+  const { cursor, viewportCols } = view;
+  if (!cursor || viewportCols === undefined) return;
+  // On a ready frame the cursor follows the prompt and the rule is directly
+  // below it. Hermes reserves the last column even while an old rule is painted.
+  const rule = view.rows[cursor.y + 1];
+  if (!rule) return;
+  const room = Math.min(stringWidth(rule), viewportCols - 1) - cursor.x;
+  if (stringWidth(full) <= room) return full;
+  if (!ids.every(id => /^m[0-9]+$/u.test(id))) return;
+  const pronoun = ids.length === 1 ? 'it' : 'them';
+  const compact = `[ShellPuppet] ${ids.join(', ')} waiting: read ${pronoun} with session_inbox`;
+  if (stringWidth(compact) <= room) return compact;
+}
 
 function draftInk(s: CellStyle, busy: boolean): boolean {
   return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;

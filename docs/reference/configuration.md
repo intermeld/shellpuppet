@@ -682,6 +682,11 @@ line, waits for the agent's paste window and sends its submit key. Further
 typing and clicks follow the submit. Once the agent confirms delivery, a
 later nudge names only new mail, even during the same turn.
 
+Hermes uses a shorter notice when the usual line would wrap. It drops sender
+names and keeps every message ID and the `session_inbox` instruction. If the
+short notice also exceeds the space after the prompt, the daemon holds the
+mail before typing and retries on later scans, including after a resize.
+
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
 submit that same line until a person edits it. If the composer only redraws
