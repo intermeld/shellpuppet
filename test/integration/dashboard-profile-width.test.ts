@@ -197,3 +197,21 @@ it('fits two panes at 256 CSS pixels and the Shortcut chord at 120 CSS pixels', 
     shortcut: { chord: 'Shortcut: Ctrl+Shift+A', headerOverflow: 0, fits: true },
   });
 }, 120_000);
+
+it('wraps the ShellPuppet heading inside a 100 CSS pixel viewport', async context => {
+  const browser = await findBrowser();
+  if (!browser) { context.skip(); return; }
+  const result = await captureHeader(browser, { width: 100,
+    probe: `(() => {
+      if (document.getElementById('watch-only')?.hidden !== false) return null;
+      const header = document.querySelector('header');
+      const heading = header.querySelector('h1');
+      const range = document.createRange();
+      range.selectNodeContents(heading);
+      return { width: innerWidth, title: heading.textContent, wraps: range.getClientRects().length > 1,
+        headerOverflow: header.scrollWidth - header.clientWidth,
+        documentOverflow: document.documentElement.scrollWidth - innerWidth };
+    })()`,
+  });
+  expect(result).toEqual({ width: 100, title: 'ShellPuppet', wraps: true, headerOverflow: 0, documentOverflow: 0 });
+}, 120_000);

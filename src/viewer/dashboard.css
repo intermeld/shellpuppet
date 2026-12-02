@@ -11,7 +11,7 @@ h1 { margin: 0; font-size: 14px; }
 button { font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; padding: 4px 7px; cursor: pointer; }
 button:hover, button:focus-visible { border-color: #79b8f5; }
 button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
-#shortcut { overflow-wrap: anywhere; }
+header > h1, #shortcut { overflow-wrap: anywhere; }
 #attention-count:empty { display: none; }
 #error { background: #3d1d1f; color: #ffa198; padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #error[hidden] { display: none; }

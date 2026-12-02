@@ -816,8 +816,9 @@ dashboard profile list names the entry and gives the detailed reason. A profile 
 `folderRoots`. The page filters offered folders as you type, starts the
 highlighted choice on Enter, and puts the five most recent choices for each
 profile first in its browser profile. Recent choice buttons start in one click.
-If a purpose or recent folder name cannot wrap, Tab to the hint or button and
-use the Left and Right arrow keys to read the full text.
+Tab from Profile focuses the purpose hint when it has text. An empty hint is
+skipped. If a purpose or recent folder name cannot wrap, use the Left and
+Right arrow keys on the focused hint or button to read the full text.
 The page sends a root index and one folder name for bounded profiles. An
 `any` profile has one box for recent paths and root folders, accepts typed
 paths, and has Browse for the operating system's folder picker. The daemon
