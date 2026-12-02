@@ -11,7 +11,7 @@ version may change behaviour, and every such change is listed here.
 
 - Idle Hermes sessions receive mailbox nudges after turns with grouped tool counts or edited-file line totals, and when the idle footer shows days. The filtered reader keeps these summary and footer rows visible.
 - Long profile labels, purposes and folder names now fit within the dashboard header. The profile list shows each label, with the purpose in a tooltip and beside the selected profile.
-- On narrow dashboards, the Focus strip shrinks beside the primary pane. The ShellPuppet heading and Shortcut button wrap at high zoom. Long unbreakable text in a profile purpose or recent folder can be read by scrolling the focused hint or button.
+- On narrow dashboards, the Focus strip shrinks beside the primary pane. The heading, status text and header controls wrap at high zoom, including when the browser uses a wider font. Long unbreakable text in a profile purpose or recent folder can be read by scrolling the focused hint or button.
 
 ## [0.5.5] - 2026-11-30
 
