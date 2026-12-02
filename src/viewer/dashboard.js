@@ -1554,6 +1554,7 @@
 
   function renderProfileFields() {
     profilePurpose.textContent = profileSelect.selectedOptions[0]?.title || '';
+    profilePurpose.title = profilePurpose.textContent;
     resumeField.hidden = !selectedProfile()?.canResume;
     renderFolders();
   }

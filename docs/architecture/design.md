@@ -1916,8 +1916,9 @@ the floor, so Auto uses focus. Confirm the floor before release by reading
 and typing in shipped agent CLIs at 80 by 24; if it fails, raise it to the
 smallest size proven readable. Forced Grid divides panes evenly in stable
 contiguous order even below the floor. Focus gives one pane most of the
-window and a strip. New panes append. Attention adds a badge and a title
-count after twenty seconds for prompts, or as soon as a provider stall settles,
+window and a strip. The default strip takes at most 40% of the pane area width.
+New panes append. Attention adds a badge and a title count after twenty seconds
+for prompts, or as soon as a provider stall settles,
 without moving or focusing a pane; the jump key selects a pane needing attention
 where it stands. Pin does not reorder a grid; the
 earliest pinned pane takes the large slot in Focus. Only an explicit reorder

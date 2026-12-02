@@ -11,6 +11,7 @@ h1 { margin: 0; font-size: 14px; }
 button { font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; padding: 4px 7px; cursor: pointer; }
 button:hover, button:focus-visible { border-color: #79b8f5; }
 button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
+#shortcut { overflow-wrap: anywhere; }
 #attention-count:empty { display: none; }
 #error { background: #3d1d1f; color: #ffa198; padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #error[hidden] { display: none; }
@@ -31,7 +32,7 @@ button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
 .pane-message-count[hidden] { display: none; }
 @media (max-width: 700px) { #messages-content { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 1fr) minmax(120px, 1fr); } }
 #panes.grid { grid-template-columns: var(--grid-columns, repeat(var(--columns), minmax(0, 1fr))); grid-template-rows: var(--grid-rows, repeat(var(--rows), minmax(0, 1fr))); }
-#panes.focus { grid-template-columns: minmax(0, 1fr) var(--strip-width, 300px); grid-template-rows: minmax(0, 1fr); }
+#panes.focus { grid-template-columns: minmax(0, 1fr) var(--strip-width, min(300px, 40%)); grid-template-rows: minmax(0, 1fr); }
 #panes.focus.focus-only { grid-template-columns: minmax(0, 1fr); }
 #panes.focus.focus-only #strip { display: none; }
 #panes.enlarged { display: block; }
@@ -84,12 +85,14 @@ button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
 #launcher label:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 #launcher input, #launcher select { min-width: 0; }
 #profile, #folder { max-width: 24em; }
-#profile-purpose { max-width: min(48ch, 100%); overflow-wrap: anywhere; }
+#profile-purpose { max-width: min(48ch, 100%); }
+/* A single grapheme cluster can be wider than a whole line. */
+#profile-purpose, #recent-folders button { overflow-wrap: anywhere; overflow-x: auto; }
 #profile-purpose:empty { display: none; }
 #folder-filter { width: 10em; font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
 #folder-path { width: 20em; font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
 #recent-folders { gap: 3px; }
-#recent-folders button { max-width: 100%; padding: 2px 5px; overflow-wrap: anywhere; }
+#recent-folders button { max-width: 100%; padding: 2px 5px; text-align: start; }
 #launcher[hidden], #folder-field[hidden], #bounded-folder[hidden], #any-folder[hidden], #watch-only[hidden], #profile-problems[hidden] { display: none; }
 select { font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
 #profile-problems { margin: 0; padding: 4px 12px; background: #3d2f14; color: #e8b85f; }
