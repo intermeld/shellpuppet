@@ -76,6 +76,7 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
             if (hint) range.selectNodeContents(hint);
             return { width: page.clientWidth, ...${headerWidths},
               pageOverflow: page.scrollWidth - page.clientWidth, hint: hint?.textContent,
+              hintBesideProfile: hint?.getBoundingClientRect().left >= profile.getBoundingClientRect().right,
               wraps: range.getClientRects().length > 1, recent: document.querySelector('#recent-folders button')?.textContent };
           })()`));
         }
@@ -97,7 +98,7 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
     await eventually(() => existsSync(receipt) && readFileSync(receipt, 'utf8') === 'selected');
     expect(result.probe).toEqual({
       layouts: [1280, 360].map(width => ({ width, headerOverflow: 0, pageOverflow: 0, hint: purpose,
-        wraps: true, recent: folder + ' (root 1)' })),
+        hintBesideProfile: width === 1280, wraps: true, recent: folder + ' (root 1)' })),
       options: [['plain', 'plain', ''], ['selected', label, purpose]], description: purpose, empty: true,
     });
   } finally { await daemon.stop(); }
