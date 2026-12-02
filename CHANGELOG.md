@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-03
+
+Idle Hermes sessions receive message nudges again after newer turn summaries and day-long sessions, a long nudge is shortened so Hermes does not wrap it, and long profile names no longer push the dashboard launcher off screen.
+
 ### Fixed
 
 - Hermes uses a shorter mailbox notice when it fits the current pane and the full notice would wrap. It keeps the full notice when both would wrap, so Hermes can submit it across hard-wrapped rows.

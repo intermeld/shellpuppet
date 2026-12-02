@@ -54,6 +54,9 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.6** (2026-12-03). Hermes sessions receive message nudges after newer turn
+  summaries, day-long sessions and long notices, and long profile names stay
+  within the dashboard header.
 - **0.5.5** (2026-11-30). Hermes sessions no longer receive a message line
   twice while a turn finishes, and a Windows start that failed on a slow
   console host check says it can safely be retried.
