@@ -1528,7 +1528,6 @@ export class Session implements WaitTarget {
       if (this.answerablePrompt(screen)) return { outcome: 'wait' };
       if (this.agentModule.nudge.mailboxLine) {
         const line = this.agentModule.nudge.mailboxLine(this.nudgeView(), batch.line, batch.ids);
-        if (line === undefined) return { outcome: 'unknown' };
         batch = { ids: batch.ids, line };
       }
       const placeholdersBefore = submit.pastePlaceholder &&

@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { mailboxLine } from '../../src/agents/hermes/nudge.js';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
 import { recordedMailbox, recordedSession } from './recorded-nudge.js';
@@ -13,13 +14,26 @@ const welcomeFooter = model + ' · ctx -- · ' + gauge + ' -- · 1s · ⏲ 0s ·
 const turnFooter = model + ' · 1/1 pinned · ' + gauge + ' 0% · ◎ 0% · ◷ 0s · ↑ 1 t/s · 1s · ⏲ 0s · ✓ 1s';
 
 /** The native editor moves the whole next word when it would cross the painted rule. */
-function paint(width: number, welcome: boolean, body = ''): string {
+function wordRows(width: number, body: string): string[] {
   const rows = ['❯'];
   for (const word of body.split(' ')) {
     const joined = rows.at(-1) + ' ' + word;
     if (stringWidth(joined) > width) rows.push(word);
     else rows[rows.length - 1] = joined;
   }
+  return rows;
+}
+
+// The review's hard-wrapping editor preserves every byte of these ASCII notices.
+function hardRows(width: number, body: string): string[] {
+  const line = '❯ ' + body;
+  const rows: string[] = [];
+  for (let i = 0; i < line.length; i += width) rows.push(line.slice(i, i + width));
+  return rows;
+}
+
+function paint(width: number, welcome: boolean, body = '', wrap = wordRows): string {
+  const rows = wrap(width, body);
   const cursor = stringWidth(rows.at(-1)!);
   rows[0] = prompt + (body ? rows[0]!.slice(2) : hint);
   const rule = grey + '─'.repeat(width);
@@ -71,39 +85,63 @@ it.each([
   expect(mail.audits.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
 });
 
-it('holds each ID once without typing and delivers after a narrow pane grows', async () => {
+it('waits for a recognisable composer in a 30-column pane and delivers the full notice when it grows', async () => {
   const f = recordedSession('hermes', { cols: 30, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
   const ids = [mail.send(), mail.send()];
-  let width = 29;
-  const compact = '[ShellPuppet] m1, m2, m3 waiting: read them with session_inbox';
-  f.observed.write = data => f.bytes(paint(width, true, data === '\r' ? undefined : data));
-  f.bytes(paint(width, true));
+  f.bytes(paint(29, true));
   await settle(f.session.snapshot());
   for (let i = 0; i < 3; i++) await settle(mail.tick());
   expect(f.writes).toEqual([]);
-  const held = () => ids.map(id => ({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'unknown-composer' } }));
-  expect(mail.audits).toEqual(held());
+  const held = ids.map(id => ({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'unknown-composer' } }));
+  expect(mail.audits).toEqual(held);
 
-  // A readable composer inside a wider viewport can still lack one cell.
-  await f.session.resize(96, 26);
-  width = stringWidth('❯ ' + compact) - 1;
-  f.bytes(paint(width, true));
-  await settle(f.settle());
-  ids.push(mail.send());
-  for (let i = 0; i < 3; i++) await settle(mail.tick());
-  expect(f.writes).toEqual([]);
-  expect(mail.audits).toEqual(held());
-  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['waiting', 'waiting', 'waiting']);
-  await f.session.resize(112, 26);
-  width++;
-  f.bytes(paint(width, true));
+  const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));
+  await f.session.resize(160, 26);
+  f.observed.write = data => f.bytes(paint(159, true, data === '\r' ? undefined : data));
+  f.bytes(paint(159, true));
   await settle(f.settle());
   await settle(mail.tick());
   await settle(mail.tick());
-  expect(f.writes).toEqual([compact, '\r']);
-  expect(mail.audits).toEqual([...held(), { action: 'nudge', meta: { messageIds: ids, count: 3 } }]);
-  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged', 'nudged']);
+  expect(f.writes).toEqual([full, '\r']);
+  expect(mail.audits).toEqual([...held, { action: 'nudge', meta: { messageIds: ids, count: 2 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged']);
+});
+
+it.each([
+  { scenario: 'one ID after widening', start: 80, cols: 160, painted: 79, editor: 159, seq: 0, count: 1 },
+  { scenario: 'three IDs after widening', start: 80, cols: 160, painted: 79, editor: 159, seq: 999999, count: 3 },
+  { scenario: 'a hard split at a 53-cell rule', start: 96, cols: 96, painted: 53, editor: 53, seq: 0, count: 1 },
+  { scenario: 'a pane too narrow for either body', start: 80, cols: 80, painted: 79, editor: 79, seq: 999999, count: 3 },
+])('delivers the exact full notice for $scenario', async ({ start, cols, painted, editor, seq, count }) => {
+  const f = recordedSession('hermes', { cols: start, rows: 26 });
+  const mail = recordedMailbox(f.session, Date.now);
+  mail.mailbox['seq'] = seq;
+  const ids = Array.from({ length: count }, () => mail.send());
+  const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));
+  f.bytes(paint(painted, true));
+  await settle(f.settle());
+  if (start !== cols) await f.session.resize(cols, 26);
+  const view = f.session['nudgeView']();
+  expect(view.viewportCols).toBe(cols);
+  expect(view.rows[view.cursor.y + 1]).toBe('─'.repeat(painted));
+  expect(hardRows(editor, full)).toHaveLength(start === cols ? 2 : 1);
+  f.observed.write = data => f.bytes(paint(editor, true, data === '\r' ? '' : data, hardRows));
+  for (let i = 0; i < 4; i++) await settle(mail.tick());
+  expect(f.writes).toEqual([full, '\r']);
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: ids, count } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(ids.map(() => 'nudged'));
+});
+
+it('counts wide and combining text at the live first-row boundary', async () => {
+  const f = recordedSession('hermes', { cols: 112, rows: 26 });
+  f.bytes(paint(80, true));
+  await settle(f.settle());
+  const view = f.session['nudgeView']();
+  for (const full of ['a'.repeat(105) + '界界', 'e\u0301'.repeat(109)]) {
+    expect(mailboxLine(view, full, ['m1'])).toBe(full);
+    expect(mailboxLine(view, full + 'x', ['m1'])).toBe('[ShellPuppet] m1 waiting: read it with session_inbox');
+  }
 });
 
 it('uses the live width when a smaller viewport still shows the old rule', async () => {
