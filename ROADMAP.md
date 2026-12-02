@@ -43,9 +43,52 @@ Releases carry npm provenance through trusted publishing from the first.
   daemon's own input.
 - **A Hermes module** (0.4.0). Reading, prompt detection and nudges for Hermes,
   an agent meant to run for a long time.
+- **Live configuration** (0.5.3). Changes to your configuration apply to the
+  running daemon without a restart.
+- **Submit by default** (0.5.0). Text typed for a known agent CLI is
+  submitted and the outcome reported, with each agent's module deciding when
+  its composer is ready.
+- **Auto fit** (0.5.0). Dashboard panes follow their window's size.
+
+### Releases
+
+The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
+
+- **0.5.5** (2026-11-30). Hermes sessions no longer receive a message line
+  twice while a turn finishes, and a Windows start that failed on a slow
+  console host check says it can safely be retried.
+- **0.5.4** (2026-11-29). Live configuration works again on Windows with
+  variable names such as `ProgramFiles(x86)`, and idle Hermes sessions are
+  nudged across rotating placeholders.
+- **0.5.3** (2026-11-29). Configuration changes apply without a restart, and a
+  message nudge is typed and submitted as one confirmed operation.
+- **0.5.2** (2026-11-27). Mouse movement over a pane no longer types stray
+  characters, and the owner can list unread messages by age.
+- **0.5.1** (2026-11-26). Nudge fixes: pointer input no longer holds a nudge,
+  a queued nudge is not repeated, and busy Claude Code sessions are nudged.
+- **0.5.0** (2026-11-26). Typed text is submitted by default for known agent
+  CLIs, panes follow their windows with Auto fit, the daemon stops cleanly
+  when asked, and the launch allowance is a setting.
+- **0.4.2** (2026-11-25). Copying from programs that use OSC 52, recovery of a
+  lost outside claim, and submit outcomes in results and the audit.
+- **0.4.1** (2026-11-24). Fixes for dashboard windows.
+- **0.4.0** (2026-11-23). Scheduled prompts, a Hermes module and start
+  folders.
+- **0.3.0** (2026-11-21). Several dashboard windows, messages between
+  sessions, session names and roles, launches from sessions and stalled
+  sessions noticed.
+- **0.2.1** (2026-11-05). Safer planned restarts, and a fix for dashboard
+  windows that close.
+- **0.2.0** (2026-11-04). The dashboard: every session as a pane, across more
+  than one screen.
+- **0.1.0** (2026-10-30). The first public release.
 
 ## Now
 
+- **Parent notices.** A session an agent starts always has a parent. When it waits on a
+  prompt or stalls, its parent gets a mailbox message at once and a reminder
+  every 15 minutes until it is answered, whether the parent runs inside
+  ShellPuppet or outside it. The interval is a setting.
 - **Prompt detection that covers more shapes.** Each new agent CLI brings a
   shape of its own, and each gets a fixture from a real screen. More provider
   errors noticed as stalls, each with a fixture from a real screen.
@@ -55,9 +98,28 @@ Releases carry npm provenance through trusted publishing from the first.
 
 ## Next
 
-- **Parent and child sessions in the dashboard.** Sessions already know their
-  parent; the dashboard groups and tags children and jumps to a parent's
-  waiting children, whichever agent supervises.
+- **A lighter dashboard.** Panes you are not looking at redraw less often, the
+  terminal uses the graphics renderer where the machine has one, and heavy work
+  moves off the page's main thread, so a busy machine with many sessions stays
+  responsive.
+- **Parent and child sessions in the dashboard.** A family tree of your
+  sessions: see which session supervises which, move a child to another
+  parent, adopt a session that has none, and switch the idle watch on or off
+  for each one. A child's messages move with it to its new parent unless you
+  choose otherwise.
+- **Resume any earlier conversation.** One list of the conversations your agent
+  CLIs have kept on this machine, filtered by date, agent and folder, and opened
+  with that agent's own resume. Each agent's module reads its own list, and
+  nothing leaves the machine.
+- **Messages delivered by the agent itself**, Claude Code first. Where an agent
+  CLI offers a supported way to deliver a message, such as Claude Code
+  channels, its module uses that in place of the typed line. It is a setting,
+  and the typed line remains for every other case
+  ([ADR-010](docs/decisions/ADR-010-messages-between-sessions.md)).
+- **A desktop app.** A signed installer that keeps itself up to date and shows
+  the same screens as the browser dashboard, released again for each security
+  fix to its browser engine. Installing from npm and opening the dashboard in
+  your own browser keeps working.
 - **Named hosts for a tunnel you run.** The daemon stays on loopback. A tunnel
   that ends there and presents its own hostname, such as Tailscale Serve or a
   Cloudflare Tunnel, gets in once you name that host in your configuration:
@@ -91,6 +153,11 @@ Releases carry npm provenance through trusted publishing from the first.
 
 ## Later
 
+- **Settings in the dashboard.** Edit your configuration from the dashboard,
+  with every change applied live and only the owner able to change which
+  programs run.
+- **Conversations you can move.** Export a conversation and its session record
+  from one machine and continue it on another.
 - **Trust evidence.** OpenSSF Scorecard in CI, signed releases with a software
   bill of materials, and the prompt-injection drill re-run and published for
   each release.
@@ -106,10 +173,6 @@ Releases carry npm provenance through trusted publishing from the first.
   that it is still heading there; on a machine registered to Intermeld, one
   that Intermeld provides
   ([ADR-007](docs/decisions/ADR-007-connected-features.md)).
-- **Agent-specific ways to wake a session for a message.** Where an agent
-  CLI offers labelled input that is not its user's, its module uses that in
-  place of the typed line
-  ([ADR-010](docs/decisions/ADR-010-messages-between-sessions.md)).
 - **A public module interface**, once the internal modules have settled. The
   project's own modules stay in this repository, and a module loaded from
   outside it is data the core interprets, never code
