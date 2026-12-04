@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
-import { pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
+import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
@@ -1419,6 +1419,7 @@ export class Daemon {
     const tearingDown = this.options.exitProcessOnStop || (process.platform === 'win32' && this.liveSessions > 0);
     const hostDeadline = Math.min(clientHostDeadline ?? Infinity,
       Date.now() + (tearingDown ? 45_000 : 5_000));
+    if (process.platform === 'win32') limitConsoleHostEndCommands(hostDeadline);
     if (this.idleTimer !== null) clearInterval(this.idleTimer);
     if (this.raceCheckTimer !== null) clearTimeout(this.raceCheckTimer);
     if (this.statePublishTimer !== null) clearInterval(this.statePublishTimer);
