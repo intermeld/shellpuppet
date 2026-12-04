@@ -175,7 +175,11 @@ it('shortens the idle threshold for the next idle check', async () => {
   td = await startTestDaemon({ idleCheckIntervalMs: 100, onSelfStop: stopped });
   await save({ idleMinutes: 0.01 });
   td.daemon['lastActivity'] = Date.now() - 60_000;
-  await eventually(() => stopped.mock.calls.some(([reason]) => reason === 'idle'), 5000);
+  // The next idle check starts shutdown. Windows console host clean-up can take
+  // its own five-second budget before the daemon invokes the completion callback.
+  await eventually(() => td.daemon['stopping'], 5000);
+  await td.daemon.stop();
+  expect(stopped).toHaveBeenCalledWith('idle');
 });
 
 it('changes capture at each report on the same open socket', async () => {
