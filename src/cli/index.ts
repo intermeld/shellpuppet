@@ -1083,7 +1083,13 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
     };
     let response;
     try {
-      response = await request(connection, 'POST', '/daemon/shutdown', { force, ...(sub === 'restart' || holdSeconds !== undefined ? { restart: true } : {}) }, {
+      response = await request(connection, 'POST', '/daemon/shutdown', {
+        force,
+        ...(sub === 'restart' || holdSeconds !== undefined ? { restart: true } : {}),
+        // The watcher consumed part of this deadline. Reserve time for it
+        // to observe the daemon's exit after the final host sweep returns.
+        ...(standalone && process.platform === 'win32' ? { consoleHostDeadline: stopDeadline - 2_000 } : {}),
+      }, {
         logger: stderrLogger,
         actor: 'cli',
         ...daemonOnly,

@@ -1332,7 +1332,7 @@ export class Daemon {
    * restart leaves a credential-free handoff for the next owner.
    * The daemon must never exit and strand running agent CLIs (design §2.3).
    */
-  stop(opts: { removeState?: boolean; restart?: boolean } = {}): Promise<void> {
+  stop(opts: { removeState?: boolean; restart?: boolean; consoleHostDeadline?: number } = {}): Promise<void> {
     // Idle-stop, signal handlers and explicit stops can overlap, so everyone
     // awaits the one real shutdown.
     if (this.stopPromise === null) {
@@ -1341,7 +1341,7 @@ export class Daemon {
       this.configWatcher?.stop();
       this.configPermissions?.close();
       this.shutdownRecords = this.saveShutdownRecords(opts);
-      this.stopPromise = this.doStop();
+      this.stopPromise = this.doStop(opts.consoleHostDeadline);
     }
     return this.stopPromise;
   }
@@ -1412,10 +1412,11 @@ export class Daemon {
     throw new HomeOwnershipError('This daemon no longer owns the discovery record.');
   }
 
-  private async doStop(): Promise<void> {
+  private async doStop(clientHostDeadline?: number): Promise<void> {
     // Count from stop entry, including killAll. Leave room inside the CLI's
     // 65 s process-exit budget and the embedded daemon's 10 s listener wait.
-    const hostDeadline = Date.now() + (this.options.exitProcessOnStop ? 45_000 : 5_000);
+    const hostDeadline = Math.min(clientHostDeadline ?? Infinity,
+      Date.now() + (this.options.exitProcessOnStop ? 45_000 : 5_000));
     if (this.idleTimer !== null) clearInterval(this.idleTimer);
     if (this.raceCheckTimer !== null) clearTimeout(this.raceCheckTimer);
     if (this.statePublishTimer !== null) clearInterval(this.statePublishTimer);
@@ -3383,7 +3384,8 @@ export class Daemon {
           });
           return;
         }
-        const stopping = this.stop({ restart: body['restart'] === true });
+        const stopping = this.stop({ restart: body['restart'] === true,
+          consoleHostDeadline: asNumber(body['consoleHostDeadline']) });
         this.audit.record(actor, 'shutdown', undefined, { force, liveSessions: live });
         await this.shutdownRecords;
         json(res, 200, { ok: true, stopping: true, warnings: this.shutdownWarnings, completion });
