@@ -770,6 +770,11 @@ export function buildSessionEnv(
   return childEnv(platform, env, overrides, { TERM: 'xterm-256color', COLORTERM: 'truecolor' });
 }
 
+/** A deferred release can outlive the session and its terminal buffers. */
+function consoleHostLogger(logger: Logger): QueuedConsoleHost['log'] {
+  return (level, message, meta) => logger[level](message, meta);
+}
+
 export class Session implements WaitTarget {
   readonly id: string;
   label: string;
@@ -2767,9 +2772,7 @@ export class Session implements WaitTarget {
     this.endConsoleHost({
       id: this.id,
       window,
-      log: (level, message, meta) => {
-        this.logger[level](message, meta);
-      },
+      log: consoleHostLogger(this.logger),
       onSettled: settle,
       onQuery: query => {
         // The terminal can publish its exit before our agent error listener runs.

@@ -1197,9 +1197,12 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         ...daemonOnly,
       })
         .then((response) =>
-          response.status === 200 ? (response.body as { mode: string; exposed: string[]; configReload?: ConfigReloadStatus }) : undefined,
+          response.status === 200 ? (response.body as {
+            mode: string; exposed: string[]; configReload?: ConfigReloadStatus; pendingConsoleHostReleases?: number;
+          }) : undefined,
         )
         .catch(() => undefined);
+      const pendingReleases = process.platform === 'win32' ? environment?.pendingConsoleHostReleases : undefined;
       if (wantJson) {
         printJson({
           running: true,
@@ -1210,13 +1213,15 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           ...(holdRemainingSeconds !== undefined ? { holdRemainingSeconds } : {}),
           ...(environment !== undefined ? { sessionEnv: { mode: environment.mode, exposed: environment.exposed } } : {}),
           ...(environment?.configReload ? { configReload: environment.configReload } : {}),
+          ...(pendingReleases !== undefined ? { pendingConsoleHostReleases: pendingReleases } : {}),
         });
       } else {
         console.log(
           `running on port ${String(connection.port)}, version ${connection.version}, ` +
             `${String(list.length)} session(s), started wrapped: ${String(startedWrapped)}` +
             (holdRemainingSeconds !== undefined ? `, restart hold ends in ${String(holdRemainingSeconds)} s` : '') +
-            (environment !== undefined ? `, session environment ${environment.mode}` : ''),
+            (environment !== undefined ? `, session environment ${environment.mode}` : '') +
+            (pendingReleases !== undefined ? `, pending console host releases: ${String(pendingReleases)}` : ''),
         );
         const reload = environment?.configReload;
         if (reload) {

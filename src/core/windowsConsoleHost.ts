@@ -12,8 +12,8 @@
  * whose creation time falls in that exact window. Candidates are assigned
  * across the batch and other known session windows before any host is ended.
  * A host near another known window outside the batch is protected by a
- * 16 ms guard. Ambiguous and failed items are retried up to three times;
- * a work cap or exhausted retry budget leaves the host running and logs why.
+ * 16 ms guard. After three prompt attempts, lookup and end failures share a
+ * two-minute retry timer. An attribution refusal leaves the host running.
  *
  * A failed worker start waits for its own host check. The list compiles nothing: no
  * `Add-Type`, no P/Invoke. Production tracking is on only for Windows.
@@ -56,6 +56,7 @@ export const CONSOLE_HOST_GUARD_MS = 16;
 export const CONSOLE_HOST_MAX_CANDIDATES = 1024;
 export const CONSOLE_HOST_MAX_WINDOWS = 256;
 export const CONSOLE_HOST_MAX_ATTEMPTS = 3;
+export const CONSOLE_HOST_SWEEP_MS = 120_000;
 
 /** A console host as one list returned it. Creation time is Unix milliseconds. */
 export interface ConsoleHostProcess {
@@ -81,7 +82,7 @@ export interface QueuedConsoleHost {
   id: string;
   window: SpawnWindow;
   log: (level: 'info' | 'warn', message: string, meta: Record<string, unknown>) => void;
-  /** True once this host was ended or found gone; false if the queue gave up. */
+  /** Result for the waiting start, within the original three attempts. */
   onSettled?: (ended: boolean) => void;
   /** Observe the list itself, separately from any later work to end a host. */
   onQuery?: (query: Promise<unknown>) => void;
@@ -89,7 +90,9 @@ export interface QueuedConsoleHost {
 
 export interface ConsoleHostQueue {
   push(item: QueuedConsoleHost): void;
-  /** Resolves when every queued batch has listed and its ends have finished. */
+  readonly pendingCount: number;
+  sweepOnStop(deadline: number): Promise<void>;
+  /** Wait for prompt and in-flight work. Releases in backoff can outlive this wait. */
   whenSettled(): Promise<void>;
 }
 
@@ -181,8 +184,13 @@ export interface ConsoleHostQueueOptions {
   coalesceMs?: number;
   /** Includes live sessions and ended sessions awaiting a retry. */
   knownWindows?: () => readonly KnownConsoleHostWindow[];
-  /** Called when an ended session is finished, including a bounded leak. */
+  /** Forget the spawn window once the host is gone, ended or refused. */
   resolved?: (id: string) => void;
+}
+
+interface PendingRelease extends QueuedConsoleHost {
+  attempts: number;
+  warnedRefusal: boolean;
 }
 
 interface HostAssignment {
@@ -237,13 +245,17 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     throw new Error('console host queue has no way to end a process');
   }
   const coalesceMs = options.coalesceMs ?? CONSOLE_HOST_COALESCE_MS;
-  const pending: QueuedConsoleHost[] = [];
-  const attempts = new Map<string, number>();
+  const pending: PendingRelease[] = [];
+  const deferred: PendingRelease[] = [];
+  let pendingCount = 0;
   const waiters: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = 0;
+  let sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  let state: 'running' | 'stopping' | 'stopped' = 'running';
+  const running = new Set<Promise<void>>();
 
-  const idle = (): boolean => timer === null && running === 0 && pending.length === 0;
+  const idle = (): boolean => state !== 'stopping' && timer === null && running.size === 0 &&
+    (pending.length === 0 || state === 'stopped');
 
   const notify = (): void => {
     if (!idle()) return;
@@ -252,41 +264,71 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
   };
 
   const schedule = (): void => {
-    if (timer !== null) return;
+    if (timer !== null || state !== 'running') return;
     timer = setTimeout(() => {
       timer = null;
       const batch = pending.splice(0);
-      if (batch.length > 0) run(batch);
+      if (batch.length > 0) void run(batch);
       else notify();
     }, coalesceMs);
     timer.unref();
   };
 
-  const finish = (item: QueuedConsoleHost, ended: boolean): void => {
-    attempts.delete(item.id);
+  const clearTimers = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    if (sweepTimer !== null) clearTimeout(sweepTimer);
+    timer = null;
+    sweepTimer = null;
+  };
+
+  const sweep = (): Promise<void> => {
+    clearTimers();
+    const batch = deferred.splice(0).concat(pending.splice(0));
+    return batch.length ? run(batch) : Promise.resolve();
+  };
+
+  const scheduleSweep = (): void => {
+    if (sweepTimer === null && state === 'running' && deferred.length > 0) {
+      sweepTimer = setTimeout(() => { void sweep(); }, CONSOLE_HOST_SWEEP_MS).unref();
+    }
+  };
+
+  const finish = (item: PendingRelease, ended: boolean): void => {
+    pendingCount--;
     options.resolved?.(item.id);
     item.onSettled?.(ended);
   };
 
-  const retry = (item: QueuedConsoleHost): void => {
-    const count = (attempts.get(item.id) ?? 0) + 1;
-    if (count >= CONSOLE_HOST_MAX_ATTEMPTS) {
-      item.log('warn', 'console host not ended', { id: item.id, reason: 'retry limit reached' });
-      finish(item, false);
+  const retry = (item: PendingRelease, refusal?: Record<string, unknown>): void => {
+    if (refusal && !item.warnedRefusal) {
+      item.log('warn', 'console host not ended', { id: item.id, ...refusal });
+      item.warnedRefusal = true;
+    }
+    item.attempts++;
+    if (item.attempts >= CONSOLE_HOST_MAX_ATTEMPTS || state !== 'running') {
+      if (refusal) {
+        finish(item, false);
+        return;
+      }
+      // The failed start still receives its prompt result. Only its release
+      // and spawn window need to survive until the next sweep.
+      item.onSettled?.(false);
+      delete item.onSettled;
+      delete item.onQuery;
+      deferred.push(item);
+      scheduleSweep();
       return;
     }
-    attempts.set(item.id, count);
     pending.push(item);
     schedule();
   };
 
-  const noteEndFailure = (item: QueuedConsoleHost, pid: number, error: unknown): void => {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ESRCH') {
+  const noteEndFailure = (item: PendingRelease, pid: number, error: unknown): void => {
+    if (failureCode(error) === 'ESRCH') {
       finish(item, true);
       return;
     }
-    item.log('warn', 'console host not ended', {
+    if (item.attempts < CONSOLE_HOST_MAX_ATTEMPTS) item.log('warn', 'console host not ended', {
       id: item.id,
       pid,
       reason: `console host could not be ended: ${errorText(error)}`,
@@ -294,13 +336,13 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     retry(item);
   };
 
-  const noteEnded = (item: QueuedConsoleHost, pid: number): void => {
+  const noteEnded = (item: PendingRelease, pid: number): void => {
     finish(item, true);
     item.log('info', 'console host ended', { id: item.id, pid });
   };
 
   const endAll = async (
-    items: readonly { item: QueuedConsoleHost; pid: number; match: ConsoleHostProcess }[],
+    items: readonly { item: PendingRelease; pid: number; match: ConsoleHostProcess }[],
   ): Promise<void> => {
     if (items.length === 0) return;
     if (options.endBatch) {
@@ -338,19 +380,17 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     }));
   };
 
-  const run = (batch: readonly QueuedConsoleHost[]): void => {
-    running += 1;
+  const run = (batch: readonly PendingRelease[]): Promise<void> => {
     const query = options.list(options.parentPid);
     for (const item of batch) item.onQuery?.(query);
-    void query.then(
+    const work = query.then(
       async (hosts) => {
         const batchIds = new Set(batch.map((item) => item.id));
         const others = (options.knownWindows?.() ?? []).filter((known) => !batchIds.has(known.id));
         const windows = [...batch, ...others];
         if (windows.length > CONSOLE_HOST_MAX_WINDOWS) {
           for (const item of batch) {
-            item.log('warn', 'console host not ended', { id: item.id, reason: 'window cap exceeded' });
-            retry(item);
+            retry(item, { reason: 'window cap exceeded' });
           }
           return;
         }
@@ -362,13 +402,12 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
         const candidateCount = assignments.reduce((count, assignment) => count + assignment.candidates.length, 0);
         if (candidateCount > CONSOLE_HOST_MAX_CANDIDATES) {
           for (const item of batch) {
-            item.log('warn', 'console host not ended', { id: item.id, reason: 'candidate cap exceeded' });
-            retry(item);
+            retry(item, { reason: 'candidate cap exceeded' });
           }
           return;
         }
         assignUnambiguousHosts(assignments);
-        const toEnd: { item: QueuedConsoleHost; pid: number; match: ConsoleHostProcess }[] = [];
+        const toEnd: { item: PendingRelease; pid: number; match: ConsoleHostProcess }[] = [];
         for (const item of batch) {
           const assignment = assignments.find((entry) => entry.id === item.id);
           if (assignment === undefined || assignment.match === null) {
@@ -376,9 +415,10 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
             const reason = unmatchedReason(count);
             // A host can disappear after a kill before this asynchronous list
             // runs. A missing host alone does not establish a leak.
-            item.log(count === 0 ? 'info' : 'warn', 'console host not ended', { id: item.id, reason });
-            if (count === 0) finish(item, true);
-            else retry(item);
+            if (count === 0) {
+              item.log('info', 'console host not ended', { id: item.id, reason });
+              finish(item, true);
+            } else retry(item, { reason });
             continue;
           }
           const pid = assignment.match.pid;
@@ -386,8 +426,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
             assignment.match !== null &&
             assignment.match.creationTime >= known.window.t0 - CONSOLE_HOST_GUARD_MS &&
             assignment.match.creationTime <= known.window.t1 + CONSOLE_HOST_GUARD_MS)) {
-            item.log('warn', 'console host not ended', { id: item.id, pid, reason: 'host near another session window' });
-            retry(item);
+            retry(item, { pid, reason: 'host near another session window' });
             continue;
           }
           toEnd.push({ item, pid, match: assignment.match });
@@ -399,20 +438,51 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       (error: unknown) => {
         const reason = queryFailureReason(error);
         for (const item of batch) {
-          item.log('warn', 'console host not ended', { id: item.id, reason });
+          if (item.attempts < CONSOLE_HOST_MAX_ATTEMPTS) item.log('warn', 'console host not ended', { id: item.id, reason });
           retry(item);
         }
       },
     ).finally(() => {
-      running -= 1;
+      running.delete(work);
       notify();
     });
+    running.add(work);
+    return work;
   };
 
   return {
     push(item: QueuedConsoleHost): void {
-      pending.push(item);
+      // An embedded process may host a new daemon after stopping the old one.
+      if (state === 'stopped') state = 'running';
+      pendingCount++;
+      pending.push({ ...item, attempts: 0, warnedRefusal: false });
       schedule();
+      scheduleSweep();
+    },
+    get pendingCount(): number { return pendingCount; },
+    async sweepOnStop(deadline: number): Promise<void> {
+      if (pendingCount === 0) return;
+      state = 'stopping';
+      clearTimers();
+      // Sweep ready entries immediately. If every entry already has a list
+      // or end in flight, its failures can supply the final batch.
+      let expired = false;
+      let bound: NodeJS.Timeout | undefined;
+      const finalSweep = async (): Promise<void> => {
+        if (running.size && pending.length + deferred.length === 0) await Promise.all(running);
+        if (!expired) await sweep();
+        await Promise.all(running);
+      };
+      try {
+        await Promise.race([finalSweep(), new Promise<void>(resolve => {
+          bound = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+        })]);
+      } finally {
+        expired = true;
+        clearTimeout(bound);
+        state = 'stopped';
+        notify();
+      }
     },
     whenSettled(): Promise<void> {
       if (idle()) return Promise.resolve();
@@ -698,6 +768,14 @@ export function registerConsoleHostWindow(id: string, window: SpawnWindow, platf
 export function whenConsoleHostBatchSettled(): Promise<void> {
   if (daemonQueue === null) return Promise.resolve();
   return daemonQueue.whenSettled();
+}
+
+export function pendingConsoleHostReleases(): number {
+  return daemonQueue?.pendingCount ?? 0;
+}
+
+export function sweepConsoleHostsOnStop(deadline: number): Promise<void> {
+  return daemonQueue?.sweepOnStop(deadline) ?? Promise.resolve();
 }
 
 /** Queue one ended session. The list runs later, off the caller's stack. */

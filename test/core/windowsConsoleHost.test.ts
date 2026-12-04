@@ -113,7 +113,7 @@ describe('createConsoleHostQueue', () => {
     queue.push({ id: 'b', window: { t0: 1_010, t1: 1_050 }, log });
     await queue.whenSettled();
     expect(ended).toEqual([]);
-    expect(warned).toHaveLength(8);
+    expect(warned).toEqual(Array<string>(2).fill('console host belongs to more than one session window'));
   });
 
   it('protects a live session at a shared window boundary', async () => {
@@ -231,10 +231,10 @@ describe('createConsoleHostQueue', () => {
     queue.push(item('none-and-two'));
     await queue.whenSettled();
     expect(ended).toEqual([]);
-    expect(logs).toHaveLength(4);
+    expect(logs).toEqual(['2 console hosts were created in the session window']);
   });
 
-  it('ends nothing when lists fail or time out, and logs each bounded attempt', async () => {
+  it('ends nothing when lists fail or time out, and logs each prompt attempt', async () => {
     const ended: number[] = [];
     const reasons: string[] = [];
     let calls = 0;
@@ -261,7 +261,128 @@ describe('createConsoleHostQueue', () => {
     expect(calls).toBe(6);
     expect(reasons[0]).toMatch(/snapshot failed/);
     expect(reasons[4]).toBe('console host query timed out');
-    expect(reasons).toHaveLength(8);
+    expect(reasons).toHaveLength(6);
+  });
+
+  it('releases every deferred host with one lookup after three timeouts', async () => {
+    vi.useFakeTimers();
+    try {
+      const hosts = Array.from({ length: 48 }, (_, i) => host({ pid: i + 1, creationTime: 1_000 * i }));
+      const timeout = Object.assign(new Error('list failed'), { killed: true });
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockRejectedValue(timeout);
+      const endBatch = vi.fn((items: readonly { pid: number }[]) =>
+        Promise.resolve(items.map(({ pid }) => ({ pid, error: null }))));
+      const resolved = vi.fn();
+      const settled = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endBatch, resolved });
+      for (const entry of hosts) {
+        queue.push({ id: String(entry.pid), window: { t0: entry.creationTime, t1: entry.creationTime },
+          log: vi.fn(), onSettled: settled });
+      }
+      await vi.advanceTimersByTimeAsync(3);
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(settled.mock.calls).toEqual(hosts.map(() => [false]));
+      expect(resolved).not.toHaveBeenCalled();
+      list.mockResolvedValue(hosts);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(endBatch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(endBatch.mock.calls).toEqual([[hosts.map(h => ({ pid: h.pid, host: h }))]]);
+      expect(resolved).toHaveBeenCalledTimes(hosts.length);
+      expect(settled).toHaveBeenCalledTimes(hosts.length);
+      expect(queue.pendingCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(list).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('refuses a deferred host near a live window and warns once', async () => {
+    vi.useFakeTimers();
+    try {
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockRejectedValue(new Error('busy'));
+      const endProcess = vi.fn();
+      const log = vi.fn();
+      const queue = createConsoleHostQueue({
+        parentPid: daemon, coalesceMs: 1, list, endProcess,
+        knownWindows: () => [{ id: 'live', window: { t0: 1_105, t1: 1_150 } }],
+      });
+      queue.push({ id: 'ended', window, log });
+      await vi.advanceTimersByTimeAsync(3);
+      list.mockResolvedValue([host({ creationTime: window.t1 })]);
+      await vi.advanceTimersByTimeAsync(360_000);
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(log).toHaveBeenCalledWith('warn', 'console host not ended',
+        { id: 'ended', pid: 50, reason: 'host near another session window' });
+      expect(log).toHaveBeenCalledTimes(4);
+      expect(endProcess).not.toHaveBeenCalled();
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('counts coalescing, in-flight and deferred releases until their own ends finish', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: () => void;
+      const list = vi.fn(() => Promise.resolve([host()]));
+      const endProcess = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('busy'));
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      expect(queue.pendingCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(3);
+      expect(queue.pendingCount).toBe(1);
+      // Each failed sweep waits another full interval for the same release.
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(endProcess).toHaveBeenCalledTimes(5);
+      expect(queue.pendingCount).toBe(1);
+      endProcess.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(queue.pendingCount).toBe(1);
+      finish();
+      await queue.whenSettled();
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops waiting for an in-flight lookup at the deadline and starts no late sweep', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      const list = vi.fn(() => new Promise<ConsoleHostProcess[]>((_resolve, reject) => { fail = reject; }));
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess: vi.fn() });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      await vi.advanceTimersByTimeAsync(1);
+      const stopped = vi.fn();
+      const done = queue.sweepOnStop(Date.now() + 37).then(stopped);
+      await vi.advanceTimersByTimeAsync(36);
+      expect(stopped).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      fail(new Error('late failure'));
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(queue.pendingCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('includes a lookup that failed during stop in the final sweep', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockResolvedValue([host()])
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      await vi.advanceTimersByTimeAsync(1);
+      const stopped = queue.sweepOnStop(Date.now() + 100);
+      fail(new Error('busy'));
+      await stopped;
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(endProcess).toHaveBeenCalledOnce();
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('lists once for several sessions ended together, and ends each session host', async () => {
