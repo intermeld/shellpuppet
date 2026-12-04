@@ -25,10 +25,10 @@
  * host gone. It then checks the name and the listed creation time, and kills
  * through that cached handle only when both match. The open handle keeps
  * Windows from reusing the pid until the script releases it. A call with no
- * creation time is refused before any process is opened. Every host in the
- * batch is ended by one PowerShell, started asynchronously, so the daemon
- * keeps answering while it runs. The queue settles only after that call
- * finishes. The daemon's own pseudoconsole handle stays open until the
+ * creation time is refused before any process is opened. A large list of
+ * attributed hosts is split across asynchronous PowerShell calls that fit
+ * the Windows command line. The queue settles after the last call finishes.
+ * The daemon's own pseudoconsole handle stays open until the
  * daemon exits, and the host is given no CTRL_CLOSE_EVENT.
  */
 
@@ -562,6 +562,8 @@ const HOST_IDENTITY_MS = 50;
 
 /** One end for a batch. PowerShell can take seconds to start; do not block on it. */
 const HOST_END_TIMEOUT_MS = 20_000;
+/** Includes room for the executable, switches, quoted script and terminating null. */
+const HOSTS_PER_END_COMMAND = 30;
 
 function expectedCreationTime(pid: number, creationTime: number | undefined): number {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -700,12 +702,12 @@ function runEndScript(script: string): Promise<string> {
 }
 
 /**
- * End every listed host in one asynchronous PowerShell. Each pid was read
+ * End the listed hosts in bounded PowerShell commands. Each pid was read
  * from a process list, so by the time this runs Windows may have given it to
  * another process. A bare `process.kill` would then reach that process,
  * including one on another console.
  */
-export function endConsoleHostProcesses(
+export async function endConsoleHostProcesses(
   targets: readonly { pid: number; creationTime?: number }[],
 ): Promise<readonly ConsoleHostEndResult[]> {
   const results: ConsoleHostEndResult[] = [];
@@ -720,15 +722,17 @@ export function endConsoleHostProcesses(
       results.push({ pid: target.pid, error });
     }
   }
-  if (runnable.length === 0) return Promise.resolve(results);
-  return runEndScript(endScript(runnable)).then(
-    (stdout) => results.concat(resultsFromReport(runnable, stdout, null)),
-    (error: unknown) => {
+  for (let offset = 0; offset < runnable.length; offset += HOSTS_PER_END_COMMAND) {
+    const group = runnable.slice(offset, offset + HOSTS_PER_END_COMMAND);
+    try {
+      const stdout = await runEndScript(endScript(group));
+      results.push(...resultsFromReport(group, stdout, null));
+    } catch (error) {
       const stdout = (error as { stdout?: unknown }).stdout;
-      const text = typeof stdout === 'string' ? stdout : '';
-      return results.concat(resultsFromReport(runnable, text, error));
-    },
-  );
+      results.push(...resultsFromReport(group, typeof stdout === 'string' ? stdout : '', error));
+    }
+  }
+  return results;
 }
 
 /**
