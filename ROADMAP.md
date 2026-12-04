@@ -54,6 +54,8 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.8** (2026-12-05). Messages between sessions are framed as peer messages, and
+  0.5.7's Windows console host fix is included.
 - **0.5.7** (2026-12-04). Windows console hosts of ended sessions are released even when
   clean-up lookups time out under load.
 - **0.5.6** (2026-12-03). Hermes sessions receive message nudges after newer turn
