@@ -483,7 +483,8 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       state = 'stopping';
       clearTimers();
       const beforeStop = [...running];
-      const eligible = new Set(outstanding);
+      const atStop = new Set(outstanding);
+      const eligible = new Set(atStop);
       let lookup: ReturnType<typeof listBatch> | undefined;
       let expired = false;
       let bound: NodeJS.Timeout | undefined;
@@ -498,7 +499,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
         }
         if (!ready.length) return Promise.resolve();
         const reuse = lookup !== undefined;
-        lookup ??= listBatch([...outstanding], deadline);
+        lookup ??= listBatch([...atStop].filter(item => outstanding.has(item)), deadline);
         return run(ready, lookup, reuse);
       };
       try {
@@ -524,6 +525,12 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
         retryDuringStop = undefined;
         clearTimeout(bound);
         state = 'stopped';
+        if (pending.some(item => !atStop.has(item))) {
+          // A successor queued a release while the outgoing snapshot ran.
+          state = 'running';
+          schedule();
+          scheduleSweep();
+        }
         notify();
       }
     },
