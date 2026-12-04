@@ -166,8 +166,14 @@ window as they come, each one flagged for you; pick with the arrow keys and
 Enter. In the recording at the top, four agents do this at once, and the
 person answers Codex's permission prompt in its window.
 
-**Check the install from any shell.** The CLI has a verb for every tool, so
-you can drive a session by hand:
+A delegate started from a verified ShellPuppet session takes that session as
+its parent. An outside MCP client can use `session_claim` before starting a
+delegate to receive its notices when messaging permits. Without a claim or
+session proof, an outside client can start a session without a parent.
+
+**Check the install from any shell.** Run the following from your terminal.
+The first start needs no parent or claim. ShellPuppet records its launch
+origin as `unattributed`, just as it does for an unclaimed outside program.
 
 ```sh
 # 1. Start a Node REPL in a real PTY. The daemon starts itself, you get a

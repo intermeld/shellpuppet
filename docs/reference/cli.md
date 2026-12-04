@@ -34,6 +34,29 @@ checks and one possible retry. A separate `key <id> enter` sends Enter immediate
 If the Codex paste window is still open after typing, the result warns that
 Codex may absorb the key. CLI JSON includes the warning in `warning`.
 
+## Starting a supervised session
+
+A delegate started by an agent takes its verified calling session or outside
+mailbox claim as parent. Use `shellpuppet start --parent s12 --parent-instance ID <command>`
+or `shellpuppet launch build --parent s12 --parent-instance ID` to designate
+another live session. Copy both values from the same list. Inside a verified
+session the client can use its inherited daemon instance.
+
+A plain `shellpuppet start <command>` in your terminal starts an unparented
+session with launch origin `unattributed`. An outside program without a claim
+or session proof has the same behaviour. An unattributed free-form start uses the
+legacy start route and works with an already running 0.5.5 daemon. If the cached
+port refuses the connection, the client rediscovers the daemon and tries once more.
+Losing the reply after sending the start ends that attempt. An explicit
+instance or parent, a session identity, or a claim requires the supervised route.
+Invalid proof or an invalid selected
+parent refuses the start. The authenticated dashboard can start a delegate
+without a parent. CLI profile
+launches require the existing named grant even with a selected parent. An
+authorised chair profile can start independently. An outside script supplies
+its own granted claim. For an explicit selection outside a session, pass both
+the id and the daemon instance printed by `shellpuppet list`.
+
 ## Scheduled prompts
 
 `shellpuppet schedule list [--json]` shows each valid schedule's name, target
