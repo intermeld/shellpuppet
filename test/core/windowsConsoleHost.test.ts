@@ -25,6 +25,7 @@ const listed = vi.hoisted(() => ({
   stdout: '',
   endScripts: [] as string[],
   endCommandLengths: [] as number[],
+  replyToEnd: undefined as undefined | ((pids: string[], reply: (stdout: string) => void, timeout?: number) => void),
 }));
 
 vi.mock('node:child_process', () => ({
@@ -40,8 +41,9 @@ vi.mock('node:child_process', () => ({
       const command = [String(args[0]), ...commandArgs].map(arg => /[\s"]/.test(arg)
         ? '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/u, '$1$1') + '"' : arg).join(' ');
       listed.endCommandLengths.push(command.length + 1);
-      const pids = [...script.matchAll(/\$targetId = (\d+)/g)].map((match) => match[1]);
-      callback(null, pids.map((pid) => `${pid ?? ''} 0`).join('\n'));
+      const pids = [...script.matchAll(/\$targetId = (\d+)/g)].map(match => match[1]!);
+      if (listed.replyToEnd) listed.replyToEnd(pids, stdout => callback(null, stdout), options?.timeout);
+      else callback(null, pids.map(pid => `${pid} 0`).join('\n'));
       return { unref(): void {} };
     }
     listed.timeout = options?.timeout;
@@ -63,6 +65,17 @@ function host(overrides: Partial<ConsoleHostProcess> = {}): ConsoleHostProcess {
 }
 
 const window: SpawnWindow = { t0: 1_000, t1: 1_100 };
+
+function queueTwoEndCommands() {
+  const hosts = Array.from({ length: 31 }, (_, i) => host({ pid: i + 1, creationTime: 100 * i }));
+  const list = vi.fn(() => Promise.resolve(hosts));
+  const settled = vi.fn();
+  const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list,
+    endBatch: (entries, deadline) => endConsoleHostProcesses(entries.map(entry => entry.host), deadline) });
+  for (const h of hosts) queue.push({ id: String(h.pid), window: { t0: h.creationTime, t1: h.creationTime },
+    log: vi.fn(), onSettled: settled });
+  return { queue, list, settled };
+}
 
 function reasonText(meta: Record<string, unknown>): string {
   const reason = meta['reason'];
@@ -377,7 +390,7 @@ describe('createConsoleHostQueue', () => {
       expect(endBatch).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(list).toHaveBeenCalledTimes(4);
-      expect(endBatch.mock.calls).toEqual([[hosts.map(h => ({ pid: h.pid, host: h }))]]);
+      expect(endBatch.mock.calls.flatMap(([items]) => items)).toEqual(hosts.map(h => ({ pid: h.pid, host: h })));
       expect(resolved).toHaveBeenCalledTimes(hosts.length);
       expect(settled).toHaveBeenCalledTimes(hosts.length);
       expect(queue.pendingCount).toBe(0);
@@ -433,6 +446,33 @@ describe('createConsoleHostQueue', () => {
       expect(ended.mock.calls.filter(([, message]) => message === 'console host ended')).toHaveLength(hosts.length);
       expect(queue.pendingCount).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('settles the first command and retries its failure while the last command is outstanding', async () => {
+    vi.useFakeTimers();
+    try {
+      let finishLast!: () => void;
+      const commands: string[][] = [];
+      listed.replyToEnd = (pids, reply) => {
+        commands.push(pids);
+        if (pids.length === 30) reply(pids.map((pid, i) => pid + (i === 0 ? ' 1 busy' : ' 0')).join('\n'));
+        else if (pids[0] === '31') finishLast = () => reply('31 0');
+        else reply('1 0');
+      };
+      const { queue, list, settled } = queueTwoEndCommands();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledTimes(29);
+      expect(queue.pendingCount).toBe(2);
+      const stop = queue.sweepOnStop(Date.now() + 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(commands.map(pids => pids.length)).toEqual([30, 1, 1]);
+      expect(queue.pendingCount).toBe(1);
+      finishLast();
+      await stop;
+      expect(settled.mock.calls).toEqual(Array<unknown>(31).fill([true]));
+      expect(queue.pendingCount).toBe(0);
+    } finally { listed.replyToEnd = undefined; vi.useRealTimers(); }
   });
 
   it('counts coalescing, in-flight and deferred releases until their own ends finish', async () => {
