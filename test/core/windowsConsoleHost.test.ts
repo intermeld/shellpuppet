@@ -109,6 +109,23 @@ describe('createConsoleHostQueue', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('refuses one host shared by two releases with the same id and spawn interval', async () => {
+    vi.useFakeTimers();
+    try {
+      const endProcess = vi.fn();
+      const log = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, endProcess,
+        list: () => Promise.resolve([host()]) });
+      queue.push({ id: 's1', window, log });
+      queue.push({ id: 's1', window, log });
+      await vi.advanceTimersByTimeAsync(3);
+      expect(endProcess).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual(Array<unknown>(2).fill(['warn', 'console host not ended',
+        { id: 's1', reason: 'console host belongs to more than one session window' }]));
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.skipIf(!TRACK_WINDOWS_CONSOLE_HOST)('keeps a replacement registration guarded after the old s1 completes', async () => {
     vi.useFakeTimers();
     const replacement = { t0: 3_010, t1: 3_020 };

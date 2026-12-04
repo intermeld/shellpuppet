@@ -195,7 +195,6 @@ interface PendingRelease extends QueuedConsoleHost {
 }
 
 interface HostAssignment {
-  window: SpawnWindow;
   candidates: ConsoleHostProcess[];
   match: ConsoleHostProcess | null;
 }
@@ -203,12 +202,12 @@ interface HostAssignment {
 /** Find a one-to-one assignment, optionally excluding one proposed pair. */
 function matchWindows(
   windows: readonly HostAssignment[],
-  excluded?: { window: SpawnWindow; pid: number },
-): Map<SpawnWindow, number> {
+  excluded?: { assignment: HostAssignment; pid: number },
+): Map<HostAssignment, number> {
   const owner = new Map<number, HostAssignment>();
   const visit = (assignment: HostAssignment, seen: Set<number>): boolean => {
     for (const host of assignment.candidates) {
-      if (excluded?.window === assignment.window && excluded.pid === host.pid) continue;
+      if (excluded?.assignment === assignment && excluded.pid === host.pid) continue;
       if (seen.has(host.pid)) continue;
       seen.add(host.pid);
       const previous = owner.get(host.pid);
@@ -222,7 +221,7 @@ function matchWindows(
   for (const window of windows) {
     visit(window, new Set());
   }
-  return new Map([...owner].map(([pid, assignment]) => [assignment.window, pid]));
+  return new Map([...owner].map(([pid, assignment]) => [assignment, pid]));
 }
 
 /** Claim only pairs present in every largest one-to-one assignment. */
@@ -230,8 +229,8 @@ function assignUnambiguousHosts(assignments: HostAssignment[]): void {
   const candidates = assignments.filter((assignment) => assignment.candidates.length > 0);
   const matching = matchWindows(candidates);
   for (const assignment of candidates) {
-    const pid = matching.get(assignment.window);
-    if (pid === undefined || matchWindows(candidates, { window: assignment.window, pid }).size === matching.size) continue;
+    const pid = matching.get(assignment);
+    if (pid === undefined || matchWindows(candidates, { assignment, pid }).size === matching.size) continue;
     assignment.match = assignment.candidates.find((host) => host.pid === pid) ?? null;
   }
 }
@@ -402,7 +401,6 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       const refused = (reason: string) => new Map(batch.map(item => [item, { reason }] as const));
       if (windows.length > CONSOLE_HOST_MAX_WINDOWS) return refused('window cap exceeded');
       const assignments: HostAssignment[] = windows.map(known => ({
-        window: known.window,
         candidates: matchingHosts(known.window, hosts, options.parentPid),
         match: null,
       }));
