@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-04
+
+On Windows, the console hosts of ended sessions are no longer left running when clean-up lookups time out on a busy machine: pending releases are retried in one periodic sweep and at daemon stop.
+
 ### Fixed
 
 - On Windows, the console host of an ended session is no longer left running when its first clean-up attempts time out on a busy machine. Pending releases are retried together in one periodic sweep and once more when the daemon stops, and `daemon status` shows how many are still pending.
