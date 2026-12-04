@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, the console host of an ended session is no longer left running when its first clean-up attempts time out on a busy machine. Pending releases are retried together in one periodic sweep and once more when the daemon stops, and `daemon status` shows how many are still pending.
+
 ## [0.5.6] - 2026-12-03
 
 Idle Hermes sessions receive message nudges again after newer turn summaries and day-long sessions, a long nudge is shortened so Hermes does not wrap it, and long profile names no longer push the dashboard launcher off screen.
