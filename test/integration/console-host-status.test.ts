@@ -98,6 +98,39 @@ describe('daemon status and stop with pending console host releases', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'win32')('bounds shutdown by the earliest connected standalone preflight', async () => {
+    const daemon = await startTestDaemon({ exitProcessOnStop: true });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const observe = (budget: number, signal: AbortSignal) => fetch(`http://127.0.0.1:${String(daemon.port)}/daemon/stop-info`, {
+      headers: { authorization: 'Bearer ' + daemon.token, 'x-shellpuppet-stop-deadline': String(start + budget) }, signal,
+    });
+    const active = new AbortController();
+    const abandoned = new AbortController();
+    try {
+      const dropped = new Promise<void>(resolve => daemon.daemon['server'].once('request', (_req, res) => {
+        res.once('close', resolve);
+      }));
+      await observe(3_000, abandoned.signal);
+      abandoned.abort();
+      await dropped;
+      await observe(20_000, active.signal);
+      await observe(35_000, active.signal);
+      clock.mockReturnValue(start + 12_000);
+      query.busy = false;
+      query.calls = 0;
+      queueConsoleHostEnd({ id: 'waiting', window: { t0: 0, t1: 0 }, log: vi.fn() });
+      await daemon.daemon.stop({ consoleHostDeadline: start + 40_000 });
+      expect(query.calls).toBe(1);
+      expect(query.timeout).toBe(6_000);
+    } finally {
+      active.abort();
+      abandoned.abort();
+      clock.mockRestore();
+      await daemon.stop();
+    }
+  });
+
   it.skipIf(process.platform !== 'win32')('passes the standalone CLI deadline through to the daemon', async () => {
     const daemon = await startTestDaemon({ exitProcessOnStop: true });
     // The watcher holds this test process. Refuse the request after reading

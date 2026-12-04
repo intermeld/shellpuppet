@@ -1006,13 +1006,15 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
   const warningFields = () => shutdownWarnings.length ? { warnings: shutdownWarnings } : {};
 
   /** Stop the daemon, or say false when it had already gone. */
-  const stopRunning = async (connection: DaemonConnection): Promise<boolean> => {
+  const stopWithObserver = async (connection: DaemonConnection, observer: AbortController): Promise<boolean> => {
     let stopInfo: StopInfo | null = null;
+    const windowsDeadline = sub === 'stop' && process.platform === 'win32' ? Date.now() + 65_000 : undefined;
     if (sub === 'stop') {
       let preflight;
       try {
         preflight = await request(connection, 'GET', '/daemon/stop-info', undefined, {
           logger: stderrLogger, actor: 'cli', ...daemonOnly,
+          ...(windowsDeadline === undefined ? {} : { observeStopUntil: windowsDeadline, signal: observer.signal }),
         });
       } catch (error) {
         if (error instanceof DaemonGoneError) return false;
@@ -1039,7 +1041,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       }
     }
     const standalone = stopInfo?.role === 'standalone';
-    const stopDeadline = Date.now() + 65_000;
+    const stopDeadline = windowsDeadline ?? Date.now() + 65_000;
     const originalTick = standalone ? readLinuxProcessIdentity(connection.pid)?.startTick ?? null : null;
     let watcher: Awaited<ReturnType<typeof openDaemonExitWatcher>> | null = null;
     if (standalone && process.platform === 'win32') {
@@ -1167,6 +1169,12 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       }
     }
     fail(1, 'daemon did not stop within 10 s. Check daemon.log.');
+  };
+
+  const stopRunning = async (connection: DaemonConnection): Promise<boolean> => {
+    const observer = new AbortController();
+    try { return await stopWithObserver(connection, observer); }
+    finally { observer.abort(); }
   };
 
   switch (sub) {

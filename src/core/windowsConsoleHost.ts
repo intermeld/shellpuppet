@@ -91,7 +91,7 @@ export interface QueuedConsoleHost {
 export interface ConsoleHostQueue {
   push(item: QueuedConsoleHost): void;
   readonly pendingCount: number;
-  limitEndCommands(deadline: number): void;
+  limitEndCommands(deadline: number): (earlier: number) => void;
   sweepOnStop(deadline: number): Promise<void>;
   /** Wait for prompt and in-flight work. Releases in backoff can outlive this wait. */
   whenSettled(): Promise<void>;
@@ -253,7 +253,18 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
   let state: 'running' | 'stopping' | 'stopped' = 'running';
   // An outstanding lookup or command keeps its generation's deadline even
   // after a successor has started using the queue.
-  let commandBudget = { deadline: Infinity };
+  let commandBudget: { deadline: number; changed?: () => void } = { deadline: Infinity };
+  let activeStop: Promise<void> | undefined;
+  const limitEndCommands = (deadline: number) => {
+    const budget = commandBudget;
+    const limit = (earlier: number): void => {
+      if (earlier >= budget.deadline) return;
+      budget.deadline = earlier;
+      budget.changed?.();
+    };
+    limit(deadline);
+    return limit;
+  };
   const running = new Set<Promise<void>>();
   let retryDuringStop: ((item: PendingRelease) => void) | undefined;
 
@@ -436,7 +447,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     for (const item of batch) item.onQuery?.(lookup.query);
     const work = lookup.decisions.then(
       async decisions => {
-        if (lookup.deadline !== undefined && Date.now() >= lookup.deadline) {
+        if (lookup.deadline !== undefined && Date.now() >= lookup.commandBudget.deadline) {
           for (const item of batch) retry(item);
           return;
         }
@@ -478,6 +489,76 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     return work;
   };
 
+  const drainOnStop = async (): Promise<void> => {
+    const budget = commandBudget;
+    if (outstanding.size === 0) {
+      commandBudget = { deadline: Infinity };
+      return;
+    }
+    state = 'stopping';
+    clearTimers();
+    const beforeStop = [...running];
+    const atStop = new Set(outstanding);
+    const eligible = new Set(atStop);
+    let lookup: ReturnType<typeof listBatch> | undefined;
+    let expired = false;
+    let bound: NodeJS.Timeout | undefined;
+    const finalSweep = (): Promise<void> => {
+      if (expired || Date.now() >= budget.deadline) return Promise.resolve();
+      const ready: PendingRelease[] = [];
+      for (const queue of [pending, deferred]) {
+        for (const item of queue.splice(0)) {
+          if (eligible.delete(item)) ready.push(item);
+          else queue.push(item);
+        }
+      }
+      if (!ready.length) return Promise.resolve();
+      const reuse = lookup !== undefined;
+      lookup ??= listBatch([...atStop].filter(item => outstanding.has(item)), budget.deadline);
+      return run(ready, lookup, reuse);
+    };
+    try {
+      if (Date.now() >= budget.deadline) return;
+      // A failed end can become eligible while a sibling end is still busy.
+      // Collect failures from this turn before applying the shared snapshot.
+      const retries: Promise<void>[] = [];
+      let scheduled = false;
+      retryDuringStop = item => {
+        if (scheduled || !eligible.has(item)) return;
+        scheduled = true;
+        retries.push(Promise.resolve().then(() => {
+          scheduled = false;
+          return finalSweep();
+        }));
+      };
+      const done = Promise.all([finalSweep(), ...beforeStop]).then(() => Promise.all(retries));
+      await Promise.race([done, new Promise<void>(resolve => {
+        const arm = (): void => {
+          clearTimeout(bound);
+          const remaining = budget.deadline - Date.now();
+          if (remaining <= 0) resolve();
+          else bound = setTimeout(resolve, remaining);
+        };
+        budget.changed = arm;
+        arm();
+      })]);
+    } finally {
+      expired = true;
+      retryDuringStop = undefined;
+      delete budget.changed;
+      clearTimeout(bound);
+      commandBudget = { deadline: Infinity };
+      state = 'stopped';
+      if (pending.some(item => !atStop.has(item))) {
+        // A successor queued a release while the outgoing snapshot ran.
+        state = 'running';
+        schedule();
+        scheduleSweep();
+      }
+      notify();
+    }
+  };
+
   return {
     push(item: QueuedConsoleHost): void {
       // An embedded process may host a new daemon after stopping the old one.
@@ -489,69 +570,11 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       scheduleSweep();
     },
     get pendingCount(): number { return outstanding.size; },
-    limitEndCommands(deadline: number): void {
-      commandBudget.deadline = Math.min(commandBudget.deadline, deadline);
-    },
-    async sweepOnStop(deadline: number): Promise<void> {
-      commandBudget.deadline = Math.min(commandBudget.deadline, deadline);
-      if (outstanding.size === 0) {
-        commandBudget = { deadline: Infinity };
-        return;
-      }
-      state = 'stopping';
-      clearTimers();
-      const beforeStop = [...running];
-      const atStop = new Set(outstanding);
-      const eligible = new Set(atStop);
-      let lookup: ReturnType<typeof listBatch> | undefined;
-      let expired = false;
-      let bound: NodeJS.Timeout | undefined;
-      const finalSweep = (): Promise<void> => {
-        if (expired || Date.now() >= deadline) return Promise.resolve();
-        const ready: PendingRelease[] = [];
-        for (const queue of [pending, deferred]) {
-          for (const item of queue.splice(0)) {
-            if (eligible.delete(item)) ready.push(item);
-            else queue.push(item);
-          }
-        }
-        if (!ready.length) return Promise.resolve();
-        const reuse = lookup !== undefined;
-        lookup ??= listBatch([...atStop].filter(item => outstanding.has(item)), deadline);
-        return run(ready, lookup, reuse);
-      };
-      try {
-        if (Date.now() >= deadline) return;
-        // A failed end can become eligible while a sibling end is still busy.
-        // Collect failures from this turn before applying the shared snapshot.
-        const retries: Promise<void>[] = [];
-        let scheduled = false;
-        retryDuringStop = item => {
-          if (scheduled || !eligible.has(item)) return;
-          scheduled = true;
-          retries.push(Promise.resolve().then(() => {
-            scheduled = false;
-            return finalSweep();
-          }));
-        };
-        const done = Promise.all([finalSweep(), ...beforeStop]).then(() => Promise.all(retries));
-        await Promise.race([done, new Promise<void>(resolve => {
-          bound = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-        })]);
-      } finally {
-        expired = true;
-        retryDuringStop = undefined;
-        clearTimeout(bound);
-        commandBudget = { deadline: Infinity };
-        state = 'stopped';
-        if (pending.some(item => !atStop.has(item))) {
-          // A successor queued a release while the outgoing snapshot ran.
-          state = 'running';
-          schedule();
-          scheduleSweep();
-        }
-        notify();
-      }
+    limitEndCommands,
+    sweepOnStop(deadline: number): Promise<void> {
+      limitEndCommands(deadline);
+      activeStop ??= drainOnStop().finally(() => { activeStop = undefined; });
+      return activeStop;
     },
     whenSettled(): Promise<void> {
       if (idle()) return Promise.resolve();
@@ -875,8 +898,8 @@ function getDaemonQueue(): ConsoleHostQueue {
 }
 
 /** Apply the stop budget to outstanding commands before session teardown. */
-export function limitConsoleHostEndCommands(deadline: number): void {
-  if (TRACK_WINDOWS_CONSOLE_HOST) getDaemonQueue().limitEndCommands(deadline);
+export function limitConsoleHostEndCommands(deadline: number): (earlier: number) => void {
+  return getDaemonQueue().limitEndCommands(deadline);
 }
 
 /** Queue one ended session. The list runs later, off the caller's stack. */

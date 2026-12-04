@@ -955,8 +955,10 @@ each command fits the Windows command line. Each call reads the process
 handle first, which opens and caches it, then checks the name and the listed creation
 time, and kills through that cached handle only when both match. A failure to open the
 handle, or a call with no creation time, leaves the process running. An open handle
-keeps Windows from reusing the pid until it is closed. The queue settles only after
-that call finishes. Nothing is listed at the start, and starts are not serialised. The
+keeps Windows from reusing the pid until it is closed. Each command settles its
+own releases when it finishes. Shutdown rechecks its deadline before each command.
+A release queued after the final snapshot gets a fresh lookup when the sweep
+finishes. Nothing is listed at the start, and starts are not serialised. The
 list compiles nothing. It takes about ten seconds, cold or warm. The daemon's own
 pseudoconsole handle stays open until the
 daemon process exits, and the host is given no CTRL_CLOSE_EVENT.
