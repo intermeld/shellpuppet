@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Messages between sessions are framed as peer messages, not terminal screen content; terminal results keep their frame.
+
 ## [0.5.7] - 2026-12-04
 
 On Windows, the console hosts of ended sessions are no longer left running when clean-up lookups time out on a busy machine: pending releases are retried in one periodic sweep and at daemon stop.
