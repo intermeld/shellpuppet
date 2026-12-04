@@ -14,6 +14,7 @@ import {
   listConsoleHosts,
   queryFailureReason,
   queueConsoleHostEnd,
+  registerConsoleHostWindow,
 } from '../../src/core/windowsConsoleHost.js';
 import type { ConsoleHostProcess, QueuedConsoleHost, SpawnWindow } from '../../src/core/windowsConsoleHost.js';
 
@@ -63,6 +64,70 @@ function reasonText(meta: Record<string, unknown>): string {
 
 describe('createConsoleHostQueue', () => {
   const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('settles two registrations with the same session id against their own windows', async () => {
+    vi.useFakeTimers();
+    try {
+      const list = vi.fn(() => Promise.resolve([host({ pid: 90, creationTime: 2_005 })]));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess });
+      const oldLog = vi.fn();
+      const newLog = vi.fn();
+      queue.push({ id: 's1', window, log: oldLog });
+      queue.push({ id: 's1', window: { t0: 2_000, t1: 2_010 }, log: newLog });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(list).toHaveBeenCalledOnce();
+      expect(oldLog).toHaveBeenCalledWith('info', 'console host not ended',
+        { id: 's1', reason: 'no console host was found in the session window' });
+      expect(endProcess).toHaveBeenCalledExactlyOnceWith(90, expect.objectContaining({ pid: 90 }));
+      expect(newLog).toHaveBeenCalledWith('info', 'console host ended', { id: 's1', pid: 90 });
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('protects a live neighbour with the same session id as a pending release', async () => {
+    vi.useFakeTimers();
+    try {
+      const endProcess = vi.fn();
+      const log = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, endProcess,
+        list: () => Promise.resolve([host({ creationTime: window.t1 })]),
+        knownWindows: () => [{ id: 's1', window: { t0: window.t1 + 2, t1: window.t1 + 12 } }],
+      });
+      queue.push({ id: 's1', window, log });
+      await vi.advanceTimersByTimeAsync(3);
+      expect(endProcess).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'console host not ended',
+        { id: 's1', pid: 50, reason: 'host near another session window' });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.skipIf(!TRACK_WINDOWS_CONSOLE_HOST)('keeps a replacement registration guarded after the old s1 completes', async () => {
+    vi.useFakeTimers();
+    const replacement = { t0: 3_010, t1: 3_020 };
+    try {
+      listed.stdout = '';
+      listed.endScripts = [];
+      registerConsoleHostWindow('s1', window);
+      queueConsoleHostEnd({ id: 's1', window, log: vi.fn(),
+        onQuery: () => registerConsoleHostWindow('s1', replacement) });
+      await vi.advanceTimersByTimeAsync(CONSOLE_HOST_COALESCE_MS);
+      const neighbour = { t0: 3_000, t1: 3_005 };
+      const log = vi.fn();
+      registerConsoleHostWindow('s2', neighbour);
+      listed.stdout = `91 ${String(process.pid)} conhost.exe 3004`;
+      queueConsoleHostEnd({ id: 's2', window: neighbour, log });
+      await vi.advanceTimersByTimeAsync(3 * CONSOLE_HOST_COALESCE_MS);
+      expect(log).toHaveBeenCalledWith('warn', 'console host not ended',
+        { id: 's2', pid: 91, reason: 'host near another session window' });
+      expect(listed.endScripts).toEqual([]);
+    } finally {
+      listed.stdout = '';
+      queueConsoleHostEnd({ id: 's1', window: replacement, log: vi.fn() });
+      await vi.advanceTimersByTimeAsync(CONSOLE_HOST_COALESCE_MS);
+      vi.useRealTimers();
+    }
+  });
 
   it('ends only the first host for the touching CI spawn windows', async () => {
     const ended: number[] = [];

@@ -66,7 +66,7 @@ export interface ConsoleHostProcess {
   creationTime: number;
 }
 
-/** Times taken immediately before and after the synchronous spawn. */
+/** Each spawn creates a fresh window object. Its reference identifies that registration. */
 export interface SpawnWindow {
   t0: number;
   t1: number;
@@ -185,7 +185,7 @@ export interface ConsoleHostQueueOptions {
   /** Includes live sessions and ended sessions awaiting a retry. */
   knownWindows?: () => readonly KnownConsoleHostWindow[];
   /** Forget the spawn window once the host is gone, ended or refused. */
-  resolved?: (id: string) => void;
+  resolved?: (id: string, window: SpawnWindow) => void;
 }
 
 interface PendingRelease extends QueuedConsoleHost {
@@ -194,7 +194,7 @@ interface PendingRelease extends QueuedConsoleHost {
 }
 
 interface HostAssignment {
-  id: string;
+  window: SpawnWindow;
   candidates: ConsoleHostProcess[];
   match: ConsoleHostProcess | null;
 }
@@ -202,17 +202,17 @@ interface HostAssignment {
 /** Find a one-to-one assignment, optionally excluding one proposed pair. */
 function matchWindows(
   windows: readonly HostAssignment[],
-  excluded?: { id: string; pid: number },
-): Map<string, number> {
+  excluded?: { window: SpawnWindow; pid: number },
+): Map<SpawnWindow, number> {
   const owner = new Map<number, HostAssignment>();
-  const visit = (window: HostAssignment, seen: Set<number>): boolean => {
-    for (const host of window.candidates) {
-      if (excluded?.id === window.id && excluded.pid === host.pid) continue;
+  const visit = (assignment: HostAssignment, seen: Set<number>): boolean => {
+    for (const host of assignment.candidates) {
+      if (excluded?.window === assignment.window && excluded.pid === host.pid) continue;
       if (seen.has(host.pid)) continue;
       seen.add(host.pid);
       const previous = owner.get(host.pid);
       if (previous === undefined || visit(previous, seen)) {
-        owner.set(host.pid, window);
+        owner.set(host.pid, assignment);
         return true;
       }
     }
@@ -221,7 +221,7 @@ function matchWindows(
   for (const window of windows) {
     visit(window, new Set());
   }
-  return new Map([...owner].map(([pid, window]) => [window.id, pid]));
+  return new Map([...owner].map(([pid, assignment]) => [assignment.window, pid]));
 }
 
 /** Claim only pairs present in every largest one-to-one assignment. */
@@ -229,8 +229,8 @@ function assignUnambiguousHosts(assignments: HostAssignment[]): void {
   const candidates = assignments.filter((assignment) => assignment.candidates.length > 0);
   const matching = matchWindows(candidates);
   for (const assignment of candidates) {
-    const pid = matching.get(assignment.id);
-    if (pid === undefined || matchWindows(candidates, { id: assignment.id, pid }).size === matching.size) continue;
+    const pid = matching.get(assignment.window);
+    if (pid === undefined || matchWindows(candidates, { window: assignment.window, pid }).size === matching.size) continue;
     assignment.match = assignment.candidates.find((host) => host.pid === pid) ?? null;
   }
 }
@@ -295,7 +295,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
 
   const finish = (item: PendingRelease, ended: boolean): void => {
     pendingCount--;
-    options.resolved?.(item.id);
+    options.resolved?.(item.id, item.window);
     item.onSettled?.(ended);
   };
 
@@ -385,8 +385,8 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     for (const item of batch) item.onQuery?.(query);
     const work = query.then(
       async (hosts) => {
-        const batchIds = new Set(batch.map((item) => item.id));
-        const others = (options.knownWindows?.() ?? []).filter((known) => !batchIds.has(known.id));
+        const batchWindows = new Set(batch.map((item) => item.window));
+        const others = (options.knownWindows?.() ?? []).filter((known) => !batchWindows.has(known.window));
         const windows = [...batch, ...others];
         if (windows.length > CONSOLE_HOST_MAX_WINDOWS) {
           for (const item of batch) {
@@ -395,7 +395,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
           return;
         }
         const assignments: HostAssignment[] = windows.map((known) => ({
-          id: known.id,
+          window: known.window,
           candidates: matchingHosts(known.window, hosts, options.parentPid),
           match: null,
         }));
@@ -409,7 +409,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
         assignUnambiguousHosts(assignments);
         const toEnd: { item: PendingRelease; pid: number; match: ConsoleHostProcess }[] = [];
         for (const item of batch) {
-          const assignment = assignments.find((entry) => entry.id === item.id);
+          const assignment = assignments.find((entry) => entry.window === item.window);
           if (assignment === undefined || assignment.match === null) {
             const count = assignment?.candidates.length ?? 0;
             const reason = unmatchedReason(count);
@@ -753,11 +753,11 @@ export function endConsoleHostProcess(pid: number, creationTime?: number): Promi
 }
 
 let daemonQueue: ConsoleHostQueue | null = null;
-const knownConsoleHostWindows = new Map<string, SpawnWindow>();
+const knownConsoleHostWindows = new Map<SpawnWindow, string>();
 
 /** Keep live and unresolved windows available while another batch lists. */
 export function registerConsoleHostWindow(id: string, window: SpawnWindow, platform: NodeJS.Platform = process.platform): void {
-  if (platform === 'win32') knownConsoleHostWindows.set(id, window);
+  if (platform === 'win32') knownConsoleHostWindows.set(window, id);
 }
 
 /**
@@ -788,8 +788,8 @@ export function queueConsoleHostEnd(item: QueuedConsoleHost): void {
       pid: item.pid,
       creationTime: item.host.creationTime,
     }))),
-    knownWindows: () => [...knownConsoleHostWindows].map(([id, window]) => ({ id, window })),
-    resolved: (id) => { knownConsoleHostWindows.delete(id); },
+    knownWindows: () => [...knownConsoleHostWindows].map(([window, id]) => ({ id, window })),
+    resolved: (_id, window) => { knownConsoleHostWindows.delete(window); },
   });
   daemonQueue.push(item);
 }
