@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-05
+
+Messages between sessions are framed as peer messages rather than terminal screen content, and terminal results keep their frame. This release also carries 0.5.7's fix for Windows console hosts left running after sessions end.
+
 ### Fixed
 
 - Messages between sessions are framed as peer messages, not terminal screen content; terminal results keep their frame.
