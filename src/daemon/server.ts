@@ -780,6 +780,8 @@ export class Daemon {
   private readonly promptGraceTimers = new Map<string, NodeJS.Timeout>();
   private promptScanRunning = false;
   private stopPromise: Promise<void> | null = null;
+  private readonly stopObservers = new Map<http.ServerResponse, number>();
+  private shortenHostSweep?: (deadline: number) => void;
   private shutdownRecords?: Promise<void>;
 
   private readonly audit: Auditor;
@@ -1335,6 +1337,7 @@ export class Daemon {
   stop(opts: { removeState?: boolean; restart?: boolean; consoleHostDeadline?: number } = {}): Promise<void> {
     // Idle-stop, signal handlers and explicit stops can overlap, so everyone
     // awaits the one real shutdown.
+    if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
       this.promptScheduler.stop();
@@ -1417,9 +1420,11 @@ export class Daemon {
     // sessions, allow their host lookup the same bounded time as standalone
     // teardown. An already idle embedded daemon can finish promptly.
     const tearingDown = this.options.exitProcessOnStop || (process.platform === 'win32' && this.liveSessions > 0);
-    const hostDeadline = Math.min(clientHostDeadline ?? Infinity,
-      Date.now() + (tearingDown ? 45_000 : 5_000));
-    if (process.platform === 'win32') limitConsoleHostEndCommands(hostDeadline);
+    let hostDeadline = Math.min(clientHostDeadline ?? Infinity, Date.now() + (tearingDown ? 45_000 : 5_000));
+    if (process.platform === 'win32') {
+      for (const deadline of this.stopObservers.values()) hostDeadline = Math.min(hostDeadline, deadline);
+      this.shortenHostSweep = limitConsoleHostEndCommands(hostDeadline);
+    }
     if (this.idleTimer !== null) clearInterval(this.idleTimer);
     if (this.raceCheckTimer !== null) clearTimeout(this.raceCheckTimer);
     if (this.statePublishTimer !== null) clearInterval(this.statePublishTimer);
@@ -3363,9 +3368,25 @@ export class Daemon {
       }
       if (url.pathname === '/daemon/stop-info' && req.method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
-        json(res, 200, { completion: { version: 1,
+        const completion = { version: 1,
           role: this.options.exitProcessOnStop === true ? 'standalone' : 'embedded',
-          pid: process.pid, instanceId: this.instanceId } });
+          pid: process.pid, instanceId: this.instanceId };
+        const deadline = Number(req.headers['x-shellpuppet-stop-deadline']);
+        const remaining = deadline - Date.now();
+        if (process.platform === 'win32' && this.options.exitProcessOnStop && Number.isSafeInteger(deadline) &&
+            remaining > 0 && remaining <= 65_000) {
+          // Announce this caller before it opens its Windows process handle.
+          // Its connection owns the reservation until disconnect or expiry.
+          const hostDeadline = deadline - 2_000;
+          this.stopObservers.set(res, hostDeadline);
+          this.shortenHostSweep?.(hostDeadline);
+          const expiry = setTimeout(() => res.end(JSON.stringify({ completion })), remaining).unref();
+          res.once('close', () => { clearTimeout(expiry); this.stopObservers.delete(res); });
+          res.setHeader('x-shellpuppet-stop-info', JSON.stringify(completion));
+          res.flushHeaders();
+          return;
+        }
+        json(res, 200, { completion });
         return;
       }
       if (segments[0] === 'daemon' && segments[1] === 'shutdown' && req.method === 'POST') {
@@ -3373,6 +3394,8 @@ export class Daemon {
         const completion = { version: 1, role: this.options.exitProcessOnStop === true ? 'standalone' : 'embedded',
           pid: process.pid, instanceId: this.instanceId };
         if (this.stopping) {
+          const deadline = asNumber(body['consoleHostDeadline']);
+          if (deadline !== undefined) this.shortenHostSweep?.(deadline);
           await this.shutdownRecords;
           json(res, 200, { ok: true, stopping: true, warnings: this.shutdownWarnings, completion });
           return;

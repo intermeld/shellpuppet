@@ -566,6 +566,30 @@ describe('createConsoleHostQueue', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('joins overlapping final sweeps and wakes both waiters at the earliest deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      let reply!: (hosts: ConsoleHostProcess[]) => void;
+      const list = vi.fn(() => new Promise<ConsoleHostProcess[]>(resolve => { reply = resolve; }));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, list, endProcess });
+      const start = Date.now();
+      queue.push({ id: 's1', window, log: vi.fn() });
+      const returned = vi.fn();
+      const first = queue.sweepOnStop(start + 50).then(returned);
+      await vi.advanceTimersByTimeAsync(2);
+      const second = queue.sweepOnStop(start + 10).then(returned);
+      await vi.advanceTimersByTimeAsync(7);
+      expect(returned).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(returned).toHaveBeenCalledTimes(2);
+      reply([host()]);
+      await Promise.all([first, second, queue.whenSettled()]);
+      expect(list).toHaveBeenCalledOnce();
+      expect(endProcess).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('leaves a ready release pending when stop has already spent its budget', async () => {
     vi.useFakeTimers();
     try {

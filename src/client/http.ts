@@ -833,7 +833,8 @@ export async function request(
   method: string,
   path: string,
   body?: unknown,
-  options: ClientOptions & { signal?: AbortSignal; submitMode?: 'auto' | 'on' | 'off'; expectedInstanceId?: string } = {},
+  options: ClientOptions & { signal?: AbortSignal; submitMode?: 'auto' | 'on' | 'off'; expectedInstanceId?: string;
+    observeStopUntil?: number } = {},
 ): Promise<ApiResponse> {
   const actor = typeof options.actor === 'function' ? options.actor() : options.actor;
   const attempt = async (conn: DaemonConnection): Promise<ApiResponse> => {
@@ -854,6 +855,7 @@ export async function request(
       signal: options.signal,
       headers: {
         authorization: `Bearer ${conn.token}`,
+        ...(options.observeStopUntil !== undefined ? { 'x-shellpuppet-stop-deadline': String(options.observeStopUntil) } : {}),
         ...(session !== undefined || sessionToken !== undefined || sessionInstance !== undefined
           ? { 'x-shellpuppet-inside-session': '1' } : {}),
         ...(actor !== undefined ? { 'x-shellpuppet-actor': actor } : {}),
@@ -873,6 +875,13 @@ export async function request(
       },
       ...(body !== undefined ? { body: body instanceof EncodedJson ? body.text : JSON.stringify(body) } : {}),
     });
+    const stopInfo = options.observeStopUntil === undefined ? null : response.headers.get('x-shellpuppet-stop-info');
+    if (stopInfo !== null && response.ok) {
+      // Keep this preflight connected during watcher setup. The caller aborts
+      // it on return, including on refusal or a failed identity check.
+      void response.text().catch(() => {});
+      return { status: response.status, body: { completion: JSON.parse(stopInfo) as unknown } };
+    }
     return { status: response.status, body: await response.json(),
       recordedResumeId: response.headers.get('x-shellpuppet-resume-id-recorded') ?? undefined };
   };

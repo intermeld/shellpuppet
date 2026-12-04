@@ -262,7 +262,9 @@ For example, `shellpuppet launch review --folder repo --resume-id abc-123`.
 `shellpuppet daemon stop` waits up to 65 seconds for a new standalone daemon
 to exit. On Windows it observes the process through a handle acquired before
 the shutdown request. It obtains the daemon's role and identity through a
-token-authenticated preflight. Even if the shutdown response is lost, exit
+token-authenticated preflight. On Windows a standalone daemon keeps that preflight
+connected while the CLI opens its process handle. Overlapping stop commands share
+one final console host sweep, bounded by the earliest caller's deadline. Even if the shutdown response is lost, exit
 proof is required before reporting success or writing a requested hold.
 If exit cannot be proved, it exits 1 and reports that
 teardown is still in progress, naming the PID and instance. A requested
