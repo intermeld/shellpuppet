@@ -319,3 +319,44 @@ describe('a visible question-shaped row leaves the Grok box claim to the ordinar
     }
   }
 });
+
+describe('older Grok approvals compared with the 0.5.5 reader', () => {
+  // On c1ea185 each expected range extends to the last radio. Row 2 is the
+  // opening bar, row 4 is the varied text and row 6 follows the last fragment.
+  const cases: [string, number][] = [
+    ['Write-Output $settings', 2], ['Test-Path -LiteralPath $configPath', 2],
+    ['++$counter', 2], ['"Current value: $counter"', 2], [': continuation', 2],
+    ['> Authorise the change', 4], ['Is $25 within budget?', 4], ['opaque fragment', 6],
+  ];
+  for (const prefix of ['', 'tool ', '++', 'π/', 'literal: ']) {
+    for (const suffix of ['', '0', '変数', '{item}', ' with space']) cases.push([prefix + '$' + suffix, 2]);
+  }
+
+  const ambiguous: [string, string[], number[]][] = [
+    ['padded question prefix', ['  │  ♦ Thinking…', '  │  private planning', '  │',
+      '  │  first fragment', '  │  > ', '  │  last fragment'], [4, 6, 7, 8]],
+    ['cropped price', ['  │  $25 remaining', '  │  other fragment'], [2, 3, 4]],
+    ['cropped dollar', ['  │  $', '  │  other fragment'], [2, 3, 4]],
+    ['cropped variable-led sentence', ['  │  $HOME contains the configuration for this profile.'], [1, 2, 3]],
+    ['cropped variable expression', ['  │  $item[2]'], [1, 2, 3]],
+    ['cropped shell prompt', ['  │  $ inspect sample'], [1, 2, 3]],
+    ['cropped question outside the question search', ['  │  > Allow this action?',
+      ...Array.from({ length: 10 }, (_, i) => '  │  fragment ' + i)], [0, 11, 12, 13]],
+  ];
+  it.each(ambiguous)('keeps the baseline rows for a %s', (_name, body, keptRows) => {
+    const frame = [...body, '  │', '  │  1 (○) Continue', '  │  2 (●) Cancel'];
+    const filtered = hideReasoning(frame.map(text => ({ text, spans: [] })), grok)!;
+    expect(filtered.rows.filter((_, i) => !filtered.markers[i])).toEqual(keptRows);
+  });
+
+  it.each(cases)('keeps the baseline rows around %j', (fragment, firstKept) => {
+    for (const gap of [[], ['  │']]) {
+      const frame = ['  │  ♦ Thinking…', '  │  private planning', '  │',
+        '  │  first fragment', '  │  ' + fragment, '  │  last fragment', ...gap,
+        '  │  1 (○) Continue', '  │  2 (●) Cancel'];
+      const filtered = hideReasoning(frame.map(text => ({ text, spans: [] })), grok)!;
+      expect(filtered.rows.filter((_, i) => !filtered.markers[i])).toEqual(frame.map((_, i) => i).slice(firstKept));
+      expect(filtered.lines.filter((_, i) => !filtered.markers[i])).toEqual(frame.slice(firstKept));
+    }
+  });
+});

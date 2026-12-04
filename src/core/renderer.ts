@@ -23,6 +23,7 @@ import { DEFAULT_COLS, DEFAULT_ROWS, DEFAULT_SCROLLBACK } from './types.js';
 import type { CursorPosition } from './types.js';
 import { markSelectedOption } from './selection.js';
 import { detectPrompt } from './promptDetector.js';
+import type { PromptCellRow } from './promptText.js';
 import { promptShapesFor } from '../agents/index.js';
 import { hasClippedQuestionShape } from '../agents/opencode/prompts.js';
 import { hasPromptFooter } from '../agents/hermes/prompts.js';
@@ -78,6 +79,7 @@ export interface StyledLine {
 
 /** The rendered viewport plus cursor state (screen-level, not session-level). */
 export interface RenderedScreen {
+  promptRows: readonly PromptCellRow[];
   cols: number;
   rows: number;
   cursor: CursorPosition;
@@ -515,23 +517,29 @@ export class ScreenRenderer {
       ? this.styledLines().lines : undefined;
   }
 
-  /** Render the visible viewport (the bottom page when scrolled fully down). */
-  snapshot(): RenderedScreen {
-    if (this.closed) return { cols: this.width, rows: this.height,
-      cursor: { x: 0, y: 0 }, lines: [], screen: '' };
+  /** Xterm trims unused cells while preserving written spaces, including at a soft wrap. */
+  promptRows(): PromptCellRow[] {
+    if (this.closed) return [];
     const buffer = this.term.buffer.active;
-    const lines: string[] = [];
-    for (let i = 0; i < this.term.rows; i++) {
-      const line = buffer.getLine(buffer.baseY + i);
-      lines.push(line ? line.translateToString(true) : '');
-    }
+    return Array.from({ length: this.rows }, (_, y) => {
+      const line = buffer.getLine(buffer.baseY + y);
+      return { text: line?.translateToString(true) ?? '', wrapped: line?.isWrapped === true };
+    });
+  }
+
+  /** Render the visible viewport (the bottom page when scrolled fully down). */
+  snapshot(observe = true): RenderedScreen {
+    if (this.closed) return { cols: this.width, rows: this.height,
+      cursor: { x: 0, y: 0 }, lines: [], screen: '', promptRows: [] };
+    const promptRows = this.promptRows();
+    const lines = promptRows.map(row => row.text);
     while (lines.length > 0 && lines[lines.length - 1]?.trim() === '') {
       lines.pop();
     }
     // Muse's staged menus use their visible text to identify the question;
     // marking the selected option still needs the styled rows.
     const styled = this.promptStyles(lines);
-    const prompt = detectPrompt(lines.join('\n'), this.agent, this.term.rows, styled);
+    const prompt = detectPrompt(lines.join('\n'), this.agent, this.term.rows, styled, observe, () => promptRows);
     const styledHeading = promptShapesFor(this.agent).some(shape => shape.kind === 'rows' && shape.styledHeading !== undefined && lines.some(line => shape.styledHeading!.test(line)));
     const marked = prompt?.optionRows === undefined && !styledHeading
       ? lines
@@ -542,6 +550,7 @@ export class ScreenRenderer {
       cursor: this.cursor,
       lines: marked,
       screen: marked.join('\n'),
+      promptRows,
     };
   }
 

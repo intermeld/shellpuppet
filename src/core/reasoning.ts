@@ -894,6 +894,8 @@ export const STALL_SETTLE_MS = 1000;
 export class StallTracker {
   private candidate: StallCandidate | null = null;
   private since = 0;
+  private observedAt = 0;
+  ageMs(): number { return Math.max(0, performance.now() - this.observedAt); }
   private suppressed: string | null = null;
   private state: StallState | undefined;
 
@@ -939,6 +941,7 @@ export class StallTracker {
     if (this.candidate?.identity !== candidate.identity) {
       this.candidate = candidate;
       this.since = now;
+      this.observedAt = performance.now();
       this.state = undefined;
     }
     if (now - this.since >= STALL_SETTLE_MS) {
