@@ -1,8 +1,8 @@
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { queueConsoleHostEnd, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
-import { repoRoot, startTestDaemon } from './helpers.js';
+import { queueConsoleHostEnd, sweepConsoleHostsOnStop, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
+import { api, repoRoot, startTestDaemon } from './helpers.js';
 
 const query = vi.hoisted(() => ({ calls: 0, busy: true }));
 vi.mock('node:child_process', async (importOriginal) => {
@@ -70,6 +70,48 @@ describe('daemon status and stop with pending console host releases', () => {
       });
     } finally {
       query.busy = false;
+      await daemon.stop();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('honours a spent caller deadline at the shutdown endpoint', async () => {
+    const daemon = await startTestDaemon({ exitProcessOnStop: true });
+    try {
+      query.calls = 0;
+      query.busy = true;
+      queueConsoleHostEnd({ id: 'deadline', window: { t0: 0, t1: 0 }, log: vi.fn() });
+      await whenConsoleHostBatchSettled();
+      expect(query.calls).toBe(3);
+      query.busy = false;
+      const response = await api(daemon.port, daemon.token, '/daemon/shutdown', {
+        body: { consoleHostDeadline: Date.now() - 1 },
+      });
+      expect(response.status).toBe(200);
+      await daemon.daemon.stop();
+      expect(query.calls).toBe(3);
+    } finally {
+      query.busy = false;
+      await daemon.stop();
+      await sweepConsoleHostsOnStop(Date.now() + 5_000);
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('passes the standalone CLI deadline through to the daemon', async () => {
+    const daemon = await startTestDaemon({ exitProcessOnStop: true });
+    // The watcher holds this test process. Refuse the request after reading
+    // its options so the real CLI can close the watcher and return.
+    const stop = vi.spyOn(daemon.daemon, 'stop').mockImplementation(() => { throw new Error('test stop refused'); });
+    try {
+      const before = Date.now();
+      await expect(run(process.execPath, [path.join(repoRoot, 'dist', 'cli', 'index.js'), 'daemon', 'stop'], {
+        env: { ...process.env, SHELLPUPPET_HOME: daemon.home }, windowsHide: true,
+      })).rejects.toThrow();
+      expect(stop).toHaveBeenCalledOnce();
+      const deadline = stop.mock.calls[0]?.[0]?.consoleHostDeadline;
+      expect(deadline).toBeGreaterThanOrEqual(before + 63_000);
+      expect(deadline).toBeLessThanOrEqual(Date.now() + 63_000);
+    } finally {
+      stop.mockRestore();
       await daemon.stop();
     }
   });

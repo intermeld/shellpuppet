@@ -463,6 +463,66 @@ describe('createConsoleHostQueue', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('leaves a ready release pending when stop has already spent its budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const list = vi.fn(() => Promise.resolve([host()]));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, list, endProcess });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      await queue.sweepOnStop(Date.now());
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(list).not.toHaveBeenCalled();
+      expect(endProcess).not.toHaveBeenCalled();
+      expect(queue.pendingCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('uses the remaining time for a failed end while another end in its batch is blocked', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      let unblock!: () => void;
+      const endProcess = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+        .mockImplementationOnce(() => new Promise(resolve => { unblock = resolve; }));
+      const hosts = [host({ pid: 71 }), host({ pid: 72, creationTime: 2_000 })];
+      const list = vi.fn(() => Promise.resolve(hosts));
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess });
+      queue.push({ id: 'a', window, log: vi.fn() });
+      queue.push({ id: 'b', window: { t0: 2_000, t1: 2_010 }, log: vi.fn() });
+      await vi.advanceTimersByTimeAsync(1);
+      const stopped = queue.sweepOnStop(Date.now() + 100);
+      fail(new Error('busy'));
+      await vi.advanceTimersByTimeAsync(100);
+      await stopped;
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(queue.pendingCount).toBe(1);
+      unblock();
+      await queue.whenSettled();
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gives a final lookup the remaining time and starts no end from a late answer', async () => {
+    vi.useFakeTimers();
+    try {
+      let reply!: (hosts: ConsoleHostProcess[]) => void;
+      const list = vi.fn(() => new Promise<ConsoleHostProcess[]>(resolve => { reply = resolve; }));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, list, endProcess });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      const stopped = queue.sweepOnStop(Date.now() + 23);
+      await vi.advanceTimersByTimeAsync(23);
+      await stopped;
+      reply([host()]);
+      await queue.whenSettled();
+      expect(list).toHaveBeenCalledExactlyOnceWith(daemon, 23);
+      expect(endProcess).not.toHaveBeenCalled();
+      expect(queue.pendingCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('includes a lookup that failed during stop in the final sweep', async () => {
     vi.useFakeTimers();
     try {
