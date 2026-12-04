@@ -73,3 +73,40 @@ it('counts non-report binary input as typing: it aborts a nudge and starts the i
   await typed;
   expect(live.recentInput).toBe(true);
 });
+
+it('advances reporting in a partial paste only after real input reaches the terminal', async () => {
+  for (const [data, revision] of [['x'.repeat(80000), 1], ['\x1b[I'.repeat(1000) + 'x', 0]] as const) {
+    const { session: live, pty } = session();
+    const write = pty.write.bind(pty);
+    pty.write = chunk => {
+      if (pty.writes.length) throw new Error('Generated write fault.');
+      write(chunk);
+    };
+    await expect(live.write(data)).rejects.toThrow('Generated write fault.');
+    expect(pty.writes).toHaveLength(1);
+    expect(live.reportInputRevision).toBe(revision);
+  }
+});
+
+it('excludes complete terminal replies in long text and binary batches but counts accepted mouse bytes', async () => {
+  const { session: live, pty } = session();
+  const reports = '\x1b[I'.repeat(44) + '\x1b]10;rgb:1234/5678/abcd\x1b\\';
+  await live.write(reports);
+  await live.writeBinary(Buffer.from(reports));
+  expect(live.reportInputRevision).toBe(0);
+  await live.write(reports + '\x1b[<0;1;3M', { terminalReport: true });
+  await live.writeBinary(Buffer.from([27, 91, 77, 32, 33, 33]), { terminalReport: true });
+  expect(live.reportInputRevision).toBe(2);
+  expect(pty.writes).toHaveLength(4);
+});
+
+it('classifies every accepted paste chunk against complete reply spans', async () => {
+  const { session: live, pty } = session();
+  const reply = '\x1b[I';
+  const data = 'x'.repeat(1023) + reply.repeat(683) + 'y'.repeat(1024);
+  await live.write(data);
+  expect(pty.writes.map(chunk => chunk.length)).toEqual([1024, 1024, 1024, 1024]);
+  expect(live.reportInputRevision).toBe(2);
+  await live.write('z'.repeat(4096));
+  expect(live.reportInputRevision).toBe(6);
+});

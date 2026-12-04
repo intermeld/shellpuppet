@@ -1,6 +1,6 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import type { PromptLine as Line, PromptShape } from '../types.js';
-import { normalise } from '../../core/promptText.js';
+import { normalise, reportRegion } from '../../core/promptText.js';
 
 import type { DialogSignature } from '../../core/dialogs.js';
 import type { StyledLine } from '../../core/renderer.js';
@@ -107,6 +107,7 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
     }
   }
   if (options.length < 2 || options.at(-1) === 'Type your own answer') return null;
+  reportRegion(options, header - 1, last);
   return {
     question: normalise(question.join(' ')),
     options,
@@ -155,8 +156,12 @@ function openCodeQuestionMenu(raw: string[], lines: Line[], busy: (text: string)
   }
   if (question.length === 0) return null;
   const first = cursor + 1;
+  const title = normalise(question.join(' '));
+  let top = first;
+  while (top > 0 && /^ *┃/u.test(raw[top - 1]!)) top--;
+  reportRegion(options, top, footer.index);
   return {
-    question: normalise(question.join(' ')),
+    question: title,
     options,
     optionRows: raw.slice(firstOption, footer.index).map((line, index) => QUESTION_MENU_OPTION.test(line) ? firstOption + index : -1).filter((index) => index >= 0),
     signature: normalise(raw.slice(first, footer.index + 1).join(' ')),
@@ -170,6 +175,7 @@ export const permissionDialog: DialogSignature = {
     // Code, built from it, calls that one "Allow always", and leaves it out
     // when the command deletes files.
     name: 'OpenCode and MiMo Code',
+    safeOptions: ['Allow once', 'Always allow', 'Allow always', 'Reject'],
     title: '^ *┃ +△ Permission required',
     choices: '^ *┃ +Allow once {2,}(?:(?:Always allow|Allow always) {2,})?Reject',
   };

@@ -41,7 +41,7 @@ import { dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { PromptRows } from '../agents/types.js';
-import { normalise } from './promptText.js';
+import { identifyVisibleDecision, reportRegion, normalise, radioLabel, type PromptCellRow } from './promptText.js';
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 
 /** Compatibility entry point; session readers obtain their settler from the module. */
@@ -52,6 +52,8 @@ export class MusePromptSettler extends MuseMenuSettler {
 }
 
 export interface DetectedPrompt {
+  /** Fixed notice fields supplied only by the recognising module. */
+  notice?: { kind: 'permission'; options?: readonly string[] };
   /** Best-effort headline for the prompt (e.g. "Permission Required"). */
   question: string;
   /** The visible options, in screen order, markers stripped. */
@@ -199,17 +201,20 @@ function isYesNo(text: string): boolean {
  */
 export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
 
-export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
+export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
+  readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
   const original = screen.split('\n');
   const plain = original.map((line) => line.replace(/^⟦SP:selected⟧ /, ''));
-  const prompt = detectPlainPrompt(plain.join('\n'), agent, viewportRows, styled);
+  const prompt = detectPlainPrompt(plain.join('\n'), agent, viewportRows, styled, observe);
+  // Compare the physical prompt region before any answering normalisation.
+  if (prompt) identifyVisibleDecision(prompt.options, original, prompt.rows, styled, readCells?.());
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>
     original[row]?.startsWith(SELECTED_OPTION_MARKER) ? [index] : []);
   return selected.length === 1 ? { ...prompt, selectedOption: selected[0] } : prompt;
 }
 
-function detectPlainPrompt(screen: string, agent: string, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
+function detectPlainPrompt(screen: string, agent: string, viewportRows: number | undefined, styled: readonly StyledLine[] | undefined, observe: boolean): DetectedPrompt | null {
   const raw = screen.split('\n');
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
@@ -227,7 +232,7 @@ function detectPlainPrompt(screen: string, agent: string, viewportRows?: number,
 
   // A dialog a program draws on its own screen, recognised by its signature
   // (`dialogs.ts`): the most specific test there is, so it goes first.
-  const dialog = dialogPrompt(raw, undefined, undefined, agent);
+  const dialog = dialogPrompt(raw, undefined, undefined, agent, observe);
   if (dialog !== null) return dialog;
   if (moduleFor(agent)?.incompleteMenu?.(raw)) return null;
 
@@ -260,14 +265,18 @@ function detectPlainPrompt(screen: string, agent: string, viewportRows?: number,
   const last = lines[lines.length - 1]!;
   if (isYesNo(last.text) && !busy(last.text)) {
     const question = normalise(last.text);
-    return { question, options: [], signature: question, rows: [last.index, last.index], basis: 'frame' };
+    const options: string[] = [];
+    reportRegion(options, 0, last.index);
+    return { question, options, signature: question, rows: [last.index, last.index], basis: 'frame' };
   }
 
   // A bare press-enter wait (the Codex onboarding screens): the last content
   // line asks for enter and nothing below it can contradict that.
   if (rows.some(shape => shape.footer?.test(last.text))) {
     const question = normalise(last.text);
-    return { question, options: [], signature: question, rows: [last.index, last.index], basis: 'frame' };
+    const options: string[] = [];
+    reportRegion(options, 0, last.index);
+    return { question, options, signature: question, rows: [last.index, last.index], basis: 'frame' };
   }
 
   return null;
@@ -330,7 +339,8 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
   // The message runs from the headline down to the first row, less the
   // `...` clack draws where it has scrolled rows out of view. A step with no
   // message of its own is asked by the message logged just above it.
-  const message = headline[1] === undefined ? (shapes.find(shape => shape.clackMessage)?.clackMessage?.(raw, top - 1) ?? []) : [headline[1]];
+  const logged = headline[1] === undefined ? shapes.find(shape => shape.clackMessage)?.clackMessage?.(raw, top - 1) : undefined;
+  const message = headline[1] === undefined ? logged?.lines ?? [] : [headline[1]];
   const options: string[] = [];
   const optionRows: number[] = [];
   let radios = 0;
@@ -357,6 +367,7 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
   // and the hint clack draws in brackets beside the focused or checked row.
   const withoutHint = (option: string): string => option.replace(/ \(.*$/, '');
   const question = normalise(message.join(' ')) || withoutHint(options[0] ?? '');
+  if (logged) reportRegion(options, logged.firstRow, after - 1);
   return {
     question,
     options,
@@ -516,8 +527,9 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   const nothingBelow = below.every((line) => RULE_LINE.test(line.text));
   // A question mark above the bare bar that closes an older Grok command is
   // reasoning. The command below that bar is claimed on its own, further down.
-  const commandStart = (shapes.find(shape => shape.commandStart)?.commandStart?.(raw, blockStart) ?? blockStart);
   let question = findQuestion(tail, blockStart, shapes);
+  const command = shapes.find(shape => shape.commandRegion)?.commandRegion?.(raw, blockStart, question?.index);
+  const commandStart = command?.firstRow ?? blockStart;
   if (question !== null && commandStart < blockStart && question.index < commandStart) question = null;
 
   let live: boolean;
@@ -568,7 +580,6 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   // the stall clock on every selection change would let a held prompt
   // evade the threshold forever. Normalise filled radios to hollow in the
   // signature only; `options` keeps the live state for the consumer.
-  const stable = (text: string): string => text.replace(/\([•●]\)/g, '(○)');
   // From the question, when one is found, down to the last option row:
   // what a program draws between the two belongs to the question too.
   // With no question, an older Grok box still owns the command text a bare
@@ -576,11 +587,16 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   // carries command evidence.
   let start = question?.index ?? blockStart;
   if (question === null) start = Math.min(start, commandStart);
+  const stableOptions = options.map(radioLabel);
+  const notice = command?.notice;
+  if (notice) reportRegion(options, Math.min(start, commandStart), raw.length - 1);
+  else reportRegion(options, 0, raw.length - 1);
   return {
-    question: headline,
+    question: command?.commandText ?? headline,
     options,
+    ...(notice ? { notice } : {}),
     optionRows: rows.map((row) => row.line.index),
-    signature: [headline, ...options].map(stable).join(' | '),
+    signature: [radioLabel(headline), ...stableOptions].join(' | '),
     rows: [start, blockEnd],
     basis,
   };
@@ -680,12 +696,12 @@ function firstMatch(patterns: (RegExp | undefined)[], text: string): RegExpExecA
 }
 
 /** Each session owns its own settling clocks. A bare wait target retains the shared fallback. */
-export function createPromptReader(agent = 'generic', settleAll = false): (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number) => DetectedPrompt | null {
+export function createPromptReader(agent = 'generic', settleAll = false): (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number, observe?: boolean, readCells?: () => readonly PromptCellRow[] | undefined) => DetectedPrompt | null {
   const modules = settleAll ? AGENT_MODULES : [moduleFor(agent)];
   const settlers = modules.flatMap(module => module?.createPromptSettler === undefined ? [] : [module.createPromptSettler()]);
-  return (screen, now = Date.now(), styled, viewportRows) => {
-    let prompt = detectPrompt(screen, agent, viewportRows, styled);
-    for (const settler of settlers) prompt = settler.settle(prompt, screen, now, styled);
+  return (screen, now = Date.now(), styled, viewportRows, observe = true, readCells) => {
+    let prompt = detectPrompt(screen, agent, viewportRows, styled, observe, readCells);
+    for (const settler of settlers) prompt = settler.settle(prompt, screen, now, styled, observe);
     return prompt;
   };
 }

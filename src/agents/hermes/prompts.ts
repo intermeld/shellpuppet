@@ -91,6 +91,7 @@ export function activePrompt(raw: readonly string[], styled?: readonly StyledLin
   if (selected === undefined || (approval ? options.join('\n') !== permission.join('\n') :
     options.length < 2 || options.at(-1) !== 'Other (type your answer)')) return null;
   return { question, options, optionRows, selectedOption: selected, rows: [top, hint],
+    ...(approval ? { notice: { kind: 'permission' as const, options: permission } } : {}),
     signature: rows.slice(top, bottom + 1).join('\n'), basis: 'frame' };
 }
 

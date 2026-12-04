@@ -38,10 +38,12 @@
 import { readingContext } from './readingContext.js';
 import { BUILT_IN_DIALOGS, promptShapesFor } from '../agents/index.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
+import { reportRegion } from './promptText.js';
 import type { DetectedPrompt } from './promptDetector.js';
 
 /** One program's dialog, as data. The shape of a `prompts.dialogs` entry. */
 export interface DialogSignature {
+  safeOptions?: readonly string[];
   /** Which program draws it, for the person reading the list. */
   name: string;
   /** A regular expression for the dialog's title, matched against one line. */
@@ -70,6 +72,7 @@ export { BUILT_IN_DIALOGS } from '../agents/index.js';
 
 export interface CompiledDialog {
   name: string;
+  safeOptions?: readonly string[];
   source: string;
   title: RegExp;
   choices: RegExp;
@@ -127,6 +130,7 @@ export function compileDialogs(list: readonly unknown[], builtIn = false): {
     try {
       dialogs.push({
         name,
+        safeOptions: builtIn ? (entry as DialogSignature).safeOptions : undefined,
         source: `${title} / ${choices}`,
         title: new RegExp(title, 'u'),
         choices: new RegExp(choices, 'u'),
@@ -182,7 +186,7 @@ const matchedRules = new WeakMap<DetectedPrompt, CompiledDialog>();
 /** A held prompt loses its repaint grace when its own dialog rule is replaced. */
 export function dialogRuleRemoved(prompt: DetectedPrompt, current: readonly CompiledDialog[]): boolean {
   const rule = matchedRules.get(prompt);
-  return rule !== undefined && !current.includes(rule);
+  return rule !== undefined && !rule.builtIn && !current.includes(rule);
 }
 
 /** A recognised dialog on screen, or null. `now` is the time of the scan. */
@@ -191,6 +195,7 @@ export function dialogPrompt(
   dialogs: readonly CompiledDialog[] = readingContext.getStore()?.dialogs() ?? active,
   now: number = Date.now(),
   agent = 'generic',
+  observe = true,
 ): DetectedPrompt | null {
   const allowed = new Set(promptShapesFor(agent).flatMap(shape => shape.kind === 'dialog' ? [shape.signature.name] : []));
   for (const dialog of dialogs) {
@@ -201,6 +206,7 @@ export function dialogPrompt(
       found = withRegexBudget(dialog.source, () => matchDialog(raw, dialog));
     } catch (error) {
       if (!(error instanceof RegexBudgetError)) throw error;
+      if (!observe) continue;
       // Set aside rather than tried on every scan, and reported each time it
       // trips: a person reading daemon.log sees whether a signature keeps
       // running long or tripped once under load.
@@ -210,7 +216,7 @@ export function dialogPrompt(
       else reportOverBudget(dialog.name, dialog.builtIn);
     }
     if (found !== null) {
-      if (!dialog.builtIn) matchedRules.set(found, dialog);
+      matchedRules.set(found, dialog);
       return found;
     }
   }
@@ -258,10 +264,17 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
       const frame = [...new Set(titleLine.slice(0, title.index + title[0].length - titleText.length))].filter(
         (ch) => /[─-╿]/u.test(ch),
       );
+      // A title and choices locate a dialog but do not bound any description
+      // below the choices. Custom rules can also have a target above the title.
+      reportRegion(options, dialog.builtIn ? t : 0, raw.length - 1);
       const request = requestText(raw.slice(t + 1, c), frame);
       return {
         question,
         options,
+        ...(dialog.builtIn && dialog.safeOptions ? { notice: {
+          kind: 'permission' as const,
+          options: options.filter(label => dialog.safeOptions!.includes(label)),
+        } } : {}),
         signature: [dialog.name, question, request, ...options].join(' | '),
         // The title down to the row of choices, the request between them included.
         rows: [t, c],

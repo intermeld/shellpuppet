@@ -81,6 +81,7 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
   })) return null;
   return {
     question: question.text,
+    notice: { kind: 'permission' },
     options,
     selectedOption,
     optionRows,
@@ -95,14 +96,14 @@ export class MusePromptSettler {
   private menu: string | null = null;
   private since = 0;
 
-  settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
+  settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[], observe = true): DetectedPrompt | null {
     if (prompt === null) {
-      this.menu = null;
+      if (observe) this.menu = null;
       return null;
     }
     if (!prompt.question.startsWith('Would ') || !prompt.signature.includes('Stage ') ||
       prompt.optionRows === undefined) {
-      this.menu = null;
+      if (observe) this.menu = null;
       return prompt;
     }
     const atRow = styled?.[prompt.rows[0]];
@@ -111,12 +112,13 @@ export class MusePromptSettler {
     const bold = heading !== undefined && heading.spans.some((span) =>
       span.bold && span.to - span.from >= prompt.question.length / 2);
     if (bold) {
-      this.menu = null;
+      if (observe) this.menu = null;
       return prompt;
     }
     // The heading to the last option row: a status footer below may tick.
     const block = screen.split('\n').slice(prompt.rows[0], prompt.rows[1] + 1).join('\n');
     if (block !== this.menu) {
+      if (!observe) return null;
       this.menu = block;
       this.since = now;
     }

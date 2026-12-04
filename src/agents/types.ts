@@ -23,8 +23,10 @@ export interface PromptRows {
   busy?: RegExp;
   keyHint?: RegExp;
   questionPrefix?: RegExp;
-  commandStart?: (raw: string[], firstOption: number) => number;
-  clackMessage?: (raw: string[], index: number) => string[];
+  commandRegion?: (raw: string[], firstOption: number, questionRow: number | undefined) => {
+    firstRow: number; commandText?: string; notice?: DetectedPrompt['notice'];
+  } | undefined;
+  clackMessage?: (raw: string[], index: number) => { lines: string[]; firstRow: number } | undefined;
 }
 export type PromptShape =
   | { kind: 'dialog'; signature: DialogSignature }
@@ -32,7 +34,7 @@ export type PromptShape =
   | PromptRows;
 
 export interface PromptSettler {
-  settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[]): DetectedPrompt | null;
+  settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[], observe?: boolean): DetectedPrompt | null;
 }
 export interface ReadingContext {
   matches: (line: StyledLine, test: CompiledSignature['composer']) => boolean;

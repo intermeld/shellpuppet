@@ -1,5 +1,5 @@
-import type { PromptShape } from '../types.js';
-import { normalise } from '../../core/promptText.js';
+import type { PromptRows, PromptShape } from '../types.js';
+import { reportRegion, normalise, radioLabel } from '../../core/promptText.js';
 import { actionBox } from './actionBox.js';
 
 /**
@@ -19,8 +19,9 @@ const GROK_BARE_BAR = /^ {2}│\s*$/;
  * still closed off by it.
  */
 const GROK_REASONING_START = /^ {2}│ {2}♦ Thinking|^ {3}[|/\\-] \S/;
-/** A `$` on a command row, or a `:` continuation of one. */
-const GROK_COMMAND_MARK = /\$|^ {2}│ {2}:/;
+const GROK_CONTINUATION = /^ {2}│ {2}:/u;
+// A trailing $? is a shell status token. A separate question mark can end a chooser headline.
+const GROK_PLAIN_QUESTION = /(?<!\$)\?\s*$/u;
 
 /**
  * An option with its key after it, as Grok's folder-trust question draws
@@ -37,27 +38,34 @@ const KEY_HINT_ROW = /^(\s*)(\S.*?)\s{2,}([a-z])$/i;
  * a `$`, or a `:` continuation. Otherwise the run is the same shape as
  * reasoning, and the radios stay the start.
  */
-function commandAboveRadios(raw: string[], firstOption: number): number {
+const commandAboveRadios: NonNullable<PromptRows['commandRegion']> = (raw, firstOption, questionRow) => {
   const text = (index: number): string => (raw[index] ?? '').trimEnd();
-  if (!/^ {2}│ {2}\d+ \([○•●]\) /.test(text(firstOption))) return firstOption;
+  if (!/^ {2}│ {2}\d+ \([○•●]\) /.test(text(firstOption))) return undefined;
   const above = firstOption - 1;
-  // The one bare bar between the command and the radios may be crossed.
-  // Text sitting directly on the radios is the command itself.
   const gap = GROK_BARE_BAR.test(text(above));
-  let cursor = gap ? above - 1 : above;
-  let start = firstOption;
-  let sawText = false;
-  let sawEvidence = false;
-  while (cursor >= 0 && GROK_BAR_TEXT.test(text(cursor)) && !GROK_REASONING_START.test(text(cursor))) {
-    sawText = true;
-    if (GROK_BOX_QUESTION.test(text(cursor)) || GROK_COMMAND_MARK.test(text(cursor))) sawEvidence = true;
-    start = cursor;
-    cursor--;
-  }
-  if (!sawText || !sawEvidence) return firstOption;
-  if (GROK_BARE_BAR.test(text(cursor)) || GROK_REASONING_START.test(text(cursor))) return start;
-  return firstOption;
-}
+  const end = gap ? above : firstOption;
+  let cursor = end - 1;
+  while (cursor >= 0 && GROK_BAR_TEXT.test(text(cursor)) && !GROK_REASONING_START.test(text(cursor))) cursor--;
+  const start = cursor + 1;
+  const closed = GROK_BARE_BAR.test(text(cursor)) || GROK_REASONING_START.test(text(cursor));
+  // Without the upper boundary, only a box question already found by the
+  // reader can claim the command below it. A leading dollar may be prose.
+  const croppedQuestion = cursor < 0 && questionRow === start && GROK_BOX_QUESTION.test(text(start)) && start + 1 < end;
+  if (!closed && !croppedQuestion) return undefined;
+
+  const lines = raw.slice(start, end);
+  const marked = lines.some(line => GROK_BOX_QUESTION.test(line.trimEnd()) || GROK_CONTINUATION.test(line));
+  const hasDollar = lines.some(line => line.includes('$'));
+  if (!marked && !hasDollar) return undefined;
+
+  // A dollar anywhere retains the block. An unmarked question such as
+  // "Is $25 within budget?" can own those rows and still be an ordinary chooser.
+  const permission = marked || lines.some(line => line.includes('$') &&
+    (line.startsWith('  │  $ ') || !GROK_PLAIN_QUESTION.test(line)));
+  const commandText = permission && hasDollar
+    ? lines.map(line => line.slice(5).replace(/^> /u, '')).join('\n') : undefined;
+  return { firstRow: start, commandText, notice: permission ? { kind: 'permission' } : undefined };
+};
 
 /** Numbered radio choices are also a generic chooser shape. */
 export const radioRows: PromptShape = {
@@ -73,9 +81,10 @@ const actionMenu: PromptShape = {
     if (!box) return null;
     const options = raw.slice(box.firstOption, box.bottom).map((line) => normalise(line.slice(5)));
     const question = box.question === undefined ? options[0]! : normalise(box.question);
-    const signature = [question, ...options].join(' | ').replace(/\([•●]\)/gu, '(○)');
+    const signature = [radioLabel(question), ...options.map(radioLabel)].join(' | ');
+    reportRegion(options, box.top, raw.length - 1);
     return {
-      question, options, signature, selectedOption: box.selectedRow - box.firstOption,
+      question, options, signature, notice: { kind: 'permission' }, selectedOption: box.selectedRow - box.firstOption,
       optionRows: options.map((_, index) => box.firstOption + index),
       // Only the styled claim establishes ownership of the command and action.
       rows: [box.firstOption, box.bottom - 1], basis: 'frame',
@@ -85,5 +94,5 @@ const actionMenu: PromptShape = {
 
 export const prompts: PromptShape[] = [actionMenu, radioRows, {
   kind: 'rows', keyHint: KEY_HINT_ROW,
-  questionPrefix: GROK_BOX_QUESTION, commandStart: commandAboveRadios,
+  questionPrefix: GROK_BOX_QUESTION, commandRegion: commandAboveRadios,
 }];

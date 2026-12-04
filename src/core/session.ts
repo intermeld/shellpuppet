@@ -15,6 +15,7 @@
  */
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
+import { reportingChunks } from './terminalReports.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource } from '../agents/types.js';
@@ -30,6 +31,7 @@ import { ensureSpawnHelperExecutable, explainSpawnFailure, loadNodePty } from '.
 import { ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
+import { decisionForReport, REPORT_REPAINT_GRACE_MS, type PromptCellRow } from './promptText.js';
 import { detectPrompt, createPromptReader, StalePromptGuard } from './promptDetector.js';
 import { waitFor } from './waiter.js';
 import { readinessFor, trackReadiness, waitUntilReady } from './readiness.js';
@@ -57,6 +59,14 @@ import {
   SESSION_IDENTITY_ENV_NAMES,
   validResumeId,
 } from './types.js';
+
+interface PromptFrame {
+  inputRevision: number;
+  resizeRevision: number;
+  cells: readonly PromptCellRow[];
+  styles?: readonly StyledLine[];
+  height: number;
+}
 
 interface MailNudge {
   line: string;
@@ -859,6 +869,10 @@ export class Session implements WaitTarget {
   private confirmedMailVersion = 0;
   /** Non-empty input from a person or nudge, excluding terminal reports. */
   private promptInputRevision = 0;
+  reportInputRevision = 0;
+  reportResizeRevision = 0;
+  private reportTracked = false;
+  private reflow?: { revision: number; until: number; decision?: string | null };
   /** Every queued PTY write, including terminal reports, preserves submit ordering. */
   private writeQueueVersion = 0;
   private inputQueueVersion = 0;
@@ -962,7 +976,14 @@ export class Session implements WaitTarget {
       onFault: (error) => this.failRenderer(error) });
     this.stallInk = this.agentModule?.stalls === undefined ? undefined :
       this.renderer.watchForeground(this.agentModule.stalls.flatMap(shape => shape.marker.fg));
-    if (this.agentModule?.stalls !== undefined) this.renderer.onResize(() => this.noteStallResize(true));
+    this.renderer.onResize(() => {
+      this.reportResizeRevision++;
+      if (this.reportTracked) {
+        this.reflow = { revision: this.reportResizeRevision, until: performance.now() + REPORT_REPAINT_GRACE_MS };
+        queueMicrotask(() => this.observeReportReflow());
+      }
+      if (this.agentModule?.stalls !== undefined) this.noteStallResize(true);
+    });
 
     // cols/rows say where to START, and nothing more: a size that also froze
     // the grid would leave a viewer with a grid it could not change, and a
@@ -1111,6 +1132,7 @@ export class Session implements WaitTarget {
       this.modeScanTail = scan.slice(-MODE_SCAN_TAIL_CHARS);
       this.outputVersion++;
       const rendered = this.renderer.write(data);
+      if (this.reflow && this.reflow.decision === undefined) void rendered.then(() => this.observeReportReflow());
       if (this.agentModule?.stalls !== undefined) {
         void rendered.then(() => {
           if (this.stallTracker.tracking || this.stallInk?.possible) this.deferStall();
@@ -1310,8 +1332,10 @@ export class Session implements WaitTarget {
   }
 
   // ------------------------------------------------------------- WaitTarget
-  getScreen(): string {
-    return this.renderer.snapshot().screen;
+  get noticeObservationPending(): boolean { return this.renderer.hasPendingWrites || this.stallScheduled !== null; }
+
+  getScreen(observe = true): string {
+    return this.renderer.snapshot(observe).screen;
   }
   lastChangeAt(): number {
     return this.lastChange;
@@ -1373,6 +1397,7 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!terminalReport && data.length > 0) this.noteRawInput(data);
       this.pty.write(data);
+      if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) this.reportInputRevision++;
     });
   }
 
@@ -1546,6 +1571,7 @@ export class Session implements WaitTarget {
       let typedChars = 0;
       try {
         await this.writeData(batch.line, chunk => {
+          if (chunk.length) this.reportInputRevision++;
           if (typedChars === 0) onWrite?.();
           typedChars += chunk.length;
         });
@@ -1617,6 +1643,7 @@ export class Session implements WaitTarget {
     attempt.queued = before.queued;
     const output = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
+    this.reportInputRevision++;
     const keyedAt = performance.now();
     const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
       ? keyedAt + NUDGE_QUIET_MS : undefined;
@@ -1876,6 +1903,10 @@ export class Session implements WaitTarget {
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
     onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void): Promise<string | null> {
+    const hasInput = reportingChunks(data);
+    const onAccepted = (chunk: string) => {
+      if (hasInput(chunk.length)) this.reportInputRevision++;
+    };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
     if (ready !== undefined) await this.renderer.flush();
@@ -1941,7 +1972,7 @@ export class Session implements WaitTarget {
         this.pendingTurnBusy = false;
         this.pendingQuietSince = this.pendingClock();
       }
-      await this.writeData(body);
+      await this.writeData(body, onAccepted);
       const bodyInputVersion = this.inputVersion;
       const bodyWrittenAt = Date.now();
       try {
@@ -2003,6 +2034,7 @@ export class Session implements WaitTarget {
           throw new Error(`Session ${this.id} exited while input was being written.`);
         }
         this.pty.write(key);
+        onAccepted(key);
         if (!nudge) {
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(body, key, queuedWriteVersion,
@@ -2026,7 +2058,7 @@ export class Session implements WaitTarget {
       return screen;
     }
 
-    await this.writeData(data);
+    await this.writeData(data, onAccepted);
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
     return screen;
@@ -2079,6 +2111,7 @@ export class Session implements WaitTarget {
         message: 'Submit key sent; the composer changed before a retry.' };
     }
     this.pty.write(key);
+    this.reportInputRevision++;
     await new Promise((resolve) => setTimeout(resolve, settleMs));
     await this.renderer.flush();
     if (this.writeQueueVersion !== queuedWriteVersion) {
@@ -2236,11 +2269,41 @@ export class Session implements WaitTarget {
     if (options.hold !== undefined) this.geometryHeldFlag = options.hold;
   }
 
-  answerablePrompt(screen: string, now = Date.now(), visibleStyles?: readonly StyledLine[]): ReturnType<typeof detectPrompt> {
+  trackReport(tracked: boolean): void {
+    this.reportTracked = tracked;
+    this.reflow = undefined;
+  }
+
+  canCarryResize(previous: number, identity: string): boolean {
+    const candidate = this.reflow;
+    return !!candidate && candidate.revision === previous + 1 &&
+      (candidate.decision === undefined ? performance.now() < candidate.until : candidate.decision === identity);
+  }
+
+  /** Observe only the first complete decision after geometry changes, without advancing the prompt reader. */
+  private observeReportReflow(): void {
+    const candidate = this.reflow;
+    if (!candidate || candidate.decision !== undefined) return;
+    if (performance.now() >= candidate.until || this.exitedFlag || this.isKilled) {
+      candidate.decision = null;
+      return;
+    }
+    try {
+      const { screen, lines, rows, promptRows } = this.renderer.snapshot(false);
+      const prompt = this.stallState?.reason === 'server-lost' ? null :
+        detectPrompt(screen, this.agent, rows, this.renderer.promptStyles(lines), false, () => promptRows);
+      if (prompt) candidate.decision = decisionForReport(prompt.options) ?? null;
+    } catch {
+      candidate.decision = null;
+    }
+  }
+
+  answerablePrompt(screen: string, now = Date.now(), visibleStyles?: readonly StyledLine[], observe = true,
+    frame?: PromptFrame): ReturnType<typeof detectPrompt> {
     if (this.stallState?.reason === 'server-lost') return null;
-    const styled = visibleStyles ?? (this.agentModule?.createPromptSettler !== undefined
+    const styled = frame ? frame.styles : visibleStyles ?? (this.agentModule?.createPromptSettler !== undefined
       ? this.renderer.styledLines().lines : this.renderer.promptStyles(screen.split('\n')));
-    return this.promptReader(screen, now, styled, this.renderer.rows);
+    return this.promptReader(screen, now, styled, frame?.height ?? this.renderer.rows, observe, () => frame?.cells ?? this.renderer.promptRows());
   }
 
   // ----------------------------------------------------------------- output
@@ -2282,6 +2345,8 @@ export class Session implements WaitTarget {
   get resumeId(): string | null {
     return this.observedFileResumeId ?? this.observedResumeId ?? this.launchProfile?.resumeId ?? null;
   }
+
+  stallAgeMs(): number { return this.stallTracker.ageMs(); }
 
   getStalled(): StallState | undefined { return this.stallState; }
 
@@ -2537,9 +2602,16 @@ export class Session implements WaitTarget {
     return { ...captured, state: captured.state + (hidden ? CURSOR_HIDE : '') };
   }
 
-  async snapshot(): Promise<ScreenSnapshot> {
+  async snapshot(includePromptFrame = false): Promise<ScreenSnapshot & { promptFrame?: PromptFrame }> {
     await this.renderer.flush();
     await this.stallScheduled;
+    return this.currentSnapshot(includePromptFrame);
+  }
+
+  /** Capture the rendered grid synchronously, including its generation for the prompt scanner. */
+  currentSnapshot(includePromptFrame = false): ScreenSnapshot & { promptFrame?: PromptFrame } {
+    const inputRevision = this.reportInputRevision;
+    const resizeRevision = this.reportResizeRevision;
     const rendered = this.renderer.snapshot();
     // Every look at the screen is evidence for the stale-prompt guard. A
     // snapshot that finds no prompt, or a different one, is what lets a later
@@ -2558,6 +2630,10 @@ export class Session implements WaitTarget {
       exited: this.exitedFlag,
       exitCode: this.exitCode,
       screen: rendered.screen,
+      ...(includePromptFrame ? { promptFrame: {
+        inputRevision, resizeRevision, cells: rendered.promptRows, height: rendered.rows,
+        styles: styled ?? (this.agentModule?.createPromptSettler ? this.renderer.styledLines().lines : undefined),
+      } } : {}),
     };
   }
 
