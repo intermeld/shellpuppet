@@ -155,6 +155,9 @@ questions and verifying typed prompts.
 
 ## Listing and supervising sessions
 
+On Windows, `shellpuppet daemon status` shows how many ended sessions still await console
+host release. The JSON field is `pendingConsoleHostReleases`.
+
 `shellpuppet snap <id> --wider 200x80` temporarily enlarges the terminal
 for a screen read, then restores the previous grid and its controller.
 It waits for 250 ms of quiet after the resize, capped at 1500 ms by

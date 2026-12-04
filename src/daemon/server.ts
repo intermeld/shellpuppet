@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
+import { pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
@@ -1412,6 +1413,9 @@ export class Daemon {
   }
 
   private async doStop(): Promise<void> {
+    // Count from stop entry, including killAll. Leave room inside the CLI's
+    // 65 s process-exit budget and the embedded daemon's 10 s listener wait.
+    const hostDeadline = Date.now() + (this.options.exitProcessOnStop ? 45_000 : 5_000);
     if (this.idleTimer !== null) clearInterval(this.idleTimer);
     if (this.raceCheckTimer !== null) clearTimeout(this.raceCheckTimer);
     if (this.statePublishTimer !== null) clearInterval(this.statePublishTimer);
@@ -1444,6 +1448,7 @@ export class Daemon {
     }
 
     await this.manager.killAll();
+    const hostSweep = process.platform === 'win32' ? sweepConsoleHostsOnStop(hostDeadline) : undefined;
     if (this.folderPickerDone !== null) {
       let pickerWaitTimer: NodeJS.Timeout | undefined;
       await Promise.race([
@@ -1474,6 +1479,7 @@ export class Daemon {
     // Only now terminate lingering keep-alive connections, so close() cannot hang.
     this.server.closeAllConnections();
     await listenerClosed;
+    if (hostSweep) await hostSweep;
     this.logger.info('daemon stopped');
   }
 
@@ -3393,6 +3399,7 @@ export class Daemon {
         const report = this.environmentReport();
         json(res, 200, url.searchParams.get('include') === 'config' ? {
           ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
+          ...(process.platform === 'win32' ? { pendingConsoleHostReleases: pendingConsoleHostReleases() } : {}),
         } : report);
         return;
       }
