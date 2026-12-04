@@ -11,6 +11,7 @@ import {
   CONSOLE_HOST_QUERY_TIMEOUT_MS,
   TRACK_WINDOWS_CONSOLE_HOST,
   createConsoleHostQueue,
+  endConsoleHostProcesses,
   listConsoleHosts,
   queryFailureReason,
   queueConsoleHostEnd,
@@ -23,6 +24,7 @@ const listed = vi.hoisted(() => ({
   timeout: undefined as number | undefined,
   stdout: '',
   endScripts: [] as string[],
+  endCommandLengths: [] as number[],
 }));
 
 vi.mock('node:child_process', () => ({
@@ -33,6 +35,11 @@ vi.mock('node:child_process', () => ({
     const script = commandArgs.join('\n');
     if (script.includes('$proc.Kill()')) {
       listed.endScripts.push(script);
+      // Windows quotes arguments containing whitespace and escapes embedded
+      // quotes and the backslashes next to them. Include argv[0] and the NUL.
+      const command = [String(args[0]), ...commandArgs].map(arg => /[\s"]/.test(arg)
+        ? '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/u, '$1$1') + '"' : arg).join(' ');
+      listed.endCommandLengths.push(command.length + 1);
       const pids = [...script.matchAll(/\$targetId = (\d+)/g)].map((match) => match[1]);
       callback(null, pids.map((pid) => `${pid ?? ''} 0`).join('\n'));
       return { unref(): void {} };
@@ -381,6 +388,32 @@ describe('createConsoleHostQueue', () => {
         { id: 'ended', pid: 50, reason: 'host near another session window' });
       expect(log).toHaveBeenCalledTimes(4);
       expect(endProcess).not.toHaveBeenCalled();
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('uses one lookup for a backlog and fits each checked end on a Windows command line', async () => {
+    vi.useFakeTimers();
+    try {
+      // The largest Windows PID has ten digits. Exercise the helper with
+      // an even wider integer timestamp than Windows can supply.
+      const hosts = Array.from({ length: 61 }, (_, i) =>
+        host({ pid: 4_294_967_295 - i, creationTime: -8_640_000_000_000_000 + i * 100 }));
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockRejectedValue(new Error('busy'));
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list,
+        endBatch: entries => endConsoleHostProcesses(entries.map(({ host: h }) => h)),
+      });
+      const ended = vi.fn();
+      for (const h of hosts) queue.push({ id: String(h.pid),
+        window: { t0: h.creationTime, t1: h.creationTime }, log: ended });
+      await vi.advanceTimersByTimeAsync(3);
+      listed.endCommandLengths = [];
+      list.mockResolvedValue(hosts);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(Math.max(...listed.endCommandLengths)).toBeLessThanOrEqual(32_767);
+      expect(listed.endCommandLengths.length).toBeGreaterThan(1);
+      expect(ended.mock.calls.filter(([, message]) => message === 'console host ended')).toHaveLength(hosts.length);
       expect(queue.pendingCount).toBe(0);
     } finally { vi.useRealTimers(); }
   });
