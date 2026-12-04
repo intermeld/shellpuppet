@@ -1,17 +1,19 @@
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionManager } from '../../src/core/manager.js';
 import { queueConsoleHostEnd, sweepConsoleHostsOnStop, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 
-const query = vi.hoisted(() => ({ calls: 0, busy: true }));
+const query = vi.hoisted(() => ({ calls: 0, busy: true, timeout: 0 }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
-    execFile(file: string, args: string[], options: object, callback: (error: Error | null, stdout: string) => void) {
+    execFile(file: string, args: string[], options: { timeout?: number }, callback: (error: Error | null, stdout: string) => void) {
       if (file === 'powershell.exe' && args.some(arg => arg.includes(`Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)}"`))) {
         query.calls++;
+        query.timeout = options.timeout ?? 0;
         callback(query.busy ? Object.assign(new Error('busy'), { killed: true }) : null, '');
         return { unref() {} };
       }
@@ -112,6 +114,30 @@ describe('daemon status and stop with pending console host releases', () => {
       expect(deadline).toBeLessThanOrEqual(Date.now() + 63_000);
     } finally {
       stop.mockRestore();
+      await daemon.stop();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('allows a host lookup after live embedded teardown and charges the time already spent', async () => {
+    const daemon = await startTestDaemon();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const live = vi.spyOn(SessionManager.prototype, 'liveCount').mockReturnValue(2);
+    const teardown = vi.spyOn(SessionManager.prototype, 'killAll').mockImplementation(() => {
+      clock.mockReturnValue(start + 12_000);
+      queueConsoleHostEnd({ id: 'ended-by-stop', window: { t0: 0, t1: 0 }, log: vi.fn() });
+      return Promise.resolve();
+    });
+    try {
+      query.busy = false;
+      query.calls = 0;
+      await daemon.daemon.stop();
+      expect(query.calls).toBe(1);
+      expect(query.timeout).toBe(33_000);
+    } finally {
+      teardown.mockRestore();
+      live.mockRestore();
+      clock.mockRestore();
       await daemon.stop();
     }
   });

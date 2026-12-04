@@ -1413,10 +1413,12 @@ export class Daemon {
   }
 
   private async doStop(clientHostDeadline?: number): Promise<void> {
-    // Count from stop entry, including killAll. Leave room inside the CLI's
-    // 65 s process-exit budget and the embedded daemon's 10 s listener wait.
+    // The embedded listener closes before killAll. When shutdown ends live
+    // sessions, allow their host lookup the same bounded time as standalone
+    // teardown. An already idle embedded daemon can finish promptly.
+    const tearingDown = this.options.exitProcessOnStop || (process.platform === 'win32' && this.liveSessions > 0);
     const hostDeadline = Math.min(clientHostDeadline ?? Infinity,
-      Date.now() + (this.options.exitProcessOnStop ? 45_000 : 5_000));
+      Date.now() + (tearingDown ? 45_000 : 5_000));
     if (this.idleTimer !== null) clearInterval(this.idleTimer);
     if (this.raceCheckTimer !== null) clearTimeout(this.raceCheckTimer);
     if (this.statePublishTimer !== null) clearInterval(this.statePublishTimer);
