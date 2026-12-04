@@ -475,6 +475,30 @@ describe('createConsoleHostQueue', () => {
     } finally { listed.replyToEnd = undefined; vi.useRealTimers(); }
   });
 
+  it.each([4, 5, 6])('checks the active stop budget when an older command finishes after %i ms', async elapsed => {
+    vi.useFakeTimers();
+    try {
+      let finishFirst!: () => void;
+      const timeouts: (number | undefined)[] = [];
+      listed.replyToEnd = (pids, reply, timeout) => {
+        timeouts.push(timeout);
+        const finish = () => reply(pids.map(pid => pid + ' 0').join('\n'));
+        if (pids.length === 30) finishFirst = finish;
+        else finish();
+      };
+      const { queue, settled } = queueTwoEndCommands();
+      await vi.advanceTimersByTimeAsync(1);
+      const stopped = queue.sweepOnStop(Date.now() + 5);
+      await vi.advanceTimersByTimeAsync(elapsed);
+      finishFirst();
+      await stopped;
+      await queue.whenSettled();
+      expect(timeouts).toEqual(elapsed < 5 ? [20_000, 1] : [20_000]);
+      expect(queue.pendingCount).toBe(elapsed < 5 ? 0 : 1);
+      expect(settled.mock.calls.filter(([ok]) => ok)).toHaveLength(elapsed < 5 ? 31 : 30);
+    } finally { listed.replyToEnd = undefined; vi.useRealTimers(); }
+  });
+
   it('counts coalescing, in-flight and deferred releases until their own ends finish', async () => {
     vi.useFakeTimers();
     try {

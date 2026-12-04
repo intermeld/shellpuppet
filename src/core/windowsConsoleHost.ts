@@ -91,6 +91,7 @@ export interface QueuedConsoleHost {
 export interface ConsoleHostQueue {
   push(item: QueuedConsoleHost): void;
   readonly pendingCount: number;
+  limitEndCommands(deadline: number): void;
   sweepOnStop(deadline: number): Promise<void>;
   /** Wait for prompt and in-flight work. Releases in backoff can outlive this wait. */
   whenSettled(): Promise<void>;
@@ -250,6 +251,9 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sweepTimer: ReturnType<typeof setTimeout> | null = null;
   let state: 'running' | 'stopping' | 'stopped' = 'running';
+  // An outstanding lookup or command keeps its generation's deadline even
+  // after a successor has started using the queue.
+  let commandBudget = { deadline: Infinity };
   const running = new Set<Promise<void>>();
   let retryDuringStop: ((item: PendingRelease) => void) | undefined;
 
@@ -346,6 +350,11 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     deadline?: number,
   ): Promise<void> => {
     if (items.length === 0) return;
+    if (deadline !== undefined && Date.now() >= deadline) {
+      const error = new Error('console host stop deadline reached');
+      for (const { item, pid } of items) noteEndFailure(item, pid, error);
+      return;
+    }
     if (options.endBatch) {
       let results: readonly ConsoleHostEndResult[];
       try {
@@ -420,7 +429,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       }
       return byItem;
     });
-    return { query, decisions, batchWindows, deadline };
+    return { query, decisions, batchWindows, deadline, commandBudget };
   };
 
   const run = (batch: readonly PendingRelease[], lookup = listBatch(batch), reuse = false): Promise<void> => {
@@ -448,10 +457,10 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
             toEnd.push({ item, pid: decision.pid, match: decision });
           }
         }
-        if (options.endBatch) {
-          for (const group of endCommandGroups(toEnd)) await endGroup(group, lookup.deadline);
-        } else {
-          await endGroup(toEnd, lookup.deadline);
+        const groups = options.endBatch ? endCommandGroups(toEnd) : [toEnd];
+        for (const group of groups) {
+          const limit = lookup.commandBudget.deadline;
+          await endGroup(group, limit === Infinity ? undefined : limit);
         }
       },
       (error: unknown) => {
@@ -480,8 +489,15 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       scheduleSweep();
     },
     get pendingCount(): number { return outstanding.size; },
+    limitEndCommands(deadline: number): void {
+      commandBudget.deadline = Math.min(commandBudget.deadline, deadline);
+    },
     async sweepOnStop(deadline: number): Promise<void> {
-      if (outstanding.size === 0) return;
+      commandBudget.deadline = Math.min(commandBudget.deadline, deadline);
+      if (outstanding.size === 0) {
+        commandBudget = { deadline: Infinity };
+        return;
+      }
       state = 'stopping';
       clearTimers();
       const beforeStop = [...running];
@@ -526,6 +542,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
         expired = true;
         retryDuringStop = undefined;
         clearTimeout(bound);
+        commandBudget = { deadline: Infinity };
         state = 'stopped';
         if (pending.some(item => !atStop.has(item))) {
           // A successor queued a release while the outgoing snapshot ran.
@@ -843,9 +860,7 @@ export function sweepConsoleHostsOnStop(deadline: number): Promise<void> {
   return daemonQueue?.sweepOnStop(deadline) ?? Promise.resolve();
 }
 
-/** Queue one ended session. The list runs later, off the caller's stack. */
-export function queueConsoleHostEnd(item: QueuedConsoleHost): void {
-  if (!TRACK_WINDOWS_CONSOLE_HOST) return;
+function getDaemonQueue(): ConsoleHostQueue {
   daemonQueue ??= createConsoleHostQueue({
     parentPid: process.pid,
     list: listConsoleHosts,
@@ -856,5 +871,15 @@ export function queueConsoleHostEnd(item: QueuedConsoleHost): void {
     knownWindows: () => [...knownConsoleHostWindows].map(([window, id]) => ({ id, window })),
     resolved: (_id, window) => { knownConsoleHostWindows.delete(window); },
   });
-  daemonQueue.push(item);
+  return daemonQueue;
+}
+
+/** Apply the stop budget to outstanding commands before session teardown. */
+export function limitConsoleHostEndCommands(deadline: number): void {
+  if (TRACK_WINDOWS_CONSOLE_HOST) getDaemonQueue().limitEndCommands(deadline);
+}
+
+/** Queue one ended session. The list runs later, off the caller's stack. */
+export function queueConsoleHostEnd(item: QueuedConsoleHost): void {
+  if (TRACK_WINDOWS_CONSOLE_HOST) getDaemonQueue().push(item);
 }
