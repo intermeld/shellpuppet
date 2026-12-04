@@ -480,6 +480,28 @@ describe('createConsoleHostQueue', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['complete', 'expire'])('schedules the first successor release when the outgoing sweep can %s', async outcome => {
+    vi.useFakeTimers();
+    try {
+      let reply!: (hosts: ConsoleHostProcess[]) => void;
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockResolvedValue([])
+        .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+      const queue = createConsoleHostQueue({ parentPid: daemon, list, endProcess: vi.fn(), coalesceMs: 1 });
+      queue.push({ id: 's1', window, log: vi.fn() });
+      const stopped = queue.sweepOnStop(Date.now() + 5);
+      const settled = vi.fn();
+      queue.push({ id: 's1', window: { ...window }, log: vi.fn(), onSettled: settled });
+      if (outcome === 'expire') await vi.advanceTimersByTimeAsync(5);
+      reply([]);
+      await stopped;
+      expect(list).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await queue.whenSettled();
+      expect(settled).toHaveBeenCalledExactlyOnceWith(true);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('leaves a ready release pending when stop has already spent its budget', async () => {
     vi.useFakeTimers();
     try {
