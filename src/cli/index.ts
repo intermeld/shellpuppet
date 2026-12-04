@@ -44,11 +44,11 @@ const USAGE = `ShellPuppet: drive a real terminal session; humans watch and type
 Usage:
   shellpuppet previous [--json]                       Read sessions saved before a daemon restart
   shellpuppet schedule list [--json]                  List scheduled prompts and their last outcomes
-  shellpuppet launch <profile> [--name NAME] [--folder NAME] [--root-index N] [--folder-path PATH] [--resume-id ID]
+  shellpuppet launch <profile> [--name NAME] [--folder NAME] [--root-index N] [--folder-path PATH] [--resume-id ID] [--parent SESSION] [--parent-instance ID]
   shellpuppet start [options] <command> [args...]   Launch a program in a new session
       --label <s> --purpose <s> --cols <n> --rows <n> --cwd <dir>
       --ready-text <s> --ready-quiet <ms> --no-shell --hold --agent <name>
-      --wait-ready --ready-timeout <ms>
+      --wait-ready --ready-timeout <ms> --parent SESSION --parent-instance ID
       Pass --wait-ready when starting an agent CLI to delegate work to. It uses
       its known ready signals, or your --ready-text/--ready-quiet override.
       Returns for readiness, a question needing an answer, exit or timeout.
@@ -217,7 +217,7 @@ const VALUE_FLAGS = new Set([
   'from',
   'limit',
   'participant',
-  'folder', 'folder-path', 'root-index', 'resume-id', 'name',
+  'folder', 'folder-path', 'root-index', 'resume-id', 'name', 'parent', 'parent-instance',
   'mark-read',
 ]);
 
@@ -472,12 +472,13 @@ async function main(): Promise<void> {
       return;
     case 'launch': {
       if (parsed.positionals.length !== 1 || parsed.lists.size || [...parsed.flags.keys()].some(key =>
-        !['json', 'name', 'folder', 'folder-path', 'root-index', 'resume-id'].includes(key))) {
+        !['json', 'name', 'folder', 'folder-path', 'root-index', 'resume-id', 'parent', 'parent-instance'].includes(key))) {
         fail(2, 'launch requires one profile and accepts only profile launch options.');
       }
       const payload = await call(connection, 'POST', '/launcher/launch', { profile: parsed.positionals[0],
         name: parsed.flags.get('name'), folder: parsed.flags.get('folder'), folderPath: parsed.flags.get('folder-path'),
-        rootIndex: intFlag(parsed, 'root-index'), resumeId: parsed.flags.get('resume-id') });
+        rootIndex: intFlag(parsed, 'root-index'), resumeId: parsed.flags.get('resume-id'), parent: parsed.flags.get('parent') },
+        { expectedInstanceId: parsed.flags.has('parent-instance') ? String(parsed.flags.get('parent-instance')) : undefined });
       if (wantJson) printJson(payload);
       else console.log(`Started session ${String(payload['id'])} from profile ${String(payload['profile'])}.`);
       return;
@@ -488,6 +489,7 @@ async function main(): Promise<void> {
       const body: Body = {
         command,
         args: parsed.positionals.slice(1),
+        ...(parsed.flags.has('parent') ? { parent: parsed.flags.get('parent') } : {}),
         ...(parsed.flags.has('label') ? { label: String(parsed.flags.get('label')) } : {}),
         ...(parsed.flags.has('purpose') ? { purpose: String(parsed.flags.get('purpose')) } : {}),
         ...(parsed.flags.has('agent') ? { agent: String(parsed.flags.get('agent')) } : {}),
@@ -557,7 +559,8 @@ async function main(): Promise<void> {
       }
       if (Object.keys(plan.env).length > 0) body['env'] = plan.env;
       for (const note of plan.notes) console.error(note);
-      const result = await call(connection, 'POST', '/sessions', body);
+      const result = await call(connection, 'POST', '/sessions', body,
+        { expectedInstanceId: parsed.flags.has('parent-instance') ? String(parsed.flags.get('parent-instance')) : undefined });
       if (wantJson) printJson(result);
       else {
         console.log(`${String(result['id'])}  ${String(result['label'])}`);
@@ -597,6 +600,7 @@ async function main(): Promise<void> {
         printJson(result);
         break;
       }
+      if (typeof result['instanceId'] === 'string') console.log('Daemon instance ' + result['instanceId']);
       const sessions = result['sessions'] as SessionSummary[];
       if (sessions.length === 0) {
         console.log('no sessions');
@@ -1213,6 +1217,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         .then((response) =>
           response.status === 200 ? (response.body as {
             mode: string; exposed: string[]; configReload?: ConfigReloadStatus; pendingConsoleHostReleases?: number;
+            supervision?: { reminderMinutes: number };
           }) : undefined,
         )
         .catch(() => undefined);
@@ -1226,6 +1231,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           startedWrapped,
           ...(holdRemainingSeconds !== undefined ? { holdRemainingSeconds } : {}),
           ...(environment !== undefined ? { sessionEnv: { mode: environment.mode, exposed: environment.exposed } } : {}),
+          ...(environment?.supervision ? { supervision: environment.supervision } : {}),
           ...(environment?.configReload ? { configReload: environment.configReload } : {}),
           ...(pendingReleases !== undefined ? { pendingConsoleHostReleases: pendingReleases } : {}),
         });
@@ -1237,6 +1243,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
             (environment !== undefined ? `, session environment ${environment.mode}` : '') +
             (pendingReleases !== undefined ? `, pending console host releases: ${String(pendingReleases)}` : ''),
         );
+        if (environment?.supervision) console.log('Parent reminders every ' + String(environment.supervision.reminderMinutes) + ' minutes.');
         const reload = environment?.configReload;
         if (reload) {
           console.log(`Config ${reload.outcome} (revision ${String(reload.revision)}, watcher ${reload.watcher}).` +

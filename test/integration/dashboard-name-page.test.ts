@@ -55,7 +55,7 @@ describe('dashboard naming controls', () => {
       interact: async ({ evaluate, onEvent, send }) => {
         onEvent('Network.requestWillBeSent', event => {
           const request = event['request'] as { url: string; postData?: string };
-          if (new URL(request.url).pathname === '/dashboard/launch' && request.postData) {
+          if (new URL(request.url).pathname === '/v1/supervised/dashboard/launch' && request.postData) {
             try {
               const { profile, name, resumeId } = JSON.parse(request.postData) as Record<string, unknown>;
               launches.push({ profile: labelFact(profile), name: labelFact(name), resumed: resumeId === 'from-browser-42' });
@@ -66,7 +66,7 @@ describe('dashboard naming controls', () => {
         onEvent('Network.responseReceived', event => {
           const response = event['response'] as { url: string; status: number };
           const path = new URL(response.url).pathname;
-          if (path === '/dashboard/launch' || path.endsWith('/rename')) {
+          if (path === '/v1/supervised/dashboard/launch' || path.endsWith('/rename')) {
             responses.push({ action: path.endsWith('/rename') ? 'rename' : 'launch', status: response.status });
             if (responses.length > 8) responses.shift();
           }
@@ -129,6 +129,8 @@ describe('dashboard naming controls', () => {
       },
     });
     expect(readFileSync(join(daemon.home, 'audit.log'), 'utf8').includes('from-browser-42')).toBe(true);
+    expect(launches).toContainEqual({ profile: 'resume', name: 'from-page', resumed: true });
+    expect(responses).toContainEqual({ action: 'launch', status: 200 });
     expect(result.probe).toMatchObject({ nameBox: 'from-page', label: 'renamed-page', role: 'delegate' });
   }, 120_000);
 });

@@ -17,6 +17,7 @@ const exec = promisify(execFile);
 const minute = 60_000;
 const refusal = 'Messaging claim was not recognised.';
 const launchRefusal = 'Session launch permission required.';
+const parentRefusal = 'A start from an agent needs a live parent session. Supply --parent SESSION or start from inside that session.';
 const hint = 'Claim the name again, using --replace if it is still held.';
 const heldName = 'That participant name is already held.';
 
@@ -140,7 +141,7 @@ it('returns the recovery hint once and clears an expired ordinary MCP claim', as
     f.advance(30 * minute);
     const launch = await call('terminal_start', { profile: 'sample' });
     expect(launch.isError).toBe(true);
-    expect(launch.content).toEqual([{ type: 'text', text: launchRefusal }, { type: 'text', text: hint }]);
+    expect(launch.content).toEqual([{ type: 'text', text: parentRefusal }, { type: 'text', text: hint }]);
     const release = await call('session_release');
     expect(release.isError).toBeFalsy();
     expect(release.content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
@@ -196,7 +197,7 @@ it('uses an MCP replacement from memory for launches and gives a fixed recovery 
     f.advance(30 * minute);
     const lapsed = await call('terminal_start', { profile: 'sample' });
     expect(lapsed.isError).toBe(true);
-    expect(lapsed.content).toEqual([{ type: 'text', text: launchRefusal }, { type: 'text', text: hint }]);
+    expect(lapsed.content).toEqual([{ type: 'text', text: parentRefusal }, { type: 'text', text: hint }]);
     expect((await call('session_claim', { name: 'ordinary' })).isError).toBeFalsy();
     const refused = await call('terminal_start', { profile: 'sample' });
     expect(refused.content).toEqual([{ type: 'text', text: 'Session launch permission required.' }]);
@@ -352,7 +353,8 @@ it('gives the same refusal for every unverified claim on messaging, launch, prev
       for (const path of ['/messages/inbox', '/launcher/previous', '/launcher/launch']) {
         const result = await api(td.port, td.token, path, { headers, body: path.endsWith('launch') ? { profile: 'sample' } : undefined });
         expect(result.status).toBe(403);
-        expect(result.body).toEqual({ error: path.startsWith('/launcher/') ? launchRefusal : refusal, code: 'invalid-claim', hint });
+        const error = { '/launcher/launch': parentRefusal, '/launcher/previous': launchRefusal }[path] ?? refusal;
+        expect(result.body).toEqual({ error, code: 'invalid-claim', hint });
       }
       expect(await refusedUpgrade(td, headers)).toEqual({ status: 403, reason: 'Forbidden', hint });
     }
@@ -382,7 +384,7 @@ it('accepts marked messaging and events, refuses marked launch and leaves the id
     for (const path of ['/launcher/launch', '/launcher/previous']) {
       const result = await api(td.port, td.token, path, { headers, body: path.endsWith('launch') ? { profile: 'sample' } : undefined });
       expect(result.status).toBe(403);
-      expect(result.body['error']).toBe(launchRefusal);
+      expect(result.body['error']).toBe(path === '/launcher/launch' ? parentRefusal : launchRefusal);
     }
     const creation = await api(td.port, td.token, '/messages/claims', { headers, body: { name: 'desk', replace: true } });
     expect(creation.status).toBe(409);

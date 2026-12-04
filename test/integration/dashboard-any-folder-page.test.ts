@@ -49,7 +49,7 @@ describe('any-folder dashboard controls', () => {
         window.__launchBodies = [];
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (target, options) => {
-          if (String(target) === '/dashboard/launch') {
+          if (String(target) === '/v1/supervised/dashboard/launch') {
             window.__launchBodies.push(JSON.parse(options.body));
             return Promise.resolve(new Response(JSON.stringify({ id: 'fake', open: 'grid', profile: 'open' }),
               { status: 200, headers: { 'content-type': 'application/json' } }));

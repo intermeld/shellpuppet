@@ -53,8 +53,11 @@ it('refreshes an open catalogue and uses the new template for relaunch while pre
     await once(socket, 'open');
     const claim = (await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).body;
     const caller = { 'x-shellpuppet-claim': String(claim['claimId']), 'x-shellpuppet-claim-secret': String(claim['secret']) };
-    const launch = () => api(td.port, td.token, '/launcher/launch', { headers: caller, body: { profile: 'worker', resumeId: 'abc' } });
-    const original = await launch();
+    const instance = String((await api(td.port, td.token, '/sessions')).body['instanceId']);
+    const launch = (parent?: string) => api(td.port, td.token, '/launcher/launch', {
+      headers: { ...caller, 'x-shellpuppet-expected-instance': instance }, body: { profile: 'worker', resumeId: 'abc', parent },
+    });
+    const original = await launch(String(claim['claimId']));
     expect(original.status).toBe(200);
     const changed = { ...profile, agent: 'muse', role: undefined, label: 'Updated worker', resume: ['new', '{id}'] };
     await save({ ...initial, launcher: { ...initial.launcher, profiles: [changed] } });
@@ -67,7 +70,7 @@ it('refreshes an open catalogue and uses the new template for relaunch while pre
     expect(list).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: original.body['id'], role: 'chair', agent: 'codex', parent: claim['claimId'],
         args: [...profile.args, 'old', 'abc'], exited: false }),
-      expect.objectContaining({ id: next.body['id'], role: 'delegate', agent: 'muse', args: [...profile.args, 'new', 'abc'] }),
+      expect.objectContaining({ id: next.body['id'], role: 'delegate', agent: 'muse', parent: claim['claimId'], args: [...profile.args, 'new', 'abc'] }),
     ]));
   } finally { socket.close(); }
 });
@@ -239,7 +242,10 @@ it('completes an admitted launch when its grant and template change before start
     await gate;
     return finish(...args);
   };
-  const launch = () => api(td.port, td.token, '/launcher/launch', { headers, body: { profile: 'job' } });
+  const instance = String((await api(td.port, td.token, '/sessions')).body['instanceId']);
+  const launch = () => api(td.port, td.token, '/launcher/launch', {
+    headers: { ...headers, 'x-shellpuppet-expected-instance': instance }, body: { profile: 'job', parent: claim['claimId'] },
+  });
   const pending = launch();
   try {
     await entered;

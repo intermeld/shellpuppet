@@ -1,6 +1,6 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
-const [input, state] = process.argv.slice(2);
+const [input, state, paintMode] = process.argv.slice(2);
 const busy = state === 'busy' || state === 'finishing' || state === 'busy-resized';
 const frames = {
   'welcome-long': ['welcome-long-129.ansi', 23],
@@ -38,7 +38,8 @@ function receive(data) {
   body += data;
   process.stdout.write('\x1b[' + inputRow + ';' + (column + 1) + 'H\x1b[0m\x1b[K' + body);
 }
-if (state === 'busy-resized') {
+if (state === 'busy-resized' || paintMode === '--wait-for-paint') {
+  if (paintMode === '--wait-for-paint') writeFileSync(input + '.armed', '');
   const start = setInterval(() => {
     if (!existsSync(input + '.start')) return;
     clearInterval(start);

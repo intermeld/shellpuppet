@@ -86,7 +86,7 @@ it('reads an edited dialog immediately from the public session list', async () =
 
 it('preserves a held built-in prompt during its repaint grace when an unrelated dialog is added', async () => {
   let now = 1000;
-  const td = await startTestDaemon({ now: () => now, promptStallMs: 0, promptScanIntervalMs: 300_000 });
+  const td = await startTestDaemon({ now: () => now, monotonicNow: () => now, promptStallMs: 0, promptScanIntervalMs: 300_000 });
   onTestFinished(td.stop);
   const child = await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
     args: [join(repoRoot, 'test/fixtures/repaint-dialog.mjs')], shell: false, agent: 'opencode', openViewer: false } });

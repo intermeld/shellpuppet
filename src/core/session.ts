@@ -793,11 +793,15 @@ export class Session implements WaitTarget {
   readonly purpose: string;
   /** The audit actor that started it: set by the daemon, not by the body. */
   readonly startedBy: string;
-  readonly parent: string | undefined;
+  parent: string | undefined;
+  parentKind: 'session' | 'claim' | undefined;
+  parentRevision = 1;
+  readonly starter: string | undefined;
+  readonly launchOrigin: SessionOptions['launchOrigin'];
   /** The pre-wrap command as given by the caller. */
   readonly command: string;
   readonly args: string[];
-  private readonly cwd: string;
+  readonly cwd: string;
   /** The agent it was started as, which chooses how its screen is read. */
   readonly launchProfile: SessionOptions['launchProfile'];
   private inheritedResumeIds: readonly string[] = [];
@@ -939,6 +943,9 @@ export class Session implements WaitTarget {
     this.purpose = options.purpose ?? '';
     this.startedBy = options.startedBy ?? 'unknown';
     this.parent = options.parent;
+    this.parentKind = options.parentKind;
+    this.starter = options.starter;
+    this.launchOrigin = options.launchOrigin;
     const resolved = deps.resolvedAgent ?? resolveSessionAgent(options.agent, options.command);
     this.agent = resolved.agent;
     this.agentSource = resolved.agentSource;
@@ -2713,7 +2720,11 @@ export class Session implements WaitTarget {
       role: this.role,
       purpose: this.purpose,
       startedBy: this.startedBy,
-      ...(this.parent === undefined ? {} : { parent: this.parent }),
+      ...(this.parent === undefined ? {} : { parent: this.parent, parentKind: this.parentKind }),
+      parentRevision: this.parentRevision,
+      parentStatus: this.parent === undefined ? 'unparented' : 'parented',
+      ...(this.starter === undefined ? {} : { starter: this.starter }),
+      ...(this.launchOrigin === undefined ? {} : { launchOrigin: this.launchOrigin }),
       agent: this.agent,
       command: this.command,
       args: this.args,

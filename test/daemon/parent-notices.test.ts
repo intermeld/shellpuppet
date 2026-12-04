@@ -1,0 +1,1327 @@
+import { appendFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
+import type { IPty } from 'node-pty';
+import { afterEach, expect, it, vi } from 'vitest';
+import { Daemon } from '../../src/daemon/server.js';
+import { compileDialogs, dialogPrompt } from '../../src/core/dialogs.js';
+import { decisionForReport } from '../../src/core/promptText.js';
+import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
+import { RegexBudgetError } from '../../src/core/regexBudget.js';
+import { readingContext } from '../../src/core/readingContext.js';
+import { hideReasoning, signatureFor } from '../../src/core/reasoning.js';
+import { createPromptReader, detectPrompt } from '../../src/core/promptDetector.js';
+import { Session } from '../../src/core/session.js';
+import { NULL_LOGGER, type StallState } from '../../src/core/types.js';
+import { parseConfigCandidate } from '../../src/daemon/configReload.js';
+import { buildNudge, MailboxError, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
+import { makeTempHome, removeTempHome } from '../integration/helpers.js';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.restoreAllMocks(); });
+
+function fixture() {
+  let time = 5000;
+  let utcOffset = 0;
+  const home = makeTempHome();
+  const audit: unknown[] = [];
+  const daemon = new Daemon({ home, logger: NULL_LOGGER, now: () => time + utcOffset, monotonicNow: () => time,
+    audit: { captureContent: true, record: (...args) => { audit.push(args); }, recordRequired: (...args) => { audit.push(args); } },
+    messaging: { enabled: true, allow: ['parent-child'] } });
+  const box = daemon['mailbox'];
+  const parent = box.claim('outside-' + randomUUID().slice(0, 8));
+  const sessions = daemon['manager']['sessions'];
+  const events: string[] = [];
+  vi.spyOn(daemon as unknown as { emitEvent(e: { type: string }): void }, 'emitEvent').mockImplementation(e => { events.push(e.type); });
+  const viewer: string[] = [];
+  vi.spyOn(daemon as unknown as { broadcastControl(id: string, e: { type: string }): void }, 'broadcastControl')
+    .mockImplementation((_id, event) => { viewer.push(event.type); });
+  const privateText = 'synthetic-private-' + randomUUID();
+  const frame = (question: string) => detectPrompt(question + '? [y/n]')!;
+  const child = (recipient = parent.claimId, published = true) => {
+    const id = 's' + String(sessions.size + 1);
+    let listener: ((state: StallState | undefined) => void) | undefined;
+    let screen = '', agent = 'generic', stalled: StallState | undefined;
+    const session = { refreshReadingRules() {}, getScreen: () => screen, answerablePrompt: (text: string) => detectPrompt(text, agent),
+      getStalled: () => stalled, id, label: 'sample-' + id, cwd: home, agent: 'generic', parent: recipient, parentRevision: 1,
+      reportInputRevision: 0, reportResizeRevision: 0, canCarryResize: () => true,
+      promptInputVersion: () => session.reportInputRevision,
+      summary: () => ({ id, label: session.label, parent: session.parent }),
+      onExit: () => () => {}, onStall: (fn: typeof listener) => { listener = fn; } };
+    const s = session as unknown as Session;
+    sessions.set(id, s);
+    if (published) {
+      box.register({ kind: 'session', id, name: session.label });
+      daemon['watchStalls'](s);
+    }
+    return { session, show: (text: string, module: string) => {
+      screen = text; agent = module; daemon['updatePromptState'](s, session.answerablePrompt(screen));
+    }, prompt: (text = privateText) => {
+      screen = text + '? [y/n]'; daemon['updatePromptState'](s, frame(text));
+    }, clear: () => { screen = ''; daemon['updatePromptState'](s, null); },
+      stall: (state?: StallState) => { stalled = state; listener?.(state); },
+      exit: () => daemon['endMailboxParticipant'](id),
+      age: () => daemon['listWithPrompts']().find(row => row.id === id)?.waitingOnPrompt?.waitingMs };
+  };
+  cleanups.push(() => { daemon['notices']?.stop(); for (const id of sessions.keys()) daemon['clearPromptGraceCheck'](id); removeTempHome(home); });
+  return { daemon, box, parent, child, audit, events, viewer, privateText,
+    utcOffset: (ms: number) => { utcOffset = ms; },
+    time: (t: number) => { time = t; }, tick: () => daemon['notices']?.tick(),
+    inbox: (read = false) => {
+      expect(box.verifyClaim(parent.claimId, parent.secret)).toBe(true);
+      return box.inbox(parent.claimId, { markRead: read });
+    } };
+}
+
+it('publishes a confirmed child unparented when its parent ends before launch completes', async () => {
+  const f = fixture(), c = f.child(f.parent.claimId, false);
+  const child = c.session as unknown as Session;
+  vi.spyOn(f.daemon['manager'], 'kill').mockResolvedValue(true);
+  vi.spyOn(f.daemon['manager'], 'finishStart').mockImplementation(async () => {
+    await Promise.resolve();
+    f.box.release(f.parent.claimId);
+    return child;
+  });
+  expect(await f.daemon['programStarted'](child, { command: 'generated', cwd: child.cwd, parent: f.parent.claimId },
+    { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, 'generated', child.id)).toBe(child);
+  expect(child.parent).toBeUndefined();
+  expect(f.box.participant(child.id)).toBeDefined();
+  expect(f.audit).toContainEqual(['daemon', 'parent-ended', child.id, expect.objectContaining({ former: f.parent.claimId }), undefined]);
+});
+
+it('delivers first, 15 and 30 minute notices through a claimed inbox even after reading', async () => {
+  const f = fixture();
+  const c = f.child();
+  c.prompt();
+  const first = f.inbox(true);
+  expect(first.map(m => m.notice?.phase)).toEqual(['first']);
+  expect(first[0]?.text).toContain('waiting 0 min');
+  const waiting = f.box.waitForMessage(f.parent.claimId, { timeoutMs: 1000 });
+  f.time(905000); f.tick();
+  expect((await waiting)?.id).toBe(f.inbox()[0]?.id);
+  expect(f.inbox(true)[0]?.text).toContain('waiting 15 min');
+  f.time(1805000); f.tick(); f.tick();
+  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()[0]?.text).toContain('waiting 30 min');
+  expect(JSON.stringify([first, f.inbox(), f.audit, buildNudge(first)])).not.toContain(f.privateText);
+  c.exit(); f.time(2705000); f.tick();
+  expect(f.inbox()).toHaveLength(1);
+});
+
+it('opens a fresh decision when a resize changes a visible radio marker', () => {
+  const f = fixture();
+  const c = f.child();
+  c.show(['Generated request?', '1 (•) Alpha', '2 (○) Beta'].join('\n'), 'grok');
+  const serial = f.inbox()[0]?.notice?.episode;
+  expect(serial).toBeDefined();
+  f.time(9000); c.session.reportResizeRevision++; c.clear();
+  f.time(9600); c.clear();
+  f.time(9800); c.show(['Generated request?', '1 (○) Alpha', '2 (•) Beta'].join('\n'), 'grok');
+  expect(c.age()).toBe(0);
+  const second = f.inbox()[1]?.notice?.episode;
+  expect(second).toBeDefined();
+  expect(second).not.toBe(serial);
+  f.time(909800); f.tick();
+  expect(f.inbox().map(m => m.notice?.episode)).toEqual([serial, second, second]);
+});
+
+it('reports fixed OpenCode controls without a selection, private request or display controls', () => {
+  const f = fixture();
+  const c = f.child();
+  c.session.label = 'sample\u202e\nworker';
+  c.show(['  ┃  △ Permission required', '  ┃  ' + f.privateText, '  ┃  Allow once   Always allow   Reject'].join('\n'), 'opencode');
+  const [mail] = f.inbox();
+  expect(mail?.notice?.kind).toBe('permission');
+  expect(mail?.text).toContain('options ["Allow once","Always allow","Reject"]');
+  expect(mail?.text).toContain('generic');
+  expect(mail?.text).not.toMatch(/[\n\u202e]/u);
+  expect(JSON.stringify([mail, f.audit])).not.toContain(f.privateText);
+  c.show(['  ┃  △ Permission required', '  ┃  Another generated request', '  ┃  Allow once   Always allow   Reject'].join('\n'), 'opencode');
+  const second = f.inbox()[1];
+  expect(second?.notice?.episode).toBeDefined();
+  expect(second?.notice?.episode).not.toBe(mail?.notice?.episode);
+});
+
+it('cancels a due reminder on claim lapse even when a new claimant takes its name', () => {
+  const f = fixture();
+  const c = f.child();
+  c.prompt(); expect(f.inbox(true)).toHaveLength(1);
+  const name = f.box.participant(f.parent.claimId)!.name;
+  f.time(1805000); f.tick();
+  expect(c.session.parent).toBeUndefined();
+  const replacement = f.box.claim(name);
+  f.time(2705001); f.tick();
+  expect(f.box.inbox(replacement.claimId)).toEqual([]);
+});
+
+it('accepts a whole live reminder interval and rejects unrepresentable durations', () => {
+  expect(parseConfigCandidate('{"supervision":{"reminderMinutes":2}}').config.supervision?.reminderMinutes).toBe(2);
+  for (const value of [0, -1, 0.5, '2', Number.MAX_SAFE_INTEGER]) {
+    expect(parseConfigCandidate(JSON.stringify({ supervision: { reminderMinutes: value } })).reason).toBeTruthy();
+  }
+});
+
+it('takes the settled stall age and cancels the covered prompt', () => {
+  const f = fixture();
+  const c = f.child();
+  c.prompt(); f.time(6000);
+  const stall = { reason: 'server-lost', description: f.privateText, since: new Date(5000).toISOString() };
+  c.stall(stall); c.stall(stall);
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['prompt', 'stalled']);
+  expect(JSON.stringify(f.audit)).toContain('"ageMs":1000');
+  expect(f.inbox()[1]?.text).not.toContain(f.privateText);
+  c.stall(); f.time(906000); f.tick();
+  expect(f.inbox()).toHaveLength(2);
+});
+
+it('retries denied and disabled mail on config changes and coalesces full-inbox retries', () => {
+  const f = fixture();
+  const c = f.child();
+  f.box.configure(false, () => false, new Set());
+  c.prompt(); expect(f.inbox()).toHaveLength(0);
+  f.box.configure(true, () => false, new Set());
+  f.daemon['notices']?.configure(1);
+  f.box.configure(true, () => true, new Set());
+  for (let i = 0; i < 200; i++) f.box.send(c.session.id, f.box.participant(f.parent.claimId)!.name, 'generated');
+  f.daemon['notices']?.configure(1);
+  expect(f.inbox(true)).toHaveLength(200);
+  f.daemon['notices']?.spaceAvailable();
+  expect(f.inbox(true)[0]?.notice?.phase).toBe('first');
+  f.time(125000); f.daemon['notices']?.configure(2);
+  expect(f.inbox(true)).toHaveLength(1);
+  expect(f.daemon['notices'].counts).toMatchObject({ deferred: 1, refused: 2 });
+});
+
+it('wakes a waiting reader before audit recovery and retries only its metadata after the pause ends', async () => {
+  const f = fixture();
+  const c = f.child();
+  const waiting = f.box.waitForMessage(f.parent.claimId, { timeoutMs: 1000 });
+  const append = f.daemon['appendNoticeAudit'];
+  f.daemon['appendNoticeAudit'] = () => { throw Error('generated fault'); };
+  c.prompt();
+  expect(f.inbox()[0]?.id).toBe('m1');
+  expect((await waiting)?.id).toBe('m1');
+  c.exit();
+  f.time(10000); f.tick();
+  expect(f.daemon['notices'].counts.pendingAudits).toBe(1);
+  f.daemon['appendNoticeAudit'] = append;
+  f.time(15000); f.tick(); f.tick();
+  expect(f.daemon['notices'].counts.pendingAudits).toBe(0);
+  expect(f.audit.filter(a => Array.isArray(a) && a[1] === 'parent-notice')).toMatchObject([
+    ['daemon', 'parent-notice', c.session.id, { messageId: 'm1', outcome: 'accepted' }],
+  ]);
+  expect(f.inbox().map(m => m.id)).toEqual(['m1']);
+  expect(JSON.stringify(f.audit)).not.toContain(f.privateText);
+});
+
+it.each([[1, 15], [30, 15], [200, 15], [30, 1]])('delivers %i simultaneous reminders at their %i minute deadline', async (count, minutes) => {
+  const f = fixture();
+  f.daemon['notices']?.configure(minutes);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const detected = new Map<string, number>(), inserted = new Map<string, number>(), published = new Map<string, number>();
+  for (let i = 0; i < count; i++) {
+    const session = f.child().session as unknown as Session;
+    session.getScreen = () => 'Generated decision? [y/n]';
+    session.snapshot = () => Promise.resolve({ screen: session.getScreen() } as Awaited<ReturnType<Session['snapshot']>>);
+    session.answerablePrompt = screen => {
+      const prompt = detectPrompt(screen);
+      detected.set(session.id, performance.now());
+      return prompt;
+    };
+    f.daemon['sessionFeed'].add(session.summary());
+  }
+  f.box.on('message', event => { inserted.set(event.from.id, performance.now()); });
+  const unsubscribe = f.daemon.subscribeDashboardFeed(frame => {
+    if (frame.type === 'session-updated' && frame.session.waitingOnPrompt) published.set(frame.session.id, performance.now());
+  });
+  const began = performance.now();
+  await f.daemon['scanForPromptStalls']();
+  unsubscribe();
+  expect(f.inbox(true)).toHaveLength(count);
+  expect(published.size).toBe(count);
+  const rows = [...detected].map(([id, at]) => {
+    const sent = inserted.get(id)!, visible = published.get(id)!;
+    expect(visible).toBeGreaterThanOrEqual(sent);
+    return [at - began, sent - at, visible - sent] as const;
+  });
+  const measurementFile = process.env['SP_PARENT_MEASURE_FILE'];
+  if (measurementFile) {
+    const max = (i: 0 | 1 | 2) => Number(Math.max(...rows.map(row => row[i])).toFixed(3));
+    appendFileSync(measurementFile, JSON.stringify({ children: count, minutes, lastDetectionMs: max(0), maxInsertionMs: max(1), maxPublicationMs: max(2) }) + '\n');
+  }
+  f.time(5000 + minutes * 60000 - 1); f.tick();
+  expect(f.inbox()).toHaveLength(0);
+  f.time(5000 + minutes * 60000); f.tick(); f.tick();
+  const reminders = f.inbox();
+  expect(reminders.filter(m => m.notice?.phase === 'reminder')).toHaveLength(count);
+  expect(new Set(reminders.map(m => m.from.id)).size).toBe(count);
+  expect(f.daemon['notices'].counts.maxLatenessMs).toBe(0);
+});
+
+it('shares one freed slot between overdue reminders and first notices and coalesces missed intervals', () => {
+  const f = fixture();
+  const early = f.child(), next = f.child();
+  early.prompt(); next.prompt();
+  const name = f.box.participant(f.parent.claimId)!.name;
+  for (let i = 0; i < 198; i++) f.box.send(early.session.id, name, 'generated');
+  f.time(905000); f.tick();
+  f.time(905100);
+  const late = f.child();
+  late.prompt();
+  // The poller stays active while the inbox is full and the insertions are overdue.
+  for (const time of [1205000, 2105000]) {
+    f.time(time);
+    expect(f.box.expiredClaims()).not.toContain(f.parent.claimId);
+    expect(f.box.verifyClaim(f.parent.claimId, f.parent.secret)).toBe(true);
+  }
+  f.time(2705000);
+  const accepted: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    f.box.inbox(f.parent.claimId, { limit: 1, markRead: true });
+    f.daemon['notices'].spaceAvailable();
+    accepted.push(f.inbox().at(-1)!.from.id);
+  }
+  expect(accepted).toEqual([early.session.id, next.session.id, late.session.id]);
+  expect(f.daemon['notices'].counts.maxLatenessMs).toBe(1800000);
+  expect(f.inbox().filter(m => m.notice?.phase === 'reminder')).toHaveLength(2);
+});
+
+it('keeps both links when two reminders settle an authenticated wait at the expiry boundary', async () => {
+  const f = fixture();
+  f.box.configure(true, () => true, new Set(), 1);
+  f.daemon['notices'].configure(1);
+  const children = [f.child(), f.child()];
+  for (const c of children) c.prompt();
+  f.inbox(true);
+  const wait = f.box.waitForMessage(f.parent.claimId, { timeoutMs: 1000, refreshClaim: true });
+  f.time(65000); f.tick();
+  expect((await wait)?.notice?.phase).toBe('reminder');
+  expect(children.map(c => c.session.parent)).toEqual([f.parent.claimId, f.parent.claimId]);
+  expect(f.box.inbox(f.parent.claimId).map(m => m.notice?.phase)).toEqual(['reminder', 'reminder']);
+  f.time(125000); f.tick();
+  expect(f.box.participant(f.parent.claimId)).toBeUndefined();
+});
+
+it('keeps list age and reminder deadlines on elapsed time when UTC changes', () => {
+  const f = fixture(), parent = f.child().session, c = f.child(parent.id);
+  const read = () => f.box.inbox(parent.id);
+  c.prompt(); read();
+  f.time(65000); f.utcOffset(-86400000);
+  expect(c.age()).toBe(60000);
+  f.daemon['notices']?.configure(1);
+  expect(read()[0]?.text).toContain('waiting 1 min');
+  f.utcOffset(30000); f.time(125000); f.tick();
+  expect(c.age()).toBe(120000);
+  expect(read()[0]?.text).toContain('waiting 2 min');
+});
+
+it('retains detector alert timing while expiring an incomplete resize after one second', () => {
+  const f = fixture(), c = f.child();
+  c.prompt(); const serial = f.inbox(true)[0]!.notice!.episode;
+  f.time(24999); c.prompt(); expect(f.events).toEqual([]);
+  f.time(25000); c.prompt(); expect(f.events).toEqual(['prompt-stall']);
+  c.session.reportResizeRevision++; c.clear();
+  f.time(25600); c.clear();
+  f.time(26000); c.clear();
+  expect(f.events).toEqual(['prompt-stall', 'prompt-clear']);
+  c.prompt(); expect(c.age()).toBe(0);
+  expect(f.inbox()[0]?.notice?.episode).not.toBe(serial);
+  expect(f.viewer).toEqual(f.events);
+});
+
+it('distinguishes generated approval stages with identical controls and omits captured custom options', () => {
+  const f = fixture(), c = f.child();
+  const frame = (stage: number) => ['Would you like to run the following command?', '  Stage ' + String(stage) + '/2',
+    '  ' + f.privateText, '⟩ 1. Approve', '  2. Abort the entire command (esc)'].join('\n');
+  c.show(frame(1), 'muse'); c.show(frame(2), 'muse');
+  const custom = compileDialogs([{ name: 'generated', title: '^Generated title$', choices: '^Option .+$' }]);
+  const captured = dialogPrompt(['Generated title', 'Option ' + f.privateText], custom.dialogs);
+  expect(captured?.options).toEqual(['Option ' + f.privateText]);
+  f.daemon['updatePromptState'](c.session as unknown as Session, captured);
+  expect(new Set(f.inbox().map(m => m.notice?.episode)).size).toBe(3);
+  expect(JSON.stringify([f.inbox(), f.audit])).not.toContain(f.privateText);
+  f.daemon['updatePromptState'](c.session as unknown as Session, null, true);
+  f.time(905000); f.tick();
+  expect(f.inbox()).toHaveLength(3);
+});
+
+it.each([1, 30, 200])('measures a burst of %i notices separately from guarded three-id wake-ups', async count => {
+  const f = fixture(), recipient = f.child().session;
+  const parent = recipient as unknown as Session;
+  let draft = true;
+  const batches: number[] = [];
+  parent.pendingSchedule = () => undefined;
+  parent.deliverMailNudge = (batch, _now, wrote, confirm) => {
+    if (draft || !batch) return Promise.resolve({ outcome: 'wait' });
+    batches.push(batch.ids.length);
+    wrote?.(); confirm?.(batch.ids, true);
+    return Promise.resolve({ outcome: 'sent', ids: batch.ids, queued: true });
+  };
+  for (let i = 0; i < count; i++) f.child(parent.id).prompt();
+  expect(f.box.inbox(parent.id, { markRead: false })).toHaveLength(count);
+  await f.daemon['nudges'].tick();
+  expect(batches).toEqual([]);
+  draft = false;
+  for (let i = 0; i < Math.ceil(count / 3); i++) {
+    f.time(10000 + i * 30000);
+    await f.daemon['nudges'].tick();
+  }
+  expect(batches).toHaveLength(Math.ceil(count / 3));
+  expect(batches[0]).toBe(Math.min(3, count));
+  expect(batches.reduce((a, b) => a + b, 0)).toBe(count);
+  expect(f.box.inbox(parent.id, { markRead: false }).every(m => m.state === 'nudged')).toBe(true);
+});
+
+it('scans only the final native attempt when a retry reuses a provisional id', async () => {
+  const f = fixture();
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const first = f.child(f.parent.claimId, false).session as unknown as Session;
+  const manager = f.daemon['manager'];
+  const discarded = vi.fn(() => Promise.resolve({ screen: 'Discarded choice? [y/n]' }));
+  Object.assign(first, { snapshot: discarded, answerablePrompt: detectPrompt });
+  let finish!: (s: Session) => void;
+  vi.spyOn(manager, 'finishStart').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const response = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
+  const pending = f.daemon['programStarted'](first, { command: 'generated', cwd: first.cwd, parent: f.parent.claimId },
+    response, 'generated', first.label);
+  await f.daemon['scanForPromptStalls']();
+  expect(discarded).not.toHaveBeenCalled();
+  expect(f.inbox()).toHaveLength(0);
+  const current = Object.assign({}, first, {
+    snapshot: () => Promise.resolve({ screen: 'Final choice? [y/n]' }),
+    getScreen: () => 'Final choice? [y/n]', onExit: () => () => {}, onStall: () => () => {},
+  }) as unknown as Session;
+  manager['sessions'].set(first.id, current);
+  finish(current);
+  expect(await pending).toBe(current);
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(f.daemon['promptStates'].get(first.id)?.prompt.question).toContain('Final choice');
+});
+
+it('rotates recipients when only one global mailbox slot becomes available at a time', () => {
+  const f = fixture();
+  const second = f.box.claim('outside-' + randomUUID().slice(0, 8));
+  const hooks = f.daemon['notices']['hooks'];
+  const send = hooks.send.bind(hooks);
+  const accepted: string[] = [];
+  let slots = 0;
+  vi.spyOn(hooks, 'send').mockImplementation((...args) => {
+    if (!slots) throw new MailboxError('mailbox-full', 'Generated capacity limit');
+    const sent = send(...args);
+    if (sent === true) { slots--; accepted.push(args[0].recipient); }
+    return sent;
+  });
+  for (const id of [f.parent.claimId, f.parent.claimId, second.claimId, second.claimId]) f.child(id).prompt();
+  for (let i = 0; i < 4; i++) { slots++; f.daemon['notices'].spaceAvailable(); }
+  expect(accepted).toEqual([f.parent.claimId, second.claimId, f.parent.claimId, second.claimId]);
+});
+
+it('consumes the first complete native reflow once and expires an incomplete generation', () => {
+  const f = fixture(), c = f.child();
+  c.prompt('Generated decision');
+  const identity = f.daemon['waitingReports'].get(c.session.id)!.identity!;
+  let elapsed = 0, screen = '';
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  const session = Object.create(Session.prototype) as Session;
+  Object.assign(session, { agent: 'generic', killPromise: null,
+    renderer: { snapshot: () => ({ screen, lines: [screen], rows: 24 }), promptStyles: () => undefined, promptRows: () => [] } });
+  session['reflow'] = { revision: 1, until: 1000 };
+  session['observeReportReflow']();
+  elapsed = 999; screen = 'Generated decision? [y/n]';
+  session['observeReportReflow']();
+  elapsed = 2000; screen = 'Other decision? [y/n]';
+  session['observeReportReflow']();
+  expect(session.canCarryResize(0, identity)).toBe(true);
+  expect(session.canCarryResize(-1, identity)).toBe(false);
+  session['reflow'] = { revision: 2, until: 3000 };
+  elapsed = 3000; screen = 'Generated decision? [y/n]';
+  session['observeReportReflow']();
+  expect(session.canCarryResize(1, identity)).toBe(false);
+});
+
+it('records the first disposition before publishing WAITING at claim expiry', () => {
+  const f = fixture(), c = f.child();
+  const dispositions = () => f.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice');
+  const snapshots: number[] = [];
+  f.daemon['sessionFeed'].add(c.session.summary() as ReturnType<Session['summary']>);
+  const off = f.daemon.subscribeDashboardFeed(frame => {
+    if (frame.type === 'session-updated' && frame.session.waitingOnPrompt) snapshots.push(dispositions().length);
+  });
+  f.time(1805000); c.prompt(); off();
+  expect(snapshots[0]).toBe(1);
+  expect(dispositions()).toHaveLength(1);
+  expect((dispositions()[0] as unknown[])[3]).toMatchObject({ phase: 'first', kind: 'prompt', reason: 'no-live-parent', episode: 1 });
+  expect(f.box.log()).toHaveLength(0);
+});
+
+it('starts the reminder clock at insertion before observers and acceptance audit', () => {
+  const f = fixture(), c = f.child();
+  const times: number[] = [];
+  f.daemon['notices'].configure(1);
+  f.box.on('message', () => {
+    times.push(f.daemon['monotonic']());
+    if (times.length === 1) f.time(8000);
+  });
+  const append = f.daemon['appendNoticeAudit']!;
+  f.daemon['appendNoticeAudit'] = (...args) => {
+    if (times.length === 1) f.time(10000);
+    append(...args);
+  };
+  c.prompt();
+  f.time(64999); f.tick(); f.time(65000); f.tick();
+  expect(times).toEqual([5000, 65000]);
+  expect(f.daemon['notices'].counts.maxLatenessMs).toBe(0);
+
+  const closing = fixture(), child = closing.child();
+  closing.box.once('message', () => closing.daemon['endMailboxParticipant'](closing.parent.claimId));
+  child.prompt();
+  const outcomes = closing.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice');
+  expect(outcomes).toHaveLength(1);
+  expect((outcomes[0] as unknown[])[3]).toMatchObject({ outcome: 'accepted', phase: 'first' });
+});
+
+it('discards a due notice when the current screen clears or the native program ends', () => {
+  const f = fixture();
+  const question = 'Proceed with generated work? [y/n]';
+  let screen = question;
+  const a = f.child(), b = f.child();
+  for (const c of [a, b]) {
+    Object.assign(c.session, { getScreen: () => screen, answerablePrompt: detectPrompt });
+    c.show(question, 'generic');
+  }
+  f.inbox(true);
+  screen = 'Finished.';
+  Object.assign(b.session, { getScreen: () => question, programEnded: true });
+  f.time(905000); f.tick();
+  expect(f.inbox()).toEqual([]);
+
+  const ended = f.child();
+  Object.assign(ended.session, { programEnded: true });
+  ended.prompt();
+  expect(f.inbox()).toEqual([]);
+  const disposition = f.audit.find(row => Array.isArray(row) && row[1] === 'parent-notice' && row[2] === ended.session.id);
+  expect((disposition as unknown[])?.[3]).toMatchObject({ reason: 'child-ended', phase: 'first' });
+});
+
+it('preserves a newly published decision while an older scan awaits a snapshot', async () => {
+  const f = fixture();
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const old = f.child().session;
+  let resume!: (value: { screen: string }) => void;
+  Object.assign(old, { snapshot: () => new Promise(resolve => { resume = resolve; }), answerablePrompt: detectPrompt });
+  const scan = f.daemon['scanForPromptStalls']();
+  const c = f.child(f.parent.claimId, false).session as unknown as Session;
+  const screen = 'New generated task? [y/n]';
+  Object.assign(c, { getScreen: () => screen, snapshot: () => Promise.resolve({ screen }), answerablePrompt: detectPrompt,
+    onExit: () => () => {} });
+  vi.spyOn(f.daemon['manager'], 'finishStart').mockResolvedValue(c);
+  const response = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
+  expect(await f.daemon['programStarted'](c, { command: 'generated', cwd: c.cwd, parent: f.parent.claimId },
+    response, 'generated', c.label)).toBe(c);
+  resume({ screen: '' }); await scan;
+  expect(f.daemon['listWithPrompts']().find(row => row.id === c.id)?.waitingOnPrompt).toBeDefined();
+  Object.assign(old, { snapshot: () => Promise.resolve({ screen: '' }) });
+  await f.daemon['scanForPromptStalls']();
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
+});
+
+it('keeps elapsed age on a visible grace row after input and a backwards UTC change', () => {
+  const f = fixture(), c = f.child();
+  c.prompt();
+  f.time(8000); f.utcOffset(-60000); c.session.reportInputRevision++; c.clear();
+  expect(c.age()).toBe(3000);
+  expect(f.daemon['waitingSessions'](true, { includeCwd: true })[0]?.waitingMs).toBe(3000);
+});
+
+it('compares complete OpenCode rows including aligned columns and hard breaks', () => {
+  const f = fixture(), c = f.child();
+  const show = (rows: string[]) => {
+    const panel = (text: string, side = '') => ('  ┃  ' + text).padEnd(54) + side;
+    const drawn = rows.map(row => {
+      const [request, side] = row.split('             status ');
+      return panel(request!, side);
+    });
+    c.show([panel('△ Permission required', 'Sidebar'), ...drawn, '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+  };
+  show(['inspect "a b"             status A']);
+  show(['inspect "a b"             status B']);
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  show(['inspect "a  b"             status B']);
+  expect(f.inbox()).toHaveLength(3);
+  show(['inspect', '"a  b"             status C']);
+  expect(f.inbox()).toHaveLength(4);
+  show(['inspect "a        b"             status C']);
+  expect(f.inbox()).toHaveLength(5);
+  show(['inspect "unfinished value']);
+  show(['inspect "unfinished value']);
+  expect(f.inbox()).toHaveLength(6);
+  show(['inspect "unfinished  value']);
+  expect(f.inbox()).toHaveLength(7);
+  show(['inspect        first-file']);
+  show(['inspect        second-file']);
+  expect(f.inbox()).toHaveLength(9);
+  for (const suffix of ['one', 'two']) {
+    c.show(['  ┃  △ Permission required        Esc to close', '  ┃  inspect generated-input-with-a-long-name-' + suffix,
+      '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+  }
+  expect(f.inbox()).toHaveLength(11);
+});
+
+it.each(['inbox', 'global'] as const)('saves freed bytes for the older notice at the %s byte cap', scope => {
+  const f = fixture(), older = f.child(), newer = f.child();
+  older.session.label = 'x'.repeat(2000);
+  const name = f.box.participant(f.parent.claimId)!.name;
+  f.box.configure(true, () => true, new Set());
+  const small = 128, count = 64;
+  for (let i = 0; i < count; i++) f.box.send(newer.session.id, name, 'x'.repeat(small));
+  const fill = (recipient: string, bytes: number) => {
+    while (bytes > 0) {
+      const chunk = Math.min(bytes, 16384);
+      f.box.send(newer.session.id, recipient, 'x'.repeat(chunk)); bytes -= chunk;
+    }
+  };
+  fill(name, 1024 * 1024 - count * small);
+  if (scope === 'global') {
+    // Free the parent's local capacity, leaving the daemon byte cap binding.
+    f.box.inbox(f.parent.claimId, { markRead: true });
+    for (let i = 0; i < 8; i++) {
+      const id = 'padding-' + String(i);
+      f.box.register({ kind: 'session', id, name: id });
+      if (i === 0) for (let j = 0; j < count; j++) f.box.send(newer.session.id, id, 'x'.repeat(small));
+      fill(id, 1024 * 1024 - (i === 0 ? count * small : 0));
+    }
+  }
+  older.prompt('Older generated decision');
+  expect(f.box.log().some(m => m.notice)).toBe(false);
+  if (scope === 'inbox') {
+    const otherParent = f.box.claim('independent-parent');
+    f.child(otherParent.claimId).prompt();
+    expect(f.box.inbox(otherParent.claimId)).toHaveLength(1);
+  }
+  for (let i = 0; i < count; i++) {
+    f.box.inbox(scope === 'global' ? 'padding-0' : f.parent.claimId, { markRead: true, limit: 1 });
+    f.daemon['notices'].spaceAvailable();
+    newer.prompt('New generated decision ' + String(i));
+    newer.clear();
+    if (f.box.log().some(m => m.notice && m.from.id === older.session.id)) break;
+  }
+  const accepted = f.box.log().filter(m => m.notice && m.to.id === f.parent.claimId);
+  expect(accepted[0]?.from.id).toBe(older.session.id);
+});
+
+it('classifies the old Grok command box as permission and ordinary radio choices as prompts', () => {
+  const f = fixture(), c = f.child();
+  const box = ['  │', '  │  > Inspect generated input?', '  │  $ ' + f.privateText,
+    '  │', '  │  1 (●) Continue', '  │  2 (○) Cancel'].join('\n');
+  c.show(box, 'grok');
+  c.show('Generated choice?\n1 (●) First\n2 (○) Second', 'grok');
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['permission', 'prompt']);
+  expect(JSON.stringify([f.inbox(), f.audit])).not.toContain(f.privateText);
+});
+
+it.each([
+  ['aligned operand', (operand: string) => ['$ inspect            ' + operand]],
+  ['indented continuation', (operand: string) => ['$ inspect', '       ' + operand]],
+] as const)('opens a distinct OpenCode approval for a changed %s', (_name, rows) => {
+  const f = fixture(), c = f.child();
+  for (const name of ['first-file', 'second-file']) {
+    c.show(['  ┃  △ Permission required', ...rows(name).map(row => '  ┃  ' + row), '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+    f.time(8500);
+  }
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(c.age()).toBe(0);
+});
+
+it('keeps every column of the prompt rows after wide characters', () => {
+  const f = fixture(), c = f.child();
+  for (const sidebar of ['First', 'Other']) {
+    c.show(['  ┃  △ Permission required'.padEnd(41) + 'Panel', '  ┃  $ inspect 文件'.padEnd(39) + sidebar,
+      '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+    f.time(8500);
+  }
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(c.age()).toBe(0);
+});
+
+it.each([false, true])('keeps different Grok commands apart with a headline present = %s', headline => {
+  const f = fixture(), c = f.child();
+  const controls = ['  │', '  │  1 (●) Allow', '  │  2 (○) Deny'];
+  for (const operand of headline ? ['a b', 'a  b'] : ['first', 'second']) {
+    c.show(['  │', ...(headline ? ['  │  > Allow this command?'] : []), '  │  $ inspect "' + operand + '"', ...controls].join('\n'), 'grok');
+  }
+  c.show(controls.join('\n'), 'grok');
+  f.time(905000); f.tick();
+  expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([
+    ['permission', 'first'], ['permission', 'first'], ['prompt', 'first'], ['prompt', 'reminder'],
+  ]);
+});
+
+it.each(['$ inspect sample', 'inspect sample'])('identifies a cropped Grok permission at the top of the viewport with %s', command => {
+  const f = fixture(), c = f.child();
+  c.show(['  │  > Allow this command?', '  │  ' + command, '  │', '  │  1 (●) Allow', '  │  2 (○) Deny'].join('\n'), 'grok');
+  expect(f.inbox()[0]?.notice?.kind).toBe('permission');
+});
+
+it('preserves significant spaces in question text, command rows and options', () => {
+  const f = fixture(), c = f.child();
+  const screens = ['Use "a b"? [y/n]', 'Use "a  b"? [y/n]', 'Allow command?\n1 (●) Use a b\n2 (○) Stop',
+    'Allow command?\n1 (●) Use a  b\n2 (○) Stop'];
+  for (const screen of screens) c.show(screen, 'generic');
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(screens.map(() => 'first'));
+});
+
+it('starts a new age for a decision observed during a paste before the remaining chunks arrive', async () => {
+  const f = fixture(), c = f.child();
+  let chunks = 0;
+  const pty = { pid: 0, cols: 80, rows: 24, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+    write: () => { if (++chunks === 1) queueMicrotask(observe); }, resize() {}, kill() {} };
+  const live = new Session(c.session.id, { command: process.execPath, shell: false, cwd: c.session.cwd,
+    parent: f.parent.claimId, parentKind: 'claim' }, { platform: 'linux', spawn: () => pty as unknown as IPty });
+  f.daemon['manager']['sessions'].set(live.id, live);
+  function observe() { f.daemon['updatePromptState'](live, live.answerablePrompt(live.getScreen())); }
+  try {
+    await live['renderer'].write('Proceed with work? [y/n]');
+    await live.writeWithResult('x'.repeat(4096));
+    expect(chunks).toBe(4);
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
+    f.time(9000); await live.resize(90, 24); observe();
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(c.age()).toBe(0);
+  } finally { await live['renderer'].dispose(); }
+});
+
+it('delivers deferred mail between scans without changing the badge or its public events', () => {
+  const f = fixture(), c = f.child();
+  f.box.configure(false, () => true, new Set());
+  c.prompt(); f.time(24000); c.prompt();
+  f.time(25000); f.box.configure(true, () => true, new Set()); f.daemon['notices'].configure(15);
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(f.daemon['promptStates'].get(c.session.id)?.alerted).toBe(false);
+  c.clear(); f.time(30000); c.clear();
+  expect(f.events).toEqual([]);
+  expect(f.viewer).toEqual([]);
+});
+
+it.each(['first', 'reminder'] as const)('records a %s disposition when the parent expires during recognition', phase => {
+  const f = fixture(), c = f.child();
+  const allowed = phase === 'reminder';
+  f.box.configure(allowed, () => true, new Set(), 1);
+  f.daemon['notices'].configure(1);
+  c.prompt(); f.time(5003); f.box.touchClaim(f.parent.claimId);
+  const accepted: number[] = [];
+  f.box.on('message', () => accepted.push(f.daemon['monotonic']()));
+  const read = c.session.answerablePrompt;
+  c.session.answerablePrompt = screen => { const result = read(screen); f.time(65010); return result; };
+  f.time(65000); f.box.configure(true, () => true, new Set(), 1);
+  f.daemon['notices'].configure(1);
+  expect(accepted).toEqual([]);
+  expect(f.box.participant(f.parent.claimId)).toBeUndefined();
+  expect(f.audit).toContainEqual(expect.arrayContaining(['parent-notice', c.session.id,
+    expect.objectContaining({ phase, reason: 'no-live-parent' })]));
+});
+
+it('installs the live reminder interval before a changed rule opens another child', async () => {
+  const f = fixture(), older = f.child(), newer = f.child();
+  const d = f.daemon;
+  vi.spyOn(d as unknown as { requireHomeOwner(): { kind: string } }, 'requireHomeOwner').mockReturnValue({ kind: 'record' });
+  vi.spyOn(ConfigPermissions.prototype, 'secureHome').mockRejectedValue(new Error('Unexpected configuration reader startup'));
+  Object.assign(d, { preparedBoot: {
+    permissions: { verifiedHome: () => older.session.cwd, close() {} },
+    candidate: parseConfigCandidate(JSON.stringify({ messaging: { enabled: true, allow: ['parent-child'] } })),
+  } });
+  await d['prepareConfig']();
+  const apply = (minutes: number, dialogs: { name: string; title: string; choices: string }[]) =>
+    readingContext.run(d['readings'], () => d['reload']!.reconcile({
+      text: JSON.stringify({ supervision: { reminderMinutes: minutes }, messaging: { enabled: true, allow: ['parent-child'] },
+        prompts: { dialogs } }), current: () => true, recheckDirectory: () => Promise.resolve(true),
+    }));
+  const mail = () => f.inbox().map(m => [m.from.id, m.notice?.phase]);
+  try {
+    await apply(1, []);
+    older.prompt(); newer.show('Generated approval\nAllow    Decline', 'generic');
+    f.time(65000);
+    await apply(15, [{ name: 'generated', title: '^Generated approval$', choices: '^Allow +Decline$' }]);
+    expect(d['reload']!.status.outcome).toBe('applied');
+    const first = [[older.session.id, 'first'], [newer.session.id, 'first']];
+    expect(mail()).toEqual(first);
+    f.time(905000); f.tick();
+    expect(mail()).toEqual([...first, [older.session.id, 'reminder']]);
+    f.time(965000); readingContext.run(d['readings'], f.tick);
+    expect(mail()).toEqual([...first, [older.session.id, 'reminder'], [newer.session.id, 'reminder']]);
+  } finally { d['configPermissions']?.close(); }
+});
+
+it('reads a pending Muse approval for mail without changing the scanner settling clock', () => {
+  const read = createPromptReader('muse');
+  const screen = (operand: string) => ['Would you like to run the following command?', '  Stage 1/2',
+    '  inspect ' + operand, '⟩ 1. Approve', '  2. Abort the entire command (esc)'].join('\n');
+  expect(read(screen('one'), 1000)).toBeNull();
+  expect(read(screen('two'), 2100, undefined, undefined, false)).toBeNull();
+  expect(read(screen('one'), 2500)).not.toBeNull();
+});
+
+it('captures changes to a command above a later question-shaped operand in a Grok box', () => {
+  const f = fixture(), c = f.child();
+  for (const stage of ['first', 'second']) {
+    c.show(['  │', '  │  > Allow this command?', '  │  $ inspect ' + stage, '  │  : "why?"', '  │',
+      '  │  1 (●) Allow', '  │  2 (○) Deny'].join('\n'), 'grok');
+  }
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+});
+
+it('keeps a possible continuation aligned with the title annotation', () => {
+  const f = fixture(), c = f.child();
+  for (const operand of ['first-file', 'second-file']) {
+    c.show(['  ┃  △ Permission required'.padEnd(42) + 'Annotation', '  ┃  $ inspect',
+      '  ┃'.padEnd(42) + operand, '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+  }
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+});
+
+it('opens a new episode on resize when the session cannot confirm the reflow', () => {
+  const f = fixture(), c = f.child();
+  c.prompt();
+  Object.assign(c.session, { canCarryResize: undefined });
+  f.time(9000); c.session.reportResizeRevision++; c.prompt();
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(c.age()).toBe(0);
+});
+
+it('retains read mail and its sequence when notice admission refuses a planned eviction', () => {
+  const f = fixture(), { id } = f.child().session;
+  const parent = f.parent.claimId, name = f.box.participant(parent)!.name;
+  for (let i = 0; i < MAX_INBOX_MESSAGES; i++) f.box.send(id, name, 'Generated mail');
+  f.box.inbox(parent, { markRead: true, limit: 1 });
+  const before = f.box.log().map(message => message.id);
+  expect(() => f.box.send(id, name, 'Generated notice', undefined, {
+    recipient: parent, notice: { phase: 'first', episode: 1, kind: 'prompt', parentRevision: 1 },
+    beforeInsert: () => { throw new MailboxError('unknown-name', 'Generated parent loss.'); },
+  })).toThrow('Generated parent loss.');
+  expect(f.box.log().map(message => message.id)).toEqual(before);
+  expect(f.box.send(id, name, 'Next admitted message').id).toBe('m' + String(MAX_INBOX_MESSAGES + 1));
+});
+
+it('recovers dispositions for short episodes after their reports and recipients have gone', () => {
+  const f = fixture(), solo = f.child(), linked = f.child();
+  Object.assign(solo.session, { parent: undefined });
+  f.box.configure(false, () => true, new Set());
+  const append = f.daemon['appendNoticeAudit'];
+  f.daemon['appendNoticeAudit'] = () => { throw Error('generated fault'); };
+  for (const c of [solo, linked]) {
+    for (const text of ['Generated one', 'Generated two']) c.prompt(text);
+    c.session.reportInputRevision++; c.clear();
+  }
+  f.daemon['endMailboxParticipant'](f.parent.claimId);
+  const counts = f.daemon['notices'].counts;
+  expect(counts.pendingAudits).toBe(4);
+  f.daemon['appendNoticeAudit'] = append;
+  f.time(10000); f.tick(); f.tick();
+  expect(counts.pendingAudits).toBe(0);
+  const recovered = f.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice');
+  expect(recovered).toHaveLength(4);
+  [solo, solo, linked, linked].forEach((c, i) => {
+    expect(recovered[i]).toEqual(['daemon', 'parent-notice', c.session.id, expect.objectContaining({
+      episode: i + 1, phase: 'first', recipient: i < 2 ? null : f.parent.claimId,
+      reason: i < 2 ? 'no-live-parent' : 'messaging-disabled',
+    })]);
+  });
+  expect(f.box.log()).toHaveLength(0);
+});
+
+function renderedChild(f: ReturnType<typeof fixture>, agent: string, cols: number) {
+  const c = f.child();
+  const pty = { pid: 0, cols, rows: 24, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+    write() {}, resize() {}, kill() {} };
+  const live = new Session(c.session.id, { command: process.execPath, shell: false, cwd: c.session.cwd, agent,
+    cols, rows: 24, parent: f.parent.claimId, parentKind: 'claim' }, { platform: 'linux', spawn: () => pty as unknown as IPty });
+  f.daemon['manager']['sessions'].set(live.id, live);
+  return live;
+}
+
+it('retains a custom rule after a budget fault during deferred mail and resize recognition', async () => {
+  const f = fixture(), live = renderedChild(f, 'generic', 70);
+  const rule = compileDialogs([{ name: 'Generated', title: '^Sample approval$', choices: '^Keep +Cancel$' }]).dialogs[0]!;
+  const overBudget = vi.fn();
+  try {
+    await readingContext.run({ dialogs: () => [rule], agents: () => [], overBudget }, async () => {
+      f.box.configure(false, () => true, new Set());
+      await live['renderer'].write('Sample approval\r\nKeep   Cancel');
+      f.daemon['updatePromptState'](live, live.answerablePrompt(live.getScreen()));
+      expect(f.daemon['waitingReports'].has(live.id)).toBe(true);
+      const fault = vi.spyOn(rule.choices, 'exec').mockImplementation(() => { throw new RegexBudgetError('generated', 1); });
+      f.box.configure(true, () => true, new Set()); f.daemon['notices'].configure(15);
+      live['reflow'] = { revision: 1, until: performance.now() + 1000 };
+      live['observeReportReflow']();
+      fault.mockRestore();
+      expect(rule.overBudgetAt).toBeNull();
+      expect(overBudget).not.toHaveBeenCalled();
+      expect(live.answerablePrompt(live.getScreen())?.question).toBe('Sample approval');
+    });
+  } finally { await live['renderer'].dispose(); }
+});
+
+it('publishes the final stall clear after the exit flag is set', () => {
+  const f = fixture(), c = f.child();
+  c.stall({ reason: 'server-lost', description: 'Generated stall', since: new Date(5000).toISOString() });
+  Object.assign(c.session, { exited: true });
+  c.stall();
+  expect(f.events).toEqual(['session-stalled', 'session-stall-clear']);
+  expect(f.viewer).toEqual(f.events);
+  expect(f.audit.filter(row => Array.isArray(row) && row[1] === 'session-stall-clear')).toHaveLength(1);
+});
+
+it.each([
+  ['OpenCode target before a separate sidebar', 'opencode', (file: string) => [
+    '  ┃  △ Permission required'.padEnd(42) + 'Target'.padEnd(19) + '│ Activity',
+    '  ┃  $ inspect'.padEnd(42) + ('"' + file + '"').padEnd(19) + '│ Idle',
+    '  ┃   Allow once   Reject'.padEnd(61) + '│']],
+  ['target above letter choices', 'generic', (file: string) => ['Target ' + file, 'Apply change?', '[Y] Yes', '[N] No']],
+  ['description below pointer choices', 'generic', (file: string) =>
+    ['Apply change?', '❯ Accept', '  Decline', 'Affected file ' + file, 'Press enter to confirm']],
+] as const)('restarts the age for a changed %s', (_layout, agent, frame) => {
+  const f = fixture(), c = f.child();
+  c.show(frame('first.txt').join('\n'), agent);
+  f.time(8500);
+  c.show(frame('next.txt').join('\n'), agent);
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(c.age()).toBe(0);
+});
+
+it('preserves one versus two written spaces at a real Grok command wrap', async () => {
+  const f = fixture(), live = renderedChild(f, 'grok', 34);
+  const renderer = live['renderer'];
+  try {
+    const identities: (string | undefined)[] = [];
+    for (const count of [1, 2]) {
+      if (count === 2) { f.time(8500); await live.resize(35, 24); }
+      const prefix = '  │  │ inspect "';
+      await renderer.write('\x1b[2J\x1b[H' + ['  │', '  │  > Allow?',
+        '\x1b[48;2;64;64;64m' + prefix + 'x'.repeat(33 - prefix.length) + ' '.repeat(count) + 'z"\x1b[0m',
+        '  │  a Apply', '  │', '  │  1 (●) Once', '  │  2 (○) Deny', '  │', '  1/2:select  │  a:Apply'].join('\r\n'));
+      expect(renderer.styledLines().lines.find(row => row.wrapPadding)?.wrapPadding).toBe(count);
+      f.daemon['updatePromptState'](live, live.answerablePrompt(live.getScreen()));
+      identities.push(f.daemon['waitingReports'].get(live.id)?.identity);
+    }
+    expect(identities[0]).toBeDefined();
+    expect(identities[1]).not.toBe(identities[0]);
+    expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  } finally { await renderer.dispose(); }
+});
+
+it('uses a neutral Grok notice when the command boundary scrolls out of view', () => {
+  const f = fixture(), c = f.child();
+  const radios = ['  │  1 (●) Allow', '  │  2 (○) Deny'];
+  const command = ['  │  $ inspect sample', '  │', ...radios];
+  c.show(['  │', ...command].join('\n'), 'grok');
+  c.show(command.join('\n'), 'grok');
+  c.show(radios.join('\n'), 'grok');
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['permission', 'prompt', 'prompt']);
+});
+
+it('keeps cropped Grok prose out of the filtered screen and waiting headline', async () => {
+  const prose = '$HOME contains the configuration for this profile.';
+  const f = fixture(), child = renderedChild(f, 'grok', 100);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  try {
+    await child['renderer'].write(['  │  ' + prose, '  │', '  │  1 (●) Compact', '  │  2 (○) Detailed'].join('\r\n'));
+    await f.daemon['scanForPromptStalls']();
+    const lines = child['renderer'].styledLines().lines;
+    expect(lines.some(line => line.text.includes(prose))).toBe(true);
+    const screen = hideReasoning(lines, signatureFor('grok')!)!.lines.join('\n');
+    expect(screen).not.toContain(prose);
+    expect(screen).toContain('Compact');
+    const question = f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.question;
+    expect(question).toContain('Compact');
+    expect(question).not.toContain(prose);
+    expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['prompt', 'first']]);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it('joins only recorded soft wraps and preserves the exact padding and hard row breaks', () => {
+  const first = 'Target: alpha', rest = 'beta', choices = ['Apply change?', '[Y] Yes', '[N] No'];
+  const identity = (rows: string[], wrapped: boolean, padding = 0) => {
+    const styles = rows.map((text, row) => ({ text: text.trimEnd(), spans: [], wrapped: row === 1 && wrapped,
+      wrapPadding: row === 0 ? padding : 0 }));
+    const prompt = detectPrompt(rows.join('\n'), 'generic', undefined, styles)!;
+    return decisionForReport(prompt.options);
+  };
+  const plain = identity([first + '  ' + rest, ...choices], false);
+  expect(plain).toBeDefined();
+  expect(identity([first, rest, ...choices], true, 2)).toBe(plain);
+  expect(identity([first, rest, ...choices], true, 1)).not.toBe(plain);
+  expect(identity([first, rest, ...choices], false)).not.toBe(plain);
+  expect(identity([first + '  ' + rest + '   ', ...choices], false)).toBe(plain);
+});
+
+it('keeps the last scanned decision age when admission retires its report', () => {
+  const f = fixture(), c = f.child();
+  const show = (name: string) => c.show(['  ┃  △ Permission required', '  ┃  $ inspect ' + name,
+    '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+  show('first.txt'); f.time(55000); show('second.txt');
+  expect(c.age()).toBe(0);
+  f.time(115000); c.session.reportInputRevision++;
+  c.session.getScreen = () => '';
+  f.daemon['notices'].configure(1);
+  expect(f.daemon['waitingReports'].has(c.session.id)).toBe(false);
+  expect(c.age()).toBe(60000);
+  c.clear(); expect(c.age()).toBe(60000);
+});
+
+it('publishes parent loss with the detector age last observed by the scanner', () => {
+  const f = fixture(), c = f.child();
+  const feed = f.daemon['sessionFeed'];
+  feed.add(c.session.summary() as ReturnType<Session['summary']>);
+  f.box.configure(false, () => true, new Set(), 1);
+  f.time(5003); f.box.touchClaim(f.parent.claimId);
+  f.time(45000); c.prompt(); f.time(64000); c.prompt();
+  const ages: (number | undefined)[] = [];
+  const off = f.daemon.subscribeDashboardFeed(frame => {
+    if (frame.type === 'session-updated' && frame.changed.includes('parent')) ages.push(frame.session.waitingOnPrompt?.detectorMs);
+  });
+  const read = c.session.answerablePrompt;
+  c.session.answerablePrompt = screen => { const prompt = read(screen); f.time(65010); return prompt; };
+  f.time(65000); f.box.configure(true, () => true, new Set(), 1); f.daemon['notices'].configure();
+  off(); expect(c.session.parent).toBeUndefined();
+  expect(ages).toEqual([19000]);
+  c.clear(); f.time(70000); c.clear(); expect(f.events).toEqual([]);
+});
+
+it('checks the selected parent again when an expiry sweep finishes at publication', async () => {
+  const f = fixture();
+  f.box.configure(true, () => true, new Set(), 1);
+  const earlier = f.box.claim('earlier-' + randomUUID().slice(0, 8));
+  f.time(5010); f.box.touchClaim(f.parent.claimId);
+  const c = f.child(f.parent.claimId, false), child = c.session as unknown as Session;
+  c.session.getScreen = () => 'Generated decision? [y/n]';
+  vi.spyOn(f.daemon['manager'], 'finishStart').mockResolvedValue(child);
+  const record = f.daemon['audit'].record.bind(f.daemon['audit']);
+  vi.spyOn(f.daemon['audit'], 'record').mockImplementation((...args) => {
+    record(...args);
+    if (args[1] === 'msg-lapse' && args[2] === earlier.claimId) f.time(65011);
+  });
+  const added: unknown[] = [];
+  const off = f.daemon.subscribeDashboardFeed(frame => {
+    if (frame.type === 'session-added') added.push([frame.session.parent, f.box.participant(f.parent.claimId)?.kind]);
+  });
+  try {
+    const published = await f.daemon['programStarted'](child, { command: 'generated', cwd: child.cwd, parent: f.parent.claimId },
+      {} as ServerResponse, 'generated start', child.id, undefined, () => {
+        expect(f.box.inbox(f.parent.claimId, { markRead: false }).map(m => m.notice?.phase)).toEqual(['first']);
+        f.time(65000);
+      });
+    expect(published).toBe(child);
+    expect(added).toEqual([[undefined, undefined]]);
+    expect(child.parent).toBeUndefined();
+    expect(f.audit.filter(row => Array.isArray(row) && row[1] === 'parent-ended' && row[2] === child.id)).toHaveLength(1);
+  } finally { off(); }
+});
+
+it.each([
+  ['MiMo logged folder question', 'mimo', 70, (pass: number) => [
+    '●  Generated folder ' + (pass ? 'two' : 'one'), '│  Check this folder.', '◆', '│  ● Continue', '│  ○ Leave', '└']],
+  ['literal selection annotation', 'generic', 70, (pass: number) => [
+    (pass ? '⟦SP:selected⟧ ' : '') + 'Generated target', 'Apply change?', '[Y] Yes', '[N] No']],
+  ['ASCII and non-breaking space at a wrap', 'generic', 34, (pass: number) => [
+    'Target: "' + 'x'.repeat(24) + (pass ? '\u00a0' : ' ') + 'z"', 'Apply change?', '[Y] Yes', '[N] No']],
+  ['em and en spaces at a wrap', 'generic', 34, (pass: number) => [
+    'Target: "' + 'x'.repeat(24) + (pass ? '\u2002' : '\u2003') + 'z"', 'Apply change?', '[Y] Yes', '[N] No']],
+] as const)('starts a new report for changed terminal cells in %s', async (_case, agent, cols, frame) => {
+  const f = fixture(), live = renderedChild(f, agent, cols);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  try {
+    for (const pass of [0, 1]) {
+      f.time(5000 + pass * 3500);
+      await live['renderer'].write('\x1b[2J\x1b[H' + frame(pass).join('\r\n'));
+      await f.daemon['scanForPromptStalls']();
+    }
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  } finally { await live['renderer'].dispose(); }
+});
+
+it('uses the raw cells captured with the scanned frame when output changes before recognition', async () => {
+  const f = fixture(), live = renderedChild(f, 'generic', 34);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const draw = (space: string) => live['renderer'].write('\x1b[2J\x1b[H' +
+    ['Target: "' + 'x'.repeat(24) + space + 'z"', 'Apply change?', '[Y] Yes', '[N] No'].join('\r\n'));
+  try {
+    await draw('\u2002');
+    const snapshot = live.snapshot.bind(live);
+    vi.spyOn(live, 'snapshot').mockImplementationOnce(async (...args) => {
+      const captured = await snapshot(...args);
+      await draw('\u2003');
+      return captured;
+    });
+    await f.daemon['scanForPromptStalls']();
+    f.time(8500); await f.daemon['scanForPromptStalls']();
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  } finally { await live['renderer'].dispose(); }
+});
+
+it.each([false, true])('keeps each subscriber badge unchanged on parent loss during grace %s', missing => {
+  const f = fixture(), c = f.child();
+  f.daemon['sessionFeed'].add(c.session.summary() as ReturnType<Session['summary']>);
+  f.time(45000); c.prompt();
+  f.time(64000); c.prompt();
+  const parents: (string | undefined)[] = [];
+  const watch = (states: (number | undefined)[]) => f.daemon.subscribeDashboardFeed(frame => {
+    const row = frame.type === 'snapshot' ? frame.sessions[0] : frame.type === 'session-updated' ? frame.session : undefined;
+    if (row) states.push(row.waitingOnPrompt?.detectorMs);
+    if (frame.type === 'session-updated') parents.push(frame.session.parent);
+  });
+  const early: (number | undefined)[] = [], late: (number | undefined)[] = [];
+  const offEarly = watch(early);
+  f.time(65050);
+  if (missing) c.clear();
+  const offLate = watch(late);
+  try {
+    f.time(65051); f.daemon['endMailboxParticipant'](f.parent.claimId);
+    expect(parents).toEqual([undefined, undefined]);
+    expect(early).toEqual([19000, 19000]);
+    const lateAge = missing ? 19000 : 20050;
+    expect(late).toEqual([lateAge, lateAge]);
+    expect(c.session.parent).toBeUndefined();
+    expect(f.events).toEqual([]);
+  } finally { offEarly(); offLate(); }
+});
+
+it('keeps the displayed question and its own age together when admission opens the next report', () => {
+  const f = fixture(), c = f.child();
+  f.daemon['notices'].configure(1);
+  const list = () => {
+    const row = f.daemon['listWithPrompts']()[0]?.waitingOnPrompt;
+    return [row?.question, row?.waitingMs];
+  };
+  const first = 'Generated first? [y/n]', second = 'Generated second? [y/n]';
+  c.show(first, 'generic'); f.time(64000); c.show(first, 'generic');
+  expect(list()).toEqual([first, 59000]);
+  f.time(65000); c.session.getScreen = () => second; f.tick();
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(list()).toEqual([first, 60000]);
+  f.time(66000); c.show(second, 'generic');
+  expect(list()).toEqual([second, 1000]);
+});
+
+it('keeps a Grok price question neutral when the dollar sign occurs inside the question', () => {
+  const f = fixture(), c = f.child();
+  const radios = ['  │', '  │  1 (●) Basic', '  │  2 (○) Standard'];
+  for (const text of ['Choose a budget?', 'Choose a budget under $25?', '$25 or less?', '$ inspect sample', '$sample = 1']) {
+    c.show(['  │', '  │  ' + text, ...radios].join('\n'), 'grok');
+  }
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['prompt', 'prompt', 'prompt', 'permission', 'permission']);
+});
+
+it('keeps the displayed question and its own age paired while the previous alert is retracted', () => {
+  const f = fixture(), c = f.child();
+  const first = 'Generated first? [y/n]', second = 'Generated second? [y/n]';
+  c.show(first, 'generic'); f.time(35000); c.show(first, 'generic');
+  const duringClear: unknown[] = [];
+  vi.spyOn(f.daemon as unknown as { emitEvent(e: { type: string }): void }, 'emitEvent').mockImplementation(event => {
+    if (event.type === 'prompt-clear') {
+      const row = f.daemon['listWithPrompts']()[0]?.waitingOnPrompt;
+      duringClear.push([row?.question, row?.waitingMs]);
+    }
+  });
+  c.show(second, 'generic');
+  expect(duringClear).toEqual([[first, 30000]]);
+  expect(c.age()).toBe(0);
+});
+
+it.each(['after capture', 'queued press and release'])('counts accepted mouse input at the observed frame: %s', async timing => {
+  const f = fixture(), child = renderedChild(f, 'generic', 70);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const question = 'Continue with the generated item? [y/n]';
+  const draw = (line: string) => child['renderer'].write('\x1b[2J\x1b[H' + line);
+  const click = (button: number) => child.writeBinary(Buffer.from([27, 91, 77, button, 33, 33]), { terminalReport: true });
+  try {
+    await draw(question);
+    if (timing === 'after capture') {
+      const snapshot = child.snapshot.bind(child);
+      vi.spyOn(child, 'snapshot').mockImplementationOnce(async (...args) => {
+        const captured = await snapshot(...args);
+        await click(32);
+        return captured;
+      });
+      await f.daemon['scanForPromptStalls']();
+    } else {
+      await Promise.all([click(32), click(35), f.daemon['scanForPromptStalls']()]);
+    }
+    expect(child.reportInputRevision).toBe(timing === 'after capture' ? 1 : 2);
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
+    await draw('Processing the generated item');
+    f.time(10000);
+    await draw(question);
+    await f.daemon['scanForPromptStalls']();
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it.each(['$sample = 1', '$env:SAMPLE = 1', '$sample += 1', '$env:SAMPLE ??= 1'])(
+  'keeps the command visible for a Grok assignment %s', async command => {
+    const f = fixture(), child = renderedChild(f, 'grok', 75);
+    Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+    try {
+      const draw = (text: string) => child['renderer'].write('\x1b[2J\x1b[H' +
+        ['  │', '  │  ' + text, '  │', '  │  1 (●) Allow once', '  │  2 (○) Cancel'].join('\r\n'));
+      for (const text of [command, command.replace('1', '2')]) {
+        await draw(text);
+        await f.daemon['scanForPromptStalls']();
+        expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.question).toContain(text);
+        expect(hideReasoning(child['renderer'].styledLines().lines, signatureFor('grok')!)?.lines.join('\n')).toContain(text);
+        f.time(8500);
+      }
+      expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
+      expect(f.inbox().some(m => m.text.includes(command))).toBe(false);
+    } finally { await child['renderer'].dispose(); }
+});
+
+it('preserves each waiting navigation target on watcher and label updates during a repaint', async () => {
+  const f = fixture(), child = renderedChild(f, 'generic', 70);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const scan = async (line: string) => {
+    await child['renderer'].write('\x1b[2J\x1b[H' + line);
+    await f.daemon['scanForPromptStalls']();
+  };
+  const watch = (ages: (number | undefined)[]) => f.daemon.subscribeDashboardFeed(frame => {
+    const row = frame.type === 'snapshot' ? frame.sessions[0] : frame.type === 'session-updated' ? frame.session : undefined;
+    if (row) ages.push(row.waitingOnPrompt?.detectorMs);
+  });
+  const off: (() => void)[] = [];
+  try {
+    f.daemon['sessionFeed'].add(child.summary());
+    const question = 'Proceed with the generated item? [y/n]';
+    await scan(question);
+    f.time(24000); await scan(question);
+    const early: (number | undefined)[] = [], late: (number | undefined)[] = [];
+    off.push(watch(early));
+    f.time(25040); off.push(watch(late));
+    f.time(25050); await scan('');
+    off.push(child.onData(() => {}));
+    f.daemon['updateFeedSession'](child.id);
+    child.label = 'new-label'; f.daemon['updateFeedSession'](child.id);
+    expect(early).toEqual([19000, 19000, 19000]);
+    expect(late).toEqual([20040, 20040, 20040]);
+    expect(f.events).toEqual([]);
+    f.time(25210); await scan(question);
+    f.time(25300); await scan('');
+    f.time(28000); await scan('');
+    expect(early.at(-1)).toBeUndefined();
+    expect(late.at(-1)).toBeUndefined();
+  } finally { for (const unsubscribe of off) unsubscribe(); await child['renderer'].dispose(); }
+});
+
+it.each(['resize', 'restore', 'clear'])('installs the current grid after a scan overlaps a %s', async change => {
+  const f = fixture(), child = renderedChild(f, 'generic', 70);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const draw = (line: string) => child['renderer'].write('\x1b[2J\x1b[H' + line);
+  const first = 'Continue with the generated item? [y/n]';
+  const second = 'Continue with another item? [y/n]';
+  try {
+    await draw(first);
+    await f.daemon['scanForPromptStalls']();
+    const capture = child.snapshot.bind(child);
+    vi.spyOn(child, 'snapshot').mockImplementationOnce(async (...args) => {
+      const observed = await capture(...args);
+      await child.resize(80, 12);
+      if (change === 'restore') await child.resize(70, 24);
+      await draw(change === 'clear' ? '' : second);
+      return observed;
+    });
+    f.time(7000);
+    await f.daemon['scanForPromptStalls']();
+    const held = f.daemon['waitingReports'].get(child.id);
+    if (change === 'clear') {
+      expect(held?.missing).toBe(true);
+      f.time(9000);
+      await f.daemon['scanForPromptStalls']();
+    } else {
+      expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.question).toContain('another item');
+      expect(held?.resize).toBe(child.reportResizeRevision);
+    }
+    f.time(11000);
+    await draw(first);
+    await f.daemon['scanForPromptStalls']();
+    expect(f.inbox().map(m => m.notice?.phase)).toEqual(change === 'clear' ? ['first', 'first'] : ['first', 'first', 'first']);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it.each(['$settings[0] = 10', '$settings.Timeout = 10', '$settings.Timeout += 10', '$items.Clear()',
+  "$settings['group'].Limits[0] ??= 10", '$settings | Sort-Object', '$count++', '$options', '$(Get-Date)',
+  'Write-Output $settings', 'Test-Path -LiteralPath $configPath', '++$counter', '"Current value: $counter"',
+  '$?', '$status = $?'])('retains a Grok operation in the permission box: %s', async command => {
+  const f = fixture(), child = renderedChild(f, 'grok', 95);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  try {
+    await child['renderer'].write(['  │', '  │  ' + command, '  │', '  │  1 (●) Allow once', '  │  2 (○) Cancel'].join('\r\n'));
+    await f.daemon['scanForPromptStalls']();
+    expect(hideReasoning(child['renderer'].styledLines().lines, signatureFor('grok')!)?.lines.join('\n')).toContain(command);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.question).toContain(command);
+    expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+    expect(f.inbox()[0]?.text).not.toContain(command);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it.each(['list', 'feed snapshot', 'notice', 'watcher update'])('settles claim expiry at the first %s read', firstRead => {
+  const f = fixture(), a = f.child(), b = f.child();
+  const ids = [a.session.id, b.session.id];
+  f.box.configure(true, () => true, new Set(), 1);
+  for (const child of [a, b]) f.daemon['sessionFeed'].add((child.session as unknown as Session).summary());
+  const seen: (string | undefined)[][] = [];
+  const off = f.daemon.subscribeDashboardFeed(frame => {
+    if (frame.type === 'session-updated' && frame.changed.includes('parent')) {
+      seen.push(f.daemon['listWithPrompts']().map(row => row.parent));
+    }
+  });
+  try {
+    f.time(65_000);
+    expect(f.box.claimExpired(f.parent.claimId)).toBe(true);
+    if (firstRead === 'list') {
+      expect(f.daemon['listWithPrompts']().map(row => row.parent)).toEqual([undefined, undefined]);
+    } else if (firstRead === 'feed snapshot') {
+      let parents: (string | undefined)[] = [];
+      f.daemon.subscribeDashboardFeed(frame => {
+        if (frame.type === 'snapshot') parents = frame.sessions.map(row => row.parent);
+      })();
+      expect(parents).toEqual([undefined, undefined]);
+    } else if (firstRead === 'notice') {
+      a.prompt();
+      expect(f.audit).toContainEqual(expect.arrayContaining(['parent-notice', a.session.id,
+        expect.objectContaining({ reason: 'no-live-parent', recipient: null, parentRevision: 2 })]));
+    } else {
+      a.session.label = 'new-label';
+      f.daemon['updateFeedSession'](a.session.id);
+    }
+    expect(f.box.participant(f.parent.claimId)).toBeUndefined();
+    expect([a.session.parentRevision, b.session.parentRevision]).toEqual([2, 2]);
+    expect(seen).toEqual([[undefined, undefined], [undefined, undefined]]);
+    expect(f.audit.flatMap(entry => Array.isArray(entry) && entry[1] === 'parent-ended' ? [String(entry[2])] : []).sort()).toEqual(ids);
+  } finally { off(); }
+});
+
+it('settles claims that expire during another retirement before returning the list', () => {
+  const f = fixture();
+  f.box.configure(true, () => true, new Set(), 1);
+  f.child();
+  f.time(5020);
+  const later = f.box.claim('later-' + randomUUID().slice(0, 8));
+  f.child(later.claimId);
+  const audit = f.daemon['audit'].record.bind(f.daemon['audit']);
+  vi.spyOn(f.daemon['audit'], 'record').mockImplementation((...args) => {
+    audit(...args);
+    if (args[1] === 'msg-lapse' && args[2] === f.parent.claimId) f.time(65021);
+  });
+  f.time(65001);
+  expect(f.box.claimExpired(later.claimId)).toBe(false);
+  expect(f.daemon['listWithPrompts']().map(row => row.parent)).toEqual([undefined, undefined]);
+  expect(f.box.participant(later.claimId)).toBeUndefined();
+});
+
+it.each(['$25 or less?', '$budget remaining?'])('keeps an ordinary Grok price question neutral: %s', question => {
+  const f = fixture(), child = f.child();
+  child.show(['  │', '  │  ' + question, '  │', '  │  1 (●) Basic', '  │  2 (○) Standard'].join('\n'), 'grok');
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['prompt']);
+});

@@ -251,7 +251,7 @@ it.for(['feed re-registration', 'a live move', 'a live round trip'])(
     await eventually(async () => await primary.evaluate("document.getElementById('profile').value === 'lead' && !document.getElementById('start').disabled") === true);
     let reply: { requestId: string; responseStatusCode: number } | undefined;
     const unsubscribe = primary.onEvent('Fetch.requestPaused', params => { reply = params as typeof reply; });
-    await primary.send('Fetch.enable', { patterns: [{ urlPattern: '*/dashboard/launch', requestStage: 'Response' }] });
+    await primary.send('Fetch.enable', { patterns: [{ urlPattern: '*/v1/supervised/dashboard/launch', requestStage: 'Response' }] });
     try {
       await primary.evaluate("document.getElementById('grid').click(); document.getElementById('start').click()");
       const paused = await until(() => reply ?? null);

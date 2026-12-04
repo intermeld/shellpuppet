@@ -4,6 +4,7 @@
  */
 
 import * as fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -22,7 +23,7 @@ export const repoRoot = path.resolve(
 export const distDaemonEntry = path.join(repoRoot, 'dist', 'daemon', 'index.js');
 
 /** A disposable, isolated `~/.shellpuppet` substitute. */
-export function makeTempHome(prefix = 'shellpuppet-test-'): string {
+export function makeTempHome(prefix = 'shellpuppet-test-', config: Record<string, unknown> = {}): string {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   // Silence the viewer launcher for every test home.
   //
@@ -35,7 +36,7 @@ export function makeTempHome(prefix = 'shellpuppet-test-'): string {
   // documented escape hatch instead of a test-only back door.
   fs.writeFileSync(
     path.join(home, 'config.json'),
-    JSON.stringify({ viewer: { launchMode: 'no-window' } }, null, 2),
+    JSON.stringify({ ...config, viewer: { launchMode: 'no-window' } }, null, 2),
   );
   return home;
 }
@@ -111,6 +112,13 @@ export async function startTestDaemon(
       removeTempHome(home);
     },
   };
+}
+
+/** Obtain real starter credentials from a private daemon running in another process. */
+export async function claimFixtureParent(port: number, token: string): Promise<Record<string, string>> {
+  const result = await api(port, token, '/messages/claims', { body: { name: 'fixture-' + randomUUID().slice(0, 12) } });
+  if (result.status !== 201) throw new Error('Could not claim the private fixture parent.');
+  return { 'x-shellpuppet-claim': String(result.body.claimId), 'x-shellpuppet-claim-secret': String(result.body.secret) };
 }
 
 export interface ApiOptions {

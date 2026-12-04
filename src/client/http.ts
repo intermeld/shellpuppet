@@ -44,7 +44,7 @@ import { openWrappedStart, WRAPPED_START_ID } from '../daemon/wrappedStart.js';
 import type { RestartHold } from '../daemon/restartHold.js';
 import { agentResumeIds, moduleFor } from '../agents/index.js';
 import { childEnv, envValue, setEnvValue } from '../core/environment.js';
-import { removeClaimCredentials, validResumeId, NULL_LOGGER } from '../core/types.js';
+import { removeClaimCredentials, validResumeId, NULL_LOGGER, START_PARENT_REFUSAL } from '../core/types.js';
 import { taskkillTrees } from '../core/session.js';
 import type { Logger } from '../core/types.js';
 
@@ -837,27 +837,39 @@ export async function request(
     observeStopUntil?: number } = {},
 ): Promise<ApiResponse> {
   const actor = typeof options.actor === 'function' ? options.actor() : options.actor;
+  const starting = method === 'POST' && ['/sessions', '/launcher/launch'].includes(path);
+  const selected: unknown = starting && body instanceof EncodedJson ? JSON.parse(body.text) : body;
+  const explicitParent = starting && selected && typeof selected === 'object' && 'parent' in selected && selected.parent !== undefined;
+  if (explicitParent && !options.expectedInstanceId && !process.env['SHELLPUPPET_DAEMON_INSTANCE']) {
+    return { status: 400, body: { error: 'Supply the daemon instance shown with the selected parent.' } };
+  }
+  const session = process.env['SHELLPUPPET_SESSION'];
+  const sessionToken = process.env['SHELLPUPPET_SESSION_TOKEN'];
+  const sessionInstance = process.env['SHELLPUPPET_DAEMON_INSTANCE'];
+  const marked = session !== undefined || sessionToken !== undefined || sessionInstance !== undefined;
+  const claim = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
+  const supervised = starting && (path !== '/sessions' || marked || claim != null || explicitParent || options.expectedInstanceId !== undefined);
   const attempt = async (conn: DaemonConnection): Promise<ApiResponse> => {
     options.signal?.throwIfAborted();
-    const session = process.env['SHELLPUPPET_SESSION'];
-    const sessionToken = process.env['SHELLPUPPET_SESSION_TOKEN'];
-    const sessionInstance = process.env['SHELLPUPPET_DAEMON_INSTANCE'];
     const presentIdentity = session !== undefined && sessionToken !== undefined
       && sessionInstance !== undefined && sessionInstance === conn.instanceId;
     const agent = process.env['SHELLPUPPET_PROFILE_AGENT'];
     const resumeIds = presentIdentity && agent ? agentResumeIds(moduleFor(agent), process.env).filter(validResumeId) : [];
     const fileResumeId = presentIdentity && agent === 'claude' && validResumeId(options.observedResumeId)
       ? options.observedResumeId : undefined;
-    const claim = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
     const claimParts = claim?.match(/^(claim_[a-f0-9]{32}):(.+)$/);
-    const response = await fetch(`http://127.0.0.1:${String(conn.port)}${path}`, {
+    if (starting && typeof claim === 'string' && !claimParts) {
+      return { status: 403, body: { error: START_PARENT_REFUSAL, code: 'invalid-claim' } };
+    }
+    const route = supervised ? '/v1/supervised' + path : path;
+    const expectedInstanceId = options.expectedInstanceId ?? (supervised ? sessionInstance ?? conn.instanceId : undefined);
+    const response = await fetch(`http://127.0.0.1:${String(conn.port)}${route}`, {
       method,
       signal: options.signal,
       headers: {
         authorization: `Bearer ${conn.token}`,
         ...(options.observeStopUntil !== undefined ? { 'x-shellpuppet-stop-deadline': String(options.observeStopUntil) } : {}),
-        ...(session !== undefined || sessionToken !== undefined || sessionInstance !== undefined
-          ? { 'x-shellpuppet-inside-session': '1' } : {}),
+        ...(marked ? { 'x-shellpuppet-inside-session': '1' } : {}),
         ...(actor !== undefined ? { 'x-shellpuppet-actor': actor } : {}),
         ...(presentIdentity ? {
           ...(resumeIds[0] ? { 'x-shellpuppet-resume-id': resumeIds[0], 'x-shellpuppet-resume-ids': resumeIds.join(',') } : {}),
@@ -871,7 +883,7 @@ export async function request(
         } : {}),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(options.submitMode !== undefined ? { 'x-shellpuppet-submit': options.submitMode } : {}),
-        ...(options.expectedInstanceId !== undefined ? { 'x-shellpuppet-expected-instance': options.expectedInstanceId } : {}),
+        ...(expectedInstanceId !== undefined ? { 'x-shellpuppet-expected-instance': expectedInstanceId } : {}),
       },
       ...(body !== undefined ? { body: body instanceof EncodedJson ? body.text : JSON.stringify(body) } : {}),
     });
@@ -882,7 +894,11 @@ export async function request(
       void response.text().catch(() => {});
       return { status: response.status, body: { completion: JSON.parse(stopInfo) as unknown } };
     }
-    return { status: response.status, body: await response.json(),
+    const payload: unknown = await response.json();
+    if (supervised && response.status === 404 && payload && typeof payload === 'object' && 'path' in payload && payload.path === route) {
+      return { status: 404, body: { error: 'This daemon does not support supervised starts. Upgrade the daemon to start with this parent or identity.' } };
+    }
+    return { status: response.status, body: payload,
       recordedResumeId: response.headers.get('x-shellpuppet-resume-id-recorded') ?? undefined };
   };
 
@@ -891,7 +907,9 @@ export async function request(
   } catch (error) {
     // Cancellation belongs to this call, not to daemon discovery or retry.
     if (options.signal?.aborted === true) throw error;
-    if (options.submitMode !== undefined) throw error;
+    // Only a refused connection proves that the old daemon never received the start.
+    const refused = error instanceof TypeError && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNREFUSED';
+    if (supervised || (starting && !refused) || options.submitMode !== undefined) throw error;
     if (await daemonRunning(connection)) {
       const pid = String(connection.pid);
       throw new Error(

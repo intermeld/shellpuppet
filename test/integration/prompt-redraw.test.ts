@@ -16,7 +16,7 @@ afterAll(async () => { await td.stop(); });
 
 it('restarts a held prompt after input, while reports and redraws keep its clock', async () => {
   let now = 1_000;
-  const isolated = await startTestDaemon({ promptScanIntervalMs: 300_000, promptStallMs: 5_000, now: () => now });
+  const isolated = await startTestDaemon({ promptScanIntervalMs: 300_000, promptStallMs: 5_000, now: () => now, monotonicNow: () => now });
   const started = await api(isolated.port, isolated.token, '/sessions', {
     body: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 200)'], shell: false },
   });
@@ -158,9 +158,10 @@ it.each([
   ['muse-9a-stage1of3-88col', 21, 120, 34],
 ] as const)('flags a held %s menu with %i wrapped rows at %ix%i', async (capture, extra, cols, rows) => {
   const screenFile = path.join(td.home, `${capture}-${String(extra)}.ansi`);
+  const finished = screenFile + '.finished';
   fs.writeFileSync(screenFile, await museWrappedAnsi(capture, extra));
   const started = await api(td.port, td.token, '/sessions', {
-    body: { command: process.execPath, args: [museFixture, screenFile], shell: false, cols, rows, label: 'Muse menu stand-in' },
+    body: { command: process.execPath, args: [museFixture, screenFile, finished], shell: false, cols, rows, label: 'Muse menu stand-in' },
   });
   expect(started.status).toBe(200);
   const id = String(started.body['id']);
@@ -182,7 +183,8 @@ it.each([
         .find((entry) => entry.id === id)?.waitingOnPrompt?.alerted === true;
     }, 10_000);
   } finally {
-    await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' });
+    fs.writeFileSync(finished, '');
+    await eventually(() => td.daemon['manager'].get(id)?.exited === true, 5000);
   }
 }, 30_000);
 
