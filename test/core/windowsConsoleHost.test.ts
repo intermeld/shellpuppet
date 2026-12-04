@@ -483,6 +483,34 @@ describe('createConsoleHostQueue', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['lookup', 'end'] as const)('shares the final lookup with a late %s failure while another release is ready', async stage => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      const blocked = new Promise<never>((_resolve, reject) => { fail = reject; });
+      const hosts = [host({ pid: 71 }), host({ pid: 72, creationTime: 2_000 })];
+      const list = vi.fn<() => Promise<ConsoleHostProcess[]>>().mockResolvedValue(hosts);
+      const endProcess = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      if (stage === 'lookup') list.mockReturnValueOnce(blocked);
+      else endProcess.mockReturnValueOnce(blocked);
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, list, endProcess });
+      const first = vi.fn();
+      const second = vi.fn();
+      queue.push({ id: 'a', window, log: first });
+      await vi.advanceTimersByTimeAsync(1);
+      queue.push({ id: 'b', window: { t0: 2_000, t1: 2_010 }, log: second });
+      const stopped = queue.sweepOnStop(Date.now() + 5_000);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second).toHaveBeenCalledWith('info', 'console host ended', { id: 'b', pid: 72 });
+      expect(queue.pendingCount).toBe(1);
+      fail(new Error('busy'));
+      await stopped;
+      expect(first).toHaveBeenCalledWith('info', 'console host ended', { id: 'a', pid: 71 });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(queue.pendingCount).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('lists once for several sessions ended together, and ends each session host', async () => {
     let calls = 0;
     const ended: number[] = [];

@@ -247,7 +247,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
   const coalesceMs = options.coalesceMs ?? CONSOLE_HOST_COALESCE_MS;
   const pending: PendingRelease[] = [];
   const deferred: PendingRelease[] = [];
-  let pendingCount = 0;
+  const outstanding = new Set<PendingRelease>();
   const waiters: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -294,7 +294,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
   };
 
   const finish = (item: PendingRelease, ended: boolean): void => {
-    pendingCount--;
+    outstanding.delete(item);
     options.resolved?.(item.id, item.window);
     item.onSettled?.(ended);
   };
@@ -380,59 +380,67 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     }));
   };
 
-  const run = (batch: readonly PendingRelease[]): Promise<void> => {
+  // Attribute the snapshot once, including releases still in flight at stop.
+  // Their decisions are used only if their earlier attempt actually fails.
+  const nearWindow = (host: ConsoleHostProcess, known: KnownConsoleHostWindow): boolean =>
+    host.creationTime >= known.window.t0 - CONSOLE_HOST_GUARD_MS &&
+    host.creationTime <= known.window.t1 + CONSOLE_HOST_GUARD_MS;
+
+  const listBatch = (batch: readonly PendingRelease[]) => {
+    const batchWindows = new Set(batch.map(item => item.window));
     const query = options.list(options.parentPid);
-    for (const item of batch) item.onQuery?.(query);
-    const work = query.then(
-      async (hosts) => {
-        const batchWindows = new Set(batch.map((item) => item.window));
-        const others = (options.knownWindows?.() ?? []).filter((known) => !batchWindows.has(known.window));
-        const windows = [...batch, ...others];
-        if (windows.length > CONSOLE_HOST_MAX_WINDOWS) {
-          for (const item of batch) {
-            retry(item, { reason: 'window cap exceeded' });
-          }
-          return;
+    const decisions = query.then(hosts => {
+      const others = (options.knownWindows?.() ?? []).filter(known => !batchWindows.has(known.window));
+      const windows = [...batch, ...others];
+      const refused = (reason: string) => new Map(batch.map(item => [item, { reason }] as const));
+      if (windows.length > CONSOLE_HOST_MAX_WINDOWS) return refused('window cap exceeded');
+      const assignments: HostAssignment[] = windows.map(known => ({
+        window: known.window,
+        candidates: matchingHosts(known.window, hosts, options.parentPid),
+        match: null,
+      }));
+      const candidateCount = assignments.reduce((count, assignment) => count + assignment.candidates.length, 0);
+      if (candidateCount > CONSOLE_HOST_MAX_CANDIDATES) return refused('candidate cap exceeded');
+      assignUnambiguousHosts(assignments);
+      const byItem = new Map<PendingRelease, ConsoleHostProcess | { reason: string; pid?: number } | null>();
+      for (const [index, item] of batch.entries()) {
+        const assignment = assignments[index]!;
+        const match = assignment.match;
+        if (match === null) {
+          const count = assignment.candidates.length;
+          byItem.set(item, count === 0 ? null : { reason: unmatchedReason(count) });
+        } else if (others.some(known => nearWindow(match, known))) {
+          byItem.set(item, { pid: match.pid, reason: 'host near another session window' });
+        } else {
+          byItem.set(item, match);
         }
-        const assignments: HostAssignment[] = windows.map((known) => ({
-          window: known.window,
-          candidates: matchingHosts(known.window, hosts, options.parentPid),
-          match: null,
-        }));
-        const candidateCount = assignments.reduce((count, assignment) => count + assignment.candidates.length, 0);
-        if (candidateCount > CONSOLE_HOST_MAX_CANDIDATES) {
-          for (const item of batch) {
-            retry(item, { reason: 'candidate cap exceeded' });
-          }
-          return;
-        }
-        assignUnambiguousHosts(assignments);
+      }
+      return byItem;
+    });
+    return { query, decisions, batchWindows };
+  };
+
+  const run = (batch: readonly PendingRelease[], lookup = listBatch(batch), reuse = false): Promise<void> => {
+    for (const item of batch) item.onQuery?.(lookup.query);
+    const work = lookup.decisions.then(
+      async decisions => {
         const toEnd: { item: PendingRelease; pid: number; match: ConsoleHostProcess }[] = [];
+        // A replacement may have registered while an earlier end was in flight.
+        const neighbours = reuse ? (options.knownWindows?.() ?? []).filter(known => !lookup.batchWindows.has(known.window)) : [];
         for (const item of batch) {
-          const assignment = assignments.find((entry) => entry.window === item.window);
-          if (assignment === undefined || assignment.match === null) {
-            const count = assignment?.candidates.length ?? 0;
-            const reason = unmatchedReason(count);
-            // A host can disappear after a kill before this asynchronous list
-            // runs. A missing host alone does not establish a leak.
-            if (count === 0) {
-              item.log('info', 'console host not ended', { id: item.id, reason });
-              finish(item, true);
-            } else retry(item, { reason });
-            continue;
+          const decision = decisions.get(item);
+          if (decision === undefined) throw new Error('console host release was not in the lookup');
+          if (decision === null) {
+            item.log('info', 'console host not ended', { id: item.id, reason: unmatchedReason(0) });
+            finish(item, true);
+          } else if ('reason' in decision) {
+            retry(item, decision);
+          } else if (neighbours.some(known => nearWindow(decision, known))) {
+            retry(item, { pid: decision.pid, reason: 'host near another session window' });
+          } else {
+            toEnd.push({ item, pid: decision.pid, match: decision });
           }
-          const pid = assignment.match.pid;
-          if (others.some((known) =>
-            assignment.match !== null &&
-            assignment.match.creationTime >= known.window.t0 - CONSOLE_HOST_GUARD_MS &&
-            assignment.match.creationTime <= known.window.t1 + CONSOLE_HOST_GUARD_MS)) {
-            retry(item, { pid, reason: 'host near another session window' });
-            continue;
-          }
-          toEnd.push({ item, pid, match: assignment.match });
         }
-        // Settling waits for this. A promise returned by the end is part of
-        // the batch, not work that happens after the queue has gone idle.
         await endAll(toEnd);
       },
       (error: unknown) => {
@@ -454,27 +462,41 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     push(item: QueuedConsoleHost): void {
       // An embedded process may host a new daemon after stopping the old one.
       if (state === 'stopped') state = 'running';
-      pendingCount++;
-      pending.push({ ...item, attempts: 0, warnedRefusal: false });
+      const release = { ...item, attempts: 0, warnedRefusal: false };
+      outstanding.add(release);
+      pending.push(release);
       schedule();
       scheduleSweep();
     },
-    get pendingCount(): number { return pendingCount; },
+    get pendingCount(): number { return outstanding.size; },
     async sweepOnStop(deadline: number): Promise<void> {
-      if (pendingCount === 0) return;
+      if (outstanding.size === 0) return;
       state = 'stopping';
       clearTimers();
-      // Sweep ready entries immediately. If every entry already has a list
-      // or end in flight, its failures can supply the final batch.
+      const beforeStop = [...running];
+      const eligible = new Set(outstanding);
+      let lookup: ReturnType<typeof listBatch> | undefined;
       let expired = false;
       let bound: NodeJS.Timeout | undefined;
-      const finalSweep = async (): Promise<void> => {
-        if (running.size && pending.length + deferred.length === 0) await Promise.all(running);
-        if (!expired) await sweep();
-        await Promise.all(running);
+      const finalSweep = (): Promise<void> => {
+        if (expired) return Promise.resolve();
+        const ready: PendingRelease[] = [];
+        for (const queue of [pending, deferred]) {
+          for (const item of queue.splice(0)) {
+            if (eligible.delete(item)) ready.push(item);
+            else queue.push(item);
+          }
+        }
+        if (!ready.length) return Promise.resolve();
+        const reuse = lookup !== undefined;
+        lookup ??= listBatch([...outstanding]);
+        return run(ready, lookup, reuse);
       };
       try {
-        await Promise.race([finalSweep(), new Promise<void>(resolve => {
+        // Ready entries can start even if an old helper never returns. Each
+        // earlier batch can use the same snapshot for any failures it parks.
+        const done = Promise.all([finalSweep(), ...beforeStop.map(work => work.then(finalSweep))]);
+        await Promise.race([done, new Promise<void>(resolve => {
           bound = setTimeout(resolve, Math.max(0, deadline - Date.now()));
         })]);
       } finally {
