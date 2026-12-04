@@ -174,9 +174,7 @@ export interface ConsoleHostQueueOptions {
    */
   endProcess?: (pid: number, host?: ConsoleHostProcess) => void | Promise<void>;
   /**
-   * End every host this batch attributed, in one call. The queue settles
-   * only after the promise finishes. `ESRCH` finishes that item; any other
-   * error retries it.
+   * End one command's group of attributed hosts and report each result.
    */
   endBatch?: (
     items: readonly { pid: number; host: ConsoleHostProcess }[],
@@ -343,7 +341,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     item.log('info', 'console host ended', { id: item.id, pid });
   };
 
-  const endAll = async (
+  const endGroup = async (
     items: readonly { item: PendingRelease; pid: number; match: ConsoleHostProcess }[],
     deadline?: number,
   ): Promise<void> => {
@@ -450,7 +448,11 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
             toEnd.push({ item, pid: decision.pid, match: decision });
           }
         }
-        await endAll(toEnd, lookup.deadline);
+        if (options.endBatch) {
+          for (const group of endCommandGroups(toEnd)) await endGroup(group, lookup.deadline);
+        } else {
+          await endGroup(toEnd, lookup.deadline);
+        }
       },
       (error: unknown) => {
         const reason = queryFailureReason(error);
@@ -615,6 +617,12 @@ const HOST_END_TIMEOUT_MS = 20_000;
 /** Includes room for the executable, switches, quoted script and terminating null. */
 const HOSTS_PER_END_COMMAND = 30;
 
+function* endCommandGroups<T>(targets: readonly T[]): Generator<T[]> {
+  for (let offset = 0; offset < targets.length; offset += HOSTS_PER_END_COMMAND) {
+    yield targets.slice(offset, offset + HOSTS_PER_END_COMMAND);
+  }
+}
+
 function expectedCreationTime(pid: number, creationTime: number | undefined): number {
   if (!Number.isInteger(pid) || pid <= 0) {
     throw Object.assign(new Error('console host pid is not a process id'), { code: 'ESRCH' });
@@ -773,8 +781,7 @@ export async function endConsoleHostProcesses(
       results.push({ pid: target.pid, error });
     }
   }
-  for (let offset = 0; offset < runnable.length; offset += HOSTS_PER_END_COMMAND) {
-    const group = runnable.slice(offset, offset + HOSTS_PER_END_COMMAND);
+  for (const group of endCommandGroups(runnable)) {
     try {
       const script = endScript(group);
       const remaining = deadline === undefined ? HOST_END_TIMEOUT_MS : deadline - Date.now();
