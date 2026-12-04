@@ -2,7 +2,7 @@ import { NULL_LOGGER } from '../core/types.js';
 import type { Logger, SessionSummary } from '../core/types.js';
 
 export type FeedSummary = SessionSummary & {
-  waitingOnPrompt?: { question: string; options: string[]; selectedOption?: number; waitingMs: number; alerted: boolean };
+  waitingOnPrompt?: { question: string; options: string[]; selectedOption?: number; waitingMs: number; detectorMs?: number; alerted: boolean };
 };
 
 export type FeedFrame =
@@ -12,10 +12,16 @@ export type FeedFrame =
   | { type: 'session-updated'; at: string; session: FeedSummary; changed: string[] }
   | { type: 'session-removed'; at: string; session: string };
 
+const parentFields = ['parent', 'parentKind', 'parentRevision', 'parentStatus'] as const;
+
+function withParent(previous: FeedSummary, { parent, parentKind, parentRevision, parentStatus }: SessionSummary): FeedSummary {
+  return { ...previous, parent, parentKind, parentRevision, parentStatus };
+}
+
 const trackedFields = [
   'cols', 'rows', 'geometryHeld', 'ready', 'readyReason', 'watchers',
   'label', 'purpose', 'exited', 'exitCode', 'waitingOnPrompt', 'stalled',
-  'name',
+  'name', ...parentFields,
 ] as const;
 
 export function changedFields(before: FeedSummary, after: FeedSummary): string[] {
@@ -36,6 +42,7 @@ interface Subscriber {
   listener: (frame: FeedFrame) => void;
   initialising: boolean;
   queued: FeedFrame[];
+  sessions: Map<string, FeedSummary>;
 }
 
 export class SessionFeed {
@@ -56,7 +63,7 @@ export class SessionFeed {
     // Capture the list before registering. Events raised by a callback while
     // these two frames are delivered queue behind the captured snapshot.
     const sessions = this.snapshot();
-    const subscriber: Subscriber = { listener, initialising: true, queued: [] };
+    const subscriber: Subscriber = { listener, initialising: true, queued: [], sessions: new Map(sessions.map(row => [row.id, row])) };
     this.subscribers.add(subscriber);
     this.deliver(subscriber, { type: 'hello', version: this.version });
     this.deliver(subscriber, { type: 'snapshot', at: new Date().toISOString(), sessions });
@@ -80,6 +87,11 @@ export class SessionFeed {
     if (changed.length > 0) {
       this.emit({ type: 'session-updated', at: new Date().toISOString(), session: summary, changed });
     }
+  }
+
+  updateParent(summary: SessionSummary): void {
+    const previous = this.current.get(summary.id);
+    if (previous) this.update(withParent(previous, summary));
   }
 
   remove(id: string): void {
@@ -106,6 +118,16 @@ export class SessionFeed {
   }
 
   private deliver(subscriber: Subscriber, frame: FeedFrame): void {
+    if (frame.type === 'session-updated') {
+      // Each window keeps its last observed attention state until that field changes.
+      const prior = subscriber.sessions.get(frame.session.id);
+      if (prior) frame = { ...frame, session: { ...frame.session,
+        waitingOnPrompt: frame.changed.includes('waitingOnPrompt') ? frame.session.waitingOnPrompt : prior.waitingOnPrompt,
+        stalled: frame.changed.includes('stalled') ? frame.session.stalled : prior.stalled,
+      } };
+    }
+    if (frame.type === 'session-added' || frame.type === 'session-updated') subscriber.sessions.set(frame.session.id, frame.session);
+    else if (frame.type === 'session-removed') subscriber.sessions.delete(frame.session);
     try {
       subscriber.listener(frame);
     } catch {

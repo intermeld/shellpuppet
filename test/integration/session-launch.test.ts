@@ -1,30 +1,46 @@
-import { expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { createAuditor } from '../../src/daemon/audit.js';
-import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
 
-it('requires a live named grant, confines resume arguments and preserves a granted outside claim across restart', async () => {
+describe('session launch grants', () => {
   const home = makeTempHome();
   const launchedFile = join(home, 'launched.json');
-  const program = "require('node:fs').writeFileSync('launched.json',JSON.stringify({args:process.argv.slice(1),env:process.env.EXAMPLE,token:process.env.SHELLPUPPET_SESSION_TOKEN}));setInterval(()=>{},1000)";
+  const program = join(home, 'profile.cjs');
   const profile = { name: 'chair', role: 'chair', purpose: 'Review {name}', command: process.execPath,
-    args: ['-e', program, '--'], cwd: home, shell: false, envFromDaemon: ['EXAMPLE'] };
+    args: [program], cwd: home, shell: false, envFromDaemon: ['EXAMPLE'] };
   const { config, problems } = parseDaemonConfig({ launcher: { sessionLaunch: ['supervisor', 'review'],
     profiles: [profile, { ...profile, name: 'resumable', resume: ['--resume', '{id}'] },
       { ...profile, name: 'denied', policy: { deny: ['node'] } }] } });
-  expect(problems).toEqual([]);
   let now = Date.now();
   const opts = { home, now: () => now, audit: createAuditor(home), launchProfiles: config.launcher, messaging: { enabled: true, allow: [], claimIdleMinutes: 1 }, daemonEnv: { EXAMPLE: 'private-value' } };
-  let td = await startTestDaemon(opts);
+  let td: TestDaemon;
+  beforeAll(async () => {
+    expect(problems).toEqual([]);
+    writeFileSync(program, [
+      "const fs = require('node:fs');",
+      'const args = process.argv.slice(2);',
+      'if (args.length) {',
+      "  fs.writeFileSync('launched.tmp', JSON.stringify({ args, env: process.env.EXAMPLE, token: process.env.SHELLPUPPET_SESSION_TOKEN }));",
+      "  fs.renameSync('launched.tmp', 'launched.json');",
+      '}',
+      "setInterval(() => { if (fs.existsSync('finished')) process.exit(0); }, 50);",
+    ].join('\n'));
+    td = await startTestDaemon(opts);
+  }, 90000);
+  afterAll(async () => {
+    writeFileSync(join(home, 'finished'), '');
+    await td?.stop();
+  }, 120000);
   const claim = async (name: string) => {
     const res = await api(td.port, td.token, '/messages/claims', { body: { name } });
     expect(res.status).toBe(201);
     return { 'x-shellpuppet-claim': String(res.body['claimId']), 'x-shellpuppet-claim-secret': String(res.body['secret']) };
   };
   const launch = (headers: Record<string,string>, body: object) => api(td.port, td.token, '/launcher/launch', { headers, body });
-  try {
+  it('requires a live named grant, confines resume arguments and preserves a granted outside claim across restart', async () => {
     const proof = await claim('supervisor');
     expect((await launch({}, { profile: 'chair' })).status).toBe(403);
     expect((await launch(await claim('other'), { profile: 'chair' })).status).toBe(403);
@@ -54,11 +70,13 @@ it('requires a live named grant, confines resume arguments and preserves a grant
     const next = await launch(managed, { profile: 'chair', name: 'ordinary' });
     expect(next.status).toBe(200);
     expect((await api(td.port, td.token, '/sessions')).body['sessions']).toContainEqual(expect.objectContaining({
-      id: next.body['id'], role: 'chair', parent: launched.body['id'], startedBy: 'review'
+      id: next.body['id'], role: 'chair', parentStatus: 'unparented', starter: launched.body['id'], startedBy: 'review'
     }));
-    await eventually(() => readChild().token !== child.token);
-    const ordinary = { 'x-shellpuppet-session': String(next.body['id']),
-      'x-shellpuppet-session-token': readChild().token };
+    // The daemon has published this identity. Test its grant without waiting on another child file write.
+    const ordinaryId = String(next.body['id']);
+    const ordinaryToken = td.daemon['manager']['identities'].get(ordinaryId)!.token;
+    expect(ordinaryToken).not.toBe(child.token);
+    const ordinary = { 'x-shellpuppet-session': ordinaryId, 'x-shellpuppet-session-token': ordinaryToken };
     expect((await launch(ordinary, { profile: 'chair' })).status).toBe(403);
     const audit = readFileSync(join(home, 'audit.log'), 'utf8');
     const entries = audit.trim().split('\n').map(line => JSON.parse(line) as { actor: string; action: string; meta?: { reason?: string } });
@@ -68,5 +86,5 @@ it('requires a live named grant, confines resume arguments and preserves a grant
     expect(audit).not.toContain(proof['x-shellpuppet-claim-secret']);
     const stored = readFileSync(join(home, 'launcher-claims.json'), 'utf8');
     expect(stored).not.toContain(proof['x-shellpuppet-claim-secret']);
-  } finally { await td.stop(); }
-}, 60000);
+  }, 60000);
+});

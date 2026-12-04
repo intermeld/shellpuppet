@@ -37,6 +37,8 @@ export const NULL_LOGGER: Logger = {
 
 // ---------------------------------------------------------------------- sessions
 
+export const START_PARENT_REFUSAL = 'A start from an agent needs a live parent session. Supply --parent SESSION or start from inside that session.';
+
 /** Options accepted when starting a session (design §3, `terminal_start`). */
 export interface SessionOptions {
   /** The real, pre-wrap command: e.g. `goose`, never `cmd.exe /c goose` (§4.3). */
@@ -110,7 +112,10 @@ export interface SessionOptions {
    * trail record the names alone.
    */
   env?: Record<string, string>;
-  /** The verified caller session, when a session starts another session. */
+  /** The daemon records the authenticated starter separately from the supervisor. */
+  starter?: string;
+  launchOrigin?: 'agent' | 'dashboard' | 'unattributed';
+  parentKind?: 'session' | 'claim';
   parent?: string;
   /** Set internally from a launch profile, never from a client request. */
   launchProfile?: ProfileOrigin;
@@ -141,7 +146,11 @@ export interface SessionSummary {
   purpose: string;
   /** The audit actor that started it, e.g. `mcp:claude-code`, `cli`. */
   startedBy: string;
-  /** The session that started this one, when known. */
+  starter?: string;
+  launchOrigin?: SessionOptions['launchOrigin'];
+  parentKind?: 'session' | 'claim';
+  parentRevision?: number;
+  parentStatus?: 'parented' | 'unparented';
   parent?: string;
   /** The agent resolved at start, or generic for a shell or unknown program. */
   agent: string | null;

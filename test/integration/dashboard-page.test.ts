@@ -160,7 +160,7 @@ describe('passive dashboard page', () => {
       beforeNavigateScript: `const nativeFetch = window.fetch;
         window.fetch = (url, options) => {
           if (url === '/dashboard/profiles') return Promise.resolve(Response.json({ profiles: [{ name: 'shell' }] }));
-          if (url === '/dashboard/launch') return Promise.resolve(Response.json({ id: 'two', open: 'focus' }));
+          if (url === '/v1/supervised/dashboard/launch') return Promise.resolve(Response.json({ id: 'two', open: 'focus' }));
           return nativeFetch(url, options);
         };`,
       probe: `document.getElementById('profile')?.value === 'shell' && !document.getElementById('start').disabled`,

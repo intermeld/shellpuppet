@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
-import { SessionManager, PolicyViolationError, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
+import { SessionManager, PolicyViolationError, ParentEndedDuringStart, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
 import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
@@ -51,14 +51,17 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
+import { decisionForReport, REPORT_REPAINT_GRACE_MS } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
+import { ParentNotices, noticeBody } from './parentNotices.js';
+import type { ParentNoticeMetadata } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
 import { WaitConditionError } from '../core/waiter.js';
 import { agentNames, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
 import type { CompiledSignature, FilteredLines } from '../core/reasoning.js';
 import type { Session } from '../core/session.js';
-import { validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
+import { START_PARENT_REFUSAL, validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
 import type {
   Logger,
   PolicyConfig,
@@ -337,6 +340,7 @@ export interface DaemonOptions {
    * `Date.now`. A request cannot choose a grant's lifetime.
    */
   now?: () => number;
+  monotonicNow?: () => number;
   /**
    * The named programs the dashboard may start (`launcher.profiles`, design
    * §4.3). Absent means a watch-only dashboard. Problems are served with the
@@ -666,6 +670,14 @@ export class Daemon {
   private readonly manager: SessionManager;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
+  private readonly notices: ParentNotices;
+  private noticeSpacePending = false;
+  private serial = 0;
+  private readonly waitingReports = new Map<string, {
+    serial: number; identity?: string; kind: ParentNoticeMetadata['kind']; since: number; originalTime: number;
+    input: number; resize: number; gapResize?: number; missing: boolean; carryUntil: number;
+  }>();
+  private readonly stallReports = new Map<string, { serial: number; since: string }>();
   private reload?: ConfigReload;
   private get schedules(): ScheduleStore { return this.reload!.state.schedules; }
   private readonly pendingSchedules = new Map<string, string>();
@@ -752,6 +764,8 @@ export class Daemon {
       signature: string;
       inputVersion: number;
       since: number;
+      reportSince: number;
+      observedAt: number;
       alerted: boolean;
       prompt: DetectedPrompt;
       /** First scan that saw no complete prompt during a possible repaint. */
@@ -785,6 +799,7 @@ export class Daemon {
   private shutdownRecords?: Promise<void>;
 
   private readonly audit: Auditor;
+  private appendNoticeAudit?: Auditor['record'];
   private readonly callerContext = new AsyncLocalStorage<string | undefined>();
   /** Environment mode for newly admitted sessions (ADR-008). */
   private sessionEnv: SessionEnvMode;
@@ -839,6 +854,7 @@ export class Daemon {
       startedWrapped: options.startedWrapped ?? startedWrapped };
     this.logger = options.logger;
     const auditor = options.audit ?? NULL_AUDITOR;
+    this.appendNoticeAudit = (auditor.recordRequired ?? auditor.record).bind(auditor);
     this.audit = {
       captureContent: auditor.captureContent,
       recordRequired: auditor.recordRequired?.bind(auditor),
@@ -872,6 +888,59 @@ export class Daemon {
         parentOf: (id) => this.manager.get(id)?.parent,
       }),
     });
+    this.notices = new ParentNotices({
+      now: () => this.monotonic(),
+      audit: (child, fields) => {
+        if (!this.appendNoticeAudit) throw new Error('Notice audit unavailable.');
+        this.appendNoticeAudit('daemon', 'parent-notice', child, fields);
+      },
+      auditFault: () => this.logger.warn('Parent notice audit is pending.'),
+      send: (e, meta, age, inserted, reserved) => {
+        this.lapseIdleClaims();
+        const child = this.manager.get(e.child);
+        const recipient = this.liveParent(e.recipient);
+        if (!child || child.exited || child.isKilled || child.programEnded) return 'child-ended';
+        if (!recipient || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
+          throw new MailboxError('unknown-name', 'The parent link ended.');
+        }
+        if (child.noticeObservationPending) return 'screen-pending';
+        if (e.kind === 'stalled') {
+          if (this.stallReports.get(child.id)?.serial !== e.serial || child.getStalled()?.since !== this.stallReports.get(child.id)?.since) {
+            this.notices.close(e.serial);
+            return false;
+          }
+        } else if (e.lastSent !== undefined || e.outcome !== undefined) {
+          const reconcile = () => {
+            const input = child.reportInputRevision;
+            const prompt = child.answerablePrompt(child.getScreen(false), undefined, undefined, false);
+            if (prompt) this.reportWaiting(child, prompt, input);
+            else this.missingWaitingReport(child);
+          };
+          if (this.reload) readingContext.run(this.readings, reconcile);
+          else reconcile();
+          const report = this.waitingReports.get(child.id);
+          if (report?.serial !== e.serial || report.missing) return false;
+        }
+        const body = noticeBody(meta.phase, { id: child.id, label: child.label || null, cwd: child.cwd,
+          agent: child.agent, kind: e.kind, ageMs: age, options: e.options });
+        const message = this.mailbox.send(child.id, recipient.name, body, undefined, {
+          recipient: recipient.id, notice: meta, inserted, reserved,
+          beforeInsert: time => {
+            if (this.mailbox.claimExpired(recipient.id, time)) this.lapseClaim(recipient.id);
+            if (!this.liveParent(recipient.id) || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
+              throw new MailboxError('unknown-name', 'The parent link ended.');
+            }
+          },
+        });
+        this.notices.auditAcceptance(message.id, child.id, { ...meta, instance: this.instanceId, recipient: recipient.id,
+          originalTime: e.originalTime, ageMs: age, messageId: message.id, bytes: Buffer.byteLength(body), outcome: 'accepted' });
+        return true;
+      },
+      outcome: (e, phase, ageMs, reason) => this.notices.auditDisposition(e.child, {
+        instance: this.instanceId, episode: e.serial, kind: e.kind, phase, recipient: e.recipient,
+        parentRevision: e.parentRevision, originalTime: e.originalTime, ageMs, reason,
+      }),
+    });
     this.nudges = new NudgeScheduler({
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
@@ -891,6 +960,14 @@ export class Daemon {
       if (this.mailbox.participant(event.to.id)?.kind === 'session') this.nudges.queue(event.to.id);
     });
     this.mailbox.on('state', (event) => {
+      if (event.state === 'read' || event.state === 'not-delivered') this.notices.capacityChanged();
+      if ((event.state === 'read' || event.state === 'not-delivered') && !this.noticeSpacePending) {
+        this.noticeSpacePending = true;
+        queueMicrotask(() => {
+          this.noticeSpacePending = false;
+          this.notices.spaceAvailable();
+        });
+      }
       const entry = this.mailbox.log().find((item) => item.id === event.id);
       this.emitMessageEvent({ type: 'message-state', ...event }, entry);
       this.emitDashboardEvent({ type: 'message-state', ...event });
@@ -927,6 +1004,8 @@ export class Daemon {
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
+
+  private monotonic(): number { return this.options.monotonicNow?.() ?? performance.now(); }
 
   get token(): string {
     return this.tokens.token;
@@ -992,6 +1071,7 @@ export class Daemon {
       launcher: candidate.config.launcher ?? this.launchProfiles } };
     this.defaultViewerMode = standalone ? DEFAULT_VIEWER_LAUNCH_MODE : 'no-window';
     const append = this.audit.recordRequired ?? createAuditor(home).recordRequired!;
+    if (!this.options.audit) this.appendNoticeAudit = append;
     const ownsHome = () => {
       try { return !this.stopping && this.requireHomeOwner().kind === 'record'; }
       catch { return false; }
@@ -1005,6 +1085,8 @@ export class Daemon {
         return writeVerifiedRecord(permissions, 'launcher-claims.json', () => this.mailbox.savedClaims(names), read.recheckDirectory, audit);
       },
       changed: (sections, fields, previousAgents) => {
+        const reschedule = sections.includes('messaging') || sections.includes('supervision');
+        if (reschedule) this.notices.setReminderInterval(this.reload!.state.config.supervision?.reminderMinutes ?? 15);
         this.applyStartSettings();
         if (sections.includes('messaging')) this.applyMessaging();
         if (fields.includes('sessionEnv')) this.warnPassthrough();
@@ -1014,18 +1096,21 @@ export class Daemon {
           for (const { id, agent } of this.manager.list()) {
             if (!dialogsChanged && previousAgents.find(s => s.name === agent) === this.reload!.state.agents.find(s => s.name === agent)) continue;
             const session = this.manager.get(id);
-            if (session && !session.exited) {
+            if (session && !session.exited && !this.startingIds.has(id)) {
               session.refreshReadingRules();
               const held = this.promptStates.get(id);
               const removed = held !== undefined && dialogRuleRemoved(held.prompt, this.readings.dialogs());
-              this.updatePromptState(session, session.answerablePrompt(session.getScreen()), removed);
+              const input = session.reportInputRevision;
+              this.updatePromptState(session, session.answerablePrompt(session.getScreen()), removed, input);
             }
           }
         }
+        if (reschedule) this.notices.configure();
       },
     }, standalone ? undefined : 'no-window');
     this.applyStartSettings();
     this.applyMessaging();
+    this.notices.configure(reload.state.config.supervision?.reminderMinutes ?? 15);
     this.configWatcher = new ConfigWatcher({
       watch: notify => fs.watch(home, { persistent: false }, (_event, name) => notify(name)),
       read: () => permissions.read(), receive: candidate => readingContext.run(this.readings, () => reload.reconcile(candidate)), fail: reason => { if (ownsHome()) reload.reject(reason); },
@@ -1340,6 +1425,7 @@ export class Daemon {
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
+      this.notices.stop();
       this.promptScheduler.stop();
       this.configWatcher?.stop();
       this.configPermissions?.close();
@@ -1614,7 +1700,7 @@ export class Daemon {
   private dashboardDocument(proof: string | null): string {
     const html = fs.readFileSync(dashboardHtmlPath, 'utf8');
     const withProof = proof === null ? html.replace(DASHBOARD_PROOF_META, '')
-      : html.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}">`);
+      : html.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}"><meta name="sp-instance" content="${this.instanceId}">`);
     const size = proof === null ? undefined : this.reload?.state.config.dashboard?.fontSize;
     return withProof.replace(DASHBOARD_FONT_META,
       size === undefined ? '' : `<meta name="sp-dashboard-font-size" content="${String(size)}">`);
@@ -1791,7 +1877,7 @@ export class Daemon {
       return;
     }
     const sessions = waitingOnly ? this.waitingSessions(hide, { includeCwd: true }) : this.listWithPrompts(hide);
-    json(res, 200, { sessions, version: this.version });
+    json(res, 200, { sessions, version: this.version, instanceId: this.instanceId });
   }
 
   private waitingSessions(hideReasoning: boolean, { includeCwd, ids }: { includeCwd?: boolean; ids?: ReadonlySet<string> }) {
@@ -1880,7 +1966,7 @@ export class Daemon {
     res.setHeader('Cache-Control', 'no-store');
     this.audit.record(actor, 'unread-age-read', undefined, { count: messages.length });
     this.lastActivity = Date.now();
-    json(res, 200, { messages });
+    json(res, 200, { messages, notices: this.notices.counts });
   }
 
   /** Owner-wide history is available only with the dashboard cookie and document proof. */
@@ -2171,7 +2257,7 @@ export class Daemon {
       json(res, 400, { error: 'profile (string) is required.' });
       return;
     }
-    const allowedKeys = ['profile', 'name', 'folder', 'rootIndex', 'folderPath', 'resumeId'];
+    const allowedKeys = ['profile', 'name', 'folder', 'rootIndex', 'folderPath', 'resumeId', 'parent'];
     if (documentProof !== undefined) allowedKeys.push('window');
     for (const key of Object.keys(body)) {
       if (!allowedKeys.includes(key)) {
@@ -2207,7 +2293,7 @@ export class Daemon {
     if (typeof resumeId === 'string') args.push(...profile.resume!.map(arg => arg === '{id}' ? resumeId : arg));
     const caller = this.resolveCallerIdentity(req);
     if (caller.presented && caller.session === undefined) {
-      json(res, 403, { error: 'Session identity was not recognised.' });
+      json(res, 403, { error: START_PARENT_REFUSAL });
       return;
     }
     const requestedName = body['name'] === undefined ? profile.name : body['name'];
@@ -2315,7 +2401,7 @@ export class Daemon {
     const { env, copied } = copyDaemonEnv(profile.envFromDaemon, this.daemonEnv, undefined, this.omitInheritedNoColor);
     const envNames = Object.keys(env);
     const folderLabel = freeCwd !== undefined ? freeCwd : folder?.name ?? (rootCwd !== undefined ? folderName : undefined);
-    const options = {
+    const profileOptions = {
       command: resolvedCommand.file,
       args,
       cwd: resolved.cwd,
@@ -2333,7 +2419,7 @@ export class Daemon {
           ? { folder: folderName, ...(typeof rootIndex === 'number' ? { rootIndex } : {}) } : {},
         ...(typeof resumeId === 'string' ? { resumeId } : {}) },
       role: launcher !== undefined || caller.session === undefined ? (profile.role ?? ('delegate' as const)) : ('delegate' as const),
-      ...((launcher?.id ?? caller.session) === undefined ? {} : { parent: launcher?.id ?? caller.session }),
+
       ...(profile.purpose !== undefined
         ? { purpose: expandProfileText(profile.purpose, profile.name, folderLabel) }
         : {}),
@@ -2364,7 +2450,7 @@ export class Daemon {
 
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
     if (launcher) {
-      const current = this.grantedLauncher(req, res);
+      const current = this.grantedLauncher(req, res, true);
       if (!current) return;
       if (current.id !== launcher.id) { json(res, 403, { error: 'Session launch permission required.' }); return; }
     }
@@ -2410,6 +2496,10 @@ export class Daemon {
       }
     }
 
+    const link = this.resolveStartParent(req, res, body['parent'], profileOptions.role,
+      documentProof !== undefined ? 'dashboard' : 'agent');
+    if (!link) return;
+    const options = { ...profileOptions, ...link };
     let session: Session;
     try {
       session = (this.options.dashboardSessionFactory ?? ((value) => this.manager.create(value)))(options);
@@ -2443,10 +2533,15 @@ export class Daemon {
     this.pendingProfileStarts.add(reserved);
     const releaseReservation = (): void => { this.pendingProfileStarts.delete(reserved); mailboxName.release(); };
     try {
-      const started = await this.programStarted(session, options, res, 'dashboard session start failed', releaseReservation);
+      const started = await this.programStarted(session, options, res, 'dashboard session start failed', mailboxName.name, releaseReservation, () => {
+        if (launchingWindow && launchingWindow.socket.readyState === launchingWindow.socket.OPEN &&
+            this.dashboardWindowIds.has(launchingWindow.socket)) {
+          const { pair } = launchingWindow;
+          this.dashboardAssignments.set(pair, [...(this.dashboardAssignments.get(pair) ?? []), session.id]);
+        }
+      });
       if (started === null) return;
       session = started;
-      this.registerMailboxSession(session, mailboxName.name);
       this.launchTimes.push(this.now());
     } finally {
       releaseReservation();
@@ -2455,12 +2550,6 @@ export class Daemon {
     // that has just started is not reaped sooner than `idleMinutes` allows.
     this.lastActivity = Date.now();
 
-    if (launchingWindow && launchingWindow.socket.readyState === launchingWindow.socket.OPEN &&
-        this.dashboardWindowIds.has(launchingWindow.socket)) {
-      const { pair } = launchingWindow;
-      this.dashboardAssignments.set(pair, [...(this.dashboardAssignments.get(pair) ?? []), session.id]);
-    }
-    this.sessionFeed.add(this.summaryWithPrompt(session.summary()));
     session.onExit(() => {
       this.geometryController.delete(session.id);
       this.dashboardGeometryOwner.delete(session.id);
@@ -2469,7 +2558,6 @@ export class Daemon {
       this.updateFeedSession(session.id);
     });
     session.onReady(() => this.updateFeedSession(session.id));
-    this.watchStalls(session);
 
     // The profile name and the written command line, the file that was
     // actually resolved and started, and copied variable names or "all".
@@ -2716,6 +2804,9 @@ export class Daemon {
     }
 
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${String(this.portValue ?? 0)}`);
+    if (req.method === 'POST' && ['/sessions', '/launcher/launch', '/dashboard/launch'].some(path => url.pathname === '/v1/supervised' + path)) {
+      url.pathname = url.pathname.slice('/v1/supervised'.length);
+    }
     const segments = url.pathname.split('/').filter((s) => s !== '');
 
     // Unauthenticated by design (§4.1): clients must be able to poll before
@@ -2864,6 +2955,12 @@ export class Daemon {
 
     // The adapter label remains the audit actor even when a session proves
     // which session it is. It is still a client-supplied label.
+    const starting = req.method === 'POST' && ['/sessions', '/launcher/launch'].includes(url.pathname);
+    if (starting &&
+      req.headers['x-shellpuppet-expected-instance'] !== undefined && req.headers['x-shellpuppet-expected-instance'] !== this.instanceId) {
+      json(res, 409, { error: START_PARENT_REFUSAL });
+      return;
+    }
     const actorHeader = req.headers['x-shellpuppet-actor'];
     const actor =
       (typeof actorHeader === 'string'
@@ -2874,7 +2971,7 @@ export class Daemon {
     const caller = this.resolveCallerIdentity(req);
     if (caller.presented && caller.session === undefined) {
       this.audit.record(actor, 'refuse', undefined, { reason: 'session identity not recognised' });
-      json(res, 403, { error: 'Session identity was not recognised.' });
+      json(res, 403, { error: starting ? START_PARENT_REFUSAL : 'Session identity was not recognised.' });
       return;
     }
 
@@ -2981,14 +3078,19 @@ export class Daemon {
     return { refused: true };
   }
 
-  private grantedLauncher(req: http.IncomingMessage, res: http.ServerResponse) {
+  private grantedLauncher(req: http.IncomingMessage, res: http.ServerResponse, starting = false) {
     this.lapseIdleClaims();
     const claim = this.presentedClaim(req);
     if (claim.refused) {
-      json(res, 403, { error: 'Session launch permission required.', ...invalidClaim });
+      json(res, 403, { error: starting ? START_PARENT_REFUSAL : 'Session launch permission required.', ...invalidClaim });
       return undefined;
     }
-    const id = this.callerContext.getStore() ?? (req.headers['x-shellpuppet-inside-session'] === '1' ? undefined : claim.id);
+    const session = this.callerContext.getStore();
+    if (starting && !session && req.headers['x-shellpuppet-inside-session'] !== undefined) {
+      json(res, 403, { error: START_PARENT_REFUSAL });
+      return undefined;
+    }
+    const id = session ?? (req.headers['x-shellpuppet-inside-session'] === '1' ? undefined : claim.id);
     const caller = id === undefined ? undefined : this.mailbox.participant(id);
     if (caller && this.launchProfiles.sessionLaunch?.includes(caller.name)) return caller;
     json(res, 403, { error: 'Session launch permission required.' });
@@ -3012,8 +3114,36 @@ export class Daemon {
         this.messageAudit('msg-undelivered', entry);
       }
     }
+    this.notices.end(id);
+    this.clearPromptGraceCheck(id);
+    this.promptStates.delete(id);
+    this.waitingReports.delete(id);
+    this.stallReports.delete(id);
+    const children = this.unlinkChildren(id);
     this.mailbox.end(id);
+    this.publishParentChanges(children);
     this.closeParticipantSockets(id);
+  }
+
+  private unlinkChildren(former: string): Session[] {
+    const children = this.manager.childrenOf(former).filter(child => !this.startingIds.has(child.id));
+    for (const child of children) this.unlinkParent(child, former);
+    return children;
+  }
+
+  private publishParentChanges(children: Session[]): void {
+    // A subscriber can read the whole list from the first parent update.
+    for (const child of children) this.sessionFeed.updateParent(child.summary());
+  }
+
+  private unlinkParent(child: Session, former: string): void {
+    child.parent = undefined;
+    child.parentKind = undefined;
+    child.parentRevision++;
+    this.audit.record('daemon', 'parent-ended', child.id, {
+      instance: this.instanceId, former, parent: null, beforeRevision: child.parentRevision - 1,
+      afterRevision: child.parentRevision,
+    });
   }
 
   private closeParticipantSockets(id: string): void {
@@ -3023,11 +3153,16 @@ export class Daemon {
   }
 
   private lapseIdleClaims(): void {
-    for (const id of this.mailbox.expiredClaims()) {
-      this.claimCount--;
-      this.endMailboxParticipant(id);
-      this.audit.record('daemon', 'msg-lapse', id);
+    // Retiring a claim can publish updates and take another claim past its deadline.
+    for (let due = this.mailbox.expiredClaims(); due.length; due = this.mailbox.expiredClaims()) {
+      for (const id of due) if (this.mailbox.claimExpired(id)) this.lapseClaim(id);
     }
+  }
+
+  private lapseClaim(id: string): void {
+    this.claimCount--;
+    this.endMailboxParticipant(id);
+    this.audit.record('daemon', 'msg-lapse', id);
   }
 
   private async deliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done'> {
@@ -3260,6 +3395,8 @@ export class Daemon {
         },
       });
       if (previousId !== undefined) {
+        this.notices.end(previousId);
+        this.publishParentChanges(this.unlinkChildren(previousId));
         this.closeParticipantSockets(previousId);
       } else {
         this.claimCount++;
@@ -3334,13 +3471,13 @@ export class Daemon {
         const entry = await this.mailbox.waitForMessage(caller, {
           ...(url.searchParams.has('from') ? { from: url.searchParams.get('from')! } : {}),
           timeoutMs: Math.min(requested, MAX_WAIT_TIMEOUT_MS), signal: controller.signal,
+          refreshClaim: caller === claimId && req.headers['x-shellpuppet-inside-session'] !== '1',
         });
         if (entry !== undefined) this.audit.record(actor, 'msg-read', caller, { count: 1, source: 'wait' });
         if (!res.destroyed) json(res, 200, { message: entry ?? null });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
       } finally { res.off('close', onClose); }
-      if (claimId !== undefined && req.headers['x-shellpuppet-inside-session'] !== '1') this.mailbox.touchClaim(claimId);
       return;
     }
     if (req.method === 'GET' && route === 'log') {
@@ -3428,6 +3565,7 @@ export class Daemon {
         json(res, 200, url.searchParams.get('include') === 'config' ? {
           ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
           ...(process.platform === 'win32' ? { pendingConsoleHostReleases: pendingConsoleHostReleases() } : {}),
+          supervision: { reminderMinutes: this.reload?.state.config.supervision?.reminderMinutes ?? 15 },
         } : report);
         return;
       }
@@ -3462,7 +3600,7 @@ export class Daemon {
       }
 
       if (url.pathname === '/launcher/launch' && req.method === 'POST') {
-        const caller = this.grantedLauncher(req, res);
+        const caller = this.grantedLauncher(req, res, true);
         if (!caller) return;
         if ((headerOne(req, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase() !== 'application/json') {
           json(res, 415, { error: 'The launch body must be JSON.' }); return;
@@ -4232,6 +4370,48 @@ export class Daemon {
     }
   }
 
+  private liveParent(id: string) {
+    const participant = this.mailbox.participant(id);
+    if (participant?.kind !== 'session') return participant;
+    const session = this.manager.get(id);
+    return session && !session.exited && !session.programEnded && !session.isKilled &&
+      !this.startingIds.has(id) ? participant : undefined;
+  }
+
+  private resolveStartParent(req: http.IncomingMessage, res: http.ServerResponse, requested: unknown,
+    role: 'delegate' | 'chair', origin: 'agent' | 'dashboard') {
+    const expected = req.headers['x-shellpuppet-expected-instance'];
+    if (expected !== undefined && expected !== this.instanceId) {
+      json(res, 409, { error: START_PARENT_REFUSAL });
+      return;
+    }
+    this.lapseIdleClaims();
+    const session = this.resolveCallerIdentity(req);
+    const claim = this.presentedClaim(req);
+    if (claim.refused || ((session.presented || req.headers['x-shellpuppet-inside-session'] !== undefined) && !session.session)) {
+      json(res, 403, { error: START_PARENT_REFUSAL, ...(claim.refused ? invalidClaim : {}) });
+      return;
+    }
+    const starter = session.session ?? claim.id;
+    const ownClaim = role === 'chair' && claim.id !== undefined && requested === claim.id && !session.session;
+    if (requested !== undefined && !ownClaim && (typeof requested !== 'string' || !/^s[0-9]+$/.test(requested))) {
+      json(res, 400, { error: START_PARENT_REFUSAL });
+      return;
+    }
+    if (requested !== undefined && expected === undefined) {
+      json(res, 400, { error: 'Supply the daemon instance shown with the selected parent.' });
+      return;
+    }
+    const id = requested ?? (role !== 'chair' ? starter : undefined);
+    const participant = typeof id === 'string' ? this.liveParent(id) : undefined;
+    if (id !== undefined && (!participant || (requested !== undefined && !ownClaim && participant.kind !== 'session'))) {
+      json(res, 409, { error: START_PARENT_REFUSAL });
+      return;
+    }
+    const launchOrigin: SessionOptions['launchOrigin'] = origin === 'agent' && !starter && role === 'delegate' ? 'unattributed' : origin;
+    return { launchOrigin, starter, parent: participant?.id, parentKind: participant?.kind };
+  }
+
   private async handleStart(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -4283,6 +4463,8 @@ export class Daemon {
       json(res, 400, { error: `cwd is not a directory: ${cwd}` });
       return;
     }
+    const link = this.resolveStartParent(req, res, body['parent'], 'delegate', 'agent');
+    if (!link) return;
     const options = {
       command,
       ...(asStringArray(body['args']) !== undefined ? { args: asStringArray(body['args']) } : {}),
@@ -4297,7 +4479,7 @@ export class Daemon {
       // diverge from the audit trail. Self-declared, not authenticated: see
       // SessionOptions.startedBy.
       startedBy: actor,
-      ...(this.callerContext.getStore() !== undefined ? { parent: this.callerContext.getStore() } : {}),
+      ...link,
       ...(body['waitReady'] === true ? { waitReady: true } : {}),
       ...(asNumber(body['readyTimeout']) !== undefined ? { readyTimeout: asNumber(body['readyTimeout']) } : {}),
       ...(asString(body['readyText']) !== undefined
@@ -4349,12 +4531,10 @@ export class Daemon {
     // it always was: a started session has a program, and its pid is real.
     const mailboxName = this.reserveMailboxName(session);
     try {
-      const started = await this.programStarted(session, options, res, 'session start failed', mailboxName.release);
+      const started = await this.programStarted(session, options, res, 'session start failed', mailboxName.name, mailboxName.release);
       if (!started) return;
       session = started;
-      this.registerMailboxSession(session, mailboxName.name);
     } finally { mailboxName.release(); }
-    this.sessionFeed.add(this.summaryWithPrompt(session.summary()));
     session.onExit(() => {
       this.clearPromptGraceCheck(session.id);
       this.promptStates.delete(session.id);
@@ -4365,7 +4545,6 @@ export class Daemon {
       this.updateFeedSession(session.id);
     });
     session.onReady(() => this.updateFeedSession(session.id));
-    this.watchStalls(session);
 
     // Commands are policy-visible by definition, so the command line IS
     // audited (§4.5), unlike typed content. Passed variables are audited by
@@ -4629,14 +4808,60 @@ export class Daemon {
    * timeout gets one replacement attempt under the same id.
    */
   private async programStarted(session: Session, options: SessionOptions, res: http.ServerResponse, logMessage: string,
-    onTerminalFailure?: () => void): Promise<Session | null> {
+    mailboxName: string, onTerminalFailure?: () => void, beforePublish?: () => void): Promise<Session | null> {
+    const parentLive = () => {
+      if (!options.parent) return true;
+      this.lapseIdleClaims();
+      const parent = this.liveParent(options.parent);
+      if (parent?.kind === 'claim' && this.mailbox.claimExpired(parent.id)) {
+        this.lapseClaim(parent.id);
+        return false;
+      }
+      return parent !== undefined;
+    };
     this.startingIds.add(session.id);
+    let finalAttempt: Session | undefined;
     try {
-      if (this.manager.get(session.id) === session) return await this.manager.finishStart(session, options, onTerminalFailure);
-      // Test-only dashboard factories may supply a session outside the manager.
-      if (await session.startedProgramPid() !== null) return session;
-      throw new SessionStartError(session.startFailure());
+      const managed = this.manager.get(session.id) === session;
+      if (managed) session = await this.manager.finishStart(session, options, onTerminalFailure, parentLive);
+      else if (await session.startedProgramPid() === null) throw new SessionStartError(session.startFailure());
+      finalAttempt = session;
+      // Flush the final attempt's renderer while it is still provisional.
+      if (!session.exited && session.snapshot) await session.snapshot();
+      if ((managed && this.manager.get(session.id) !== session) || session.isKilled) throw new SessionStartError('Session start was cancelled.');
+      let input = session.reportInputRevision, resize = session.reportResizeRevision;
+      let prompt = !session.exited && session.answerablePrompt ? session.answerablePrompt(session.getScreen()) : null;
+      this.audit.record('daemon', 'parent-recorded', session.id, {
+        instance: this.instanceId, origin: options.launchOrigin, starter: options.starter ?? null,
+        parentKind: options.parentKind ?? null, parent: options.parent ?? null, beforeRevision: 0, afterRevision: 1, outcome: 'recorded',
+      });
+      if (session.parent && !parentLive()) this.unlinkParent(session, session.parent);
+      this.registerMailboxSession(session, mailboxName);
+      if (!session.exited) {
+        this.watchStalls(session);
+        if (resize !== session.reportResizeRevision) {
+          resize = session.reportResizeRevision;
+          input = session.reportInputRevision;
+          prompt = session.answerablePrompt(session.getScreen());
+        }
+        this.updatePromptState(session, prompt, false, input, resize);
+      }
+      beforePublish?.();
+      let summary = this.summaryWithPrompt(session.summary());
+      // Prepare the row before the last live-parent sample. Publication follows synchronously.
+      if (session.parent && !parentLive()) {
+        this.unlinkParent(session, session.parent);
+        summary = this.summaryWithPrompt(session.summary());
+      }
+      this.startingIds.delete(session.id);
+      this.sessionFeed.add(summary);
+      return session;
     } catch (error) {
+      if (finalAttempt) {
+        if (this.manager.get(session.id) === finalAttempt) await this.manager.kill(session.id);
+        else await finalAttempt.kill();
+      }
+      if (error instanceof ParentEndedDuringStart) { json(res, 409, { error: START_PARENT_REFUSAL }); return null; }
       if (error instanceof RetryableConptyStartError) {
         this.audit.record('daemon', 'conpty-start-retryable', session.id, { reason: error.reason });
       }
@@ -4651,6 +4876,7 @@ export class Daemon {
 
   /** The sessions a client or the dashboard may see: every one but those still starting. */
   private listedSummaries(): SessionSummary[] {
+    this.lapseIdleClaims();
     return this.manager.list().filter((summary) => !this.startingIds.has(summary.id))
       .map((summary) => ({ ...summary, name: this.mailbox.participant(summary.id)?.name ?? summary.id }));
   }
@@ -4692,20 +4918,37 @@ export class Daemon {
         question: state.prompt.question,
         options: state.prompt.options,
         ...(state.prompt.selectedOption === undefined ? {} : { selectedOption: state.prompt.selectedOption }),
-        waitingMs: now - state.since,
+        waitingMs: Math.max(0, Math.floor(this.monotonic() - state.reportSince)),
+        detectorMs: (state.missingSince === null ? now : state.observedAt) - state.since,
         alerted: state.alerted,
       },
     };
   }
 
   private updateFeedSession(id: string, promptRestarted = false): void {
+    if (this.startingIds.has(id)) return;
     const session = this.manager.get(id);
-    if (session !== undefined) this.sessionFeed.update(this.summaryWithPrompt(session.summary()), promptRestarted);
+    if (session === undefined) return;
+    if (session.parent && this.mailbox.claimExpired(session.parent)) this.lapseClaim(session.parent);
+    this.sessionFeed.update(this.summaryWithPrompt(session.summary()), promptRestarted);
   }
 
   /** One transition drives the feed, audit, log and both notification channels. */
   private watchStalls(session: Session): void {
-    session.onStall((stalled) => {
+    const observe = (stalled: ReturnType<Session['getStalled']>) => {
+      if (stalled && (session.exited || session.isKilled)) return;
+      if (stalled?.reason === 'server-lost') this.clearWaitingReport(session.id);
+      const old = this.stallReports.get(session.id);
+      if (old?.since !== stalled?.since) {
+        if (old) this.notices.close(old.serial);
+        this.stallReports.delete(session.id);
+        if (stalled) {
+          const originalTime = Date.parse(stalled.since);
+          const serial = ++this.serial;
+          this.stallReports.set(session.id, { serial, since: stalled.since });
+          this.openNotice(session, serial, 'stalled', this.monotonic() - (session.stallAgeMs?.() ?? Math.max(0, this.now() - originalTime)), originalTime);
+        }
+      }
       if (stalled?.reason === 'server-lost') {
         // The covered dialog cannot be answered. End its old alert now so the
         // next scan cannot leave a waiting badge beside the stall notice.
@@ -4720,11 +4963,14 @@ export class Daemon {
       this.updateFeedSession(session.id);
       const type = stalled === undefined ? 'session-stall-clear' : 'session-stalled';
       const details = stalled === undefined ? {} : { stalled };
-      this.audit.record('daemon', type, session.id, details);
+      this.audit.record('daemon', type, session.id, stalled ? { reason: stalled.reason, since: stalled.since } : {});
       if (stalled !== undefined) this.logger.warn('session stalled', { id: session.id, ...details });
       this.emitEvent({ type, session: session.id, ...details });
       this.broadcastControl(session.id, { type, ...details });
-    });
+    };
+    session.onStall(observe);
+    const held = session.getStalled?.();
+    if (held) observe(held);
   }
 
   private clearPromptGraceCheck(id: string): void {
@@ -4762,18 +5008,36 @@ export class Daemon {
    * someone happens to snapshot the session.
    */
   private async scanForPromptStalls(): Promise<void> {
-    const seen = new Set<string>();
+    // Reap the rows already present before yielding to a snapshot. A child can
+    // publish its first prompt while an earlier session's renderer drains.
+    for (const id of this.promptStates.keys()) {
+      const current = this.manager.get(id);
+      if (current && !current.exited) continue;
+      this.clearWaitingReport(id);
+      this.clearPromptGraceCheck(id);
+      this.promptStates.delete(id);
+      this.updateFeedSession(id);
+    }
     const scheduled = new Set(this.schedules.read().filter(s => s.enabled).map(s => this.mailbox.sessionIdByName(s.session)));
     for (const summary of this.manager.list()) {
       const session = this.manager.get(summary.id);
       if (session === undefined || session.exited) continue;
-      seen.add(session.id);
+      if (this.startingIds.has(session.id)) continue;
 
       let detected: DetectedPrompt | null;
+      let input = session.reportInputRevision;
+      let resize = session.reportResizeRevision;
       try {
-        const snapshot = await session.snapshot();
+        let snapshot = await session.snapshot(true);
+        if (session.exited || session.isKilled || this.manager.get(session.id) !== session) continue;
         if (scheduled.has(session.id)) session.nudgeState(this.now());
-        detected = session.answerablePrompt(snapshot.screen);
+        if ((snapshot.promptFrame?.resizeRevision ?? resize) !== session.reportResizeRevision) {
+          // A wider read can restore the pane before the flushed snapshot reaches this scanner.
+          snapshot = session.currentSnapshot(true);
+        }
+        input = snapshot.promptFrame?.inputRevision ?? input;
+        resize = snapshot.promptFrame?.resizeRevision ?? resize;
+        detected = session.answerablePrompt(snapshot.screen, undefined, undefined, true, snapshot.promptFrame);
       } catch (error) {
         // One session's render fault must not blind the scan for every
         // session after it in list order, so skip it and keep scanning; its
@@ -4784,25 +5048,87 @@ export class Daemon {
         });
         continue;
       }
-      this.updatePromptState(session, detected);
+      this.updatePromptState(session, detected, false, input, resize);
     }
 
-    // Sessions that exited or were reaped take their prompt state with them.
-    for (const id of [...this.promptStates.keys()]) {
-      if (!seen.has(id)) {
-        this.clearPromptGraceCheck(id);
-        this.promptStates.delete(id);
-        this.updateFeedSession(id);
-      }
-    }
     await this.nudges.tick();
   }
 
-  private updatePromptState(session: Session, detected: DetectedPrompt | null, ruleRemoved = false): void {
+  private openNotice(session: Session, serial: number, kind: ParentNoticeMetadata['kind'], since: number,
+    originalTime: number, options?: readonly string[]): void {
+    if (session.parent && this.mailbox.claimExpired(session.parent)) this.lapseClaim(session.parent);
+    if (session.parent && this.startingIds.has(session.id) && !this.liveParent(session.parent)) this.unlinkParent(session, session.parent);
+    if (session.parent === undefined) {
+      this.notices.auditDisposition(session.id, { instance: this.instanceId, episode: serial, kind,
+        phase: 'first', recipient: null, parentRevision: session.parentRevision, originalTime,
+        ageMs: Math.max(0, this.monotonic() - since), reason: 'no-live-parent' });
+      return;
+    }
+    this.notices.open({ child: session.id, recipient: session.parent, parentRevision: session.parentRevision,
+      kind, serial, since, originalTime, options });
+  }
+
+  private clearWaitingReport(id: string): void {
+    const held = this.waitingReports.get(id);
+    if (held) {
+      this.notices.close(held.serial);
+      this.manager.get(id)?.trackReport?.(false);
+    }
+    this.waitingReports.delete(id);
+  }
+
+  private reportWaiting(session: Session, prompt: DetectedPrompt, input: number, resize = session.reportResizeRevision): number {
+    const old = this.waitingReports.get(session.id);
+    const kind = prompt.notice?.kind ?? 'prompt';
+    const identity = decisionForReport(prompt.options);
+    const now = this.monotonic();
+    const sameDecision = old && old.input === input && old.kind === kind &&
+      identity !== undefined && old.identity === identity;
+    const continuous = old && !old.missing && old.resize === resize;
+    const reflow = old && identity !== undefined && old.resize + 1 === resize &&
+      (!old.missing || (old.gapResize === resize && now < old.carryUntil)) &&
+      session.canCarryResize?.(old.resize, identity) === true;
+    if (sameDecision && (continuous || reflow)) {
+      // The detector can hold the decision while its focus marker moves.
+      old.resize = resize;
+      old.missing = false;
+      old.carryUntil = 0;
+      this.notices.suspend(old.serial, false);
+      return old.since;
+    }
+    this.clearWaitingReport(session.id);
+    const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, kind,
+      input, resize, missing: false, carryUntil: 0 } as const;
+    this.waitingReports.set(session.id, report);
+    session.trackReport?.(identity !== undefined);
+    this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
+    return now;
+  }
+
+  private missingWaitingReport(session: Session): void {
+    const report = this.waitingReports.get(session.id);
+    if (report) {
+      if (!report.missing) {
+        report.gapResize = session.reportResizeRevision;
+        report.carryUntil = this.monotonic() + REPORT_REPAINT_GRACE_MS;
+      }
+      report.missing = true;
+      if (report.input !== session.reportInputRevision || this.monotonic() >= report.carryUntil) {
+        this.clearWaitingReport(session.id);
+      } else {
+        this.notices.suspend(report.serial, true);
+      }
+    }
+  }
+
+  private updatePromptState(session: Session, detected: DetectedPrompt | null, ruleRemoved = false, input = session.reportInputRevision,
+    resize = session.reportResizeRevision): void {
     const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
     const previous = this.promptStates.get(session.id);
+    if (ruleRemoved) this.clearWaitingReport(session.id);
 
     if (detected === null) {
+      this.missingWaitingReport(session);
       // A snapshot may land midway through a repaint. Keep the prompt and
       // its clock for a short wall-clock grace period, independent of the
       // scan interval; a lasting disappearance still clears it.
@@ -4850,11 +5176,8 @@ export class Daemon {
     // again; the normal grace check still handles a lasting disappearance.
     const answered = previous !== undefined && previous.inputVersion !== inputVersion &&
       previous.missingSince !== null;
-    if (previous !== undefined) {
-      this.clearPromptGraceCheck(session.id);
-      previous.missingSince = null;
-      previous.prompt = detected;
-    }
+    if (previous !== undefined) this.clearPromptGraceCheck(session.id);
+    const observedAt = this.now();
 
     // A dialog can redraw at another width, or alongside changing sidebar
     // text, without changing its question or choices. Its rendered signature
@@ -4882,18 +5205,26 @@ export class Daemon {
         });
         this.broadcastControl(session.id, { type: 'prompt-clear' });
       }
-      this.promptStates.set(session.id, {
+      const current = {
         signature: detected.signature,
         inputVersion,
-        since: this.now(),
+        since: observedAt,
+        reportSince: this.reportWaiting(session, detected, input, resize),
+        observedAt,
         alerted: false,
         prompt: detected,
         missingSince: null,
-      });
+      };
+      this.promptStates.set(session.id, current);
       this.updateFeedSession(session.id, previous !== undefined);
       return;
     }
 
+    const reportSince = this.reportWaiting(session, detected, input, resize);
+    previous.prompt = detected;
+    previous.reportSince = reportSince;
+    previous.observedAt = observedAt;
+    previous.missingSince = null;
     previous.signature = detected.signature;
 
     if (promptChanged) this.updateFeedSession(session.id);

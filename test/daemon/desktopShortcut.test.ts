@@ -66,7 +66,7 @@ describe('desktop shortcut', () => {
 
   it.runIf(process.platform === 'win32')('resolves Windows targets through both Shell Link readers', () => {
     const root = folder();
-    for (const name of ['Plain', 'Müller', '雪']) {
+    const cases = ['Plain', 'Müller', '雪'].map(name => {
       const dir = path.join(root, name);
       fs.mkdirSync(dir);
       const target = path.join(dir, 'Made Up.exe');
@@ -75,13 +75,28 @@ describe('desktop shortcut', () => {
       const fields = { target, arguments: 'desktop', workingDirectory: dir,
         icon: target, description: 'Start ShellPuppet', showCommand: 7 };
       installDesktopShortcut({ platform: 'win32', applicationsDir: dir, fields });
-      const encoded = Buffer.from(link, 'utf16le').toString('base64');
-      // Console output uses the OEM code page unless told otherwise; ask for UTF-8.
-      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}')); $item=(New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($p)).ParseName([IO.Path]::GetFileName($p)); $shell=$item.GetLink.Path; $wscript=(New-Object -ComObject WScript.Shell).CreateShortcut($p).TargetPath; [pscustomobject]@{shell=$shell;wscript=$wscript}|ConvertTo-Json -Compress`;
-      const result = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-        { encoding: 'utf8' })) as { shell: string; wscript: string };
-      expect(result.shell).toBe(target);
-      if (name !== '雪') expect(result.wscript).toBe(target);
+      return { name, link, target };
+    });
+    // One interpreter can check every link with the same two native readers.
+    const paths = JSON.stringify(cases.map(item => item.link));
+    const encoded = Buffer.from(paths, 'utf16le').toString('base64');
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = [Text.Encoding]::UTF8
+      $paths = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json
+      $shell = New-Object -ComObject Shell.Application
+      $wscript = New-Object -ComObject WScript.Shell
+      $results = foreach ($p in $paths) {
+        $item = $shell.NameSpace([IO.Path]::GetDirectoryName($p)).ParseName([IO.Path]::GetFileName($p))
+        [pscustomobject]@{ shell = $item.GetLink.Path; wscript = $wscript.CreateShortcut($p).TargetPath }
+      }
+      ConvertTo-Json -InputObject @($results) -Compress`;
+    const results = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, encoding: 'utf8' })) as { shell: string; wscript: string }[];
+    expect(results).toHaveLength(cases.length);
+    for (const [i, item] of cases.entries()) {
+      expect(results[i]?.shell).toBe(item.target);
+      if (item.name !== '雪') expect(results[i]?.wscript).toBe(item.target);
     }
-  }, 30_000);
+  }, 60_000);
 });

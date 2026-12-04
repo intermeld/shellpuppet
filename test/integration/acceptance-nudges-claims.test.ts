@@ -10,6 +10,7 @@ import { repoRoot } from './helpers.js';
 const hint = 'Claim the name again, using --replace if it is still held.';
 const reclaim = /invalid-claim|claim the name again|--replace/i;
 const denied = 'Session launch permission required.';
+const parentRefusal = 'A start from an agent needs a live parent session. Supply --parent SESSION or start from inside that session.';
 type Station = Awaited<ReturnType<typeof station>>;
 
 async function upgrade(s: Station, headers: Proof) {
@@ -48,19 +49,22 @@ it.each([true, false])('7. distinguishes live and invalid proofs on HTTP and eve
   if (!enabled) await s.revise({ ...peers, enabled: false });
   expect.soft((await s.environment())['messagingEnabled'], 'effective switch').toBe(enabled);
   for (const path of ['/launcher/launch', '/launcher/previous']) {
-    const call = (headers: Proof) => s.request(path, { headers, body: path.endsWith('launch') ? { profile: 'unknown' } : undefined });
+    const starting = path === '/launcher/launch';
+    const call = (headers: Proof) => s.request(path, { headers, body: starting ? { profile: 'unknown' } : undefined });
     for (const headers of [ordinary, marked]) {
       const result = await call(headers);
-      expect.soft(result).toMatchObject({ status: 403, body: { error: denied } });
+      const error = starting && headers === marked ? parentRefusal : denied;
+      expect.soft(result).toMatchObject({ status: 403, body: { error } });
       expect.soft(JSON.stringify(result.body), path + ' with live proof').not.toMatch(reclaim);
     }
     const valid = await call(s.sender);
     // At normal admission, the granted caller reaches profile/snapshot
     // validation. A refusal while off must still recognise the proof.
-    const validationStatus = path.endsWith('launch') ? 400 : 409;
+    const validationStatus = starting ? 400 : 409;
     expect.soft(enabled ? [validationStatus] : [403, validationStatus]).toContain(valid.status);
     expect.soft(JSON.stringify(valid.body)).not.toMatch(reclaim);
-    expect.soft(await call(invalid)).toMatchObject({ status: 403, body: { error: denied, code: 'invalid-claim', hint } });
+    expect.soft(await call(invalid)).toMatchObject({ status: 403,
+      body: { error: starting ? parentRefusal : denied, code: 'invalid-claim', hint } });
   }
   const mismatch = await s.request('/messages/claims/' + ordinary['x-shellpuppet-claim'], {
     method: 'DELETE', headers: s.sender,

@@ -29,6 +29,10 @@ export class SessionStartError extends Error {
   }
 }
 
+export class ParentEndedDuringStart extends SessionStartError {
+  constructor() { super('The parent ended during start.'); }
+}
+
 export class RetryableConptyStartError extends SessionStartError {
   constructor(failure: string, readonly reason: SlowConsoleHostQuery) {
     super(`${failure}. Retry the session start.`);
@@ -121,7 +125,8 @@ export class SessionManager {
    * connection timeout under the same id after the failed attempt is ended.
    * The starting reservation remains in the capacity count throughout.
    */
-  async finishStart(session: Session, options: SessionOptions, onTerminalFailure?: () => void): Promise<Session> {
+  async finishStart(session: Session, options: SessionOptions, onTerminalFailure?: () => void,
+    parentLive?: () => boolean): Promise<Session> {
     const admittedEnv = session.sessionEnvMode;
     const start = new AbortController();
     this.starting.set(session.id, start);
@@ -188,6 +193,10 @@ export class SessionManager {
         if (!registered(true)) throw new SessionStartError('Session start was cancelled.');
         await new Promise<void>((resolve) => setTimeout(resolve, CONPTY_WORKER_DISPOSAL_MS + CONPTY_START_RETRY_DELAY_MS));
         if (!registered(true)) throw new SessionStartError('Session start was cancelled.');
+        if (parentLive && !parentLive()) {
+          discard();
+          throw new ParentEndedDuringStart();
+        }
         this.logger.warn('session ConPTY start retry', { id: session.id, delayMs: CONPTY_START_RETRY_DELAY_MS });
         try {
           current = new Session(session.id, options, {
@@ -213,6 +222,10 @@ export class SessionManager {
 
   list(): SessionSummary[] {
     return [...this.sessions.values()].map((s) => s.summary());
+  }
+
+  childrenOf(parent: string): Session[] {
+    return [...this.sessions.values()].filter(session => session.parent === parent);
   }
 
   liveProfileSessions(): Session[] {

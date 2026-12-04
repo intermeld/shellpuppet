@@ -7,7 +7,8 @@
  * project's global setup builds dist/.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
@@ -15,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { claimDaemonState, daemonStatePath, readDaemonState } from '../../src/daemon/paths.js';
 import { Daemon, AlreadyRunningError } from '../../src/daemon/server.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
-import { api, connectWs, eventually, makeTempHome, removeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, claimFixtureParent, connectWs, distDaemonEntry, eventually, makeTempHome, removeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const fixture = path.join(repoRoot, 'test', 'integration', 'fixtures', 'ensure-daemon.mjs');
@@ -336,24 +337,36 @@ describe('config validation end-to-end', () => {
       // desktop.
       JSON.stringify({
         policy: { mode: 'allowlist', allow: '^goose' },
+        messaging: { enabled: true },
         viewer: { launchMode: 'no-window' },
       }),
     );
 
-    const result = await runFixture(home);
-    const state = readDaemonState(home);
-    expect(state?.port).toBe(result.port);
-
-    const refused = await api(result.port, state?.token ?? '', '/sessions', {
-      body: { command: 'goose', args: ['session'] },
+    // Policy validation needs the compiled daemon's published configuration.
+    // The client cold-start deadline is exercised in the auto-start tests above.
+    const child = spawn(process.execPath, [distDaemonEntry], {
+      env: { ...process.env, SHELLPUPPET_HOME: home }, stdio: 'ignore', windowsHide: true,
     });
-    expect(refused.status).toBe(403);
-    expect(String(refused.body['error'])).toContain('ARRAY');
+    const ended = once(child, 'exit');
+    try {
+      await eventually(() => child.exitCode !== null || readDaemonState(home) !== null, 30_000);
+      const state = readDaemonState(home);
+      if (!state) throw new Error('The private daemon exited before publishing its configuration.');
+      const headers = await claimFixtureParent(state.port, state.token);
+      const refused = await api(state.port, state.token, '/sessions', {
+        headers, body: { command: 'goose', args: ['session'] },
+      });
+      expect(refused.status).toBe(403);
+      expect(String(refused.body['error'])).toContain('ARRAY');
 
-    // The daemon stayed up (it just answered us) and said why in its log.
-    const log = fs.readFileSync(path.join(home, 'daemon.log'), 'utf8');
-    expect(log).toContain('CONFIG PROBLEM');
-  });
+      const log = fs.readFileSync(path.join(home, 'daemon.log'), 'utf8');
+      expect(log).toContain('CONFIG PROBLEM');
+    } finally {
+      await stopDaemonAt(home);
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await ended;
+    }
+  }, 45_000);
 });
 
 describe('daemon state file', () => {

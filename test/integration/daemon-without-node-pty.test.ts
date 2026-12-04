@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { explainLoadFailure } from '../../src/core/nativePty.js';
 import { readDaemonState } from '../../src/daemon/paths.js';
 import type { DaemonState } from '../../src/daemon/paths.js';
-import { api, distDaemonEntry, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, claimFixtureParent, distDaemonEntry, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
 const preload = pathToFileURL(path.join(repoRoot, 'test', 'integration', 'fixtures', 'without-node-pty.mjs')).href;
 
@@ -23,7 +23,7 @@ let state: DaemonState;
 let exited = false;
 
 beforeAll(async () => {
-  home = makeTempHome('shellpuppet-no-pty-');
+  home = makeTempHome('shellpuppet-no-pty-', { messaging: { enabled: true } });
   daemon = spawn(process.execPath, ['--import', preload, distDaemonEntry], {
     env: { ...process.env, SHELLPUPPET_HOME: home },
     stdio: 'ignore',
@@ -54,8 +54,9 @@ describe('the compiled daemon without node-pty', () => {
     expect(health.status).toBe(200);
     expect((await api(state.port, state.token, '/sessions')).body['sessions']).toEqual([]);
 
+    const headers = await claimFixtureParent(state.port, state.token);
     const refused = await api(state.port, state.token, '/sessions', {
-      body: { command: process.execPath, args: ['-e', ''], shell: false, label: 'no-node-pty' },
+      headers, body: { command: process.execPath, args: ['-e', ''], shell: false, label: 'no-node-pty' },
     });
     expect(refused.status).toBe(500);
     expect(refused.body).toEqual({ error: explainLoadFailure(new Error("Cannot find module 'node-pty'")) });

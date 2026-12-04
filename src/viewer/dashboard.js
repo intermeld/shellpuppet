@@ -21,6 +21,7 @@
   const messagesOff = document.getElementById('messages-off');
   const messagesEmpty = document.getElementById('messages-empty');
   const shareCount = document.getElementById('share-count');
+  const parentSelect = document.getElementById('parent-session');
   const profileSelect = document.getElementById('profile');
   const profilePurpose = document.getElementById('profile-purpose');
   const resumeField = document.getElementById('resume-field');
@@ -883,7 +884,7 @@
   }
   function attention(item) {
     const prompt = item.summary.waitingOnPrompt;
-    return Boolean(item.summary.stalled || (prompt && prompt.waitingMs >= 20_000));
+    return Boolean(item.summary.stalled || (prompt && (prompt.detectorMs ?? prompt.waitingMs) >= 20_000));
   }
   function reconcileSelection() {
     if (!assigned.has(selected) || !panes.has(selected)) selected = shown()[0]?.id ?? null;
@@ -1298,8 +1299,27 @@
     } catch { /* Storage is optional. */ }
   }
 
+  function updateParentOption(session) {
+    if (typeof session?.id !== 'string') return;
+    const option = [...parentSelect.options].find(item => item.value === session.id);
+    if (session.exited) {
+      if (option?.selected) option.text = session.id + ' (ended)';
+      else option?.remove();
+      return;
+    }
+    const label = (session.name || session.label || session.id) + ' (' + session.id + ')';
+    if (!option) parentSelect.add(new window.Option(label, session.id));
+    else if (option.text !== label) option.text = label;
+  }
+
   function reconcile(sessions, full = false) {
     const incoming = new Map(sessions.filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
+    if (full) {
+      for (const option of [...parentSelect.options]) {
+        if (option.value && !incoming.has(option.value)) updateParentOption({ id: option.value, exited: true });
+      }
+      for (const session of incoming.values()) updateParentOption(session);
+    }
     if ([...panes.keys()].some((id) => !incoming.has(id) || dismissed.has(id)) ||
         [...incoming.keys()].some((id) => !panes.has(id) && !dismissed.has(id))) {
       settleAssignmentFits();
@@ -1376,10 +1396,12 @@
     if (frame.type === 'window-gone') return;
     if (frame.type === 'snapshot' && Array.isArray(frame.sessions)) reconcile(frame.sessions, true);
     else if (frame.type === 'session-added' && frame.session?.id) {
+      updateParentOption(frame.session);
       if (!panes.has(frame.session.id) && !dismissed.has(frame.session.id)) {
         reconcile([...sorted().map((p) => p.summary), frame.session]);
       }
     } else if (frame.type === 'session-updated' && frame.session?.id) {
+      updateParentOption(frame.session);
       const item = panes.get(frame.session.id);
       if (item) {
         item.summary = frame.session;
@@ -1387,6 +1409,7 @@
         if (!messagesView.hidden && (frame.changed?.includes('label') || frame.changed?.includes('name'))) renderMessages();
       }
     } else if (frame.type === 'session-removed' && typeof frame.session === 'string') {
+      updateParentOption({ id: frame.session, exited: true });
       movedSessions.delete(frame.session);
       pendingOpen.delete(frame.session);
       dismissed.delete(frame.session);
@@ -1521,9 +1544,9 @@
     }
     let response;
     try {
-      response = await fetch('/dashboard/launch', {
+      response = await fetch('/v1/supervised/dashboard/launch', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-shellpuppet-csrf': proof },
+        headers: { ...(body.parent ? { 'x-shellpuppet-expected-instance': document.querySelector('meta[name=sp-instance]').content } : {}), 'content-type': 'application/json', 'x-shellpuppet-csrf': proof },
         body: JSON.stringify({ ...body, window: launchingWindow }),
       });
     } catch {
@@ -1666,6 +1689,7 @@
     const profile = selectedProfile();
     if (profile === null) return;
     const body = { profile: profile.name };
+    if (parentSelect.value) body.parent = parentSelect.value;
     if (sessionName.value !== profile.name) body.name = sessionName.value;
     if (profile.canResume && resumeId.value) body.resumeId = resumeId.value;
     if (profile.folderRequired) {
