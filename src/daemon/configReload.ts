@@ -140,6 +140,7 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
     'viewer.browserPath': c.viewer?.browserPath, 'viewer.profileDir': c.viewer?.profileDir,
     'viewer.launchMode': c.viewer?.launchMode ?? defaultViewer,
     'launcher.launchesPerMinute': c.launcher?.launchesPerMinute ?? DEFAULT_LAUNCHES_PER_MINUTE,
+    'supervision.reminderMinutes': c.supervision?.reminderMinutes ?? 15,
     schedules: c.schedules ?? [], messaging: {
       claimIdleMinutes: c.messaging?.claimIdleMinutes ?? 30,
       enabled: c.messaging?.enabled === true, allow: c.messaging?.allow ?? [],

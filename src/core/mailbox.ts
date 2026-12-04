@@ -71,8 +71,16 @@ export interface SessionRegistration {
 
 export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered';
 
+export interface ParentNoticeMetadata {
+  episode: number;
+  kind: 'permission' | 'prompt' | 'stalled';
+  phase: 'first' | 'reminder';
+  parentRevision: number;
+}
+
 /** A message as a reader sees it: everything, text included. */
 export interface MailboxEntry {
+  notice?: ParentNoticeMetadata;
   id: string;
   from: ParticipantRef;
   to: { id: string; name: string };
@@ -136,6 +144,16 @@ export class MailboxError extends Error {
   }
 }
 
+export type MailboxByteScope = 'inbox' | 'global';
+export type ReservedBytes = Partial<Record<MailboxByteScope, number>>;
+
+/** A notice that cannot fit after reclaiming all readable mail. */
+export class MailboxByteLimitError extends MailboxError {
+  constructor(readonly scope: MailboxByteScope, readonly bytes: number, message: string) {
+    super('mailbox-full', message);
+  }
+}
+
 /** Who may message whom. Refuses everything when none is injected. */
 export type MessagingPolicy = (from: ParticipantRef, to: ParticipantRef) => boolean;
 
@@ -171,6 +189,7 @@ interface ParticipantRecord {
 }
 
 interface StoredMessage {
+  notice?: ParentNoticeMetadata;
   unknownHoldReported?: true;
   id: string;
   /** Send order, monotonic for the life of the module. */
@@ -211,7 +230,7 @@ export class Mailbox extends EventEmitter {
   private readonly participants = new Map<string, ParticipantRecord>();
   private readonly pendingNames = new Map<string, string>();
   private readonly byName = new Map<string, string>();
-  private readonly messages: StoredMessage[] = [];
+  private messages: StoredMessage[] = [];
   private readonly waiters = new Set<Waiter>();
   private seq = 0;
   private generation = 0;
@@ -313,10 +332,17 @@ export class Mailbox extends EventEmitter {
     this.byName.set(name, id);
   }
 
+  claimExpired(id: string, now = this.now()): boolean {
+    const record = this.participants.get(id);
+    return record?.kind === 'claim' && now - (record.lastActivity ?? 0) >= this.claimIdleMs &&
+      ![...this.waiters].some(waiter => waiter.readerId === id);
+  }
+
   expiredClaims(): string[] {
     const lapsed: string[] = [];
-    for (const record of [...this.participants.values()]) {
-      if (record.kind === 'claim' && ![...this.waiters].some((waiter) => waiter.readerId === record.id) && this.now() - (record.lastActivity ?? 0) >= this.claimIdleMs) {
+    const now = this.now();
+    for (const record of this.participants.values()) {
+      if (this.claimExpired(record.id, now)) {
         lapsed.push(record.id);
       }
     }
@@ -468,7 +494,13 @@ export class Mailbox extends EventEmitter {
 
   // ------------------------------------------------------------------ sending
 
-  send(fromId: string, toName: string, text: string, now?: number): SendResult {
+  send(fromId: string, toName: string, text: string, now?: number, admission?: {
+    recipient: string;
+    notice: ParentNoticeMetadata;
+    beforeInsert?: (time: number) => void;
+    inserted?: () => void;
+    reserved?: ReservedBytes;
+  }): SendResult {
     const from = this.participants.get(fromId);
     if (from === undefined) {
       throw new MailboxError('unknown-sender',
@@ -480,7 +512,7 @@ export class Mailbox extends EventEmitter {
     }
     const toId = this.byName.get(toName);
     const to = toId === undefined ? undefined : this.participants.get(toId);
-    if (to === undefined) {
+    if (to === undefined || (admission && admission.recipient !== to.id)) {
       throw new MailboxError('unknown-name',
         typeof toName === 'string' && NAME_PATTERN.test(toName)
           ? `No live participant is named "${toName}".` : 'No live participant has that name.');
@@ -511,51 +543,48 @@ export class Mailbox extends EventEmitter {
     let count = held.length + 1;
     let totalBytes = bytes;
     for (const message of held) totalBytes += message.bytes;
-    const drops: StoredMessage[] = [];
+    const inboxLimit = MAX_INBOX_BYTES - (admission?.reserved?.inbox ?? 0);
+    const globalLimit = MAX_MAILBOX_BYTES - (admission?.reserved?.global ?? 0);
+    const dropped = new Set<StoredMessage>();
     for (const message of readHeld) {
-      if (count <= MAX_INBOX_MESSAGES && totalBytes <= MAX_INBOX_BYTES) break;
-      drops.push(message);
+      if (count <= MAX_INBOX_MESSAGES && totalBytes <= inboxLimit) break;
+      dropped.add(message);
       count -= 1;
       totalBytes -= message.bytes;
     }
-    if (count > MAX_INBOX_MESSAGES || totalBytes > MAX_INBOX_BYTES) {
-      throw new MailboxError(
-        'mailbox-full',
-        `The mailbox for ${to.name} is full (${String(MAX_INBOX_MESSAGES)} messages or ` +
-          `${String(MAX_INBOX_BYTES)} bytes): unread messages are never dropped, so nothing can be ` +
-          `added until some are read.`,
-      );
+    if (count > MAX_INBOX_MESSAGES || totalBytes > inboxLimit) {
+      const reason = `The mailbox for ${to.name} is full (${String(MAX_INBOX_MESSAGES)} messages or ` +
+        `${String(MAX_INBOX_BYTES)} bytes): unread messages are never dropped, so nothing can be added until some are read.`;
+      if (admission && totalBytes > MAX_INBOX_BYTES) throw new MailboxByteLimitError('inbox', bytes, reason);
+      throw new MailboxError('mailbox-full', reason);
     }
     // Plan global eviction before changing anything. A refused send drops nothing.
-    const dropped = new Set(drops);
     let globalCount = this.messages.length - dropped.size + 1;
     let globalBytes = bytes + this.messages.reduce((sum, item) => sum + (dropped.has(item) ? 0 : item.bytes), 0);
     for (const state of ['not-delivered', 'read'] as const) {
       for (const item of this.messages) {
-        if (globalCount <= MAX_MAILBOX_MESSAGES && globalBytes <= MAX_MAILBOX_BYTES) break;
+        if (globalCount <= MAX_MAILBOX_MESSAGES && globalBytes <= globalLimit) break;
         if (item.state !== state || dropped.has(item)) continue;
-        drops.push(item);
         dropped.add(item);
         globalCount--;
         globalBytes -= item.bytes;
       }
     }
-    if (globalCount > MAX_MAILBOX_MESSAGES || globalBytes > MAX_MAILBOX_BYTES) {
-      throw new MailboxError('mailbox-full', 'The daemon mailbox is full of unread messages.');
+    if (globalCount > MAX_MAILBOX_MESSAGES || globalBytes > globalLimit) {
+      const reason = 'The daemon mailbox is full of unread messages.';
+      if (admission && globalBytes > MAX_MAILBOX_BYTES) throw new MailboxByteLimitError('global', bytes, reason);
+      throw new MailboxError('mailbox-full', reason);
     }
-    if (drops.length > 0) {
-      for (let index = this.messages.length - 1; index >= 0; index--) {
-        const message = this.messages[index];
-        if (message !== undefined && dropped.has(message)) this.messages.splice(index, 1);
-      }
-    }
-
-    this.seq += 1;
+    // Finish the eviction work before sampling claim validity and committing
+    // the inbox. Refusal leaves the sequence and retained messages intact.
+    const retained = dropped.size ? this.messages.filter(item => !dropped.has(item)) : this.messages;
+    const sequence = this.seq + 1;
     const message: StoredMessage = {
-      id: `m${String(this.seq)}`,
-      seq: this.seq,
+      id: `m${String(sequence)}`,
+      seq: sequence,
       from: { kind: from.kind, id: from.id, name: from.name, ...(from.role === 'chair' ? { role: from.role } : {}) },
       fromGeneration: from.generation,
+      ...(admission ? { notice: { ...admission.notice } } : {}),
       toId: to.id,
       toName: to.name,
       time: now ?? this.now(),
@@ -563,14 +592,22 @@ export class Mailbox extends EventEmitter {
       bytes,
       state: 'waiting',
     };
-    this.messages.push(message);
+    admission?.beforeInsert?.(message.time);
+    retained.push(message);
+    this.messages = retained;
+    this.seq = sequence;
+    admission?.inserted?.();
     this.trimHistory();
-    this.emit('message', {
+    const event = {
       id: message.id,
       from: { ...message.from },
       to: { id: to.id, name: to.name },
-      state: 'waiting',
-    });
+      state: 'waiting' as const,
+    };
+    // Publication is final. A failing observer cannot undo the send or strand a waiter.
+    for (const listener of this.rawListeners('message')) {
+      try { listener.call(this, event); } catch { /* Notify the remaining observers. */ }
+    }
     this.wake(message);
     return { id: message.id, to: { id: to.id, name: to.name }, state: 'waiting' };
   }
@@ -629,6 +666,7 @@ export class Mailbox extends EventEmitter {
       to: { id: message.toId, name: message.toName },
       time: message.time,
       text: message.text,
+      ...(message.notice ? { notice: { ...message.notice } } : {}),
       state: message.state,
     };
   }
@@ -710,7 +748,7 @@ export class Mailbox extends EventEmitter {
    */
   async waitForMessage(
     readerId: string,
-    opts: { from?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+    opts: { from?: string; timeoutMs?: number; signal?: AbortSignal; refreshClaim?: boolean } = {},
   ): Promise<MailboxEntry | undefined> {
     const { timeoutMs, signal } = opts;
     const from = opts.from === undefined || this.participants.has(opts.from)
@@ -736,6 +774,7 @@ export class Mailbox extends EventEmitter {
           if (waiter.signal !== undefined && waiter.onAbort !== undefined) {
             waiter.signal.removeEventListener('abort', waiter.onAbort);
           }
+          if (opts.refreshClaim) this.touchClaim(readerId);
           this.waiters.delete(waiter);
           resolve(message === undefined ? undefined : Mailbox.entry(message));
         },
@@ -752,6 +791,7 @@ export class Mailbox extends EventEmitter {
           done = true;
           if (waiter.timer !== undefined) clearTimeout(waiter.timer);
           signal.removeEventListener('abort', onAbort);
+          if (opts.refreshClaim) this.touchClaim(readerId);
           this.waiters.delete(waiter);
           const error = new Error('The wait for a message was aborted.');
           error.name = 'AbortError';

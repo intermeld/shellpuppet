@@ -98,11 +98,12 @@ export interface DaemonConfig {
   envNames?: string[];
   /**
    * Messages between sessions (design §2.5): off unless `enabled` is true.
-   * `allow` names who may message whom: `parent-child` for a session and the
-   * sessions it started, or a group of participant names. The section is
+   * `parent-child` permits mail between a session and its recorded supervisor.
+   * Groups use participant names and session roles. The section is
    * absent by default, which also means off.
    */
   messaging?: MessagingConfig;
+  supervision?: { reminderMinutes: number };
 }
 
 /**
@@ -126,7 +127,7 @@ export interface MessagingConfig {
   claimIdleMinutes?: number;
 }
 
-/** How the policy asks about sessions: the id of the session that started it. */
+/** The exact participant id of the session's current supervisor. */
 export interface MessagingRelations {
   parentOf(id: string): string | undefined;
 }
@@ -161,6 +162,7 @@ const TOP_LEVEL_KEYS = new Set([
   'launcher',
   'daemon',
   'messaging',
+  'supervision',
 ]);
 const DAEMON_KEYS = new Set(['startWith', 'startWithOnlyIfEnvContains']);
 const VIEWER_KEYS = new Set(['launchMode', 'browserPath', 'profileDir']);
@@ -446,8 +448,7 @@ function parseMessaging(raw: unknown, problems: string[]): MessagingConfig | und
  * No section, or a section that is off, allows nothing at all: the belt to
  * the braces of the mailbox's own switch check.
  *
- * - `parent-child`: a session and the sessions it started, in both
- *   directions. Only sessions: a claim has no parent.
+ * - A parent-child edge joins a session to its recorded session or claim supervisor in both directions.
  * - A group: every pair of members, by NAME, whatever kind holds the name.
  */
 export function buildMessagingPolicy(
@@ -458,8 +459,8 @@ export function buildMessagingPolicy(
   return (from: ParticipantRef, to: ParticipantRef): boolean => {
     for (const rule of config.allow) {
       if (rule === 'parent-child') {
-        if (from.kind !== 'session' || to.kind !== 'session') continue;
-        if (relations.parentOf(from.id) === to.id || relations.parentOf(to.id) === from.id) return true;
+        if ((from.kind === 'session' && relations.parentOf(from.id) === to.id) ||
+          (to.kind === 'session' && relations.parentOf(to.id) === from.id)) return true;
         continue;
       }
       const member = (participant: ParticipantRef): boolean => participant.kind === 'claim'
@@ -685,6 +686,19 @@ export function parseDaemonConfig(raw: unknown): ParsedDaemonConfig {
   // Messages between sessions. A broken section leaves messaging off; a
   // broken entry is dropped and its siblings load. Nothing here can turn
   // messaging on by accident: only "enabled": true does that.
+  if (raw['supervision'] !== undefined) {
+    const section = raw['supervision'];
+    if (typeof section !== 'object' || section === null || Array.isArray(section) ||
+      Object.keys(section).some(key => key !== 'reminderMinutes')) {
+      problems.push('supervision must be an object containing only reminderMinutes');
+    } else {
+      const minutes: unknown = (section as Record<string, unknown>)['reminderMinutes'];
+      if (minutes === undefined) config.supervision = { reminderMinutes: 15 };
+      else if (typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0 && Number.isSafeInteger(minutes * 60_000)) {
+        config.supervision = { reminderMinutes: minutes };
+      } else problems.push('supervision.reminderMinutes must be a representable positive whole number of minutes');
+    }
+  }
   if (raw['messaging'] !== undefined) {
     const messaging = parseMessaging(raw['messaging'], problems);
     if (messaging !== undefined) {
