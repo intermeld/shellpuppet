@@ -6,7 +6,7 @@ Messaging is off until `messaging.enabled` is set to `true` and an allow rule
 permits the sender and recipient. The next messaging decision uses the accepted permissions.
 With `envFromDaemon: "all"`, `SHELLPUPPET_HOME` is always the daemon's own
 absolute home in a session, never a copied value.
-For a session to speak with sessions it started, in either direction:
+This setting lets a session exchange messages with its recorded supervisor.
 
 ```json
 { "messaging": { "enabled": true, "allow": ["parent-child"] } }
@@ -70,6 +70,32 @@ Dashboard launch profiles (`launcher.profiles`, decided in
 are the only programs the dashboard may start. They are optional: no
 `launcher` section means a watch-only dashboard. They are described below,
 with worked examples.
+
+## Parent notices
+
+Set `messaging.enabled` to true and include `"parent-child"` in
+`messaging.allow` to exchange mail between a live delegate and its
+supervisor. A supervisor may be a session or an outside mailbox claim.
+An applicable group rule can also permit the send.
+
+`supervision.reminderMinutes` accepts positive whole minutes and defaults to
+15. Editing it recalculates the next reminder from the most recent accepted
+notice. An overdue episode sends one current reminder. A full inbox keeps its
+unread messages and retries after space becomes available. Reading a message
+leaves an active pause eligible for reminders. The mailbox admits every due
+child when capacity and permission allow. Typed wake-ups select up to three
+waiting ids and retain the existing nudge limits. The unread-age summary
+includes deferred and refused intents, pending acceptance audits and maximum
+insertion lateness in milliseconds. Release, lapse and successful claim
+replacement end supervision. A replacement can read previously accepted unread
+mail. Automatic sends use the exact recorded claim and leave its idle clock alone.
+
+```json
+{
+  "messaging": { "enabled": true, "allow": ["parent-child"] },
+  "supervision": { "reminderMinutes": 15 }
+}
+```
 
 ## Scheduled prompts
 
@@ -705,7 +731,7 @@ can still receive a nudge and read mail that was already accepted.
 
 `allow` says who may message whom, in both directions:
 
-- `"parent-child"`: a session and the sessions it started.
+- `"parent-child"` permits a session and its recorded session or claim supervisor to message each other.
 - A group: sessions listed by `roles` and outside claims listed by `members`.
   The only accepted session role in a group is `"chair"`.
 

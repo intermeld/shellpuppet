@@ -258,6 +258,39 @@ messages use the same types and metadata, and the dashboard feed tracks
 readers receive the same fixed description without a screen-content side
 channel.
 
+## Parent notices
+
+`terminal_start` accepts `parent` (a live session id) and `parentInstance`
+(the instance returned by the list that supplied the parent id) with a command
+or a profile. An authorised chair profile starts independently
+when the parent is omitted. An outside claimant can explicitly supply its
+own claim id for a chair. The CLI equivalents
+are `--parent` and `--parent-instance`. On HTTP, send `parent` in the JSON
+body and `X-ShellPuppet-Expected-Instance` on the supervised POST routes
+`/v1/supervised/sessions`, `/v1/supervised/launcher/launch` and
+`/v1/supervised/dashboard/launch`. An older daemon refuses these routes.
+The dashboard requires its authenticated document. A detached profile launcher
+needs its own named grant. A stale instance or a selected parent that has
+already ended at resolution returns 409. If the parent ends after the child
+is confirmed but before publication, the start returns 200 and lists the
+child as unparented.
+A verified session or outside claim becomes the delegate's parent by default.
+A free-form start from outside with no proof, claim or selected parent creates
+an unparented session with launch origin `unattributed`. This includes an
+outside MCP client on a first run. With no instance constraint this uses a single
+legacy `POST /sessions`, which also works with a 0.5.5 daemon. If the cached port
+refuses the connection, the adapter rediscovers the daemon and can send the plain
+start to its replacement. An ambiguous reply ends the attempt. A client carrying
+a session identity, claim, selected parent or instance uses the supervised route.
+Invalid proof returns 403.
+
+Outside agents can use `session_claim` before starting their delegate. With
+messaging enabled and a permitted route, `session_wait_message` waits for the
+first notice or a reminder. Follow the wait with `session_inbox` using
+`markRead: true` to advance beyond that unread message. Reminders continue until the condition ends. Mail includes the
+child id, label, folder, agent, pause kind, age and recognised safe controls.
+Daemon-generated entries carry structured `notice` metadata.
+
 ## Launch a configured profile
 
 Call `terminal_start` with `{"profile":"review","name":"chair","resumeId":"abc-123"}`.

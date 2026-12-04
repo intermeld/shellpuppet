@@ -438,8 +438,8 @@ message whom, and a clock.
   daemon retries its submit key and records `nudge-unconfirmed` once if the line
   stays. Later scans can retry the key while the line remains untouched.
 
-Who may message whom is configuration (`messaging` in config.json): off by
-default, then a session and the sessions it started, or groups. Sessions join
+Messaging is off by default. The configured rules can connect a session to
+its recorded supervisor or permit messages within a group. Sessions join
 groups only by their immutable role, `chair` or `delegate`; a role of `chair`
 comes from the owner-selected role of the launch profile. Group
 `members` name outside claims only. A session name never grants messaging
@@ -493,6 +493,67 @@ Audit records ids, names and byte length on sends; inbox, outbox, wait and
 log reads record the caller and the number returned, never text.
 
 ---
+
+#### Parent recording and pause notices
+
+The daemon resolves the supervisor before spawning, checks it at a native
+retry and revalidates the selected parent after the final expiry sweep,
+immediately before publishing. A confirmed child whose parent has ended
+is published unparented, with the loss recorded. It retains the actual starter and
+the launch origin separately. The parent link uses the participant id and
+kind within the daemon instance. A later holder of the same name has its own
+identity. Retiring a claim also clears its link from completed children still
+retained in the list. Their original starter and launch origin remain available.
+A claim can supervise through its inbox without a terminal.
+
+A delegate inherits its verified calling session or outside claim, unless
+the caller selects a live session in the same daemon instance. A free-form
+start from a person's terminal or an unclaimed outside program can omit
+the parent. Both have launch origin `unattributed`. Invalid proof or an
+invalid parent selection refuses the start. Authenticated dashboard launches
+and authorised chair profiles may start independently.
+
+The final native start registers its mailbox and reconciles the current
+answerable prompt and settled stall before the first public feed entry.
+The transition inserts ordinary mail or records its disposition. The list
+and mail share a monotonic reporting age. The detector owns the private
+decision identity. It compares the raw terminal cells of every attributed row,
+including a question the module reads above its frame. An unbounded chooser
+uses the whole visible context. The comparison discards unused terminal
+padding and joins rows at recorded soft wraps, preserving the characters
+written there, including Unicode spaces. Only an exact match with no intervening accepted input can keep the age
+through a confirmed reflow. A recognised permission is labelled `permission`.
+Other answerable prompts carry the neutral kind `prompt`. Each accepted keyboard, paste or mouse chunk starts a new
+age at the next observation. A scan captures the accepted-input revision with
+its terminal cells, so input accepted before the scan finishes installing its
+observation belongs to the next decision. It captures the grid revision with the
+same cells. If a resize or the restoration of a wider snapshot intervenes, the
+scanner reads the current grid before installing the observation. Terminal replies are excluded even across chunk
+boundaries. An incomplete repaint expires after one second. Mail admission
+reads the screen without advancing the detector's alert or settling clocks.
+The list pairs the last scanned question with that decision's reporting age.
+Parent, watcher and other metadata updates preserve the last waiting and stall
+state each dashboard subscriber received. A Grok approval retains the visible
+command in the list and filtered view, including PowerShell indexed assignments,
+property updates and method calls. Its mailbox notice carries the fixed
+permission kind. A server connection overlay ends the covered prompt episode.
+
+Session lists, dashboard snapshots and parent notices settle idle claim expiry
+before reporting the relationship. An active outside mailbox waiter keeps its
+claim live. All retained children lose the expired link before the first parent
+update reaches subscribers.
+
+At insertion the daemon checks the current link revision, live recipient
+and messaging permissions. It sends all due reminders for which capacity
+permits, rotates recipients and serves older due children first. Missed
+intervals coalesce into one current reminder. A live interval edit applies to
+all children from each child's last accepted notice, including during rule changes. The ordinary nudge scheduler
+controls typed wake-ups. During an audit fault the inbox wakes normally and
+the daemon retries the acceptance record by message id. A failed disposition append
+also retries after its episode ends, including for an unparented child. The owner's unread-age
+response exposes pending audits, deferrals, refusals and maximum lateness.
+Claim replacement transfers previously accepted unread mail and ends the old
+parent links.
 
 ### 2.6 Scheduled prompts
 
