@@ -69,6 +69,14 @@ Edit the `schedules` section of `config.json` to change a schedule.
 
 ## Session messages
 
+`shellpuppet messages unread` lets the local owner list unread messages by age
+without displaying their text. With `--json`, `messages` contains the unread
+message metadata and `notices` summarises parent notice delivery for this daemon.
+`deferred` and `refused` count deferrals and refusals since the daemon started.
+`pendingAudits` is the number of notice audit records still awaiting a write.
+`maxLatenessMs` is the longest delay, in milliseconds, between a notice being
+due and its insertion into the mailbox.
+
 `shellpuppet msg send <to> <text|->` sends a message; `-` reads the text from
 standard input. `shellpuppet msg inbox` reads and marks unread messages,
 while `msg outbox`, `msg directory`, and `msg wait [--from <id|name>]

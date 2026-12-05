@@ -9,6 +9,7 @@ import { captureDashboard } from './dashboardCapture.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
+const noNoticeActivity = { deferred: 0, refused: 0, pendingAudits: 0, maxLatenessMs: 0 };
 
 function page(target: string, headers: Record<string, string>): Promise<{ status: number; body: string; cookie: string }> {
   return new Promise((resolve, reject) => {
@@ -67,7 +68,7 @@ describe('owner unread-by-age view', () => {
         { id: second.id, from: { id: sender.claimId, name: 'sender' },
           to: { id: recipient.claimId, name: 'recipient' },
           state: 'waiting', sentAt: 1_015_000, ageMs: 5_000 },
-      ] });
+      ], notices: noNoticeActivity });
       expect(read.id).not.toEqual(first.id);
 
       const participant = { 'x-shellpuppet-claim': sender.claimId, 'x-shellpuppet-claim-secret': sender.secret };
@@ -128,7 +129,10 @@ describe('owner unread-by-age view', () => {
       const cli = path.join(repoRoot, 'dist', 'cli', 'index.js');
       const json = await execFileAsync(process.execPath, [cli, 'messages', 'unread', '--json'], { env });
       expect(json.stdout).not.toContain('private-cli-text-018');
-      expect(JSON.parse(json.stdout)).toEqual({ messages: [expect.objectContaining({ id: sent.id, state: 'waiting' })] });
+      expect(JSON.parse(json.stdout)).toEqual({
+        messages: [expect.objectContaining({ id: sent.id, state: 'waiting' })],
+        notices: noNoticeActivity,
+      });
       const plain = await execFileAsync(process.execPath, [cli, 'messages', 'unread'], { env });
       expect(plain.stdout).toContain(sent.id);
       expect(plain.stdout).toContain('Age (s)');

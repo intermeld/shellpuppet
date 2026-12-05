@@ -85,7 +85,7 @@ unread messages and retries after space becomes available. Reading a message
 leaves an active pause eligible for reminders. The mailbox admits every due
 child when capacity and permission allow. Typed wake-ups select up to three
 waiting ids and retain the existing nudge limits. The unread-age summary
-includes deferred and refused intents, pending acceptance audits and maximum
+includes deferred and refused intents, pending notice audits and maximum
 insertion lateness in milliseconds. Release, lapse and successful claim
 replacement end supervision. A replacement can read previously accepted unread
 mail. Automatic sends use the exact recorded claim and leave its idle clock alone.
@@ -769,9 +769,13 @@ recipients are never dropped.
 
 The local owner can inspect unread messages by age with
 `shellpuppet messages unread` (`--json` for structured output), or in the
-dashboard's **Messages → Unread by age** view. Both list only message ID,
-sender and recipient IDs and names, `waiting` or `nudged` state, send time
-and elapsed age. They never include message text. The CLI uses
+dashboard's **Messages → Unread by age** view. In the JSON response,
+`messages` lists each message ID, sender and recipient IDs and names,
+`waiting` or `nudged` state, send time and elapsed age. The adjacent
+`notices` object reports parent notice deferrals (`deferred`), refusals
+(`refused`), audit records awaiting a write (`pendingAudits`) and maximum
+mailbox insertion lateness in milliseconds (`maxLatenessMs`). Neither field
+contains message text. The CLI uses
 `GET /messages/unread-age` with the full client token; the dashboard uses
 `GET /dashboard/messages/unread-age` with its cookie and document proof.
 Participants, claims and viewer links cannot use either route. The owner
