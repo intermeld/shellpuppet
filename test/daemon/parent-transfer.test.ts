@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
+import type { Auditor } from '../../src/daemon/audit.js';
 import { maxParentReceipts, parentRetryMs } from '../../src/daemon/parentPins.js';
 import { Daemon } from '../../src/daemon/server.js';
 
@@ -11,7 +12,7 @@ afterEach(() => cleanup.splice(0).forEach(stop => stop()));
 
 function fixture() {
   let now = Date.now();
-  const append = vi.fn(), record = vi.fn();
+  const append = vi.fn<Auditor['record']>(), record = vi.fn<Auditor['record']>();
   const daemon = new Daemon({ logger: NULL_LOGGER, home: '.', now: () => now, audit: { captureContent: false, record, recordRequired: append },
     launchProfiles: { profiles: [], problems: [], sessionLaunch: ['chair'] }, messaging: { enabled: true, allow: ['parent-child'] } });
   const box = daemon['mailbox'], manager = daemon['manager'];
