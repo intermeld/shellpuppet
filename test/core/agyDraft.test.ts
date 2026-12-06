@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { agy } from '../../src/agents/agy/index.js';
 import type { NudgeView } from '../../src/agents/types.js';
+import { NUDGE_QUIET_MS, nudgeVerdict } from '../../src/core/nudge.js';
+import { ScreenRenderer } from '../../src/core/renderer.js';
 
 const rule = '─'.repeat(80);
 const first = 'Map ' + 'a'.repeat(72);
@@ -16,10 +18,31 @@ describe('scheduled task rows', () => {
   const footer = (count: number) => `auto · Example · high · ${count} task(s) · /tasks`;
   const idle = (count: number) => '? for shortcuts       ' + footer(count);
   const draftFooter = (count: number) => '                      ' + footer(count);
+  const busyFooter = (count: number) => 'esc to cancel         ' + footer(count);
   const frame = [rule, '>', rule];
 
   it('reads an idle composer over a running task', () => {
     expect(readiness({ rows: [...frame, minute, rule, idle(1)] })).toBe('ready');
+  });
+
+  it('accepts unfamiliar schedule wording inside a recognised cron row', () => {
+    const task = minute.replace('every minute', 'weekdays at noon');
+    expect(readiness({ rows: [...frame, task, rule, idle(1)] })).toBe('ready');
+  });
+
+  it('holds mail when the live draft wraps after its rule and an older prompt is empty', async () => {
+    const renderer = new ScreenRenderer({ cols: 80, rows: 12 });
+    try {
+      await renderer.write([rule, '>', rule + '> occupied', rule, minute, rule, draftFooter(1)].join('\r\n') +
+        '\x1b[4;11H');
+      const styled = renderer.styledLines().lines;
+      expect(styled[3]).toMatchObject({ text: '> occupied', wrapped: true });
+      expect(renderer.cursor).toEqual({ x: 10, y: 3 });
+      expect(nudgeVerdict(agy, { rows: styled.map(line => line.text), styled, cursor: renderer.cursor,
+        viewportRows: 12, unchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: false, reason: 'unknown' });
+    } finally {
+      await renderer.dispose();
+    }
   });
 
   it.each([{ count: 1, tasks: [minute] }, { count: 2, tasks: [daily, minute] }])(
@@ -35,8 +58,8 @@ describe('scheduled task rows', () => {
   });
 
   it.each(['>', '> pear'])('holds a nudge during a scheduled turn with composer %s', composer => {
-    const rows = [rule, composer, rule, daily, minute, rule, 'esc to cancel       ' + footer(2)];
-    expect(readiness({ rows })).toBe('unknown');
+    const rows = [rule, composer, rule, daily, minute, rule, busyFooter(2)];
+    expect(readiness({ rows })).toBe('busy');
   });
 
   it('reads separately ruled task blocks under a wrapped draft', () => {
@@ -53,15 +76,25 @@ describe('scheduled task rows', () => {
     ['an empty schedule', [daily.replace('daily at 09:30', ''), rule, idle(1)]],
     ['a missing rule', [daily, idle(1)]],
     ['text on a rule', [daily, rule + ' More', idle(1)]],
+    ['a truncated task rule', [daily, rule.slice(0, 10), idle(1)]],
     ['a missing footer', [daily, rule]],
+    ['a bare shortcuts footer', [daily, rule, '? for shortcuts']],
+    ['a bare busy footer', [daily, rule, 'esc to cancel']],
+    ['a missing tasks shortcut', [daily, rule, idle(1).replace(' · /tasks', '')]],
+    ['an incorrect shortcuts count', [daily, rule, idle(2)]],
+    ['an incorrect draft footer count', [daily, rule, draftFooter(11)]],
+    ['an incorrect busy count', [daily, rule, busyFooter(2)]],
     ['output after the footer', [daily, rule, idle(1), 'More']],
-    ['a foreground turn', [minute, rule, 'esc to cancel       ' + footer(1)]],
   ] as const)('holds a nudge for %s', (_name, below) => {
     expect(readiness({ rows: [...frame, ...below] })).toBe('unknown');
   });
 
-  it('rejects a task block above the composer', () => {
-    expect(readiness({ rows: [rule, daily, rule, '>', rule, idle(1)] })).toBe('unknown');
+  it.each([
+    ['shared upper rule', [rule, daily]],
+    ['separate closing rule', [rule, daily, rule]],
+    ['earlier group with a shared closing rule', [rule, daily, minute, rule, '']],
+  ] as const)('rejects a task block above the composer (%s)', (_layout, above) => {
+    expect(readiness({ rows: [...above, ...frame, minute, rule, idle(1)] })).toBe('unknown');
   });
 });
 
