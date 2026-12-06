@@ -56,29 +56,44 @@ export function readiness(view: NudgeView): NudgeReadiness {
   for (let i = view.rows.length - 1; i >= 0; i--) {
     if (/^>/u.test(view.rows[i] ?? '')) { composer = i; break; }
   }
-  if (composer < 1 || !RULE.test(view.rows[composer - 1] ?? '')) return 'unknown';
-  // A task block's closing rule cannot serve as the composer's upper rule.
-  if (TASK_ROW.test(view.rows[composer - 2] ?? '')) return 'unknown';
+  const upperRule = view.rows[composer - 1] ?? '';
+  if (composer < 1 || !RULE.test(upperRule)) return 'unknown';
+  // Both shared and separate dividers leave a task row immediately above a rule.
+  for (let i = 0; i < composer - 1; i++) {
+    if (TASK_ROW.test(view.rows[i]!) && TASK_RULE.test(view.rows[i + 1]!)) return 'unknown';
+  }
   let bottom = composer + 1;
   if (view.expectedDraft !== undefined && view.cursor && view.cursor.y > composer &&
     RULE.test(view.rows[view.cursor.y + 1] ?? '')) bottom = view.cursor.y + 1;
-  if (!RULE.test(view.rows[bottom] ?? '')) return 'unknown';
+  const lowerRule = view.rows[bottom] ?? '';
+  if (!RULE.test(lowerRule)) return 'unknown';
+  const multiRowDraft = bottom > composer + 1;
+  // Only a cursor-anchored, exact multi-row draft can prove a wrapped prompt glyph.
+  if (!multiRowDraft && view.styled?.[composer]?.wrapped) return 'unknown';
   let footerAt = bottom + 1;
+  let taskCount = 0;
   while (TASK_ROW.test(view.rows[footerAt] ?? '')) {
     // Antigravity 1.5.25 groups adjacent cron rows above a single rule.
-    do { footerAt++; } while (TASK_ROW.test(view.rows[footerAt] ?? ''));
-    if (!TASK_RULE.test(view.rows[footerAt] ?? '')) return 'unknown';
+    do {
+      taskCount++;
+      footerAt++;
+    } while (TASK_ROW.test(view.rows[footerAt] ?? ''));
+    const divider = view.rows[footerAt] ?? '';
+    if (!TASK_RULE.test(divider) || divider.length !== stringWidth(upperRule) ||
+      divider.length !== stringWidth(lowerRule)) return 'unknown';
     footerAt++;
   }
   const footer = view.rows[footerAt] ?? '';
-  if (!(/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
+  if (taskCount > 0 && !footer.endsWith(` · ${taskCount} task(s) · /tasks`)) return 'unknown';
+  const busyTaskFooter = taskCount > 0 && /^esc to cancel\s+auto · \S/u.test(footer);
+  if ((!busyTaskFooter && !/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
     !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
   return readingReadiness(view, reading, {
+    selectComposer: () => composer,
     placeholder: PLACEHOLDER,
     continuations: true,
     placeholderInk,
-    ...(bottom > composer + 1 && {
-      selectComposer: () => composer,
+    ...(multiRowDraft && {
       matchesDraft: (_rows, expected) => matchesWrap(view, composer, bottom, expected),
     }),
   });
