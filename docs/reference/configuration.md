@@ -84,9 +84,9 @@ notice. An overdue episode sends one current reminder. A full inbox keeps its
 unread messages and retries after space becomes available. Reading a message
 leaves an active pause eligible for reminders. The mailbox admits every due
 child when capacity and permission allow. Typed wake-ups select up to three
-waiting ids and follow the usual nudge limits. A single notice names the child
-and says it is waiting on a permission prompt or a question, or that it has
-stalled. A reminder says the child is still waiting or still stalled. The unread-age summary
+waiting ids and follow the usual nudge limits. Where space allows, a notice
+names the child and says it needs approval, asks a question or has stalled.
+The inbox gives the full notice and reminder details. The unread-age summary
 includes deferred and refused intents, pending notice audits and maximum
 insertion lateness in milliseconds. Release, lapse and successful claim
 replacement end supervision. A replacement can read previously accepted unread
@@ -705,19 +705,19 @@ its unread messages become `not-delivered`.
 The daemon checks for waiting mail on each screen scan. With an empty composer,
 a supported session receives a line naming the waiting mail and the
 `session_inbox` tool. For example, a parent may see
-`[ShellPuppet] Notice m328: c3_launcher3 is waiting on a permission prompt. Read it with the session_inbox tool.`
-Several notices are listed by id, child and kind. A mixed nudge counts messages
-and notices separately. It lists up to three entries and says how many more are
-waiting. Some agents can queue the line during a running turn.
+`[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
+The message wording for the selected ids sets the width limit. Within that
+limit a nudge can show notice kinds, count messages and notices separately,
+and say how many more entries are waiting. Some agents can queue the line during a running turn.
 A person's draft waits for them to submit or clear it. The daemon types the
 line, waits for the agent's paste window and sends its submit key. Further
 typing and clicks follow the submit. Once the agent confirms delivery, a
 later nudge names only new mail, even during the same turn.
 
-Hermes uses a shorter line when the usual line would wrap and the shorter
+Hermes uses a shorter line when the message wording would wrap and the shorter
 line fits after the prompt at the current pane width. For both messages and
 notices, the shorter line gives the selected ids and the `session_inbox`
-instruction. If both lines would wrap, the daemon types the usual line.
+instruction. Otherwise the daemon types the full nudge.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can

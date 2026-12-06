@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Changed
 
-- Parent notice nudges name the child and say whether it is waiting on a permission prompt or a question, or has stalled. Mixed nudges count messages and notices separately.
+- Full mailbox nudges identify parent notices where the wording fits and include the child and kind when space allows. The compact Hermes line lists the ids. The inbox gives the full notice and reminder details.
 
 ### Fixed
 

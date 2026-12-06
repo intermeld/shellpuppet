@@ -20,7 +20,7 @@ import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, ParentEndedDuringStart, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
 import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
-import { Mailbox, MailboxError, NAME_PATTERN, NUDGE_LIST_CAP, buildNudge } from '../core/mailbox.js';
+import { Mailbox, MailboxError, NAME_PATTERN, buildNudgeBatch } from '../core/mailbox.js';
 import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
@@ -3183,16 +3183,13 @@ export class Daemon {
     const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
       .filter(entry => entry.state === 'waiting');
     if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
-    const selected = waiting.slice(0, NUDGE_LIST_CAP);
-    const ids = selected.map(entry => entry.id);
+    const batch = confirmOnly ? null : buildNudgeBatch(waiting);
     const live = () => !session.exited && !session.programEnded && !session.isKilled &&
       this.manager.get(id) === session && this.mailbox.participant(id)?.kind === 'session';
     const record = (action: 'nudge' | 'nudge-unconfirmed', messageIds: string[], queued: boolean) =>
       this.audit.record('daemon', action, id, { messageIds, count: messageIds.length, ...(queued ? { queued: true } : {}) });
     let result;
     try {
-      // Notice counts include the backlog. Message-only lines describe the selected batch.
-      const batch = confirmOnly ? null : { line: buildNudge(waiting.some(entry => entry.notice) ? waiting : selected), ids };
       result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued) => {
         if (!live()) return;
         this.mailbox.markNudged(confirmed);
@@ -3202,6 +3199,7 @@ export class Daemon {
     } catch (failure) {
       const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
       if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
+        const ids = batch?.ids ?? [];
         const reason = error instanceof SessionInputFailedError ? 'input-failed'
           : error instanceof SessionProgramEndedError ? 'session-ended' : 'write-failed';
         this.audit.record('daemon', 'nudge-aborted', id, { messageIds: ids, count: ids.length, reason,
