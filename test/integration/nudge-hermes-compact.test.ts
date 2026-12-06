@@ -121,19 +121,24 @@ it('keeps the compact line when only the notice wording would fit the first row'
   expect(f.writes).toEqual(['[ShellPuppet] m1 waiting: read it with session_inbox', '\r']);
 });
 
-it('submits three permission notices in the 79-cell hard-wrapped composer', async () => {
-  const f = recordedSession('hermes', { cols: 80, rows: 26 });
-  const ids = ['m1000000', 'm1000001', 'm1000002'];
-  const entries = ids.map(id => ({ id, from: { id: 's3', name: 'worker' },
+it.each([
+  { name: 'worker', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
+  { name: 'worker-node', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
+  { name: 'X', cols: 96, width: 53, ids: ['m1'] },
+])('submits the exact message line for $name across a $width-cell rule', async ({ name, cols, width, ids }) => {
+  const f = recordedSession('hermes', { cols, rows: 26 });
+  const entries = ids.map(id => ({ id, from: { id: 's3', name },
     notice: { kind: 'permission', phase: 'first' } as const }));
-  const line = buildNudge(entries);
-  const draw = (body: string) => f.bytes(paint(79, true, body, hardRows));
+  const batch = buildNudgeBatch(entries);
+  const messageLine = buildNudge(entries.map(({ id, from }) => ({ id, from })));
+  expect(hardRows(width, batch.line).length).toBeGreaterThan(1);
+  const draw = (body: string) => f.bytes(paint(width, true, body, hardRows));
   f.observed.write = data => draw(data === '\r' ? '' : data);
   draw('');
   await settle(f.settle());
-  const result = await settle(f.session.deliverMailNudge({ ids, line }, Date.now));
+  const result = await settle(f.session.deliverMailNudge(batch, Date.now));
   expect(result).toMatchObject({ outcome: 'sent', ids });
-  expect(f.writes).toEqual([line, '\r']);
+  expect(f.writes).toEqual([messageLine, '\r']);
 });
 
 it('waits for a recognisable composer in a 30-column pane and delivers the full notice when it grows', async () => {
