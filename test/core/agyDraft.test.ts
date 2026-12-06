@@ -57,10 +57,12 @@ describe('scheduled task rows', () => {
     expect(readiness({ rows: ['  bell', '', ...frame, daily, minute, rule, idle(2)] })).toBe('ready');
   });
 
-  it.each(['>', '> pear'])('holds a nudge during a scheduled turn with composer %s', composer => {
-    const rows = [rule, composer, rule, daily, minute, rule, busyFooter(2)];
-    expect(readiness({ rows })).toBe('busy');
-  });
+  it.each([['>', 'busy'], ['> pear', 'draft']] as const)(
+    'reads composer %s as %s during a scheduled turn', (composer, state) => {
+      const rows = [rule, composer, rule, daily, minute, rule, busyFooter(2)];
+      expect(readiness({ rows })).toBe(state);
+      expect(readiness({ rows, expectedDraft: 'pear' })).toBe(state);
+    });
 
   it('reads separately ruled task blocks under a wrapped draft', () => {
     const screen = { ...view, rows: [...rows.slice(0, -1), daily, rule, minute, rule, draftFooter(2)] };

@@ -53,6 +53,8 @@ export interface ReadingNudgeRule {
    * `queue`, and a typed line is judged in the composer as usual.
    */
   queueWhileBusy?: boolean;
+  /** An occupied composer takes precedence over a busy signal, including after Enter. */
+  draftBeforeBusy?: boolean;
   /**
    * The module has already proven that the composer row is its live frame
    * (Grok matches its own frame and footer). Otherwise a queued nudge needs the
@@ -277,11 +279,12 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   const at = rule.selectComposer?.(lines, view, composer) ?? composerIndex(lines, composer);
   if (at < 0) return 'unknown';
   const busy = turnIsBusy(lines, reading, at);
-  if (busy && rule.queueWhileBusy !== true && view.whenBusy === undefined) return 'busy';
+  const checkBusyDraft = rule.draftBeforeBusy === true || (view.whenBusy !== undefined && view.expectedDraft === undefined);
+  if (busy && !checkBusyDraft && rule.queueWhileBusy !== true) return 'busy';
   const region = composerRegion(lines, reading, at, rule, view.expectedDraft !== undefined);
   if (region === null || region.unproven) return busy ? 'busy' : 'unknown';
-  if (busy && view.whenBusy !== undefined) {
-    if (view.expectedDraft === undefined && region.rows.some(line => !rowClear(line, rule, view.exactEmpty))) return 'draft';
+  if (busy) {
+    if (checkBusyDraft && region.rows.some(line => !rowClear(line, rule, view.exactEmpty))) return 'draft';
     if (view.whenBusy === 'skip' || rule.queueWhileBusy !== true) return 'busy';
   }
   if (busy && rule.composerFramed !== true) {
