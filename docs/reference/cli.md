@@ -57,6 +57,23 @@ authorised chair profile can start independently. An outside script supplies
 its own granted claim. For an explicit selection outside a session, pass both
 the id and the daemon instance printed by `shellpuppet list`.
 
+## Changing a live parent
+
+From inside the new parent session, run `shellpuppet adopt s12` to take
+responsibility for an unparented live session. From the current parent session
+or its verified outside claim, run `shellpuppet reassign s12 --parent s7` to
+move the child to another live session. The dashboard owner can open the
+child's pane menu, choose **Reassign parent**, select a live session and apply.
+
+Both commands take `--instance ID`, `--expected-parent-revision N`,
+`--request-id ID` and `--json`. The normal list shows the instance and each
+child's parent revision. Scripts can pass both observations to refuse a move
+if the daemon or link has changed. The CLI captures omitted observations at
+selection. To recover a lost reply, repeat the original command with the same
+request id and arguments. The result includes the instance, previous and new
+revisions, new parent and request id. A stale observation, conflicting request
+id, self-parent or cycle refuses the change.
+
 ## Scheduled prompts
 
 `shellpuppet schedule list [--json]` shows each valid schedule's name, target

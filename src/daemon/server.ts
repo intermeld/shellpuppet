@@ -55,7 +55,8 @@ import { decisionForReport, REPORT_REPAINT_GRACE_MS } from '../core/promptText.j
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, noticeBody } from './parentNotices.js';
-import type { ParentNoticeMetadata } from '../core/mailbox.js';
+import { ParentTransfers } from './parentTransfers.js';
+import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
 import { WaitConditionError } from '../core/waiter.js';
 import { agentNames, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
@@ -435,7 +436,7 @@ class RequestBodyTooLargeError extends Error {
   }
 }
 
-function readBody(req: http.IncomingMessage): Promise<JsonBody> {
+function readBody(req: http.IncomingMessage, requireObject = false): Promise<JsonBody> {
   return new Promise((resolve, reject) => {
     let size = 0;
     let tooLarge = false;
@@ -461,7 +462,8 @@ function readBody(req: http.IncomingMessage): Promise<JsonBody> {
       }
       try {
         const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        resolve(isRecord(parsed) ? parsed : {});
+        if (requireObject && !isRecord(parsed)) reject(new Error('Request body must be a JSON object.'));
+        else resolve(isRecord(parsed) ? parsed : {});
       } catch {
         reject(new Error('Request body is not valid JSON.'));
       }
@@ -671,10 +673,11 @@ export class Daemon {
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
   private readonly notices: ParentNotices;
+  private readonly transfers: ParentTransfers;
   private noticeSpacePending = false;
   private serial = 0;
   private readonly waitingReports = new Map<string, {
-    serial: number; identity?: string; kind: ParentNoticeMetadata['kind']; since: number; originalTime: number;
+    serial: number; identity?: string; kind: PauseKind; since: number; originalTime: number;
     input: number; resize: number; gapResize?: number; missing: boolean; carryUntil: number;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
@@ -800,6 +803,7 @@ export class Daemon {
 
   private readonly audit: Auditor;
   private appendNoticeAudit?: Auditor['record'];
+  private defaultParentAudit?: Auditor['record'];
   private readonly callerContext = new AsyncLocalStorage<string | undefined>();
   /** Environment mode for newly admitted sessions (ADR-008). */
   private sessionEnv: SessionEnvMode;
@@ -895,6 +899,10 @@ export class Daemon {
         this.appendNoticeAudit('daemon', 'parent-notice', child, fields);
       },
       auditFault: () => this.logger.warn('Parent notice audit is pending.'),
+      refreshPause: id => {
+        const child = this.manager.get(id);
+        if (child && !child.noticeObservationPending && this.waitingReports.has(id)) this.refreshWaitingReport(child);
+      },
       send: (e, meta, age, inserted, reserved) => {
         this.lapseIdleClaims();
         const child = this.manager.get(e.child);
@@ -904,25 +912,18 @@ export class Daemon {
           throw new MailboxError('unknown-name', 'The parent link ended.');
         }
         if (child.noticeObservationPending) return 'screen-pending';
-        if (e.kind === 'stalled') {
+        if (meta.phase !== 'handover' && e.kind === 'stalled') {
           if (this.stallReports.get(child.id)?.serial !== e.serial || child.getStalled()?.since !== this.stallReports.get(child.id)?.since) {
             this.notices.close(e.serial);
             return false;
           }
-        } else if (e.lastSent !== undefined || e.outcome !== undefined) {
-          const reconcile = () => {
-            const input = child.reportInputRevision;
-            const prompt = child.answerablePrompt(child.getScreen(false), undefined, undefined, false);
-            if (prompt) this.reportWaiting(child, prompt, input);
-            else this.missingWaitingReport(child);
-          };
-          if (this.reload) readingContext.run(this.readings, reconcile);
-          else reconcile();
+        } else if (meta.phase !== 'handover' && (e.lastSent !== undefined || e.outcome !== undefined)) {
+          this.refreshWaitingReport(child);
           const report = this.waitingReports.get(child.id);
           if (report?.serial !== e.serial || report.missing) return false;
         }
-        const body = noticeBody(meta.phase, { id: child.id, label: child.label || null, cwd: child.cwd,
-          agent: child.agent, kind: e.kind, ageMs: age, options: e.options });
+        const body = noticeBody(meta, { id: child.id, label: child.label || null, cwd: child.cwd,
+          agent: child.agent, kind: e.kind, ageMs: age, options: e.options }, recipient.id);
         const message = this.mailbox.send(child.id, recipient.name, body, undefined, {
           recipient: recipient.id, notice: meta, inserted, reserved,
           beforeInsert: time => {
@@ -938,8 +939,24 @@ export class Daemon {
       },
       outcome: (e, phase, ageMs, reason) => this.notices.auditDisposition(e.child, {
         instance: this.instanceId, episode: e.serial, kind: e.kind, phase, recipient: e.recipient,
-        parentRevision: e.parentRevision, originalTime: e.originalTime, ageMs, reason,
+        parentRevision: e.parentRevision, originalTime: e.originalTime, ageMs, reason, ...e.transfer,
       }),
+    });
+    this.transfers = new ParentTransfers({
+      instanceId: this.instanceId,
+      liveSession: id => this.liveParent(id)?.kind === 'session' ? this.manager.get(id) : undefined,
+      session: id => this.manager.get(id),
+      audit: (...args) => {
+        const append = this.audit.recordRequired ?? this.defaultParentAudit;
+        if (!append) throw new Error('Parent change audit unavailable.');
+        append(...args);
+      },
+      committed: (id, former, requestId) => {
+        const child = this.manager.get(id)!;
+        this.notices.transfer({ child: id, recipient: child.parent!, parentRevision: child.parentRevision,
+          former, requestId, originalTime: this.now(), serial: ++this.serial });
+        this.sessionFeed.updateParent(child.summary());
+      },
     });
     this.nudges = new NudgeScheduler({
       now: () => this.now(),
@@ -1071,7 +1088,10 @@ export class Daemon {
       launcher: candidate.config.launcher ?? this.launchProfiles } };
     this.defaultViewerMode = standalone ? DEFAULT_VIEWER_LAUNCH_MODE : 'no-window';
     const append = this.audit.recordRequired ?? createAuditor(home).recordRequired!;
-    if (!this.options.audit) this.appendNoticeAudit = append;
+    if (!this.options.audit) {
+      this.appendNoticeAudit = append;
+      this.defaultParentAudit = append;
+    }
     const ownsHome = () => {
       try { return !this.stopping && this.requireHomeOwner().kind === 'record'; }
       catch { return false; }
@@ -2645,8 +2665,8 @@ export class Daemon {
     json(res, 200, { ok: true, killed: id });
   }
 
-  private async handleDashboardRename(
-    req: http.IncomingMessage, res: http.ServerResponse, id: string,
+  private async handleDashboardSessionEdit(
+    req: http.IncomingMessage, res: http.ServerResponse, id: string, operation: 'rename' | 'reassign',
   ): Promise<void> {
     const presented = this.dashboardCookiePresented(req.headers.cookie);
     if (this.dashboardCookieToken(req.headers.cookie) === null) {
@@ -2665,17 +2685,31 @@ export class Daemon {
       return;
     }
     if ((headerOne(req, 'content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
-      json(res, 415, { error: 'The rename body must be JSON.' });
+      json(res, 415, { error: 'The ' + operation + ' body must be JSON.' });
       return;
     }
     let body: JsonBody;
-    try { body = await readBody(req); }
+    try { body = await readBody(req, operation === 'reassign'); }
     catch (error) {
       if (error instanceof RequestBodyTooLargeError) { json(res, 413, { error: error.message }); return; }
       if (error instanceof Error && error.message.startsWith('Request body')) {
         json(res, 400, { error: error.message }); return;
       }
       throw error;
+    }
+    if (operation === 'reassign') {
+      if (this.dashboardCookieToken(req.headers.cookie) === null || !this.tokens.acceptsDashboardProof(headerOne(req, 'x-shellpuppet-csrf'))) {
+        json(res, 403, { error: 'The dashboard credential has expired.' });
+        return;
+      }
+      if (body.instanceId === undefined || body.expectedParentRevision === undefined) {
+        json(res, 400, { error: 'Supply the observed daemon instance and parent revision.' });
+        return;
+      }
+      this.lapseIdleClaims();
+      const result = this.transfers.change('reassign', id, { id: 'dashboard', kind: 'dashboard' }, 'dashboard', body);
+      json(res, result.status, result.body);
+      return;
     }
     if (Object.keys(body).some((key) => key !== 'name') || typeof body['name'] !== 'string' ||
       !NAME_PATTERN.test(body['name']) || /^s[0-9]+$/.test(body['name'])) {
@@ -2913,8 +2947,9 @@ export class Daemon {
       await this.handleDashboardLaunch(req, res);
       return;
     }
-    if (req.method === 'POST' && segments.length === 4 && segments[0] === 'dashboard' && segments[1] === 'sessions' && segments[3] === 'rename') {
-      await this.handleDashboardRename(req, res, segments[2] ?? '');
+    if (req.method === 'POST' && segments.length === 4 && segments[0] === 'dashboard' && segments[1] === 'sessions' &&
+        (segments[3] === 'rename' || segments[3] === 'reassign')) {
+      await this.handleDashboardSessionEdit(req, res, segments[2] ?? '', segments[3]);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/dashboard/folder-picker') {
@@ -3114,6 +3149,7 @@ export class Daemon {
         this.messageAudit('msg-undelivered', entry);
       }
     }
+    this.transfers.endActor(id);
     this.notices.end(id);
     this.clearPromptGraceCheck(id);
     this.promptStates.delete(id);
@@ -3137,12 +3173,13 @@ export class Daemon {
   }
 
   private unlinkParent(child: Session, former: string): void {
+    const formerKind = child.parentKind;
     child.parent = undefined;
     child.parentKind = undefined;
     child.parentRevision++;
     this.audit.record('daemon', 'parent-ended', child.id, {
-      instance: this.instanceId, former, parent: null, beforeRevision: child.parentRevision - 1,
-      afterRevision: child.parentRevision,
+      instance: this.instanceId, former, formerKind: formerKind ?? null, parent: null, parentKind: null,
+      beforeRevision: child.parentRevision - 1, afterRevision: child.parentRevision, reason: 'parent-ended', outcome: 'lost',
     });
   }
 
@@ -3395,6 +3432,7 @@ export class Daemon {
         },
       });
       if (previousId !== undefined) {
+        this.transfers.endActor(previousId);
         this.notices.end(previousId);
         this.publishParentChanges(this.unlinkChildren(previousId));
         this.closeParticipantSockets(previousId);
@@ -3648,6 +3686,30 @@ export class Daemon {
       }
 
       const id = segments[1] ?? '';
+      const operation = segments[2];
+      const observeParent = req.method === 'GET' && operation === 'parent-observation';
+      if (segments.length === 3 && (observeParent || (req.method === 'POST' && (operation === 'adopt' || operation === 'reassign')))) {
+        const body = observeParent ? {} : await readBody(req, true);
+        this.lapseIdleClaims();
+        const session = this.resolveCallerIdentity(req);
+        const claim = this.presentedClaim(req);
+        if (claim.refused || (!session.session && (session.presented || req.headers['x-shellpuppet-inside-session'] !== undefined))) {
+          json(res, 403, { error: 'The caller proof was not recognised.', ...(claim.refused ? invalidClaim : {}) });
+          return;
+        }
+        const caller = session.session ?? claim.id;
+        const participant = caller ? this.liveParent(caller) : undefined;
+        const expected = req.headers['x-shellpuppet-expected-instance'];
+        if (expected !== undefined && expected !== this.instanceId) {
+          json(res, 409, { error: 'The daemon instance has changed.' });
+          return;
+        }
+        const result = operation === 'parent-observation'
+          ? this.transfers.observe(id, participant, url.searchParams.get('requestId') ?? '')
+          : this.transfers.change(operation, id, participant, actor, body);
+        json(res, result.status, result.body);
+        return;
+      }
       const session = this.manager.get(id);
       if (session === undefined) {
         json(res, 404, { error: `No such session: ${id}` });
@@ -4832,8 +4894,9 @@ export class Daemon {
       let input = session.reportInputRevision, resize = session.reportResizeRevision;
       let prompt = !session.exited && session.answerablePrompt ? session.answerablePrompt(session.getScreen()) : null;
       this.audit.record('daemon', 'parent-recorded', session.id, {
-        instance: this.instanceId, origin: options.launchOrigin, starter: options.starter ?? null,
-        parentKind: options.parentKind ?? null, parent: options.parent ?? null, beforeRevision: 0, afterRevision: 1, outcome: 'recorded',
+        instance: this.instanceId, origin: options.launchOrigin, starter: options.starter ?? null, source: session.startedBy,
+        actorId: options.starter ?? null, former: null, formerKind: null, parentKind: options.parentKind ?? null,
+        parent: options.parent ?? null, beforeRevision: 0, afterRevision: 1, reason: 'start', outcome: 'recorded',
       });
       if (session.parent && !parentLive()) this.unlinkParent(session, session.parent);
       this.registerMailboxSession(session, mailboxName);
@@ -5054,7 +5117,7 @@ export class Daemon {
     await this.nudges.tick();
   }
 
-  private openNotice(session: Session, serial: number, kind: ParentNoticeMetadata['kind'], since: number,
+  private openNotice(session: Session, serial: number, kind: PauseKind, since: number,
     originalTime: number, options?: readonly string[]): void {
     if (session.parent && this.mailbox.claimExpired(session.parent)) this.lapseClaim(session.parent);
     if (session.parent && this.startingIds.has(session.id) && !this.liveParent(session.parent)) this.unlinkParent(session, session.parent);
@@ -5062,10 +5125,20 @@ export class Daemon {
       this.notices.auditDisposition(session.id, { instance: this.instanceId, episode: serial, kind,
         phase: 'first', recipient: null, parentRevision: session.parentRevision, originalTime,
         ageMs: Math.max(0, this.monotonic() - since), reason: 'no-live-parent' });
-      return;
     }
-    this.notices.open({ child: session.id, recipient: session.parent, parentRevision: session.parentRevision,
+    this.notices.open({ child: session.id, recipient: session.parent ?? null, parentRevision: session.parentRevision,
       kind, serial, since, originalTime, options });
+  }
+
+  private refreshWaitingReport(child: Session): void {
+    const reconcile = () => {
+      const input = child.reportInputRevision;
+      const prompt = child.answerablePrompt(child.getScreen(false), undefined, undefined, false);
+      if (prompt) this.reportWaiting(child, prompt, input);
+      else this.missingWaitingReport(child);
+    };
+    if (this.reload) readingContext.run(this.readings, reconcile);
+    else reconcile();
   }
 
   private clearWaitingReport(id: string): void {

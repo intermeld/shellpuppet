@@ -72,10 +72,14 @@ export interface SessionRegistration {
 
 export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered';
 
+export type PauseKind = 'permission' | 'prompt' | 'stalled';
+
 export interface ParentNoticeMetadata {
-  episode: number;
-  kind: 'permission' | 'prompt' | 'stalled';
-  phase: 'first' | 'reminder';
+  episode?: number;
+  kind?: PauseKind;
+  phase: 'first' | 'reminder' | 'handover';
+  former?: string | null;
+  requestId?: string;
   parentRevision: number;
 }
 

@@ -297,6 +297,26 @@ The compact Hermes line gives just the ids and the inbox instruction.
 `session_inbox` gives the full details, including reminders. Each notice
 starts with `Daemon parent notice for episode` and the episode number.
 
+### Adopt or reassign a live child
+
+`terminal_adopt({session, instanceId?, expectedParentRevision?, requestId?})`
+makes the verified calling session the parent of an unparented live child.
+`terminal_reassign({session, parent, instanceId?, expectedParentRevision?, requestId?})`
+lets its verified current parent session or outside claim move it to another
+live session. Supply the instance and revision from `terminal_list` to protect
+an earlier selection. Repeat the same arguments and request id to recover a
+committed result, including after the caller has handed the child over.
+
+HTTP clients POST the same fields, with the child id in the URL, to
+`/sessions/:id/adopt` or `/sessions/:id/reassign`. Use the ordinary session
+or claim proof. For a selection with an omitted observation, the adapters use
+`GET /sessions/:id/parent-observation?requestId=ID` to obtain the instance and
+revision. The same authenticated caller and request id recover the original
+observation on retry. Request ids accept 1 to 128 letters, digits, dots,
+underscores or hyphens. A shared bearer or a profile launch grant alone gives no
+authority to move a child. The authenticated dashboard also offers
+**Reassign parent**. Each change is audited before it takes effect.
+
 ## Launch a configured profile
 
 Call `terminal_start` with `{"profile":"review","name":"chair","resumeId":"abc-123"}`.

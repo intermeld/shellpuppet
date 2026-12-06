@@ -76,7 +76,13 @@ with worked examples.
 Set `messaging.enabled` to true and include `"parent-child"` in
 `messaging.allow` to exchange mail between a live delegate and its
 supervisor. A supervisor may be a session or an outside mailbox claim.
-An applicable group rule can also permit the send.
+An applicable group rule can also permit the send. An adopted or reassigned
+link works exactly like a link recorded at start. The new parent receives
+one handover. If the child is waiting or stalled, the handover carries the
+original age and satisfies the first notice for the new parent. A future
+reminder keeps its deadline. An already due reminder is satisfied by the
+handover. If the inbox is full, delivery waits for space and omits a pause
+that has since cleared.
 
 `supervision.reminderMinutes` accepts positive whole minutes and defaults to
 15. Editing it recalculates the next reminder from the most recent accepted
@@ -738,7 +744,11 @@ can still receive a nudge and read mail that was already accepted.
 
 `allow` says who may message whom, in both directions:
 
-- `"parent-child"` permits a session and its recorded session or claim supervisor to message each other.
+- `"parent-child"` permits messages in both directions on the current link,
+  whether recorded at start, adopted or reassigned. Moving a child ends the
+  former parent's permission under this rule and gives the new parent the
+  same permission. Existing group rules still apply. The move grants no
+  chair role, profile launch permission or access to old messages.
 - A group: sessions listed by `roles` and outside claims listed by `members`.
   The only accepted session role in a group is `"chair"`.
 

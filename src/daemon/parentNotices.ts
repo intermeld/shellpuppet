@@ -1,6 +1,6 @@
-import { MailboxError, MailboxByteLimitError, type ParentNoticeMetadata, type ReservedBytes } from '../core/mailbox.js';
+import { MailboxError, MailboxByteLimitError, type ParentNoticeMetadata, type PauseKind, type ReservedBytes } from '../core/mailbox.js';
 
-type Kind = ParentNoticeMetadata['kind'];
+type Kind = PauseKind | 'transfer';
 export interface NoticeFields {
   id: string;
   label: string | null;
@@ -25,11 +25,13 @@ function field(value: string | null): string {
   return text;
 }
 
-export function noticeBody(phase: ParentNoticeMetadata['phase'], fields: NoticeFields): string {
+export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, recipient: string): string {
   const seconds = Math.floor(fields.ageMs / 1000);
   const age = seconds > 0 && seconds < 60 ? String(seconds) + ' s' : String(Math.floor(seconds / 60)) + ' min';
-  const parts = [phase === 'first' ? 'Notice' : 'Reminder', field(fields.id), field(fields.label), field(fields.cwd),
-    field(fields.agent), fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age];
+  const title = meta.phase === 'handover' ? 'Handover' : meta.phase === 'first' ? 'Notice' : 'Reminder';
+  const parts = [title, field(fields.id), field(fields.label), field(fields.cwd), field(fields.agent)];
+  if (meta.phase === 'handover') parts.push('former parent ' + field(meta.former ?? null), 'parent ' + field(recipient));
+  if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
   if (fields.options?.length) {
     const labels = JSON.stringify(fields.options.map(field));
     if (Buffer.byteLength(labels) <= 2048) parts.push('options ' + labels);
@@ -39,7 +41,7 @@ export function noticeBody(phase: ParentNoticeMetadata['phase'], fields: NoticeF
 
 interface Episode {
   child: string;
-  recipient: string;
+  recipient: string | null;
   parentRevision: number;
   serial: number;
   kind: Kind;
@@ -51,10 +53,12 @@ interface Episode {
   retry: number;
   suspended: boolean;
   outcome?: string;
+  transfer?: { former: string | null; requestId: string };
 }
 
 export class ParentNotices {
   private readonly episodes = new Map<number, Episode>();
+  private readonly handovers = new Map<string, Episode>();
   private readonly byteLimits = new Map<Episode, MailboxByteLimitError>();
   private readonly pendingAudits = new Map<string, { child: string; fields: Record<string, unknown> }>();
   private auditDue = Infinity;
@@ -68,7 +72,8 @@ export class ParentNotices {
     now(): number;
     audit(child: string, fields: Record<string, unknown>): void;
     auditFault(): void;
-    send(episode: Readonly<Episode>, meta: ParentNoticeMetadata, age: number, inserted: () => void, reserved?: ReservedBytes): boolean | 'screen-pending' | 'child-ended';
+    refreshPause(child: string): void;
+    send(episode: Readonly<Episode & { recipient: string }>, meta: ParentNoticeMetadata, age: number, inserted: () => void, reserved?: ReservedBytes): boolean | 'screen-pending' | 'child-ended';
     outcome(episode: Readonly<Episode>, phase: ParentNoticeMetadata['phase'], age: number, reason: string): void;
   }) {}
 
@@ -79,6 +84,30 @@ export class ParentNotices {
     // Reconciliation can discover a replacement while admitting the old episode.
     if (this.running) this.attempt(added);
     else this.tick();
+  }
+
+  transfer(link: { child: string; recipient: string; parentRevision: number; serial: number;
+    former: string | null; requestId: string; originalTime: number }): void {
+    const { child, recipient, parentRevision, serial, former, requestId, originalTime } = link;
+    const previous = this.handovers.get(child);
+    if (previous) {
+      this.record(previous, 'handover', Math.max(0, this.hooks.now() - previous.since), 'superseded');
+      this.close(previous.serial);
+    }
+    for (const pause of this.episodes.values()) {
+      if (pause.child !== child) continue;
+      this.releaseBytes(pause);
+      pause.recipient = recipient;
+      pause.parentRevision = parentRevision;
+      pause.retry = 0;
+      pause.outcome = undefined;
+    }
+    const since = this.hooks.now();
+    const intent: Episode = { child, recipient, parentRevision, serial, originalTime, since,
+      openedAt: since, kind: 'transfer', suspended: false, retry: 0, transfer: { former, requestId } };
+    this.episodes.set(serial, intent);
+    this.handovers.set(child, intent);
+    this.tick();
   }
 
   suspend(serial: number, suspended: boolean): void {
@@ -92,16 +121,26 @@ export class ParentNotices {
   close(serial: number): void {
     const e = this.episodes.get(serial);
     if (e) this.releaseBytes(e);
+    if (e?.transfer) this.handovers.delete(e.child);
     if (this.episodes.delete(serial)) this.schedule();
   }
 
   end(id: string): void {
     for (const [serial, episode] of this.episodes) {
       if (episode.child !== id && episode.recipient !== id) continue;
-      this.episodes.delete(serial);
       this.releaseBytes(episode);
       if (episode.recipient === id && (episode.lastSent === undefined || this.due(episode) <= this.hooks.now())) {
-        this.record(episode, episode.lastSent === undefined ? 'first' : 'reminder', Math.max(0, this.hooks.now() - episode.since), 'no-live-parent');
+        this.record(episode, episode.transfer ? 'handover' : episode.lastSent === undefined ? 'first' : 'reminder',
+          Math.max(0, this.hooks.now() - episode.since), 'no-live-parent');
+      }
+      if (episode.child === id && episode.transfer) {
+        this.record(episode, 'handover', Math.max(0, this.hooks.now() - episode.since), 'child-ended');
+      }
+      if (episode.child === id || episode.transfer) this.close(serial);
+      else {
+        // Retain the open pause and its age for a future adoption.
+        episode.recipient = null;
+        episode.lastSent = undefined;
       }
     }
     this.schedule();
@@ -130,7 +169,7 @@ export class ParentNotices {
   }
 
   private due(e: Episode): number {
-    if (e.suspended) return Infinity;
+    if (!e.recipient || e.suspended || (!e.transfer && this.handovers.has(e.child))) return Infinity;
     return Math.max(e.retry, this.deadline(e));
   }
 
@@ -175,7 +214,7 @@ export class ParentNotices {
   private ready(now: number): Episode[] {
     const groups = new Map<string, Episode[]>();
     for (const episode of this.episodes.values()) {
-      if (this.due(episode) > now) continue;
+      if (!episode.recipient || this.due(episode) > now) continue;
       const group = groups.get(episode.recipient);
       if (group) group.push(episode);
       else groups.set(episode.recipient, [episode]);
@@ -207,28 +246,47 @@ export class ParentNotices {
   }
 
   private attempt(e: Episode): void {
-    if (!this.episodes.has(e.serial) || e.suspended) return;
+    if (this.episodes.get(e.serial) !== e || this.due(e) > this.hooks.now()) return;
     const time = this.hooks.now();
-    const phase = e.lastSent === undefined ? 'first' : 'reminder';
-    const age = Math.max(0, time - e.since);
+    const phase = e.transfer ? 'handover' : e.lastSent === undefined ? 'first' : 'reminder';
+    let age = Math.max(0, time - e.since);
     const due = this.deadline(e);
+    let content = e;
     try {
+      if (e.transfer) {
+        this.hooks.refreshPause(e.child);
+        for (const pause of this.episodes.values()) {
+          if (pause.child !== e.child || pause.transfer || pause.suspended) continue;
+          content = pause;
+          if (pause.kind === 'stalled') break;
+        }
+        age = Math.max(0, time - content.since);
+      }
       const inserted = () => {
         e.lastSent = this.hooks.now();
+        if (e.transfer) {
+          if (content !== e && (content.lastSent === undefined || this.deadline(content) <= e.lastSent)) {
+            content.lastSent = e.lastSent;
+          }
+          this.close(e.serial);
+        }
         this.counts.maxLatenessMs = Math.max(this.counts.maxLatenessMs, e.lastSent - due);
         this.releaseBytes(e);
         e.retry = 0;
         e.outcome = undefined;
-        this.lastRecipient = e.recipient;
+        this.lastRecipient = e.recipient ?? undefined;
       };
-      const result = this.hooks.send(e, { episode: e.serial, kind: e.kind, phase, parentRevision: e.parentRevision }, age, inserted, this.reservedBytes(e));
+      const meta: ParentNoticeMetadata = { phase, parentRevision: e.parentRevision, ...e.transfer,
+        ...(content.kind === 'transfer' ? {} : { episode: content.serial, kind: content.kind }) };
+      if (content.recipient === null) return;
+      const result = this.hooks.send({ ...content, recipient: content.recipient }, meta, age, inserted, this.reservedBytes(e));
       if (result === 'child-ended') {
-        if (phase === 'first' && this.episodes.has(e.serial)) this.record(e, phase, age, result);
+        if (phase !== 'reminder' && this.episodes.has(e.serial)) this.record(e, phase, age, result, content);
         this.close(e.serial);
       } else if (result === 'screen-pending') {
         this.releaseBytes(e);
         e.retry = time + 25;
-        this.record(e, phase, age, 'screen-pending');
+        this.record(e, phase, age, 'screen-pending', content);
       }
     } catch (error) {
       if (!this.episodes.has(e.serial)) return;
@@ -236,20 +294,20 @@ export class ParentNotices {
       else this.releaseBytes(e);
       const code = error instanceof MailboxError ? error.code : 'send-failed';
       e.retry = code === 'messaging-disabled' || code === 'not-allowed' ? Infinity : time + 5000;
-      this.record(e, phase, age, code);
+      this.record(e, phase, age, code, content);
     }
   }
 
-  private record(e: Episode, phase: ParentNoticeMetadata['phase'], age: number, reason: string): void {
+  private record(e: Episode, phase: ParentNoticeMetadata['phase'], age: number, reason: string, content = e): void {
     if (e.outcome === reason) return;
     e.outcome = reason;
     if (reason === 'not-allowed' || reason === 'messaging-disabled') this.counts.refused++;
     else this.counts.deferred++;
-    this.hooks.outcome(e, phase, age, reason);
+    this.hooks.outcome(content === e ? e : { ...content, transfer: e.transfer }, phase, age, reason);
   }
 
   auditDisposition(child: string, fields: Record<string, unknown>): void {
-    const key = JSON.stringify([fields.episode, fields.recipient, fields.phase, fields.reason]);
+    const key = JSON.stringify([child, fields.episode, fields.parentRevision, fields.recipient, fields.phase, fields.reason]);
     this.appendAudit(key, child, fields);
   }
 
@@ -283,6 +341,7 @@ export class ParentNotices {
 
   stop(): void {
     this.episodes.clear();
+    this.handovers.clear();
     this.byteLimits.clear();
     this.pendingAudits.clear();
     clearTimeout(this.timer);

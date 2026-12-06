@@ -27,6 +27,10 @@ function cleanEnv(): Record<string, string> {
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value;
   }
+  // This adapter runs outside the private daemon's sessions.
+  for (const name of ['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE', 'SHELLPUPPET_CLAIM']) {
+    delete env[name];
+  }
   env['SHELLPUPPET_HOME'] = home;
   return env;
 }
@@ -218,10 +222,12 @@ describe('MCP adapter', () => {
       'session_release',
       'session_send',
       'session_wait_message',
+      'terminal_adopt',
       'terminal_find',
       'terminal_key',
       'terminal_kill',
       'terminal_list',
+      'terminal_reassign',
       'terminal_resize',
       'terminal_result',
       'terminal_screenshot',
@@ -345,6 +351,7 @@ describe('MCP adapter', () => {
       11: 'eleven',
       12: 'twelve',
       13: 'thirteen',
+      14: 'fourteen',
     };
     const word = words[registered.length - messaging.length];
     const messagingWord = words[messaging.length];
