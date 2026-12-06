@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-06
+
+Parents now hear when the sessions they started are waiting or stalled, through notices and reminders in their ordinary mailbox, and the session list is framed as a session list rather than terminal screen content.
+
 ### Added
 
 - Parents receive WAITING and STALLED notices and reminders in their ordinary mailbox. Outside parents can poll or wait on a verified claim.
