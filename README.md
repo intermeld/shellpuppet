@@ -37,9 +37,9 @@ this repository runs on your machine and needs nothing we operate.
 ## What you get
 
 - **Real terminals, driven by tools.** Sessions run in a real PTY (ConPTY on
-  Windows), rendered through a real terminal emulator and exposed as twelve
+  Windows), rendered through a real terminal emulator and exposed as fourteen
   small MCP tools: start, snapshot, type, key, wait, find, result, list,
-  resize, screenshot, viewer-url, kill. The CLI has a verb for each, spelled
+  resize, screenshot, viewer-url, kill, adopt, reassign. The CLI has a verb for each, spelled
   `snap` for the snapshot. Seven messaging tools share the MCP connection.
 - **An agent's answer without its reasoning.** Several agent CLIs draw the
   model's reasoning on screen as they work. A supervising agent can read a
@@ -233,7 +233,7 @@ sandbox, because the browser is starting for the first time.
 
 ## Working with an agent
 
-The twelve terminal tools are `terminal_start`,
+The fourteen terminal tools are `terminal_adopt`, `terminal_reassign`, `terminal_start`,
 `terminal_snapshot`, `terminal_type`, `terminal_key`, `terminal_wait`,
 `terminal_find`, `terminal_result`, `terminal_list`, `terminal_resize`,
 `terminal_screenshot`, `terminal_viewer_url` and `terminal_kill`. The

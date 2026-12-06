@@ -73,6 +73,53 @@ function fixture() {
     } };
 }
 
+it('delivers a pending handover after the pause clears and cancels a superseded destination', () => {
+  const f = fixture(), c = f.child(), incoming = f.child(), next = f.child();
+  const child = f.daemon['manager'].get(c.session.id)!;
+  child.parentKind = 'claim';
+  const change = (actor: string, parent: string, requestId: string) => f.daemon['transfers'].change(
+    'reassign', child.id, f.box.participant(actor), 'client', { parent, requestId });
+  f.box.configure(true, () => true, new Set());
+  for (const dest of [incoming, next]) {
+    for (let i = 0; i < MAX_INBOX_MESSAGES; i++) f.box.send(child.id, dest.session.label, 'held');
+  }
+  c.prompt();
+  f.time(7000);
+  expect(change(f.parent.claimId, incoming.session.id, 'first-move').status).toBe(200);
+  expect(change(incoming.session.id, next.session.id, 'second-move').status).toBe(200);
+  c.clear();
+  f.time(15000);
+  for (const dest of [incoming, next]) f.box.inbox(dest.session.id, { markRead: true });
+  f.daemon['notices'].spaceAvailable();
+  expect(f.box.inbox(incoming.session.id)).toEqual([]);
+  const handovers = f.box.inbox(next.session.id, { markRead: false });
+  expect(handovers).toMatchObject([{ notice: { phase: 'handover', parentRevision: 3,
+    former: incoming.session.id, requestId: 'second-move' } }]);
+  expect(handovers[0]?.notice).not.toHaveProperty('episode');
+  expect(handovers[0]?.notice).not.toHaveProperty('kind');
+  expect(handovers[0]?.text).not.toMatch(/waiting|stalled|options/);
+  f.tick();
+  expect(f.box.inbox(next.session.id)).toHaveLength(1);
+});
+
+it('counts an overdue stalled reminder as satisfied by the handover', () => {
+  const f = fixture(), c = f.child(), dest = f.child();
+  f.daemon['manager'].get(c.session.id)!.parentKind = 'claim';
+  c.stall({ reason: 'server-lost', description: 'sample', since: new Date(5000).toISOString() });
+  f.time(965000);
+  const moved = f.daemon['transfers'].change('reassign', c.session.id, f.box.participant(f.parent.claimId),
+    'client', { parent: dest.session.id });
+  expect(moved.status).toBe(200);
+  const received = f.box.inbox(dest.session.id, { markRead: true });
+  expect(received).toMatchObject([{ notice: { phase: 'handover', kind: 'stalled' } }]);
+  expect(received[0]?.text).toContain('stalled 16 min');
+  f.tick();
+  expect(f.box.inbox(dest.session.id)).toEqual([]);
+  f.time(1865000);
+  f.tick();
+  expect(f.box.inbox(dest.session.id)).toMatchObject([{ notice: { phase: 'reminder' } }]);
+});
+
 it('publishes a confirmed child unparented when its parent ends before launch completes', async () => {
   const f = fixture(), c = f.child(f.parent.claimId, false);
   const child = c.session as unknown as Session;

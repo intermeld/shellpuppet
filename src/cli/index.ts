@@ -20,6 +20,7 @@ import { createInterface } from 'node:readline';
 import { DaemonGoneError, daemonStartMode, discoverDaemon, ensureDaemon, request, waitForPendingDaemon, withDaemonStartLock } from '../client/http.js';
 import type { DaemonConnection } from '../client/http.js';
 import { preparedInput } from '../client/input.js';
+import { changeParent } from '../client/parentTransfer.js';
 import type { ListedSchedule } from '../daemon/schedules.js';
 import { assertNodeVersion, packageVersion } from '../daemon/meta.js';
 import { NO_MATCHES } from '../core/find.js';
@@ -43,6 +44,9 @@ const USAGE = `ShellPuppet: drive a real terminal session; humans watch and type
 
 Usage:
   shellpuppet previous [--json]                       Read sessions saved before a daemon restart
+  shellpuppet adopt <session>                         Adopt an unparented live session
+  shellpuppet reassign <child> --parent <session>     Move your child to another live session
+      Both accept --instance ID --expected-parent-revision N --request-id ID --json
   shellpuppet schedule list [--json]                  List scheduled prompts and their last outcomes
   shellpuppet launch <profile> [--name NAME] [--folder NAME] [--root-index N] [--folder-path PATH] [--resume-id ID] [--parent SESSION] [--parent-instance ID]
   shellpuppet start [options] <command> [args...]   Launch a program in a new session
@@ -218,7 +222,7 @@ const VALUE_FLAGS = new Set([
   'limit',
   'participant',
   'folder', 'folder-path', 'root-index', 'resume-id', 'name', 'parent', 'parent-instance',
-  'mark-read',
+  'instance', 'expected-parent-revision', 'request-id', 'mark-read',
 ]);
 
 /**
@@ -591,6 +595,24 @@ async function main(): Promise<void> {
       break;
     }
 
+    case 'adopt':
+    case 'reassign': {
+      const session = parsed.positionals[0];
+      const parent = parsed.flags.get('parent');
+      const allowed = ['instance', 'expected-parent-revision', 'request-id', 'json'];
+      if (verb === 'reassign') allowed.push('parent');
+      if (!session || parsed.positionals.length !== 1 || parsed.lists.size ||
+          [...parsed.flags.keys()].some(key => !allowed.includes(key)) || (verb === 'reassign' && typeof parent !== 'string')) {
+        fail(2, verb === 'adopt' ? 'Usage: shellpuppet adopt <session>' : 'Usage: shellpuppet reassign <child> --parent <session>');
+      }
+      const result = await changeParent(verb, { session, parent: parent as string | undefined,
+        instanceId: parsed.flags.get('instance') as string | undefined, expectedParentRevision: intFlag(parsed, 'expected-parent-revision'),
+        requestId: parsed.flags.get('request-id') as string | undefined }, (method, path, body) => call(connection, method, path, body));
+      if (wantJson) printJson(result);
+      else console.log(session + '  parent:' + String(result.parent) + '  revision:' + String(result.parentRevision) +
+        '  instance:' + String(result.instanceId) + '  request:' + String(result.requestId));
+      break;
+    }
     case 'list': {
       const query = new URLSearchParams();
       if (parsed.flags.get('hide-reasoning') === true) query.set('hideReasoning', '1');
@@ -618,7 +640,8 @@ async function main(): Promise<void> {
             `${String(s.cols)}x${String(s.rows)}  watchers:${String(s.watchers)}  ` +
             `${s.stalled !== undefined ? stallLine(s.stalled) : s.ready ? 'ready' : 'NOT-READY'}  ${s.label}` +
             (s.agent !== null && s.agent !== undefined ? `  agent:${s.agent}` : '') +
-            (s.parent !== undefined ? `  parent:${s.parent}` : ''),
+            (s.parent !== undefined ? `  parent:${s.parent}` : s.parentStatus === 'unparented' && !s.exited ? '  UNPARENTED' : '') +
+            (s.parentRevision !== undefined ? '  parentRevision:' + String(s.parentRevision) : ''),
         );
         const waiting = (s as SessionSummary & {
           waitingOnPrompt?: { question: string; selectedOption?: number; waitingMs: number };

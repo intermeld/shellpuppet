@@ -509,6 +509,17 @@ identity. Retiring a claim also clears its link from completed children still
 retained in the list. Their original starter and launch origin remain available.
 A claim can supervise through its inbox without a terminal.
 
+After publication, a verified session may adopt an unparented live child.
+Its current session or claim parent, or the authenticated dashboard owner,
+may reassign the child to another live session. In one synchronous operation
+the daemon checks the instance, revision, live endpoints and ancestor chain,
+appends the required audit, changes the link and records the request result.
+It publishes the updated parent fields once. The new link immediately governs
+`parent-child` messaging. The new parent receives one revision-bound handover
+with the original age of any open pause. The former parent's pending sends
+are cancelled. A blocked handover survives a cleared pause and is superseded
+by a later move. The notice audit includes the request id and link revision.
+
 A delegate inherits its verified calling session or outside claim, unless
 the caller selects a live session in the same daemon instance. A free-form
 start from a person's terminal or an unclaimed outside program can omit
@@ -591,7 +602,7 @@ times and outcomes. The schedule text stays out of both the list and audit.
 
 ## 3. MCP tool surface
 
-Twelve tools. Small and semantic on purpose: a surface of a hundred methods is hard for
+Fourteen tools. Small and semantic on purpose: a surface of a hundred methods is hard for
 an agent to use.
 
 Names are prefixed `terminal_*`. Most clients namespace by server
@@ -603,6 +614,8 @@ ambiguous in clients that do not, so the prefix stays.
 | `terminal_start` | Launch a program in a new PTY session | `command`, `args[]`, `cwd`, `cols`, `rows`, `hold`, `label`, `purpose`, `agent`, `waitReady`, `readyTimeout`, `readyText`, `readyQuiet`, `shell`, `envNames` |
 | `terminal_snapshot` | Read the rendered screen as plain text | `session`, `lastLines`, `hideReasoning`, `wider`, `widerTimeout` |
 | `terminal_type` | Type text, submitting by default for recognised built-in agents | `session`, `text`, `submit`, `verify` |
+| `terminal_adopt` | Become an unparented session's parent | `session`, `instanceId`, `expectedParentRevision`, `requestId` |
+| `terminal_reassign` | Hand a child to another live session | `session`, `parent`, `instanceId`, `expectedParentRevision`, `requestId` |
 
 New clients request `auto` when `submit` is omitted. The daemon resolves it in
 the session queue only when the live policy-visible launched command matches a

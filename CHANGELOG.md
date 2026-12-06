@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- Live sessions can adopt unparented children. Current parents can reassign children by CLI, MCP or HTTP, and the dashboard owner can use **Reassign parent**. The new parent receives a handover with the original age of any open pause.
+
 ### Changed
 
 - Full mailbox nudges identify parent notices where the wording fits and include the child and kind when space allows. The compact Hermes line lists the ids. The inbox gives the full notice and reminder details.
