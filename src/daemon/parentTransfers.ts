@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { ParticipantKind } from '../core/mailbox.js';
 import type { Session } from '../core/session.js';
 import type { Auditor } from './audit.js';
+import { maxParentReceipts, parentRequestKey, parentRetryMs, type ParentPin } from './parentPins.js';
 
-type Actor = { id: string; kind: ParticipantKind | 'dashboard' };
+type Actor = { id: string; kind: ParticipantKind };
 type Edge = Pick<Session, 'id' | 'parent' | 'parentKind' | 'parentRevision'>;
 type Reply = { status: number; body: Record<string, unknown> };
-interface Receipt {
-  actor: string;
-  child: string;
-  revision?: number;
+interface Receipt extends ParentPin {
+  actor?: string;
+  child?: string;
   arguments?: string;
   result?: Reply;
 }
@@ -20,31 +20,51 @@ function refusal(status: number, error: string): Reply {
 }
 
 export class ParentTransfers {
-  private readonly receipts = new Map<string, Receipt>();
+  private receipts?: Map<string, Receipt>;
 
   constructor(private readonly hooks: {
     instanceId: string;
+    now(): number;
+    loadPins(): ParentPin[];
+    savePins(pins: ParentPin[]): void;
     liveSession(id: string): Edge | undefined;
     session(id: string): Edge | undefined;
     audit: Auditor['record'];
     committed(child: string, former: string | null, requestId: string): void;
   }) {}
 
-  endActor(id: string): void {
-    for (const [key, receipt] of this.receipts) if (receipt.actor === id) this.receipts.delete(key);
+  private reserve(id: string, actor: Actor, requestId: string, expectedRevision?: number): Receipt | Reply {
+    const now = this.hooks.now();
+    const key = parentRequestKey(requestId);
+    try {
+      this.receipts ??= new Map(this.hooks.loadPins().map(pin => [pin.key, pin]));
+      for (const [oldKey, receipt] of this.receipts) if (receipt.expiresAt <= now) this.receipts.delete(oldKey);
+      const existing = this.receipts.get(key);
+      if (existing) {
+        if (existing.instanceId !== this.hooks.instanceId) return refusal(409, 'The daemon instance has changed.');
+        if (existing.actor !== actor.id || existing.child !== id) return refusal(409, 'The request id belongs to another parent change.');
+        return existing;
+      }
+      const revision = expectedRevision ?? this.hooks.liveSession(id)?.parentRevision;
+      if (revision === undefined) return refusal(409, 'The child session has ended or is unavailable.');
+      if (this.receipts.size >= maxParentReceipts) return refusal(429, 'The parent change retry record is full.');
+      const pin = { key, instanceId: this.hooks.instanceId, revision, expiresAt: now + parentRetryMs };
+      const pins = Array.from(this.receipts.values(), ({ key, instanceId, revision, expiresAt }) => ({ key, instanceId, revision, expiresAt }));
+      this.hooks.savePins([...pins, pin]);
+      const receipt = { ...pin, actor: actor.id, child: id };
+      this.receipts.set(key, receipt);
+      return receipt;
+    } catch {
+      return refusal(503, 'Could not recover or save the original parent observation.');
+    }
   }
 
   observe(id: string, actor: Actor | undefined, requestId: string): Reply {
     if (!actor) return refusal(403, 'A verified participant is required.');
-    const receipt = this.receipts.get(requestId);
     if (!requestIdPattern.test(requestId)) return refusal(400, 'Invalid parent change request id.');
-    if (receipt && (receipt.actor !== actor.id || receipt.child !== id)) {
-      return refusal(409, 'The request id belongs to another parent change.');
-    }
-    const parentRevision = receipt ? receipt.revision : this.hooks.liveSession(id)?.parentRevision;
-    if (parentRevision === undefined) return refusal(409, 'The child session has ended or is unavailable.');
-    if (!receipt) this.receipts.set(requestId, { actor: actor.id, child: id, revision: parentRevision });
-    return { status: 200, body: { instanceId: this.hooks.instanceId, parentRevision } };
+    const receipt = this.reserve(id, actor, requestId);
+    if ('status' in receipt) return receipt;
+    return { status: 200, body: { instanceId: receipt.instanceId, parentRevision: receipt.revision } };
   }
 
   // Called after reading the body and verifying the live actor. All graph checks,
@@ -64,22 +84,20 @@ export class ParentTransfers {
     }
     if (instanceId !== undefined && instanceId !== this.hooks.instanceId) return refusal(409, 'The daemon instance has changed.');
     const fingerprint = JSON.stringify([operation, id, parent, instanceId, expectedParentRevision]);
-    const receipt = this.receipts.get(requestId);
-    if (receipt && (receipt.actor !== actor.id || receipt.child !== id ||
-        (receipt.arguments !== undefined && receipt.arguments !== fingerprint))) {
+    const record = this.reserve(id, actor, requestId, expectedParentRevision);
+    if ('status' in record) return record;
+    if (record.arguments !== undefined && record.arguments !== fingerprint) {
       return refusal(409, 'The request id already belongs to a different parent change.');
     }
-    if (receipt?.result) return receipt.result;
+    if (record.result) return record.result;
+    record.arguments = fingerprint;
     const child = this.hooks.liveSession(id);
-    const record: Receipt = { actor: actor.id, child: id, arguments: fingerprint,
-      revision: receipt?.revision ?? expectedParentRevision ?? child?.parentRevision };
     const remember = (result: Reply): Reply => {
       record.result = result;
-      this.receipts.set(requestId, record);
       return result;
     };
     if (!child) return remember(refusal(409, 'The child session has ended or is unavailable.'));
-    if (operation === 'reassign' && actor.kind !== 'dashboard' && (child.parent !== actor.id || child.parentKind !== actor.kind)) {
+    if (operation === 'reassign' && (child.parent !== actor.id || child.parentKind !== actor.kind)) {
       return remember(refusal(403, 'Only the current parent can reassign this child.'));
     }
     if (operation === 'adopt' && child.parent !== undefined) return remember(refusal(409, 'The child already has a parent. Use reassign.'));
@@ -105,7 +123,6 @@ export class ParentTransfers {
         beforeRevision, afterRevision: parentRevision, requestId, reason: operation, outcome, handover: 'pending' },
       actor.kind === 'session' ? actor.id : undefined);
     } catch {
-      if (args.requestId !== undefined) this.receipts.set(requestId, record);
       return refusal(503, 'Could not write the parent change audit record.');
     }
     child.parent = destination.id;

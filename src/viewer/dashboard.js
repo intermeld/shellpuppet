@@ -773,45 +773,6 @@
     for (const control of [item.menuEnlarge, item.menuPin, item.menuLeft, item.menuRight]) {
       control.classList.add('pane-collapsed-control');
     }
-    const parentForm = document.createElement('form');
-    parentForm.className = 'pane-rename';
-    parentForm.hidden = true;
-    const picker = document.createElement('select');
-    picker.setAttribute('aria-label', 'New parent session');
-    const apply = document.createElement('button');
-    apply.type = 'submit';
-    apply.textContent = 'Apply';
-    parentForm.append(picker, apply, makeButton('Cancel', () => { parentForm.hidden = true; }));
-    let selection;
-    item.reassign = makeButton('Reassign parent', () => {
-      const choices = [...parentSelect.options].filter(option => option.value && !option.disabled &&
-        option.value !== item.id && option.value !== item.summary.parent);
-      picker.replaceChildren(new window.Option('Choose a session', ''), ...choices.map(option => new window.Option(option.text, option.value)));
-      selection = { instanceId: document.querySelector('meta[name=sp-instance]').content, expectedParentRevision: item.summary.parentRevision };
-      apply.disabled = true;
-      parentForm.hidden = false;
-      picker.focus();
-    });
-    picker.addEventListener('change', () => {
-      selection = { ...selection, parent: picker.value, requestId: window.crypto.randomUUID() };
-      apply.disabled = !picker.value;
-    });
-    parentForm.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (!selection?.parent || apply.disabled) return;
-      apply.disabled = true;
-      picker.disabled = true;
-      try {
-        const response = await fetch('/dashboard/sessions/' + encodeURIComponent(item.id) + '/reassign', {
-          method: 'POST', headers: { 'content-type': 'application/json', 'x-shellpuppet-csrf': proof },
-          body: JSON.stringify(selection),
-        });
-        const result = await response.json();
-        if (!response.ok) showError(result.error || 'The parent could not be reassigned.');
-        parentForm.hidden = true;
-      } catch { showError('The reply was lost. Apply again to recover the result.'); }
-      finally { picker.disabled = false; apply.disabled = false; }
-    });
     item.kill = makeButton('Kill', () => { void killSession(item.id); });
     item.kill.dataset.action = 'kill';
     item.copy = makeButton('Copy session id', () => { void copySessionId(item.id); });
@@ -823,7 +784,7 @@
     item.dismiss = makeButton('Dismiss', () => dismiss(item.id));
     item.dismiss.dataset.action = 'dismiss';
     menu.append(item.menuStatus, item.menuMessageCount, item.menuEnlarge, item.menuPin, item.menuLeft, item.menuRight,
-      item.rename, renameForm, item.reassign, parentForm, item.kill, item.copy, item.pop, item.restart, item.dismiss);
+      item.rename, renameForm, item.kill, item.copy, item.pop, item.restart, item.dismiss);
     item.menu = menu;
     head.append(label, purpose, role, badge, messageCount, state, space, size, floor, item.fit, item.enlarge,
       item.pin, item.left, item.right, item.menuButton);
@@ -889,7 +850,6 @@
     const summary = item.summary;
     item.label.textContent = summary.label || summary.id;
     item.label.title = item.label.textContent;
-    item.reassign.hidden = !proof || summary.exited || summary.parentRevision === undefined;
     item.purpose.textContent = [summary.purpose, summary.parent && `Parent ${summary.parent}`,
       summary.parent && summary.startedBy && `Started by ${summary.startedBy}`].filter(Boolean).join(' · ');
     item.purpose.title = item.purpose.textContent;
@@ -1344,7 +1304,7 @@
     if (typeof session?.id !== 'string') return;
     const option = [...parentSelect.options].find(item => item.value === session.id);
     if (session.exited) {
-      if (option?.selected) { option.text = session.id + ' (ended)'; option.disabled = true; }
+      if (option?.selected) option.text = session.id + ' (ended)';
       else option?.remove();
       return;
     }
@@ -1440,6 +1400,12 @@
       updateParentOption(frame.session);
       if (!panes.has(frame.session.id) && !dismissed.has(frame.session.id)) {
         reconcile([...sorted().map((p) => p.summary), frame.session]);
+      }
+    } else if (frame.type === 'session-parent' && frame.session?.id) {
+      const item = panes.get(frame.session.id);
+      if (item) {
+        Object.assign(item.summary, frame.session);
+        updateCard(item);
       }
     } else if (frame.type === 'session-updated' && frame.session?.id) {
       updateParentOption(frame.session);

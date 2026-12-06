@@ -10,6 +10,9 @@ export type FeedFrame =
   | { type: 'snapshot'; at: string; sessions: FeedSummary[] }
   | { type: 'session-added'; at: string; session: FeedSummary }
   | { type: 'session-updated'; at: string; session: FeedSummary; changed: string[] }
+  | { type: 'session-parent'; at: string; session: {
+    id: string; parent: string; parentKind: 'session'; parentStatus: 'parented'; parentRevision: number;
+  } }
   | { type: 'session-removed'; at: string; session: string };
 
 const parentFields = ['parent', 'parentKind', 'parentRevision', 'parentStatus'] as const;
@@ -94,6 +97,14 @@ export class SessionFeed {
     if (previous) this.update(withParent(previous, summary));
   }
 
+  transferParent(id: string, parent: string, parentRevision: number): void {
+    const previous = this.current.get(id);
+    if (!previous) return;
+    const session = { id, parent, parentKind: 'session', parentStatus: 'parented', parentRevision } as const;
+    this.current.set(id, { ...previous, ...session });
+    this.emit({ type: 'session-parent', at: new Date().toISOString(), session });
+  }
+
   remove(id: string): void {
     if (!this.current.delete(id)) return;
     this.emit({ type: 'session-removed', at: new Date().toISOString(), session: id });
@@ -127,7 +138,10 @@ export class SessionFeed {
       } };
     }
     if (frame.type === 'session-added' || frame.type === 'session-updated') subscriber.sessions.set(frame.session.id, frame.session);
-    else if (frame.type === 'session-removed') subscriber.sessions.delete(frame.session);
+    else if (frame.type === 'session-parent') {
+      const prior = subscriber.sessions.get(frame.session.id);
+      if (prior) subscriber.sessions.set(prior.id, { ...prior, ...frame.session });
+    } else if (frame.type === 'session-removed') subscriber.sessions.delete(frame.session);
     try {
       subscriber.listener(frame);
     } catch {

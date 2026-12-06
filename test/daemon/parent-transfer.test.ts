@@ -3,14 +3,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
+import { maxParentReceipts, parentRetryMs } from '../../src/daemon/parentPins.js';
 import { Daemon } from '../../src/daemon/server.js';
 
 const cleanup: (() => void)[] = [];
 afterEach(() => cleanup.splice(0).forEach(stop => stop()));
 
 function fixture() {
-  const append = vi.fn();
-  const daemon = new Daemon({ logger: NULL_LOGGER, home: '.', audit: { captureContent: false, record: vi.fn(), recordRequired: append },
+  let now = Date.now();
+  const append = vi.fn(), record = vi.fn();
+  const daemon = new Daemon({ logger: NULL_LOGGER, home: '.', now: () => now, audit: { captureContent: false, record, recordRequired: append },
     launchProfiles: { profiles: [], problems: [], sessionLaunch: ['chair'] }, messaging: { enabled: true, allow: ['parent-child'] } });
   const box = daemon['mailbox'], manager = daemon['manager'];
   cleanup.push(() => daemon['notices'].stop());
@@ -31,7 +33,7 @@ function fixture() {
       path.slice(1).split('/'), 'client');
     return { status: res.writeHead.mock.calls[0]![0] as number, body: JSON.parse(String(res.end.mock.calls[0]![0])) as Record<string, unknown> };
   };
-  return { daemon, box, manager, append, proof, claim, claimProof, call };
+  return { daemon, box, manager, append, record, proof, claim, claimProof, call, advance: (ms: number) => { now += ms; } };
 }
 
 it('accepts one of two adopters and directs the other to reassign', async () => {
@@ -62,6 +64,41 @@ it('checks the session proof, live endpoints, self, ancestors, instance and revi
   expect((await call('reassign', 's2', proof('s1'), { parent: 's4' })).status).toBe(409);
   Object.defineProperty(manager.get('s2'), 'exited', { value: true });
   expect((await call('reassign', 's2', proof('s1'), { parent: 's3' })).status).toBe(409);
+});
+
+it('processes recorded parent loss before checking a transfer against the selected revision', async () => {
+  const { daemon, call, proof, manager, box, append, record } = fixture();
+  expect((await call('adopt', 's2', proof('s1'))).status).toBe(200);
+  Object.defineProperty(manager.get('s1'), 'programEnded', { value: true });
+  expect((await call('adopt', 's2', proof('s3'), { expectedParentRevision: 2 })).status).toBe(409);
+  const child = manager.get('s2')!;
+  expect(child.parent).toBeUndefined();
+  expect(child.parentRevision).toBe(3);
+  expect(box.inbox('s3')).toEqual([]);
+  expect((await call('adopt', 's2', proof('s3'), { expectedParentRevision: 3 })).status).toBe(200);
+  daemon['endMailboxParticipant']('s1');
+  expect(child).toMatchObject({ parent: 's3', parentRevision: 4 });
+  expect(record.mock.calls.filter(args => args[1] === 'parent-ended')).toMatchObject([
+    ['daemon', 'parent-ended', 's2', { former: 's1', beforeRevision: 2, afterRevision: 3 }, undefined],
+  ]);
+  expect(append.mock.calls.filter(args => args[1] === 'parent-adopted')).toHaveLength(2);
+  expect(box.inbox('s3')).toMatchObject([{ notice: { phase: 'handover', parentRevision: 4 } }]);
+});
+
+it('retains committed results at capacity and frees expired records for new selections', async () => {
+  const { call, daemon, proof, box, append, advance } = fixture();
+  const args = { requestId: 'committed' };
+  const result = await call('adopt', 's2', proof('s1'), args);
+  expect(result.status).toBe(200);
+  const observe = (key: string) => daemon['transfers'].observe('s2', box.participant('s1'), key);
+  for (let i = 1; i < maxParentReceipts; i++) expect(observe(String(i)).status).toBe(200);
+  expect(observe('overflow').status).toBe(429);
+  expect(await call('adopt', 's2', proof('s1'), args)).toEqual(result);
+  advance(parentRetryMs);
+  expect(observe('overflow').status).toBe(200);
+  expect((await call('adopt', 's2', proof('s1'), args)).status).toBe(409);
+  expect(append.mock.calls).toHaveLength(1);
+  expect(box.inbox('s1')).toHaveLength(1);
 });
 
 it('requires the current session or claim, including on requests labelled as dashboard actions', async () => {

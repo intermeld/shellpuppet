@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Added
 
-- Live sessions can adopt unparented children. Current parents can reassign children by CLI, MCP or HTTP, and the dashboard owner can use **Reassign parent**. The new parent receives a handover with the original age of any open pause.
+- Live sessions can adopt unparented children. Current parents can reassign them by CLI, MCP or HTTP. Each change queues a handover with the original age of any open pause. Mailbox policy can prevent delivery, and a later move supersedes a pending handover.
 
 ### Changed
 

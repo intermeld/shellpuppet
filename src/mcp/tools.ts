@@ -369,21 +369,21 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
   };
   const transfer = (operation: 'adopt' | 'reassign', selection: ParentSelection, signal: AbortSignal) => run(async () => {
     const warnings: string[] = [];
-    const result = await changeParent(operation, selection, async (method, path, body) => {
-      const reply = await call(method, path, body, signal);
+    const result = await changeParent(operation, selection, async (method, path, body, expectedInstanceId) => {
+      const reply = await call(method, path, body, signal, { expectedInstanceId });
       warnings.push(...reply.warnings);
       return reply.payload;
-    });
+    }, options.home);
     return text(withWarnings(warnings, JSON.stringify(result)));
   });
   server.registerTool('terminal_adopt', {
     title: 'Adopt a live session',
-    description: 'Become the parent of an unparented live session using the calling session proof. The parent-child messaging rule follows this link.',
+    description: 'Adopt an unparented live session using the calling session proof. The parent-child messaging rule follows the link. Mailbox policy can prevent delivery of the pending handover. A later move can supersede it.',
     inputSchema: params(parentSelection),
   }, (selection, { signal }) => transfer('adopt', selection, signal));
   server.registerTool('terminal_reassign', {
     title: 'Reassign a parent',
-    description: 'As the verified current parent session or claim, move your child to another live session. The new parent receives a handover.',
+    description: 'As the verified current parent session or claim, move your child to another live session. Mailbox policy can prevent delivery of the pending handover. A later move can supersede it.',
     inputSchema: params({ ...parentSelection, parent: z.string().describe('New parent session id in the observed instance.') }),
   }, (selection, { signal }) => transfer('reassign', selection, signal));
 

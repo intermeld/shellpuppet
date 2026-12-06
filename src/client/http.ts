@@ -849,6 +849,7 @@ export async function request(
   const marked = session !== undefined || sessionToken !== undefined || sessionInstance !== undefined;
   const claim = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
   const supervised = starting && (path !== '/sessions' || marked || claim != null || explicitParent || options.expectedInstanceId !== undefined);
+  const selectionInstance = method === 'GET' && path.includes('/parent-observation?') ? connection.instanceId : undefined;
   const attempt = async (conn: DaemonConnection): Promise<ApiResponse> => {
     options.signal?.throwIfAborted();
     const presentIdentity = session !== undefined && sessionToken !== undefined
@@ -862,7 +863,7 @@ export async function request(
       return { status: 403, body: { error: START_PARENT_REFUSAL, code: 'invalid-claim' } };
     }
     const route = supervised ? '/v1/supervised' + path : path;
-    const expectedInstanceId = options.expectedInstanceId ?? (supervised ? sessionInstance ?? conn.instanceId : undefined);
+    const expectedInstanceId = options.expectedInstanceId ?? selectionInstance ?? (supervised ? sessionInstance ?? conn.instanceId : undefined);
     const response = await fetch(`http://127.0.0.1:${String(conn.port)}${route}`, {
       method,
       signal: options.signal,
