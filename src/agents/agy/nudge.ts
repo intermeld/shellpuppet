@@ -6,6 +6,8 @@ import { reading } from './reading.js';
 
 const PLACEHOLDER = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)';
 const RULE = /^\s*[─━]{10,}/u;
+const TASK_ROW = /^ {2}● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] cron \([^()\s]+(?: [^()\s]+)*\) running$/u;
+const TASK_RULE = /^[─━]{10,}$/u;
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
@@ -55,13 +57,22 @@ export function readiness(view: NudgeView): NudgeReadiness {
     if (/^>/u.test(view.rows[i] ?? '')) { composer = i; break; }
   }
   if (composer < 1 || !RULE.test(view.rows[composer - 1] ?? '')) return 'unknown';
+  // A task block's closing rule cannot serve as the composer's upper rule.
+  if (TASK_ROW.test(view.rows[composer - 2] ?? '')) return 'unknown';
   let bottom = composer + 1;
   if (view.expectedDraft !== undefined && view.cursor && view.cursor.y > composer &&
     RULE.test(view.rows[view.cursor.y + 1] ?? '')) bottom = view.cursor.y + 1;
   if (!RULE.test(view.rows[bottom] ?? '')) return 'unknown';
-  const footer = view.rows[bottom + 1] ?? '';
+  let footerAt = bottom + 1;
+  while (TASK_ROW.test(view.rows[footerAt] ?? '')) {
+    // Antigravity 1.5.25 groups adjacent cron rows above a single rule.
+    do { footerAt++; } while (TASK_ROW.test(view.rows[footerAt] ?? ''));
+    if (!TASK_RULE.test(view.rows[footerAt] ?? '')) return 'unknown';
+    footerAt++;
+  }
+  const footer = view.rows[footerAt] ?? '';
   if (!(/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
-    !onlyBlankRowsAfter(view.rows, bottom + 1)) return 'unknown';
+    !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
     continuations: true,

@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mailbox nudges recognise the Antigravity composer when scheduled task rows appear above its footer.
+
 ## [0.5.9] - 2026-12-06
 
 Parents now hear when the sessions they started are waiting or stalled, through notices and reminders in their ordinary mailbox, and the session list is framed as a session list rather than terminal screen content.
