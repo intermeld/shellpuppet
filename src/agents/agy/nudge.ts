@@ -90,6 +90,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
     !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
   return readingReadiness(view, reading, {
     selectComposer: () => composer,
+    // A scheduled turn can start while the mailbox line is still in the composer.
+    draftBeforeBusy: true,
     placeholder: PLACEHOLDER,
     continuations: true,
     placeholderInk,
