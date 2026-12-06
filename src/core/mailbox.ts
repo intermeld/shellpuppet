@@ -840,7 +840,7 @@ function nudgeGroup(count: number, noun: string, items: string[]): string {
 }
 
 function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) {
-  if (!entries.length) return { line: '', messageWidth: 0 };
+  if (!entries.length) return { line: '', messageLine: '', messageWidth: 0 };
   const listed = entries.slice(0, NUDGE_LIST_CAP).map(entry => ({
     id: shown(entry?.id, '?'),
     name: shown(entry?.from?.name, shown(entry?.from?.id, 'unknown')),
@@ -885,7 +885,7 @@ function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) 
     }
   }
   const fitted = candidates.map(line).find(candidate => stringWidth(candidate) <= messageWidth);
-  return { line: fitted ?? messageLine, messageWidth };
+  return { line: fitted ?? messageLine, messageLine, messageWidth };
 }
 
 /** Format a supplied batch, using only plain names, ids and notice metadata. */

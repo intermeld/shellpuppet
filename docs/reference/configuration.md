@@ -717,7 +717,8 @@ later nudge names only new mail, even during the same turn.
 Hermes uses a shorter line when the message wording would wrap and the shorter
 line fits after the prompt at the current pane width. For both messages and
 notices, the shorter line gives the selected ids and the `session_inbox`
-instruction. Otherwise the daemon types the full nudge.
+instruction. When Hermes uses a full line, it shows notice wording only if it
+fits on one composer row. Otherwise it uses the usual message wording.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
