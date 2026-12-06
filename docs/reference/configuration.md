@@ -290,7 +290,7 @@ target and outcome, including a reason for a skipped or aborted run.
 
   // MCP adapter options.
   "mcp": {
-    // Wrap screen content returned by tools in UNTRUSTED DATA delimiters.
+    // Wrap MCP screen content and session lists in UNTRUSTED DATA delimiters.
     "untrustedFraming": true
   }
 }
