@@ -97,7 +97,7 @@ it('retains committed results at capacity and frees expired records for new sele
   advance(parentRetryMs);
   expect(observe('overflow').status).toBe(200);
   expect((await call('adopt', 's2', proof('s1'), args)).status).toBe(409);
-  expect(append.mock.calls).toHaveLength(1);
+  expect(append.mock.calls.map(args => args[1])).toEqual(['parent-adopted', 'parent-notice']);
   expect(box.inbox('s1')).toHaveLength(1);
 });
 
