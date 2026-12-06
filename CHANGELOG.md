@@ -18,6 +18,10 @@ version may change behaviour, and every such change is listed here.
 - Lists and parent notices keep the waiting age through a confirmed reflow of an identical decision. Any change to the visible prompt region or an accepted keyboard, mouse or paste chunk starts a fresh age and first notice at the next observation. A parent lost during publication leaves the confirmed child unparented. Failed notice dispositions retry after the prompt clears. The list pairs each scanned question with its own age. Parent, watcher and other metadata updates preserve each dashboard subscriber’s badge. The scanner captures accepted input and reads the current grid again if a resize overtakes the frame. Grok approvals keep every command row recognised by the 0.5.5 reasoning filter, including commands with a variable argument. When a Grok command’s upper boundary has scrolled away, the chooser requires a visible box marker to treat the text as a command. Lists, feed snapshots and notices settle idle claim expiry before reporting parent links, including those of retained completed children.
 - A plain CLI or MCP start rediscovers a replacement daemon when the cached port refuses the connection. A lost reply ends the attempt.
 
+### Fixed
+
+- The session list is framed as a session list, not terminal screen content; terminal and peer message results keep their frames.
+
 ## [0.5.8] - 2026-12-05
 
 Messages between sessions are framed as peer messages rather than terminal screen content, and terminal results keep their frame. This release also carries 0.5.7's fix for Windows console hosts left running after sessions end.
