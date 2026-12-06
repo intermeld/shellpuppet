@@ -6,14 +6,17 @@ import type { Auditor } from './audit.js';
 type Actor = { id: string; kind: ParticipantKind };
 type Edge = Pick<Session, 'id' | 'parent' | 'parentKind' | 'parentRevision'>;
 type Reply = { status: number; body: Record<string, unknown> };
-interface Receipt {
+interface RequestBinding {
   actor: string;
   argumentDigest: string;
   expiresAt: number;
+}
+interface Receipt extends RequestBinding {
   result: Reply;
 }
 
 export const maxParentReceipts = 1024;
+export const maxParentAuditFailuresPerActor = 8;
 export const parentRetryMs = 60 * 60_000;
 const requestIdPattern = /^[A-Za-z0-9._-]{1,128}$/;
 // SessionManager numbers sessions from one. A safe integer has at most 16 digits.
@@ -25,6 +28,7 @@ function refusal(status: number, error: string): Reply {
 
 export class ParentTransfers {
   private readonly receipts = new Map<string, Receipt>();
+  private readonly auditFailures = new Map<string, RequestBinding>();
 
   constructor(private readonly hooks: {
     instanceId: string;
@@ -67,11 +71,12 @@ export class ParentTransfers {
     const argumentDigest = createHash('sha256').update(JSON.stringify([operation, id, parent, this.hooks.instanceId, revision])).digest('hex');
     const now = this.hooks.now();
     const receipt = this.receipts.get(requestId);
-    if (receipt && receipt.expiresAt > now) {
-      if (receipt.actor !== actor.id || receipt.argumentDigest !== argumentDigest) {
+    const binding = receipt ?? this.auditFailures.get(requestId);
+    if (binding && binding.expiresAt > now) {
+      if (binding.actor !== actor.id || binding.argumentDigest !== argumentDigest) {
         return refusal(409, 'The request id belongs to another parent change.');
       }
-      return receipt.result;
+      if (receipt) return receipt.result;
     }
     if (!child) return refusal(409, 'The child session has ended or is unavailable.');
     if (operation === 'reassign' && (child.parent !== actor.id || child.parentKind !== actor.kind)) {
@@ -88,9 +93,19 @@ export class ParentTransfers {
       ancestor = ancestor.parentKind === 'session' && ancestor.parent ? this.hooks.session(ancestor.parent) : undefined;
     }
 
-    // Reads, refusals and audit failures leave no provisional reservations for any participant.
     for (const [key, old] of this.receipts) if (old.expiresAt <= now) this.receipts.delete(key);
     if (this.receipts.size >= maxParentReceipts) return refusal(429, 'The parent change retry record is full.');
+
+    // Before calling the audit, ensure a failure can be remembered for the full retry window.
+    let actorFailures = 0;
+    for (const [key, failure] of this.auditFailures) {
+      if (failure.expiresAt <= now) this.auditFailures.delete(key);
+      else if (failure.actor === actor.id) actorFailures++;
+    }
+    const retryAfterFailure = this.auditFailures.has(requestId);
+    if (!retryAfterFailure && (actorFailures >= maxParentAuditFailuresPerActor || this.auditFailures.size >= maxParentReceipts)) {
+      return refusal(429, 'The audit retry limit has been reached. Retry an existing request id with its original arguments.');
+    }
 
     const former = child.parent ?? null;
     const beforeRevision = child.parentRevision, parentRevision = beforeRevision + 1;
@@ -101,13 +116,18 @@ export class ParentTransfers {
         beforeRevision, afterRevision: parentRevision, requestId, reason: operation, outcome, handover: 'pending' },
       actor.kind === 'session' ? actor.id : undefined);
     } catch {
-      return refusal(503, 'Could not write the parent change audit record.');
+      if (!retryAfterFailure) {
+        this.auditFailures.set(requestId, { actor: actor.id, argumentDigest, expiresAt: this.hooks.now() + parentRetryMs });
+      }
+      return { status: 503, body: { error: 'Could not write the parent change audit record.',
+        requestId, instanceId: this.hooks.instanceId, expectedParentRevision: beforeRevision } };
     }
     child.parent = destination.id;
     child.parentKind = 'session';
     child.parentRevision = parentRevision;
     const result = { status: 200, body: { session: id, instanceId: this.hooks.instanceId, parent: destination.id,
       parentKind: 'session', parentStatus: 'parented', beforeRevision, parentRevision, requestId } };
+    this.auditFailures.delete(requestId);
     this.receipts.set(requestId, { actor: actor.id, argumentDigest, expiresAt: this.hooks.now() + parentRetryMs, result });
     this.hooks.committed(id, former, requestId);
     return result;

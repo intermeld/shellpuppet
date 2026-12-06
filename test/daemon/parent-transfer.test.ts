@@ -8,7 +8,7 @@ import { changeParent } from '../../src/client/parentTransfer.js';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
-import { maxParentReceipts, parentRetryMs } from '../../src/daemon/parentTransfers.js';
+import { maxParentAuditFailuresPerActor, maxParentReceipts, parentRetryMs } from '../../src/daemon/parentTransfers.js';
 import { Daemon } from '../../src/daemon/server.js';
 
 const cleanup: (() => void)[] = [];
@@ -30,11 +30,11 @@ function fixture() {
   const claim = box.claim('outside');
   const proof = (id: string) => ({ 'x-shellpuppet-session': id, 'x-shellpuppet-session-token': 'proof-' + id });
   const claimProof = { 'x-shellpuppet-claim': claim.claimId, 'x-shellpuppet-claim-secret': claim.secret };
-  const call = async (op: 'adopt' | 'reassign', child: string, headers: Record<string, string>, body: Record<string, unknown> = {}) => {
+  const call = async (op: 'adopt' | 'reassign', child: string, headers: Record<string, string>, body: Record<string, unknown> = {}, query = '') => {
     const path = '/sessions/' + child + '/' + op;
     const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { method: 'POST', headers }) as IncomingMessage;
     const res = { writeHead: vi.fn(), end: vi.fn() };
-    await daemon['handleClientRequest'](req, res as unknown as ServerResponse, new URL(path, 'http://localhost'),
+    await daemon['handleClientRequest'](req, res as unknown as ServerResponse, new URL(path + query, 'http://localhost'),
       path.slice(1).split('/'), 'client');
     return { status: res.writeHead.mock.calls[0]![0] as number, body: JSON.parse(String(res.end.mock.calls[0]![0])) as Record<string, unknown> };
   };
@@ -194,14 +194,80 @@ it('retains the selected revision after an audit fault and a competing move', as
   expect(daemon['manager'].get('s2')?.parent).toBeUndefined();
 });
 
+it('binds an eligible request id to its arguments across an audit outage', async () => {
+  const { daemon, manager, call, proof, append, box } = fixture();
+  const child = manager.get('s2')!;
+  child.parent = 's1';
+  child.parentKind = 'session';
+  const args = { requestId: 'restore', instanceId: daemon['instanceId'], expectedParentRevision: 1, parent: 's3' };
+  append.mockImplementation(() => { throw new Error('Audit unavailable.'); });
+  expect((await call('reassign', child.id, proof('s1'), args)).status).toBe(503);
+  expect((await call('reassign', child.id, proof('s1'), { ...args, parent: 's4' })).status).toBe(409);
+  expect(append).toHaveBeenCalledTimes(1);
+  expect(child).toMatchObject({ parent: 's1', parentRevision: 1 });
+  expect(box.inbox('s3')).toEqual([]);
+  expect(box.inbox('s4')).toEqual([]);
+
+  append.mockReset();
+  const recovered = await call('reassign', child.id, proof('s1'), args);
+  expect(recovered.status).toBe(200);
+  expect(await call('reassign', child.id, proof('s1'), args)).toEqual(recovered);
+  expect(child).toMatchObject({ parent: 's3', parentRevision: 2 });
+  expect(box.inbox('s3')).toHaveLength(1);
+  expect(box.inbox('s4')).toEqual([]);
+});
+
+it('limits failed audits per actor and frees a binding on recovery or expiry', async () => {
+  const { daemon, call, proof, advance, append } = fixture();
+  const adopt = (actor: string, child: string, requestId: string) => call('adopt', child, proof(actor),
+    { requestId, instanceId: daemon['instanceId'], expectedParentRevision: 1 });
+  const fault = () => { throw new Error('Audit unavailable.'); };
+  append.mockImplementation(fault);
+  for (let i = 0; i < maxParentAuditFailuresPerActor; i++) {
+    expect((await adopt('s1', 's2', 'failed-' + String(i))).status).toBe(503);
+  }
+  expect((await adopt('s1', 's2', 'new')).status).toBe(429);
+  expect(append).toHaveBeenCalledTimes(maxParentAuditFailuresPerActor);
+  append.mockReset();
+  expect((await adopt('s3', 's4', 'other-actor')).status).toBe(200);
+  expect((await adopt('s1', 's2', 'failed-0')).status).toBe(200);
+
+  append.mockImplementationOnce(fault);
+  expect((await adopt('s1', 's3', 'vacated-slot')).status).toBe(503);
+  expect((await adopt('s1', 's3', 'after-expiry')).status).toBe(429);
+  advance(parentRetryMs);
+  expect((await adopt('s1', 's3', 'after-expiry')).status).toBe(200);
+});
+
+it('rejects retry fields in a POST query before dispatching either transfer', async () => {
+  const { daemon, manager, call, proof } = fixture();
+  const child = manager.get('s2')!;
+  child.parent = 's3';
+  child.parentKind = 'session';
+  Object.defineProperty(manager.get('s3'), 'programEnded', { value: true });
+  const change = vi.spyOn(daemon['transfers'], 'change').mockReturnValue({ status: 200, body: {} });
+  for (const operation of ['adopt', 'reassign'] as const) {
+    for (const field of ['requestId', 'instanceId', 'expectedParentRevision']) {
+      expect((await call(operation, 's2', proof('s1'), {}, '?' + field + '=')).status).toBe(400);
+    }
+  }
+  expect(change).not.toHaveBeenCalled();
+  expect(child).toMatchObject({ parent: 's3', parentRevision: 1 });
+});
+
 it('requires a successful audit before either change and keeps the old authority on failure', async () => {
   const { daemon, call, proof, manager, box, append } = fixture();
   const child = manager.get('s2')!;
   const fault = () => { throw new Error('unavailable'); };
   append.mockImplementationOnce(fault);
-  expect((await call('adopt', child.id, proof('s1'))).status).toBe(503);
+  const failed = await call('adopt', child.id, proof('s1'));
+  expect(failed.status).toBe(503);
+  const { requestId, instanceId, expectedParentRevision } = failed.body;
+  expect(typeof requestId).toBe('string');
+  expect(instanceId).toBe(daemon['instanceId']);
+  expect(expectedParentRevision).toBe(1);
   expect(child.parent).toBeUndefined();
-  expect((await call('adopt', child.id, proof('s1'))).status).toBe(200);
+  expect((await call('adopt', child.id, proof('s1'), { requestId, instanceId, expectedParentRevision })).status).toBe(200);
   append.mockImplementationOnce(() => { expect(child.parent).toBe('s1'); fault(); });
   const args = { parent: 's3', requestId: 'retry', instanceId: daemon['instanceId'], expectedParentRevision: 2 };
   expect((await call('reassign', child.id, proof('s1'), args)).status).toBe(503);

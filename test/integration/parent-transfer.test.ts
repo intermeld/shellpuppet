@@ -95,6 +95,28 @@ it('adopts and moves a waiting session with one feed update and one handover per
   } finally { off(); }
 }, 120000);
 
+it('keeps the edge and revision when either transfer POST carries retry fields in its URL', async () => {
+  const actor = await start(), root = await start(), child = await start(headers(actor));
+  const fields = ['requestId', 'instanceId', 'expectedParentRevision', 'instance', 'revision',
+    'parentRevision', 'beforeRevision', 'request-id', 'expected-parent-revision'];
+  for (const operation of ['adopt', 'reassign'] as const) {
+    const id = operation === 'adopt' ? root : child;
+    const route = '/sessions/' + id + '/' + operation;
+    const body = operation === 'adopt' ? {} : { parent: root };
+    for (const field of fields) {
+      const reply = await api(td.port, td.token, route + '?' + field + '=1', { headers: headers(actor), body });
+      expect(reply.status).toBe(400);
+    }
+    const explicit = { ...body, requestId: 'body-id', instanceId: td.daemon['instanceId'], expectedParentRevision: 1 };
+    expect((await api(td.port, td.token, route + '?requestId=', { headers: headers(actor), body: explicit })).status).toBe(400);
+    expect(await edge(id)).toMatchObject(operation === 'adopt'
+      ? { parentStatus: 'unparented', parentRevision: 1 } : { parent: actor, parentRevision: 1 });
+    expect(edges(id)).toEqual([]);
+  }
+  expect(mail(actor)).toEqual([]);
+  expect(mail(root)).toEqual([]);
+}, 90000);
+
 it.each(['released', 'lapsed', 'replaced'])('refuses the proof of a %s parent claim', async state => {
   const name = 'parent-' + state;
   const claim = await api(td.port, td.token, '/messages/claims', { body: { name } });
