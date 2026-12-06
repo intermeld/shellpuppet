@@ -808,41 +808,55 @@ export class Mailbox extends EventEmitter {
 
 // ----------------------------------------------------------------- the nudge line
 
-/** What `buildNudge` needs from a message: its id and its sender. No text. */
+/** Only the mailbox id, sender and notice metadata appear in a nudge. */
 export interface NudgeMessage {
   id: string;
   from: { id: string; name: string };
+  notice?: Pick<ParentNoticeMetadata, 'kind' | 'phase'>;
 }
 
-/** How many messages the nudge line lists before counting the rest. */
+/** How many mailbox entries the nudge line lists before counting the rest. */
 export const NUDGE_LIST_CAP = 3;
 
-/**
- * The one line the daemon types to say that messages are waiting. The wording
- * is fixed, the line carries no message text, and a sender's name is shown
- * only when it is a plain name: anything else (spaces, line breaks, escape
- * codes) is replaced by the participant id. Plain names may contain words.
- */
-export function buildNudge(messages: readonly NudgeMessage[]): string {
-  if (messages.length === 0) return '';
+function noticeStatus({ kind, phase }: NonNullable<NudgeMessage['notice']>): string {
+  if (kind === 'stalled') return phase === 'reminder' ? 'is still stalled' : 'has stalled';
+  const waiting = phase === 'reminder' ? 'is still waiting' : 'is waiting';
+  return `${waiting} on ${kind === 'permission' ? 'a permission prompt' : 'a question'}`;
+}
+
+function plural(noun: string, count: number): string {
+  return count === 1 ? noun : noun + 's';
+}
+
+/** Build the fixed line from plain names and ids, without reading mailbox text. */
+export function buildNudge(entries: readonly NudgeMessage[]): string {
+  if (entries.length === 0) return '';
   const shown = (value: string | undefined, fallback: string): string =>
     typeof value === 'string' && NAME_PATTERN.test(value) ? value : fallback;
-  const pairs = messages.map((message) => {
-    const id = shown(message?.id, '?');
-    const name = shown(message?.from?.name, shown(message?.from?.id, 'unknown'));
-    return `${id} from ${name}`;
-  });
-  const listed = pairs.slice(0, NUDGE_LIST_CAP);
-  const more = pairs.length - listed.length;
-  const tail = more > 0 ? `, and ${String(more)} more` : '';
-  if (pairs.length === 1) {
-    return (
-      `[ShellPuppet] Message ${listed[0] ?? '?'} is waiting. ` +
-      'Read it with the session_inbox tool.'
-    );
+  const messages: string[] = [];
+  const notices: string[] = [];
+  for (const entry of entries.slice(0, NUDGE_LIST_CAP)) {
+    const id = shown(entry?.id, '?');
+    const name = shown(entry?.from?.name, shown(entry?.from?.id, 'unknown'));
+    const notice = entry?.notice;
+    if (entries.length === 1) {
+      const summary = notice ? `Notice ${id}: ${name} ${noticeStatus(notice)}` : `Message ${id} from ${name} is waiting`;
+      return `[ShellPuppet] ${summary}. Read it with the session_inbox tool.`;
+    }
+    if (notice) notices.push(`${id} (${name}, ${notice.kind})`);
+    else messages.push(`${id} from ${name}`);
   }
-  return (
-    `[ShellPuppet] ${String(pairs.length)} messages are waiting: ${listed.join(', ')}${tail}. ` +
-    'Read them with the session_inbox tool.'
-  );
+  const noticeCount = entries.filter(entry => entry?.notice).length;
+  const groups = [
+    { noun: 'message', count: entries.length - noticeCount, items: messages },
+    { noun: 'notice', count: noticeCount, items: notices },
+  ].filter(group => group.count > 0);
+  const counts = groups.map(({ noun, count }) => `${count} ${plural(noun, count)}`).join(' and ');
+  const listed = groups.filter(group => group.items.length > 0).map(({ noun, items }) => {
+    const label = groups.length > 1 ? plural(noun, items.length) + ' ' : '';
+    return label + items.join(', ');
+  }).join('; ');
+  const more = entries.length - NUDGE_LIST_CAP;
+  const tail = more > 0 ? `, and ${more} more` : '';
+  return `[ShellPuppet] ${counts} are waiting: ${listed}${tail}. Read them with the session_inbox tool.`;
 }

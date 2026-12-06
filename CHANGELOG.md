@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- Parent notice nudges name the child and say whether it is waiting on a permission prompt or a question, or has stalled. Mixed nudges count messages and notices separately.
+
 ### Fixed
 
 - Mailbox nudges recognise the Antigravity composer when scheduled task rows appear above its footer.
