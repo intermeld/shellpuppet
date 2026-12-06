@@ -146,6 +146,10 @@ it('rejects a replay from an ended parent and reserves its committed id against 
 it('settles a parent exit while the selected transfer is still being read', async () => {
   const marker = join(home, 'end-selected');
   const original = await start(undefined, false, marker), child = await start(headers(original)), target = await start();
+  expect((await post(child, 'reassign', {}, { parent: target, expectedParentRevision: 1, requestId: 'bearer-only' })).status).toBe(403);
+  expect(await edge(child)).toMatchObject({ parent: original, parentRevision: 1 });
+  expect(edges(child)).toEqual([]);
+  expect(mail(target)).toEqual([]);
   const proof = headers(original), requestId = 'pending';
   const observation = await api(td.port, td.token, '/sessions/' + child + '/parent-observation?requestId=' + requestId, { headers: proof });
   expect(observation.status).toBe(200);
@@ -169,7 +173,6 @@ it('settles a parent exit while the selected transfer is still being read', asyn
     pending.end(JSON.stringify(args).slice(1));
     expect(await status).toBe(403);
   } finally { pending.destroy(); }
-  expect((await post(child, 'reassign', {}, { ...args, requestId: 'bearer-only' })).status).toBe(403);
   expect(await edge(child)).toMatchObject({ parentStatus: 'unparented', parentRevision: 2 });
   expect(edges(child)).toMatchObject([{ action: 'parent-ended', meta: { former: original, afterRevision: 2 } }]);
   expect(auditFor(child).filter(row => row.action === 'parent-notice')).toEqual([]);
@@ -185,6 +188,12 @@ it('cancels a pending handover when the new parent exits before inbox capacity r
   const args = { parent: destination, expectedParentRevision: 1, requestId: 'held-handover' };
   expect((await move(child, 'reassign', original, args)).status).toBe(200);
   expect(await edge(child)).toMatchObject({ parent: destination, parentRevision: 2 });
+  const dispositions = () => auditFor(child).filter(row => row.action === 'parent-notice');
+  await eventually(() => {
+    now += 50;
+    td.daemon['notices'].tick();
+    return dispositions().some(row => row.meta?.reason === 'mailbox-full');
+  });
   writeFileSync(marker, '');
   await eventually(() => td.daemon['manager'].get(destination)?.exited === true, 30000);
   td.daemon['notices'].spaceAvailable();
@@ -192,7 +201,8 @@ it('cancels a pending handover when the new parent exits before inbox capacity r
   expect(edges(child)).toMatchObject([
     { action: 'parent-reassigned', meta: { afterRevision: 2 } }, { action: 'parent-ended', meta: { former: destination, afterRevision: 3 } },
   ]);
-  expect(auditFor(child).filter(row => row.action === 'parent-notice').map(row => row.meta?.reason)).toEqual(['mailbox-full', 'no-live-parent']);
+  expect(dispositions().at(-1)?.meta).toMatchObject({ reason: 'no-live-parent', requestId: 'held-handover' });
+  expect(dispositions().some(row => row.meta?.outcome === 'accepted')).toBe(false);
   expect(box.log({ participantId: child }).filter(entry => entry.notice)).toEqual([]);
   expect(mail(original)).toEqual([]);
 }, 90000);
