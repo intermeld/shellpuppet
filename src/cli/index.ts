@@ -607,9 +607,10 @@ async function main(): Promise<void> {
       }
       const result = await changeParent(verb, { session, parent: parent as string | undefined,
         instanceId: parsed.flags.get('instance') as string | undefined, expectedParentRevision: intFlag(parsed, 'expected-parent-revision'),
-        requestId: parsed.flags.get('request-id') as string | undefined }, (method, path, body) => call(connection, method, path, body));
+        requestId: parsed.flags.get('request-id') as string | undefined },
+      (method, path, body, expectedInstanceId) => call(connection, method, path, body, { expectedInstanceId }));
       if (wantJson) printJson(result);
-      else console.log(session + '  parent:' + String(result.parent) + '  revision:' + String(result.parentRevision) +
+      else console.log(session + '  parent:' + String(result.parent) + '  revision:' + String(result.beforeRevision) + ' -> ' + String(result.parentRevision) +
         '  instance:' + String(result.instanceId) + '  request:' + String(result.requestId));
       break;
     }

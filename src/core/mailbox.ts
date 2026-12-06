@@ -79,7 +79,6 @@ export interface ParentNoticeMetadata {
   kind?: PauseKind;
   phase: 'first' | 'reminder' | 'handover';
   former?: string | null;
-  requestId?: string;
   parentRevision: number;
 }
 

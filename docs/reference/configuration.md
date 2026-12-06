@@ -77,8 +77,9 @@ Set `messaging.enabled` to true and include `"parent-child"` in
 `messaging.allow` to exchange mail between a live delegate and its
 supervisor. A supervisor may be a session or an outside mailbox claim.
 An applicable group rule can also permit the send. An adopted or reassigned
-link works exactly like a link recorded at start. The new parent receives
-one handover. If the child is waiting or stalled, the handover carries the
+link works exactly like a link recorded at start. Each change queues one
+handover. Mailbox policy can prevent delivery, and a later move supersedes a
+pending handover. If the child is waiting or stalled, the handover carries the
 original age and satisfies the first notice for the new parent. A future
 reminder keeps its deadline. An already due reminder is satisfied by the
 handover. If the inbox is full, delivery waits for space and omits a pause

@@ -1,30 +1,43 @@
 import { execFile } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { findBrowser } from '../../src/daemon/viewerLauncher.js';
+import { createAuditor } from '../../src/daemon/audit.js';
 import { registerTools } from '../../src/mcp/tools.js';
-import { captureDashboard } from './dashboardCapture.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 const home = makeTempHome(), finished = join(home, 'finished');
 let td: TestDaemon, first: string, next: string, child: string;
-let dashboardUrl = '';
+const options = { home, audit: createAuditor(home), messaging: { enabled: true, allow: ['parent-child'] },
+  launchProfiles: { profiles: [], problems: [], sessionLaunch: ['outside'] } } satisfies Parameters<typeof startTestDaemon>[0];
+const start = async (headers?: Record<string, string>) => {
+  const result = await api(td.port, td.token, '/sessions', { headers, body: { command: process.execPath, shell: false, openViewer: false,
+    cwd: home, args: ['-e', "setInterval(()=>{if(require('fs').existsSync(process.argv[1]))process.exit(0)},100)", finished] } });
+  expect(result.status).toBe(200);
+  return String(result.body.id);
+};
+const outsideEnv = () => {
+  const env = { ...process.env, SHELLPUPPET_HOME: home } as NodeJS.ProcessEnv;
+  for (const key of ['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE', 'SHELLPUPPET_CLAIM']) delete env[key];
+  return env;
+};
+const runCli = (env: NodeJS.ProcessEnv, ...args: string[]) => promisify(execFile)(process.execPath,
+  [join(repoRoot, 'dist/cli/index.js'), ...args], { env, windowsHide: true, timeout: 60000 });
+const connectMcp = async (claim?: string) => {
+  const shim = new McpServer({ name: 'test', version: '1' });
+  const release = registerTools(shim, { home, autoStart: false, claim });
+  const client = new Client({ name: 'test', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await shim.connect(b);
+  await client.connect(a);
+  return { client, close: async () => { await client.close(); await shim.close(); await release(); } };
+};
 beforeAll(async () => {
-  td = await startTestDaemon({ home, launcher: url => {
-    dashboardUrl = url;
-    return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'private' });
-  } });
-  const start = async () => {
-    const result = await api(td.port, td.token, '/sessions', { body: { command: process.execPath, shell: false, openViewer: false,
-      cwd: home, args: ['-e', "setInterval(()=>{if(require('fs').existsSync(process.argv[1]))process.exit(0)},100)", finished] } });
-    expect(result.status).toBe(200);
-    return String(result.body.id);
-  };
+  td = await startTestDaemon(options);
   first = await start(); next = await start(); child = await start();
 }, 90000);
 afterAll(async () => {
@@ -38,16 +51,10 @@ it('uses both adapters as the verified parent and replays their original observa
   const instanceId = td.daemon['instanceId'];
   const identity = (id: string) => ({ SHELLPUPPET_SESSION: id, SHELLPUPPET_DAEMON_INSTANCE: instanceId,
     SHELLPUPPET_SESSION_TOKEN: td.daemon['manager']['identities'].get(id)!.token });
-  const cli = (id: string, ...args: string[]) => promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), ...args],
-    { env: { ...process.env, ...identity(id), SHELLPUPPET_HOME: home }, windowsHide: true, timeout: 60000 });
+  const cli = (id: string, ...args: string[]) => runCli({ ...outsideEnv(), ...identity(id) }, ...args);
   vi.stubEnv('SHELLPUPPET_CLAIM', undefined);
   for (const [key, value] of Object.entries(identity(first))) vi.stubEnv(key, value);
-  const shim = new McpServer({ name: 'test', version: '1' });
-  const close = registerTools(shim, { home, autoStart: false });
-  const client = new Client({ name: 'test', version: '1' });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await shim.connect(b);
-  await client.connect(a);
+  const { client, close } = await connectMcp();
   try {
     const adopt = () => cli(first, 'adopt', child, '--request-id', 'cli-adopt', '--json');
     const accepted = (await adopt()).stdout;
@@ -62,41 +69,71 @@ it('uses both adapters as the verified parent and replays their original observa
     expect(listed).toMatch(new RegExp(child + '  [^\\n]*?parent:' + next));
     const args = ['reassign', child, '--parent', first, '--instance', instanceId, '--expected-parent-revision', '3', '--json'];
     await expect(cli(first, ...args)).rejects.toThrow(/current parent/);
-    expect(JSON.parse((await cli(next, ...args)).stdout)).toMatchObject({ parent: first, parentRevision: 4 });
+    expect((await cli(next, ...args.filter(arg => arg !== '--json'))).stdout).toContain('revision:3 -> 4');
     const adopted = await client.callTool({ name: 'terminal_adopt', arguments: { session: next, instanceId, expectedParentRevision: 1 } });
     expect(adopted.isError).not.toBe(true);
     expect(td.daemon['manager'].get(next)?.parent).toBe(first);
-  } finally { await client.close(); await shim.close(); await close(); vi.unstubAllEnvs(); }
+  } finally { await close(); vi.unstubAllEnvs(); }
 }, 120000);
 
-it('requires the dashboard cookie and document proof for the owner action', async () => {
-  const route = '/dashboard/sessions/' + child + '/reassign';
-  const body = { parent: next, instanceId: td.daemon['instanceId'], expectedParentRevision: td.daemon['manager'].get(child)!.parentRevision };
-  expect((await api(td.port, td.token, route, { body })).status).toBe(401);
-  const tokens = td.daemon['tokens'];
-  const cookie = 'sp_dash=' + tokens.redeemDashboardGrant(tokens.mintDashboardGrant())!.token;
-  const headers = { cookie, origin: 'http://127.0.0.1:' + String(td.port), 'sec-fetch-site': 'same-origin' };
-  expect((await api(td.port, null, route, { body, headers })).status).toBe(403);
-  const proof = { ...headers, 'x-shellpuppet-csrf': tokens.issueDashboardProof()! };
-  expect((await api(td.port, null, route, { body, headers: { ...proof, origin: 'http://unrelated.invalid' } })).status).toBe(403);
-  expect((await api(td.port, null, route, { body: { ...body, expectedParentRevision: 0 }, headers: proof })).status).toBe(409);
-});
-
-it('moves the child through the live parent picker in its dashboard pane', async context => {
-  const browser = await findBrowser();
-  if (!browser) return context.skip();
-  expect((await api(td.port, td.token, '/dashboard/open', { body: {} })).status).toBe(200);
-  const pane = 'document.querySelector(' + JSON.stringify('.pane[data-session="' + child + '"]') + ')';
-  const capture = await captureDashboard({ browser, viewerUrl: dashboardUrl, width: 1200, height: 800,
-    drive: true, timeoutMs: 60000, probeOnly: true,
-    probe: '!!' + pane + ' && !!document.querySelector("#parent-session option[value=' + next + ']")',
-    interact: async ({ evaluate }) => {
-      await evaluate('(() => { const pane = ' + pane + '; pane.querySelector(\'[aria-label="Menu"]\').click();' +
-        'pane.querySelector(\'[aria-label="Reassign parent"]\').click(); const picker = pane.querySelector(\'[aria-label="New parent session"]\');' +
-        'picker.value = ' + JSON.stringify(next) + '; picker.dispatchEvent(new Event("change")); picker.form.requestSubmit(); })()');
-      await eventually(() => td.daemon['manager'].get(child)?.parent === next, 15000);
-      return { parent: td.daemon['manager'].get(child)?.parent };
-    },
-  });
-  expect(capture.probe).toMatchObject({ parent: next });
+it('refuses an outside CLI caller with only the bearer, including a claimed owner flag', async () => {
+  const args = ['reassign', child, '--parent', next];
+  const before = td.daemon['manager'].get(child)!.summary();
+  const box = td.daemon['mailbox'];
+  const mail = () => box.log({ participantId: child }).map(entry => entry.id);
+  const priorMail = mail();
+  const transferAudit = () => readFileSync(join(home, 'audit.log'), 'utf8').split('\n').filter(line => /"parent-(reassigned|adopted|notice)"/.test(line));
+  const priorAudit = transferAudit();
+  await expect(runCli(outsideEnv(), ...args, '--owner')).rejects.toThrow(/Usage:|Unknown/i);
+  await expect(runCli(outsideEnv(), ...args)).rejects.toThrow(/verified participant|current parent/i);
+  expect(td.daemon['manager'].get(child)!.summary()).toMatchObject({ parent: before.parent, parentRevision: before.parentRevision });
+  expect(transferAudit()).toEqual(priorAudit);
+  expect(mail()).toEqual(priorMail);
 }, 90000);
+
+it('pins omitted CLI and MCP observations across private daemon replacement', async () => {
+  const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'outside' } });
+  expect(claim.status).toBe(201);
+  const proof = { 'x-shellpuppet-claim': String(claim.body.claimId), 'x-shellpuppet-claim-secret': String(claim.body.secret) };
+  const inherited = proof['x-shellpuppet-claim'] + ':' + proof['x-shellpuppet-claim-secret'];
+  const cliChild = await start(proof), mcpChild = await start(proof);
+  const originalInstance = td.daemon['instanceId'];
+  const cli = () => runCli({ ...outsideEnv(), SHELLPUPPET_CLAIM: inherited }, 'reassign', cliChild, '--parent', first, '--request-id', 'outside-cli');
+  const mcp = (client: Client) => client.callTool({ name: 'terminal_reassign',
+    arguments: { session: mcpChild, parent: first, requestId: 'outside-mcp' } });
+  for (const key of ['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE']) vi.stubEnv(key, undefined);
+  try {
+    expect((await cli()).stdout).toContain('revision:1 -> 2');
+    const adapter = await connectMcp(inherited);
+    try { expect((await mcp(adapter.client)).isError).not.toBe(true); } finally { await adapter.close(); }
+    writeFileSync(finished, '');
+    await eventually(() => td.daemon.liveSessions === 0, 30000);
+    await td.daemon.stop();
+    unlinkSync(finished);
+    td = await startTestDaemon(options);
+    expect(td.daemon['instanceId']).not.toBe(originalInstance);
+    expect((await api(td.port, td.token, '/messages/inbox', { headers: proof })).status).toBe(200);
+    expect(await start()).toBe(first);
+    await start(); await start();
+    expect(await start(proof)).toBe(cliChild);
+    expect(await start(proof)).toBe(mcpChild);
+    const before = readFileSync(join(home, 'audit.log'), 'utf8').length;
+    const requests: { path: string; expected: string | string[] | undefined }[] = [];
+    td.daemon['server'].on('request', req => {
+      if (req.url?.includes('parent-observation') || req.url?.endsWith('/reassign')) {
+        requests.push({ path: req.url, expected: req.headers['x-shellpuppet-expected-instance'] });
+      }
+    });
+    await expect(cli()).rejects.toThrow(/instance/i);
+    const replacement = await connectMcp(inherited);
+    try {
+      const reply = await mcp(replacement.client);
+      expect(reply.isError).toBe(true);
+      expect(JSON.stringify(reply.content)).toMatch(/instance/i);
+    } finally { await replacement.close(); }
+    expect(requests).toEqual([cliChild, mcpChild].map(id => ({ path: '/sessions/' + id + '/reassign', expected: originalInstance })));
+    for (const id of [cliChild, mcpChild]) expect(td.daemon['manager'].get(id)).toMatchObject({ parent: claim.body.claimId, parentRevision: 1 });
+    expect(readFileSync(join(home, 'audit.log'), 'utf8').slice(before)).not.toMatch(/parent-reassigned|parent-notice/);
+    expect(td.daemon['mailbox'].inbox(first)).toEqual([]);
+  } finally { vi.unstubAllEnvs(); }
+}, 180000);

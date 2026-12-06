@@ -56,6 +56,7 @@ import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, noticeBody } from './parentNotices.js';
 import { ParentTransfers } from './parentTransfers.js';
+import { parentPinsFile, readParentPins } from './parentPins.js';
 import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
 import { WaitConditionError } from '../core/waiter.js';
@@ -933,7 +934,7 @@ export class Daemon {
             }
           },
         });
-        this.notices.auditAcceptance(message.id, child.id, { ...meta, instance: this.instanceId, recipient: recipient.id,
+        this.notices.auditAcceptance(message.id, child.id, { ...meta, ...e.transfer, instance: this.instanceId, recipient: recipient.id,
           originalTime: e.originalTime, ageMs: age, messageId: message.id, bytes: Buffer.byteLength(body), outcome: 'accepted' });
         return true;
       },
@@ -944,6 +945,12 @@ export class Daemon {
     });
     this.transfers = new ParentTransfers({
       instanceId: this.instanceId,
+      now: () => this.now(),
+      loadPins: () => this.configPermissions ? readParentPins(this.configPermissions) : [],
+      savePins: pins => {
+        if (this.configPermissions) writePrivateRecord(path.join(this.configPermissions.verifiedHome(), parentPinsFile), pins,
+          () => { this.requireHomeOwner(); });
+      },
       liveSession: id => this.liveParent(id)?.kind === 'session' ? this.manager.get(id) : undefined,
       session: id => this.manager.get(id),
       audit: (...args) => {
@@ -955,7 +962,7 @@ export class Daemon {
         const child = this.manager.get(id)!;
         this.notices.transfer({ child: id, recipient: child.parent!, parentRevision: child.parentRevision,
           former, requestId, originalTime: this.now(), serial: ++this.serial });
-        this.sessionFeed.updateParent(child.summary());
+        this.sessionFeed.transferParent(child.id, child.parent!, child.parentRevision);
       },
     });
     this.nudges = new NudgeScheduler({
@@ -2665,8 +2672,8 @@ export class Daemon {
     json(res, 200, { ok: true, killed: id });
   }
 
-  private async handleDashboardSessionEdit(
-    req: http.IncomingMessage, res: http.ServerResponse, id: string, operation: 'rename' | 'reassign',
+  private async handleDashboardRename(
+    req: http.IncomingMessage, res: http.ServerResponse, id: string,
   ): Promise<void> {
     const presented = this.dashboardCookiePresented(req.headers.cookie);
     if (this.dashboardCookieToken(req.headers.cookie) === null) {
@@ -2685,31 +2692,17 @@ export class Daemon {
       return;
     }
     if ((headerOne(req, 'content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
-      json(res, 415, { error: 'The ' + operation + ' body must be JSON.' });
+      json(res, 415, { error: 'The rename body must be JSON.' });
       return;
     }
     let body: JsonBody;
-    try { body = await readBody(req, operation === 'reassign'); }
+    try { body = await readBody(req); }
     catch (error) {
       if (error instanceof RequestBodyTooLargeError) { json(res, 413, { error: error.message }); return; }
       if (error instanceof Error && error.message.startsWith('Request body')) {
         json(res, 400, { error: error.message }); return;
       }
       throw error;
-    }
-    if (operation === 'reassign') {
-      if (this.dashboardCookieToken(req.headers.cookie) === null || !this.tokens.acceptsDashboardProof(headerOne(req, 'x-shellpuppet-csrf'))) {
-        json(res, 403, { error: 'The dashboard credential has expired.' });
-        return;
-      }
-      if (body.instanceId === undefined || body.expectedParentRevision === undefined) {
-        json(res, 400, { error: 'Supply the observed daemon instance and parent revision.' });
-        return;
-      }
-      this.lapseIdleClaims();
-      const result = this.transfers.change('reassign', id, { id: 'dashboard', kind: 'dashboard' }, 'dashboard', body);
-      json(res, result.status, result.body);
-      return;
     }
     if (Object.keys(body).some((key) => key !== 'name') || typeof body['name'] !== 'string' ||
       !NAME_PATTERN.test(body['name']) || /^s[0-9]+$/.test(body['name'])) {
@@ -2947,9 +2940,8 @@ export class Daemon {
       await this.handleDashboardLaunch(req, res);
       return;
     }
-    if (req.method === 'POST' && segments.length === 4 && segments[0] === 'dashboard' && segments[1] === 'sessions' &&
-        (segments[3] === 'rename' || segments[3] === 'reassign')) {
-      await this.handleDashboardSessionEdit(req, res, segments[2] ?? '', segments[3]);
+    if (req.method === 'POST' && segments.length === 4 && segments[0] === 'dashboard' && segments[1] === 'sessions' && segments[3] === 'rename') {
+      await this.handleDashboardRename(req, res, segments[2] ?? '');
       return;
     }
     if (req.method === 'POST' && url.pathname === '/dashboard/folder-picker') {
@@ -3149,7 +3141,6 @@ export class Daemon {
         this.messageAudit('msg-undelivered', entry);
       }
     }
-    this.transfers.endActor(id);
     this.notices.end(id);
     this.clearPromptGraceCheck(id);
     this.promptStates.delete(id);
@@ -3432,7 +3423,6 @@ export class Daemon {
         },
       });
       if (previousId !== undefined) {
-        this.transfers.endActor(previousId);
         this.notices.end(previousId);
         this.publishParentChanges(this.unlinkChildren(previousId));
         this.closeParticipantSockets(previousId);
@@ -3691,6 +3681,8 @@ export class Daemon {
       if (segments.length === 3 && (observeParent || (req.method === 'POST' && (operation === 'adopt' || operation === 'reassign')))) {
         const body = observeParent ? {} : await readBody(req, true);
         this.lapseIdleClaims();
+        const recorded = this.manager.get(id)?.parent;
+        if (recorded && !this.liveParent(recorded)) this.endMailboxParticipant(recorded);
         const session = this.resolveCallerIdentity(req);
         const claim = this.presentedClaim(req);
         if (claim.refused || (!session.session && (session.presented || req.headers['x-shellpuppet-inside-session'] !== undefined))) {

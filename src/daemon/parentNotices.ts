@@ -138,9 +138,8 @@ export class ParentNotices {
       }
       if (episode.child === id || episode.transfer) this.close(serial);
       else {
-        // Retain the open pause and its age for a future adoption.
+        // A later adoption inherits both the pause age and its reminder deadline.
         episode.recipient = null;
-        episode.lastSent = undefined;
       }
     }
     this.schedule();
@@ -276,10 +275,12 @@ export class ParentNotices {
         e.outcome = undefined;
         this.lastRecipient = e.recipient ?? undefined;
       };
-      const meta: ParentNoticeMetadata = { phase, parentRevision: e.parentRevision, ...e.transfer,
+      const meta: ParentNoticeMetadata = { phase, parentRevision: e.parentRevision,
+        ...(e.transfer ? { former: e.transfer.former } : {}),
         ...(content.kind === 'transfer' ? {} : { episode: content.serial, kind: content.kind }) };
       if (content.recipient === null) return;
-      const result = this.hooks.send({ ...content, recipient: content.recipient }, meta, age, inserted, this.reservedBytes(e));
+      const result = this.hooks.send({ ...content, recipient: content.recipient, transfer: e.transfer },
+        meta, age, inserted, this.reservedBytes(e));
       if (result === 'child-ended') {
         if (phase !== 'reminder' && this.episodes.has(e.serial)) this.record(e, phase, age, result, content);
         this.close(e.serial);

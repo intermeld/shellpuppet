@@ -93,13 +93,36 @@ it('delivers a pending handover after the pause clears and cancels a superseded 
   f.daemon['notices'].spaceAvailable();
   expect(f.box.inbox(incoming.session.id)).toEqual([]);
   const handovers = f.box.inbox(next.session.id, { markRead: false });
-  expect(handovers).toMatchObject([{ notice: { phase: 'handover', parentRevision: 3,
-    former: incoming.session.id, requestId: 'second-move' } }]);
-  expect(handovers[0]?.notice).not.toHaveProperty('episode');
-  expect(handovers[0]?.notice).not.toHaveProperty('kind');
+  expect(handovers).toHaveLength(1);
+  expect(handovers[0]?.notice).toEqual({ phase: 'handover', parentRevision: 3, former: incoming.session.id });
+  expect(JSON.stringify(handovers)).not.toContain('second-move');
+  expect(f.audit).toContainEqual(expect.arrayContaining(['parent-notice', child.id,
+    expect.objectContaining({ requestId: 'second-move', outcome: 'accepted', messageId: handovers[0]?.id })]));
+  expect(f.audit).toContainEqual(expect.arrayContaining(['parent-notice', child.id,
+    expect.objectContaining({ requestId: 'first-move', reason: 'superseded' })]));
   expect(handovers[0]?.text).not.toMatch(/waiting|stalled|options/);
   f.tick();
   expect(f.box.inbox(next.session.id)).toHaveLength(1);
+});
+
+it('keeps the original reminder deadline through parent loss and adoption', () => {
+  const f = fixture(), c = f.child(), incoming = f.child();
+  f.daemon['manager'].get(c.session.id)!.parentKind = 'claim';
+  c.prompt();
+  expect(f.inbox(true)).toMatchObject([{ notice: { phase: 'first' } }]);
+  f.time(305000);
+  f.daemon['endMailboxParticipant'](f.parent.claimId);
+  f.time(605000);
+  const adoption = f.daemon['transfers'].change('adopt', c.session.id, f.box.participant(incoming.session.id), 'client', {});
+  expect(adoption.status).toBe(200);
+  const read = () => f.box.inbox(incoming.session.id, { markRead: true });
+  const accepted = read();
+  expect(accepted).toMatchObject([{ notice: { phase: 'handover', kind: 'prompt' } }]);
+  expect(accepted[0]?.text).toContain('waiting 10 min');
+  f.time(904999); f.tick();
+  expect(read()).toEqual([]);
+  f.time(905000); f.tick();
+  expect(read()).toMatchObject([{ notice: { phase: 'reminder' } }]);
 });
 
 it('counts an overdue stalled reminder as satisfied by the handover', () => {

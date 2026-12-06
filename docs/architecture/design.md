@@ -510,15 +510,20 @@ retained in the list. Their original starter and launch origin remain available.
 A claim can supervise through its inbox without a terminal.
 
 After publication, a verified session may adopt an unparented live child.
-Its current session or claim parent, or the authenticated dashboard owner,
-may reassign the child to another live session. In one synchronous operation
+Its verified current parent session or outside claim may reassign the child
+to another live session. In one synchronous operation
 the daemon checks the instance, revision, live endpoints and ancestor chain,
 appends the required audit, changes the link and records the request result.
 It publishes the updated parent fields once. The new link immediately governs
-`parent-child` messaging. The new parent receives one revision-bound handover
-with the original age of any open pause. The former parent's pending sends
+`parent-child` messaging. Each change queues one handover for that revision
+with the original age of any open pause. Mailbox policy can prevent delivery.
+The former parent's pending sends
 are cancelled. A blocked handover survives a cleared pause and is superseded
 by a later move. The notice audit includes the request id and link revision.
+The private daemon home retains the selected instance and revision for one
+hour from first use. A replacement daemon refuses a retry. Up to 1,024 request
+ids can be outstanding. At capacity the daemon refuses new ids until an entry
+expires. A live, verified original actor can recover its original result.
 
 A delegate inherits its verified calling session or outside claim, unless
 the caller selects a live session in the same daemon instance. A free-form

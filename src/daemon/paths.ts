@@ -134,7 +134,7 @@ foreach ($root in $roots) {
 `;
 
 function windowsHomeEnv(home: string) {
-  const files = ['daemon.json', 'launcher-claims.json', 'previous-sessions.json', 'restart-source.json', 'config.json', 'daemon.log', 'audit.log'];
+  const files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'config.json', 'daemon.log', 'audit.log'];
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
