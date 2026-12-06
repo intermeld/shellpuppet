@@ -529,6 +529,13 @@ commit, with a fixed-size digest of the arguments. A full store still serves
 retries to the original live actor. After expiry the old revision prevents a
 second move, and a replacement daemon refuses the old instance.
 
+If the required audit fails, the daemon keeps the eligible request's argument
+digest for one hour from the first failure. Changed arguments return 409.
+An identical retry can commit once the audit recovers. These bindings have
+a separate limit of eight per actor and 1,024 across the daemon. At either
+limit, new eligible requests in that scope receive 429. A successful retry
+releases its binding and creates the normal committed receipt.
+
 A delegate inherits its verified calling session or outside claim, unless
 the caller selects a live session in the same daemon instance. A free-form
 start from a person's terminal or an unclaimed outside program can omit

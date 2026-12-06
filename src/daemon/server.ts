@@ -3673,6 +3673,11 @@ export class Daemon {
       const operation = segments[2];
       const observeParent = req.method === 'GET' && operation === 'parent-observation';
       if (segments.length === 3 && (observeParent || (req.method === 'POST' && (operation === 'adopt' || operation === 'reassign')))) {
+        if (!observeParent && ['requestId', 'instanceId', 'expectedParentRevision', 'instance', 'revision',
+          'parentRevision', 'beforeRevision', 'request-id', 'expected-parent-revision'].some(key => url.searchParams.has(key))) {
+          json(res, 400, { error: 'Supply parent transfer retry fields in the JSON body.' });
+          return;
+        }
         const body = observeParent ? {} : await readBody(req, true);
         this.lapseIdleClaims();
         const recorded = this.manager.get(id)?.parent;

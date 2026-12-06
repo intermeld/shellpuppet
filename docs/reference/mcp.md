@@ -317,7 +317,10 @@ or claim proof. For a new command the adapters can read the instance and
 revision with `GET /sessions/:id/parent-observation` and generate a fresh
 request id. This read takes no receipt slot. HTTP clients supplying a request
 id must also send the original instance and revision in the POST body.
-Request ids accept 1 to 128 letters, digits, dots,
+Retry fields in the POST query string return 400. If the required audit fails,
+the 503 response includes the request id, instance and expected parent revision.
+Retry with those values and the original arguments. Changed arguments return
+409 during the one-hour retry window. Request ids accept 1 to 128 letters, digits, dots,
 underscores or hyphens. A shared bearer or a profile launch grant alone gives no
 authority to move a child. Each change is audited before it takes effect.
 
