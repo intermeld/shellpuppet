@@ -304,18 +304,20 @@ makes the verified calling session the parent of an unparented live child.
 `terminal_reassign({session, parent, instanceId?, expectedParentRevision?, requestId?})`
 lets its verified current parent session or outside claim move it to another
 live session. Supply the instance and revision from `terminal_list` to protect
-an earlier selection. Repeat the same arguments and request id to recover a
-committed result within one hour of the initial selection. This requires the
-same live caller and daemon instance, including after handing the child over.
+an earlier selection. Supplying `requestId` requires both `instanceId` and
+`expectedParentRevision`. To recover a lost reply, supply all three on the
+first call and repeat the original arguments within one hour of commit.
+The original live caller can recover the result after handing the child over.
 A move queues one handover. Mailbox policy can prevent delivery, and a later
 move supersedes a pending handover.
 
 HTTP clients POST the same fields, with the child id in the URL, to
 `/sessions/:id/adopt` or `/sessions/:id/reassign`. Use the ordinary session
-or claim proof. For a selection with an omitted observation, the adapters use
-`GET /sessions/:id/parent-observation?requestId=ID` to obtain the instance and
-revision. The same authenticated caller and request id recover the original
-observation on retry. Request ids accept 1 to 128 letters, digits, dots,
+or claim proof. For a new command the adapters can read the instance and
+revision with `GET /sessions/:id/parent-observation` and generate a fresh
+request id. This read takes no receipt slot. HTTP clients supplying a request
+id must also send the original instance and revision in the POST body.
+Request ids accept 1 to 128 letters, digits, dots,
 underscores or hyphens. A shared bearer or a profile launch grant alone gives no
 authority to move a child. Each change is audited before it takes effect.
 

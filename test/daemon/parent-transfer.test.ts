@@ -1,10 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
+import { changeParent } from '../../src/client/parentTransfer.js';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
-import { maxParentReceipts, parentRetryMs } from '../../src/daemon/parentPins.js';
+import { maxParentReceipts, parentRetryMs } from '../../src/daemon/parentTransfers.js';
 import { Daemon } from '../../src/daemon/server.js';
 
 const cleanup: (() => void)[] = [];
@@ -36,6 +40,51 @@ function fixture() {
   };
   return { daemon, box, manager, append, record, proof, claim, claimProof, call, advance: (ms: number) => { now += ms; } };
 }
+
+it('requires the original instance and revision before an adapter looks up a caller-supplied request id', async () => {
+  const transport = vi.fn(() => Promise.reject(new Error('Unexpected observation lookup.')));
+  // An empty private home also models a caller whose old retry records have expired.
+  vi.stubEnv('SHELLPUPPET_HOME', join(tmpdir(), randomUUID()));
+  try {
+    for (const selection of [{}, { instanceId: 'original' }, { expectedParentRevision: 1 }]) {
+      await expect(changeParent('adopt', { session: 's2', requestId: 'recover', ...selection }, transport))
+        .rejects.toThrow(/instance.*revision/i);
+    }
+    expect(transport).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('leaves receipt capacity available after an ineligible transfer', async () => {
+  const { daemon, proof, call, manager, box } = fixture();
+  const args = { instanceId: daemon['instanceId'], expectedParentRevision: 1, requestId: 'selected' };
+  const service = daemon['transfers'];
+  for (const actor of ['s1', 's3']) expect(service.observe('s2', box.participant(actor)).status).toBe(200);
+  expect((await call('adopt', 's3', proof('s3'), args)).status).toBe(409);
+  expect((await call('adopt', 's99', proof('s1'), args)).status).toBe(409);
+  expect((await call('reassign', 's2', proof('s3'), { ...args, parent: 's4' })).status).toBe(403);
+  expect(daemon['transfers']['receipts']?.size ?? 0).toBe(0);
+  expect((await call('adopt', 's2', proof('s1'), args)).status).toBe(200);
+  expect(manager.get('s2')).toMatchObject({ parent: 's1', parentRevision: 2 });
+});
+
+it('validates both session ids before allocating a receipt', async () => {
+  const { daemon, call, proof } = fixture();
+  const args = { instanceId: daemon['instanceId'], expectedParentRevision: 1, requestId: 'bounded' };
+  for (const id of ['s01', 's12345678901234567', 'other']) {
+    expect((await call('adopt', id, proof('s1'), args)).status).toBe(400);
+    expect((await call('reassign', 's2', proof('s1'), { ...args, parent: id })).status).toBe(400);
+  }
+  expect(daemon['transfers']['receipts']?.size ?? 0).toBe(0);
+});
+
+it('stores a fixed-size digest of committed arguments', async () => {
+  const { daemon, call, proof } = fixture();
+  const args = { instanceId: daemon['instanceId'], expectedParentRevision: 1, requestId: 'digest' };
+  expect((await call('adopt', 's2', proof('s1'), args)).status).toBe(200);
+  const [receipt] = daemon['transfers']['receipts'].values();
+  expect(receipt).toHaveProperty('argumentDigest', expect.stringMatching(/^[a-f0-9]{64}$/));
+  expect(receipt).not.toHaveProperty('arguments');
+});
 
 it('accepts one of two adopters and directs the other to reassign', async () => {
   const { call, proof, append } = fixture();
@@ -86,24 +135,33 @@ it('processes recorded parent loss before checking a transfer against the select
   expect(box.inbox('s3')).toMatchObject([{ notice: { phase: 'handover', parentRevision: 4 } }]);
 });
 
-it('retains committed results at capacity and frees expired records for new selections', async () => {
-  const { call, daemon, proof, box, append, advance } = fixture();
-  const args = { requestId: 'committed' };
+it('recovers committed results at capacity and refuses stale retries after pruning', async () => {
+  const { call, daemon, proof, manager, advance } = fixture();
+  const args = { instanceId: daemon['instanceId'], expectedParentRevision: 1, requestId: 'committed' };
   const result = await call('adopt', 's2', proof('s1'), args);
   expect(result.status).toBe(200);
-  const observe = (key: string) => daemon['transfers'].observe('s2', box.participant('s1'), key);
-  for (let i = 1; i < maxParentReceipts; i++) expect(observe(String(i)).status).toBe(200);
-  expect(observe('overflow').status).toBe(429);
+  const receipts = daemon['transfers']['receipts'];
+  // Seed the capacity boundary with one already committed fixture receipt.
+  const receipt = receipts.get(args.requestId)!;
+  for (let i = 1; i < maxParentReceipts; i++) receipts.set('fixture-' + String(i), receipt);
   expect(await call('adopt', 's2', proof('s1'), args)).toEqual(result);
+  expect((await call('adopt', 's3', proof('s4'))).status).toBe(429);
+
   advance(parentRetryMs);
-  expect(observe('overflow').status).toBe(200);
+  expect((await call('adopt', 's3', proof('s4'))).status).toBe(200);
+  expect(receipts.has(args.requestId)).toBe(false);
+  expect((await call('reassign', 's2', proof('s1'), { parent: 's3' })).status).toBe(200);
+  daemon['endMailboxParticipant']('s3');
+  for (const partial of [{}, { instanceId: args.instanceId }, { expectedParentRevision: 1 }]) {
+    expect((await call('adopt', 's2', proof('s1'), { requestId: args.requestId, ...partial })).status).toBe(400);
+  }
   expect((await call('adopt', 's2', proof('s1'), args)).status).toBe(409);
-  expect(append.mock.calls.map(args => args[1])).toEqual(['parent-adopted', 'parent-notice']);
-  expect(box.inbox('s1')).toHaveLength(1);
+  expect(manager.get('s2')?.parent).toBeUndefined();
+  expect(manager.get('s2')?.parentRevision).toBe(4);
 });
 
 it('requires the current session or claim, including on requests labelled as dashboard actions', async () => {
-  const { call, proof, manager, claimProof, claim } = fixture();
+  const { daemon, call, proof, manager, claimProof, claim } = fixture();
   const child = manager.get('s2')!;
   child.parent = claim.claimId;
   child.parentKind = 'claim';
@@ -112,7 +170,7 @@ it('requires the current session or claim, including on requests labelled as das
   for (const headers of nonParents) {
     expect((await call('reassign', 's2', headers, { parent: 's3' })).status).toBe(403);
   }
-  const args = { parent: 's3', requestId: 'move', expectedParentRevision: 1 };
+  const args = { parent: 's3', requestId: 'move', instanceId: daemon['instanceId'], expectedParentRevision: 1 };
   const result = await call('reassign', 's2', claimProof, args);
   expect(result.status).toBe(200);
   expect(await call('reassign', 's2', claimProof, args)).toEqual(result);
@@ -123,20 +181,21 @@ it('requires the current session or claim, including on requests labelled as das
 it('retains the selected revision after an audit fault and a competing move', async () => {
   const { daemon, box, call, proof, append } = fixture();
   const service = daemon['transfers'], actor = box.participant('s1');
-  const observed = service.observe('s2', actor, 'selection');
+  const observed = service.observe('s2', actor);
   expect(observed.body.parentRevision).toBe(1);
   append.mockImplementationOnce(() => { throw new Error('unavailable'); });
   const body = { instanceId: observed.body.instanceId, expectedParentRevision: observed.body.parentRevision, requestId: 'selection' };
   expect((await call('adopt', 's2', proof('s1'), body)).status).toBe(503);
+  expect(service['receipts'].size).toBe(0);
   expect((await call('adopt', 's2', proof('s3'))).status).toBe(200);
   daemon['endMailboxParticipant']('s3');
-  expect(service.observe('s2', actor, 'selection')).toEqual(observed);
+  expect(service.observe('s2', actor).body.parentRevision).toBe(3);
   expect((await call('adopt', 's2', proof('s1'), body)).status).toBe(409);
   expect(daemon['manager'].get('s2')?.parent).toBeUndefined();
 });
 
 it('requires a successful audit before either change and keeps the old authority on failure', async () => {
-  const { call, proof, manager, box, append } = fixture();
+  const { daemon, call, proof, manager, box, append } = fixture();
   const child = manager.get('s2')!;
   const fault = () => { throw new Error('unavailable'); };
   append.mockImplementationOnce(fault);
@@ -144,7 +203,7 @@ it('requires a successful audit before either change and keeps the old authority
   expect(child.parent).toBeUndefined();
   expect((await call('adopt', child.id, proof('s1'))).status).toBe(200);
   append.mockImplementationOnce(() => { expect(child.parent).toBe('s1'); fault(); });
-  const args = { parent: 's3', requestId: 'retry' };
+  const args = { parent: 's3', requestId: 'retry', instanceId: daemon['instanceId'], expectedParentRevision: 2 };
   expect((await call('reassign', child.id, proof('s1'), args)).status).toBe(503);
   expect(child).toMatchObject({ parent: 's1', parentKind: 'session', parentRevision: 2 });
   expect(box.inbox('s3')).toEqual([]);

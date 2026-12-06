@@ -56,11 +56,14 @@ it('uses both adapters as the verified parent and replays their original observa
   for (const [key, value] of Object.entries(identity(first))) vi.stubEnv(key, value);
   const { client, close } = await connectMcp();
   try {
-    const adopt = () => cli(first, 'adopt', child, '--request-id', 'cli-adopt', '--json');
-    const accepted = (await adopt()).stdout;
-    expect(JSON.parse(accepted)).toMatchObject({ session: child, parent: first, parentRevision: 2 });
-    expect((await adopt()).stdout).toBe(accepted);
-    const move = () => client.callTool({ name: 'terminal_reassign', arguments: { session: child, parent: next, requestId: 'mcp-move' } });
+    const accepted = (await cli(first, 'adopt', child, '--json')).stdout;
+    const adoptedChild = JSON.parse(accepted) as { requestId: string };
+    expect(adoptedChild).toMatchObject({ session: child, parent: first, parentRevision: 2, beforeRevision: 1 });
+    expect((await cli(first, 'adopt', child, '--request-id', adoptedChild.requestId, '--instance', instanceId,
+      '--expected-parent-revision', '1', '--json')).stdout).toBe(accepted);
+    const move = () => client.callTool({ name: 'terminal_reassign', arguments: {
+      session: child, parent: next, requestId: 'mcp-move', instanceId, expectedParentRevision: 2,
+    } });
     const moved = await move();
     expect(moved.isError).not.toBe(true);
     expect(await move()).toEqual(moved);
@@ -70,7 +73,7 @@ it('uses both adapters as the verified parent and replays their original observa
     const args = ['reassign', child, '--parent', first, '--instance', instanceId, '--expected-parent-revision', '3', '--json'];
     await expect(cli(first, ...args)).rejects.toThrow(/current parent/);
     expect((await cli(next, ...args.filter(arg => arg !== '--json'))).stdout).toContain('revision:3 -> 4');
-    const adopted = await client.callTool({ name: 'terminal_adopt', arguments: { session: next, instanceId, expectedParentRevision: 1 } });
+    const adopted = await client.callTool({ name: 'terminal_adopt', arguments: { session: next } });
     expect(adopted.isError).not.toBe(true);
     expect(td.daemon['manager'].get(next)?.parent).toBe(first);
   } finally { await close(); vi.unstubAllEnvs(); }
@@ -91,16 +94,18 @@ it('refuses an outside CLI caller with only the bearer, including a claimed owne
   expect(mail()).toEqual(priorMail);
 }, 90000);
 
-it('pins omitted CLI and MCP observations across private daemon replacement', async () => {
+it('refuses incomplete and stale CLI and MCP retries across private daemon replacement', async () => {
   const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'outside' } });
   expect(claim.status).toBe(201);
   const proof = { 'x-shellpuppet-claim': String(claim.body.claimId), 'x-shellpuppet-claim-secret': String(claim.body.secret) };
   const inherited = proof['x-shellpuppet-claim'] + ':' + proof['x-shellpuppet-claim-secret'];
   const cliChild = await start(proof), mcpChild = await start(proof);
   const originalInstance = td.daemon['instanceId'];
-  const cli = () => runCli({ ...outsideEnv(), SHELLPUPPET_CLAIM: inherited }, 'reassign', cliChild, '--parent', first, '--request-id', 'outside-cli');
-  const mcp = (client: Client) => client.callTool({ name: 'terminal_reassign',
-    arguments: { session: mcpChild, parent: first, requestId: 'outside-mcp' } });
+  const cli = (explicit = true) => runCli({ ...outsideEnv(), SHELLPUPPET_CLAIM: inherited }, 'reassign', cliChild, '--parent', first,
+    '--request-id', 'outside-cli', ...(explicit ? ['--instance', originalInstance, '--expected-parent-revision', '1'] : []));
+  const mcp = (client: Client, explicit = true) => client.callTool({ name: 'terminal_reassign',
+    arguments: { session: mcpChild, parent: first, requestId: 'outside-mcp',
+      ...(explicit ? { instanceId: originalInstance, expectedParentRevision: 1 } : {}) } });
   for (const key of ['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE']) vi.stubEnv(key, undefined);
   try {
     expect((await cli()).stdout).toContain('revision:1 -> 2');
@@ -124,9 +129,14 @@ it('pins omitted CLI and MCP observations across private daemon replacement', as
         requests.push({ path: req.url, expected: req.headers['x-shellpuppet-expected-instance'] });
       }
     });
-    await expect(cli()).rejects.toThrow(/instance/i);
     const replacement = await connectMcp(inherited);
     try {
+      await expect(cli(false)).rejects.toThrow(/instance.*revision/i);
+      const incomplete = await mcp(replacement.client, false);
+      expect(incomplete.isError).toBe(true);
+      expect(JSON.stringify(incomplete.content)).toMatch(/instance.*revision/i);
+      expect(requests).toEqual([]);
+      await expect(cli()).rejects.toThrow(/instance/i);
       const reply = await mcp(replacement.client);
       expect(reply.isError).toBe(true);
       expect(JSON.stringify(reply.content)).toMatch(/instance/i);

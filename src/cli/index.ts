@@ -47,6 +47,7 @@ Usage:
   shellpuppet adopt <session>                         Adopt an unparented live session
   shellpuppet reassign <child> --parent <session>     Move your child to another live session
       Both accept --instance ID --expected-parent-revision N --request-id ID --json
+      Supplying --request-id requires both --instance and --expected-parent-revision.
   shellpuppet schedule list [--json]                  List scheduled prompts and their last outcomes
   shellpuppet launch <profile> [--name NAME] [--folder NAME] [--root-index N] [--folder-path PATH] [--resume-id ID] [--parent SESSION] [--parent-instance ID]
   shellpuppet start [options] <command> [args...]   Launch a program in a new session

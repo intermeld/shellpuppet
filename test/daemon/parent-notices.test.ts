@@ -78,7 +78,7 @@ it('delivers a pending handover after the pause clears and cancels a superseded 
   const child = f.daemon['manager'].get(c.session.id)!;
   child.parentKind = 'claim';
   const change = (actor: string, parent: string, requestId: string) => f.daemon['transfers'].change(
-    'reassign', child.id, f.box.participant(actor), 'client', { parent, requestId });
+    'reassign', child.id, f.box.participant(actor), 'client', { parent, requestId, instanceId: f.daemon['instanceId'], expectedParentRevision: child.parentRevision });
   f.box.configure(true, () => true, new Set());
   for (const dest of [incoming, next]) {
     for (let i = 0; i < MAX_INBOX_MESSAGES; i++) f.box.send(child.id, dest.session.label, 'held');

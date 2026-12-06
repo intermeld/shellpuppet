@@ -68,13 +68,14 @@ policy can prevent delivery, and a later move supersedes a pending handover.
 Both commands take `--instance ID`, `--expected-parent-revision N`,
 `--request-id ID` and `--json`. The normal list shows the instance and each
 child's parent revision. Scripts can pass both observations to refuse a move
-if the daemon or link has changed. The CLI captures omitted observations at
-selection. To recover a lost reply within one hour of selection, repeat the
-original command with the same live identity, request id and arguments. A
-replacement daemon refuses the retry. Text and JSON both show the previous
-and new revisions. JSON also includes the instance, new parent and request
-id. A stale observation, conflicting request
-id, self-parent or cycle refuses the change.
+if the daemon or link has changed. For a new command the CLI can fill in
+omitted observations and generate a fresh request id. Supplying `--request-id`
+requires both `--instance` and `--expected-parent-revision`. For recovery
+after a lost reply, supply all three on the first call and repeat the same
+command with the same live identity within one hour of commit. Use the
+revision observed before the move. A replacement daemon refuses the original
+instance. Text and JSON both show the previous and new revisions, instance,
+new parent and request id.
 
 ## Scheduled prompts
 

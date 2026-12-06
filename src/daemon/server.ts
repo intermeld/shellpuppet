@@ -56,7 +56,6 @@ import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, noticeBody } from './parentNotices.js';
 import { ParentTransfers } from './parentTransfers.js';
-import { parentPinsFile, readParentPins } from './parentPins.js';
 import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
 import { WaitConditionError } from '../core/waiter.js';
@@ -946,11 +945,6 @@ export class Daemon {
     this.transfers = new ParentTransfers({
       instanceId: this.instanceId,
       now: () => this.now(),
-      loadPins: () => this.configPermissions ? readParentPins(this.configPermissions) : [],
-      savePins: pins => {
-        if (this.configPermissions) writePrivateRecord(path.join(this.configPermissions.verifiedHome(), parentPinsFile), pins,
-          () => { this.requireHomeOwner(); });
-      },
       liveSession: id => this.liveParent(id)?.kind === 'session' ? this.manager.get(id) : undefined,
       session: id => this.manager.get(id),
       audit: (...args) => {
@@ -3696,8 +3690,12 @@ export class Daemon {
           json(res, 409, { error: 'The daemon instance has changed.' });
           return;
         }
+        if (observeParent && participant && url.searchParams.has('requestId')) {
+          json(res, 400, { error: 'A request id requires the original daemon instance and parent revision.' });
+          return;
+        }
         const result = operation === 'parent-observation'
-          ? this.transfers.observe(id, participant, url.searchParams.get('requestId') ?? '')
+          ? this.transfers.observe(id, participant)
           : this.transfers.change(operation, id, participant, actor, body);
         json(res, result.status, result.body);
         return;

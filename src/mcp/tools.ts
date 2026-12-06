@@ -365,7 +365,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     session: z.string().describe('Live child session id from terminal_list.'),
     instanceId: z.string().optional().describe('Daemon instance observed with the child.'),
     expectedParentRevision: z.number().int().nonnegative().optional().describe('Parent revision observed with the child.'),
-    requestId: z.string().optional().describe('Reuse this id and the same arguments to recover the original result.'),
+    requestId: z.string().optional().describe('Requires the original instanceId and expectedParentRevision. Repeat all arguments to recover the original result.'),
   };
   const transfer = (operation: 'adopt' | 'reassign', selection: ParentSelection, signal: AbortSignal) => run(async () => {
     const warnings: string[] = [];
@@ -373,7 +373,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       const reply = await call(method, path, body, signal, { expectedInstanceId });
       warnings.push(...reply.warnings);
       return reply.payload;
-    }, options.home);
+    });
     return text(withWarnings(warnings, JSON.stringify(result)));
   });
   server.registerTool('terminal_adopt', {

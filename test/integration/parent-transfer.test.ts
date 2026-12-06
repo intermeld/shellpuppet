@@ -151,7 +151,9 @@ it('settles a parent exit while the selected transfer is still being read', asyn
   expect(edges(child)).toEqual([]);
   expect(mail(target)).toEqual([]);
   const proof = headers(original), requestId = 'pending';
-  const observation = await api(td.port, td.token, '/sessions/' + child + '/parent-observation?requestId=' + requestId, { headers: proof });
+  const selectionPath = '/sessions/' + child + '/parent-observation';
+  expect((await api(td.port, td.token, selectionPath + '?requestId=' + requestId, { headers: proof })).status).toBe(400);
+  const observation = await api(td.port, td.token, selectionPath, { headers: proof });
   expect(observation.status).toBe(200);
   expect(observation.body.parentRevision).toBe(1);
   const args = { parent: target, expectedParentRevision: observation.body.parentRevision, requestId, instanceId: observation.body.instanceId };
