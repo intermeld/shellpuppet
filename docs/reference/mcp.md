@@ -289,7 +289,11 @@ messaging enabled and a permitted route, `session_wait_message` waits for the
 first notice or a reminder. Follow the wait with `session_inbox` using
 `markRead: true` to advance beyond that unread message. Reminders continue until the condition ends. Mail includes the
 child id, label, folder, agent, pause kind, age and recognised safe controls.
-Daemon-generated entries carry structured `notice` metadata.
+Daemon-generated entries carry structured `notice` metadata. A parent session
+can receive a nudge such as `[ShellPuppet] Notice m328: c3_launcher3 is still
+waiting on a question. Read it with the session_inbox tool.` A nudge for several
+notices lists their ids, children and kinds. In `session_inbox`, each notice
+starts with `Daemon parent notice for episode` and the episode number.
 
 ## Launch a configured profile
 

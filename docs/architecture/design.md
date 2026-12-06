@@ -418,10 +418,12 @@ message whom, and a clock.
 - **Memory only.** Messages live in memory; a daemon restart clears every
   mailbox.
 - **The nudge.** The daemon types fixed wording with the message ID, the
-  sender and how to read the mailbox. If the full line would wrap in Hermes
-  and a shorter notice fits the first row, Hermes uses the shorter notice
-  with all the IDs and the inbox tool. A
-  sender's name appears only when it is a plain name (letters, digits, dots,
+  sender and how to read the mailbox. A parent notice names the child's
+  condition. A batch containing notices counts messages and notices separately
+  and lists up to three entries, giving the kind for each notice. If the full
+  line would wrap in Hermes and a shorter line fits the first row, Hermes uses
+  the shorter line with the selected IDs and the inbox tool. A sender's name
+  appears only when it is a plain name (letters, digits, dots,
   underscores, hyphens, at most 40 characters); anything else is replaced by
   the participant id. A plain name may read like an instruction; the session
   starter or claim holder sets it locally. `NAME_PATTERN` restricts that name;

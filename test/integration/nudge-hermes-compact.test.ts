@@ -85,6 +85,30 @@ it.each([
   expect(mail.audits.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
 });
 
+it.each([
+  [240, '[ShellPuppet] 1 message and 3 notices are waiting: message m1 from sender; ' +
+    'notices m2 (worker, prompt), m3 (worker, prompt), and 1 more. Read them with the session_inbox tool.'],
+  [80, '[ShellPuppet] m1, m2, m3 waiting: read them with session_inbox'],
+] as const)('delivers notice ids in a mixed batch at %i columns', async (cols, expected) => {
+  const f = recordedSession('hermes', { cols, rows: 26 });
+  const mail = recordedMailbox(f.session, Date.now);
+  mail.send();
+  mail.mailbox.register({ kind: 'session', id: 'child', name: 'worker' });
+  for (const episode of [1, 2, 3]) {
+    mail.mailbox.send('child', 'recipient', 'private notice body', Date.now(), {
+      recipient: f.session.id, notice: { kind: 'prompt', phase: 'first', episode, parentRevision: 1 },
+    });
+  }
+  const draw = (body?: string) => f.bytes(paint(cols - 1, true, body));
+  f.observed.write = data => draw(data === '\r' ? undefined : data);
+  draw();
+  await settle(f.settle());
+  await settle(mail.tick());
+  expect(f.writes).toEqual([expected, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state))
+    .toEqual(['nudged', 'nudged', 'nudged', 'waiting']);
+});
+
 it('waits for a recognisable composer in a 30-column pane and delivers the full notice when it grows', async () => {
   const f = recordedSession('hermes', { cols: 30, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);

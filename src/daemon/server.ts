@@ -3181,16 +3181,18 @@ export class Daemon {
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return 'wait';
 
     const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
-      .filter(entry => entry.state === 'waiting').slice(0, NUDGE_LIST_CAP);
+      .filter(entry => entry.state === 'waiting');
     if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
-    const ids = waiting.map(entry => entry.id);
+    const selected = waiting.slice(0, NUDGE_LIST_CAP);
+    const ids = selected.map(entry => entry.id);
     const live = () => !session.exited && !session.programEnded && !session.isKilled &&
       this.manager.get(id) === session && this.mailbox.participant(id)?.kind === 'session';
     const record = (action: 'nudge' | 'nudge-unconfirmed', messageIds: string[], queued: boolean) =>
       this.audit.record('daemon', action, id, { messageIds, count: messageIds.length, ...(queued ? { queued: true } : {}) });
     let result;
     try {
-      const batch = confirmOnly ? null : { line: buildNudge(waiting), ids };
+      // Notice counts include the backlog. Message-only lines describe the selected batch.
+      const batch = confirmOnly ? null : { line: buildNudge(waiting.some(entry => entry.notice) ? waiting : selected), ids };
       result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued) => {
         if (!live()) return;
         this.mailbox.markNudged(confirmed);
