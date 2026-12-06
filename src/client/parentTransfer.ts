@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { parentRequestKey, readParentPins } from '../daemon/parentPins.js';
-import { shellpuppetHome } from '../daemon/paths.js';
 
 type Body = Record<string, unknown>;
 
@@ -14,17 +12,13 @@ export interface ParentSelection {
 
 /** Keep the selected instance and revision with this request through transport retries. */
 export async function changeParent(operation: 'adopt' | 'reassign', selection: ParentSelection,
-  call: (method: string, path: string, body?: Body, expectedInstanceId?: string) => Promise<Body>,
-  home = shellpuppetHome()): Promise<Body> {
+  call: (method: string, path: string, body?: Body, expectedInstanceId?: string) => Promise<Body>): Promise<Body> {
   const { session, parent, requestId = randomUUID() } = selection;
   const path = '/sessions/' + encodeURIComponent(session);
   let { instanceId, expectedParentRevision } = selection;
   if (instanceId === undefined || expectedParentRevision === undefined) {
-    const key = parentRequestKey(requestId);
-    const pin = selection.requestId === undefined ? undefined : readParentPins(home).find(p => p.key === key);
-    if (pin && pin.expiresAt <= Date.now()) throw new Error('The parent change retry period has ended. Choose a new request id.');
-    const observed = pin ? { instanceId: pin.instanceId, parentRevision: pin.revision } :
-      await call('GET', path + '/parent-observation?requestId=' + encodeURIComponent(requestId), undefined, instanceId);
+    if (selection.requestId !== undefined) throw new Error('A request id requires the original daemon instance and parent revision.');
+    const observed = await call('GET', path + '/parent-observation', undefined, instanceId);
     if (typeof observed.instanceId !== 'string' || typeof observed.parentRevision !== 'number') {
       throw new Error('The daemon did not return a parent observation.');
     }

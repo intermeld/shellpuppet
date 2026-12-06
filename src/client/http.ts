@@ -849,7 +849,7 @@ export async function request(
   const marked = session !== undefined || sessionToken !== undefined || sessionInstance !== undefined;
   const claim = options.claim === undefined ? process.env['SHELLPUPPET_CLAIM'] : options.claim;
   const supervised = starting && (path !== '/sessions' || marked || claim != null || explicitParent || options.expectedInstanceId !== undefined);
-  const selectionInstance = method === 'GET' && path.includes('/parent-observation?') ? connection.instanceId : undefined;
+  const selectionInstance = method === 'GET' && path.endsWith('/parent-observation') ? connection.instanceId : undefined;
   const attempt = async (conn: DaemonConnection): Promise<ApiResponse> => {
     options.signal?.throwIfAborted();
     const presentIdentity = session !== undefined && sessionToken !== undefined

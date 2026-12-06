@@ -520,10 +520,14 @@ with the original age of any open pause. Mailbox policy can prevent delivery.
 The former parent's pending sends
 are cancelled. A blocked handover survives a cleared pause and is superseded
 by a later move. The notice audit includes the request id and link revision.
-The private daemon home retains the selected instance and revision for one
-hour from first use. A replacement daemon refuses a retry. Up to 1,024 request
-ids can be outstanding. At capacity the daemon refuses new ids until an entry
-expires. A live, verified original actor can recover its original result.
+A caller supplying a request id must also supply the original daemon instance
+and parent revision. For a new command the adapters can read the current
+selection and generate a fresh request id. Reading a selection reserves no
+space. The daemon checks eligibility and appends the required audit before
+storing a receipt. It keeps up to 1,024 committed receipts for one hour from
+commit, with a fixed-size digest of the arguments. A full store still serves
+retries to the original live actor. After expiry the old revision prevents a
+second move, and a replacement daemon refuses the old instance.
 
 A delegate inherits its verified calling session or outside claim, unless
 the caller selects a live session in the same daemon instance. A free-form
