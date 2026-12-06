@@ -7,6 +7,39 @@ import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { api, connectWs, eventually, makeTempHome } from './helpers.js';
 import { echoBeforeSubmit, startNudgeDaemon } from './nudge-fixture.js';
+import { recordedSession } from './recorded-nudge.js';
+
+it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s composer', async agent => {
+  const fixture = (file: string) => fs.readFileSync(new URL(`../fixtures/nudge/${file}.txt`, import.meta.url), 'utf8')
+    .trimEnd().split(/\r?\n/u);
+  const paint = (body: string) => {
+    const grok = agent === 'grok';
+    const rows = fixture(grok ? (body ? 'grok-after-draft' : 'grok-after-empty') : 'mimo-after-draft');
+    const input = rows.findIndex(row => grok ? row.startsWith('  │ > ') : row.includes('draft words not sent'));
+    const width = grok ? rows[input]!.lastIndexOf('│') - 6 : rows.find(row => row.includes('╹▀'))!.length - 5;
+    const lines: string[] = [];
+    for (let offset = 0; offset < Math.max(1, body.length); offset += width) {
+      const chunk = body.slice(offset, offset + width);
+      lines.push(grok ? (offset === 0 ? '  │ > ' : '  │   ') + chunk.padEnd(width) + '│' : ('  ┃  ' + chunk).trimEnd());
+    }
+    rows.splice(input, 1, ...lines);
+    return rows;
+  };
+  const empty = paint('');
+  const f = recordedSession(agent, { cols: Math.max(...empty.map(row => row.length)) + 1, rows: empty.length + 4 });
+  const draw = (body: string) => f.bytes('\x1b[2J\x1b[H' + paint(body).join('\r\n'));
+  f.observed.write = data => draw(data === '\r' ? '' : data);
+  draw('');
+  await f.settle();
+  const permission = { kind: 'permission', phase: 'first' } as const;
+  const entries = agent === 'mimo' ? [{ id: 'm1', from: { id: 's3', name: 'child' }, notice: permission }] :
+    [{ id: 'm1', from: { id: 's2', name: 'X' } }, { id: 'm2', from: { id: 's3', name: 'Y' }, notice: permission }];
+  const ids = entries.map(entry => entry.id);
+  const line = buildNudge(entries);
+  const result = await f.session.deliverMailNudge({ line, ids }, () => f.session.lastChangeAt() + 2000);
+  expect(result).toMatchObject({ outcome: 'sent', ids });
+  expect(f.writes).toEqual([line, '\r']);
+});
 
 describe('fixed message nudges through a real terminal', () => {
   it('delivers a nudge while a viewer forwards a continuing mouse-report flood', async () => {

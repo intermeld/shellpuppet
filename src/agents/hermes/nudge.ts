@@ -7,12 +7,12 @@ import { stringWidth } from '../../core/stringWidth.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
 
-export function mailboxLine(view: NudgeView, full: string, ids: readonly string[]): string {
+export function mailboxLine(view: NudgeView, full: string, ids: readonly string[], messageWidth?: number): string {
   const { cursor, viewportCols } = view;
   if (!cursor || viewportCols === undefined) return full;
   // Hermes reserves the last column. A painted rule can lag behind a resize.
   const room = viewportCols - 1 - cursor.x;
-  if (stringWidth(full) <= room || !ids.every(id => /^m[0-9]+$/u.test(id))) return full;
+  if ((messageWidth ?? stringWidth(full)) <= room || !ids.every(id => /^m[0-9]+$/u.test(id))) return full;
   const pronoun = ids.length === 1 ? 'it' : 'them';
   const compact = `[ShellPuppet] ${ids.join(', ')} waiting: read ${pronoun} with session_inbox`;
   return stringWidth(compact) <= room ? compact : full;

@@ -173,8 +173,8 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
-    /** Select the notice to type into a ready mailbox composer. */
-    mailboxLine?(view: NudgeView, full: string, ids: readonly string[]): string;
+    /** Select the line to type. The message-form width sets the compact threshold. */
+    mailboxLine?(view: NudgeView, full: string, ids: readonly string[], messageWidth?: number): string;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
     queueKey?: string;

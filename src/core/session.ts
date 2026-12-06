@@ -71,6 +71,7 @@ interface PromptFrame {
 interface MailNudge {
   line: string;
   ids: string[];
+  messageWidth?: number;
 }
 interface MailAttempt extends MailNudge {
   queued: boolean;
@@ -1564,7 +1565,7 @@ export class Session implements WaitTarget {
       const { screen, lines } = this.renderer.snapshot();
       if (this.answerablePrompt(screen)) return { outcome: 'wait' };
       if (this.agentModule.nudge.mailboxLine) {
-        const line = this.agentModule.nudge.mailboxLine(this.nudgeView(), batch.line, batch.ids);
+        const line = this.agentModule.nudge.mailboxLine(this.nudgeView(), batch.line, batch.ids, batch.messageWidth);
         batch = { ids: batch.ids, line };
       }
       const placeholdersBefore = submit.pastePlaceholder &&
