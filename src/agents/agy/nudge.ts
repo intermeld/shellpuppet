@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import { bodyStyles, matchesWrappedDraft, onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, matchesTerminalWrap, matchesWrappedDraft, onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
 
@@ -16,13 +16,15 @@ function placeholderInk(line: StyledLine): boolean {
 
 function matchesWrap(view: NudgeView, composer: number, bottom: number, expected: string): boolean {
   const rows = view.rows.slice(composer, bottom);
-  if (!rows[0]!.startsWith('> ') || !rows.slice(1, -1).every(row => /^ {2}\S/u.test(row))) return false;
+  if (!rows[0]!.startsWith('> ')) return false;
   const width = stringWidth(view.rows[composer - 1]!);
   const last = rows.length - 1;
   const tail = rows[last]!;
   const cursor = view.cursor!;
   const trailing = cursor.x - stringWidth(tail);
   if (trailing < 0 || cursor.x > width) return false;
+  if (view.styled && matchesTerminalWrap(view.styled.slice(composer, bottom), expected, 2, cursor.x)) return true;
+  if (!rows.slice(1, -1).every(row => row.startsWith('  '))) return false;
   if (trailing > 0) {
     const physical = view.untrimmedRow?.(cursor.y)?.text;
     // Plain views trim padding. The cursor bounds the spaces that belong to the draft.
@@ -30,25 +32,14 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
     if (view.untrimmedRow && (!physical?.startsWith(toCursor) || !/^ *$/u.test(physical.slice(tail.length)))) return false;
     rows[last] = toCursor;
   }
-  if (rows[last] !== '  ' && !/^ {2}\S/u.test(rows[last]!)) return false;
+  if (!rows[last]!.startsWith('  ')) return false;
   const pieces = rows.map(row => row.slice(2));
-  if (!expected.startsWith(pieces[0]!) || !matchesWrappedDraft(pieces, expected)) return false;
-
-  // At a word boundary the separator can disappear. Inside a word the next
-  // character must have been too wide for the cells left on the previous row.
-  let offset = pieces[0]!.length;
-  let cells = stringWidth(rows[0]!);
-  for (let i = 1; i < rows.length; i++) {
-    const spaces = /^ */u.exec(expected.slice(offset))![0].length;
-    const piece = pieces[i]!;
-    // A separator after a full row wraps to the insertion point at the indent.
-    if (piece === '') return i === last && cells === width && cursor.x === 2 && expected.slice(offset) === ' ';
-    const next = spaces ? /^\S+/u.exec(piece)![0] : String.fromCodePoint(piece.codePointAt(0)!);
-    if (cells > width || cells + spaces + stringWidth(next) <= width) return false;
-    offset += spaces + piece.length;
-    cells = stringWidth(rows[i]!);
+  // A final separator after a full row moves the insertion point to the indent.
+  if (pieces[last] === '') {
+    return expected.endsWith(' ') && stringWidth(rows[last - 1]!) === width &&
+      matchesWrappedDraft(pieces.slice(0, last), expected.slice(0, -1), width - 2);
   }
-  return offset === expected.length && cells <= width && view.cursor?.x === cells;
+  return matchesWrappedDraft(pieces, expected, width - 2);
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
@@ -93,7 +84,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
     // A scheduled turn can start while the mailbox line is still in the composer.
     draftBeforeBusy: true,
     placeholder: PLACEHOLDER,
-    continuations: true,
     placeholderInk,
     ...(multiRowDraft && {
       matchesDraft: (_rows, expected) => matchesWrap(view, composer, bottom, expected),

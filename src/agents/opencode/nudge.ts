@@ -1,7 +1,8 @@
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
-import { barFrame } from '../barNudge.js';
-import { onlyBlankRowsAfter } from '../nudgeReading.js';
+import { barFrame, composerTop } from '../barNudge.js';
+import { columnOffset, stringWidth } from '../../core/stringWidth.js';
+import { cursorTail, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 
 const FOLDER = String.raw`(?:[A-Za-z]:[\\/]|[\\/~]|…|\.\.?[\\/])`;
@@ -16,9 +17,12 @@ const SUGGESTION = /^Ask anything… ".+"$/u;
 /** Crop only the measured sidebar beside the frame. The version and any rows below the footer stay full width. */
 function composerRows(rows: readonly string[], foot: number, end: number): readonly string[] {
   const footer = rows[foot + 1] ?? '';
-  if (!footer.slice(0, end).endsWith('ctrl+p commands') || !SIDEBAR_FOLDER.test(footer.slice(end))) return rows;
-  return rows.map((row, i) => i <= foot + 1 && row.slice(end, end + 4).trim() === ''
-    ? row.slice(0, end).trimEnd() : row);
+  const boundary = columnOffset(footer, end);
+  if (!footer.slice(0, boundary).endsWith('ctrl+p commands') || !SIDEBAR_FOLDER.test(footer.slice(boundary))) return rows;
+  return rows.map((row, i) => {
+    const boundary = columnOffset(row, end);
+    return i <= foot + 1 && row.slice(boundary, boundary + 4).trim() === '' ? row.slice(0, boundary).trimEnd() : row;
+  });
 }
 
 function idleFooter(rows: readonly string[], foot: number, indent: number): 'session' | 'welcome' | undefined {
@@ -55,12 +59,6 @@ function interruptInk(line: StyledLine | undefined, esc: number, end: number): b
     inInk(line, esc, 3, key) && inInk(line, esc + 4, 9, caption);
 }
 
-function composerTop(rows: readonly string[], foot: number, gutter: string): number {
-  let top = foot - 2;
-  while (top > 0 && rows[top - 1]!.startsWith(gutter)) top--;
-  return top;
-}
-
 export function idlePane(view: NudgeView): string | undefined {
   const bar = barFrame(view);
   if (!bar) return undefined;
@@ -88,40 +86,21 @@ export function composerBlock(rows: readonly string[], cursor?: CursorPosition):
 function inputText(view: NudgeView, y: number, row: string, start: number, end: number): string {
   const physical = view.untrimmedRow?.(y) ?? view.styled?.[y];
   if (!physical) return row.slice(start);
-  const visible = physical.text.slice(start, end).replace(/ +$/u, '');
+  const limit = columnOffset(physical.text, end);
+  const visible = physical.text.slice(start, limit).replace(/ +$/u, '');
   let last = start + visible.length;
   // ConPTY can extend the final glyph's ink through the padding on a full
   // repaint. The cursor still advances over actual trailing input spaces.
   if (visible && !SUGGESTION.test(visible)) {
-    if (view.cursor?.y === y) last = Math.max(last, Math.min(view.cursor.x, end));
-    return physical.text.slice(start, last);
+    return cursorTail(visible, view.cursor?.y === y ? Math.min(view.cursor.x, end) - start : undefined);
   }
   for (const span of physical.spans) {
-    if (span.from < end && span.to > last && span.fg !== null && span.fg !== '#ffffff' &&
+    if (span.from < limit && span.to > last && span.fg !== null && span.fg !== '#ffffff' &&
       !(visible && span.fg === '#808080')) {
-      last = Math.min(end, span.to);
+      last = Math.min(limit, span.to);
     }
   }
   return physical.text.slice(start, last);
-}
-
-/** OpenCode wraps a word that will not fit, and splits a long word only at the physical edge. */
-function matchesDraft(pieces: readonly string[], expected: string, width: number): boolean {
-  let position = 0;
-  for (const [i, piece] of pieces.entries()) {
-    if (!piece || piece.length > width) return false;
-    if (i > 0) {
-      const previous = pieces[i - 1]!;
-      const space = expected[position] === ' ' && !piece.startsWith(' ') ? 1 : 0;
-      const word = /^\S+/u.exec(expected.slice(position + space))?.[0] ?? '';
-      if (previous.length < width && ((space === 0 && !previous.endsWith(' ')) ||
-        previous.length + space + word.length <= width)) return false;
-      position += space;
-    }
-    if (!expected.startsWith(piece, position)) return false;
-    position += piece.length;
-  }
-  return position === expected.length;
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
@@ -154,7 +133,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const pieces: string[] = [];
   for (let i = top + 1; i < foot - 2; i++) {
     const row = rows[i]!.replace(/ +$/u, '');
-    if (row.length > end || (row !== gutter && !row.startsWith(inset))) return 'unknown';
+    if (stringWidth(row) > end || (row !== gutter && !row.startsWith(inset))) return 'unknown';
     pieces.push(inputText(view, i, row, inset.length, end));
   }
   const occupied = busy && view.whenBusy === undefined ? 'busy' : 'draft';
@@ -162,7 +141,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     if (busy && view.whenBusy === 'skip') return 'busy';
     const cursor = view.cursor;
     if (cursor && (cursor.y <= top || cursor.y >= foot - 2 || cursor.x < inset.length || cursor.x >= end)) return occupied;
-    return matchesDraft(pieces, view.expectedDraft, end - inset.length - 2) ? 'ready' : occupied;
+    return matchesWrappedDraft(pieces, view.expectedDraft, end - inset.length - 2) ? 'ready' : occupied;
   }
   if (pieces.length !== 1) return occupied;
   const text = pieces[0]!;

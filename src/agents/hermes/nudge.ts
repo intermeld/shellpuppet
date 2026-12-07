@@ -3,26 +3,10 @@ import { busyHint, composer, CREAM, ink } from './frame.js';
 import type { Composer } from './frame.js';
 import type { CellStyle, StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
+import { cursorTail, matchesTerminalWrap, matchesWrappedDraft } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
-
-export function mailboxLine(view: NudgeView, full: string, ids: readonly string[], messageWidth?: number, messageLine = full): string {
-  const { cursor, viewportCols } = view;
-  if (!cursor || viewportCols === undefined) return messageLine;
-  // Hermes reserves the last column. A painted rule can lag behind a resize.
-  const room = viewportCols - 1 - cursor.x;
-  if ((messageWidth ?? stringWidth(messageLine)) > room && ids.every(id => /^m[0-9]+$/u.test(id))) {
-    const pronoun = ids.length === 1 ? 'it' : 'them';
-    const compact = `[ShellPuppet] ${ids.join(', ')} waiting: read ${pronoun} with session_inbox`;
-    if (stringWidth(compact) <= room) return compact;
-  }
-  if (full === messageLine) return messageLine;
-  // A space at the hard wrap can disappear from the painted draft.
-  const frame = view.styled && composer(view.styled);
-  const rule = frame && view.rows[frame.bottom];
-  return rule && stringWidth(full) <= Math.min(room, stringWidth(rule) - cursor.x) ? full : messageLine;
-}
 
 function draftInk(s: CellStyle, busy: boolean): boolean {
   return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;
@@ -42,30 +26,24 @@ export function composerBlock(rows: readonly string[], cursor?: CursorPosition):
     rows.at(-1)?.includes('enter interrupt'), title, cursor]);
 }
 
-/** Join only physical wraps. Padding at a soft wrap and spaces before the cursor belong to the draft. */
+/** Both the painted rules and the insertion point belong to this input widget. */
 function exactDraft(view: NudgeView, lines: readonly StyledLine[], frame: Composer): boolean {
   const cursor = view.cursor;
   const last = frame.bottom - 1;
   if (cursor?.y !== last || view.expectedDraft === undefined) return false;
-  const physical = view.untrimmedRow?.(last);
-  let tail = lines[last]!.text;
-  if (physical) {
-    const width = view.untrimmedRow?.(frame.bottom)?.text.length;
-    if (!width || cursor.x > width) return false;
-    const end = physical.text.length - (width - cursor.x);
-    if (end < tail.length || physical.text.slice(end).trim() !== '') return false;
-    tail = physical.text.slice(0, end);
-  } else if (!/^[\x20-\x7e❯]*$/u.test(tail) || cursor.x !== tail.length) {
-    return false;
-  }
-  let text = '';
+  const prefix = frame.busy ? 4 : 2;
+  const pieces: string[] = [];
   for (let i = frame.first; i <= last; i++) {
     const row = lines[i]!;
-    const from = i === frame.first ? (frame.busy ? 4 : 2) : 0;
+    const from = i === frame.first ? prefix : 0;
     if (row.text.length > from && !ink(row, from, row.text.length, s => draftInk(s, frame.busy))) return false;
-    text += (i === last ? tail : row.text + ' '.repeat(row.wrapPadding ?? 0)).slice(from);
+    if (i === last && cursor.x < stringWidth(row.text)) return false;
+    pieces.push((i === last ? cursorTail(row.text, cursor.x) : row.text).slice(from));
   }
-  return text === view.expectedDraft;
+  const width = stringWidth(lines[frame.bottom]!.text);
+  // The classic editor reserves one column. A terminal soft wrap can use it.
+  return matchesTerminalWrap(lines.slice(frame.first, frame.bottom), view.expectedDraft, prefix, cursor.x) ??
+    matchesWrappedDraft(pieces, view.expectedDraft, width, width - prefix);
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {

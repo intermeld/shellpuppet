@@ -1,4 +1,5 @@
-import { onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
+import { stringWidth } from '../../core/stringWidth.js';
+import { cursorTail, matchesWrappedDraft, onlyBlankRowsAfter, turnIsBusy } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
 
@@ -27,14 +28,16 @@ export function readiness(view: NudgeView): NudgeReadiness {
     if (/^ {2}│ > /u.test(view.rows[i] ?? '')) { at = i; break; }
   }
   const top = view.rows[at - 1] ?? '';
-  const bottom = view.rows[at + 1] ?? '';
+  let edge = at + 1;
+  while (view.rows[edge]?.startsWith('  │   ')) edge++;
+  const bottom = view.rows[edge] ?? '';
   if (at < 1 || !((/^ {2}╭─/u.test(top) && /^ {2}╰─/u.test(bottom)) ||
     (/^ {2}┌─/u.test(top) && /^ {2}└─/u.test(bottom)))) return 'unknown';
   // ConPTY can retain full-width padding on these footer rows. The frame
   // above owns the rows; only right padding is removed, never body cells.
-  const status = (view.rows[at + 2] ?? '').trimEnd();
-  const hints = (view.rows[at + 3] ?? '').trimEnd();
-  const right = view.rows[at]!.lastIndexOf('│');
+  const status = (view.rows[edge + 1] ?? '').trimEnd();
+  const hints = (view.rows[edge + 2] ?? '').trimEnd();
+  const right = stringWidth(top.trimEnd()) - 1;
   const afterTurn = STATUS.test(status) && IDLE_HINTS.test(hints);
   // During a turn the empty composer keeps the status row and shows the turn's
   // key hints. A typed line under those hints is queued by Enter.
@@ -52,29 +55,28 @@ export function readiness(view: NudgeView): NudgeReadiness {
   // Before the first turn, typing replaces the welcome build channel with
   // send keys. The status row is still blank and padded to the full width.
   const welcomeTyped = view.expectedDraft !== undefined && status === '' && IDLE_HINTS.test(hints) &&
-    /\bGrok\b/u.test(bottom) && view.cursor?.y === at && view.cursor.x >= 6 && view.cursor.x <= right;
+    /\bGrok\b/u.test(bottom) && view.cursor?.y === edge - 1 && view.cursor.x >= 6 && view.cursor.x <= right;
   if ((!afterTurn && !welcome && !welcomeTyped && !busyEmpty && !(busyTyped && view.expectedDraft !== undefined)) ||
-    !onlyBlankRowsAfter(view.rows, at + 3)) return 'unknown';
-  const original = view.rows[at]!;
-  const close = original.lastIndexOf('│');
-  if (close <= 6) return 'unknown';
-  const body = original.slice(6, close).trimEnd();
-  const rows = [...view.rows];
-  rows[at] = `> ${body}`;
-  // Grok paints its frame and footer rows to the full width, so xterm marks
-  // each following row as a wrap. The frame and footer matched above prove
-  // these rows are the live composer block, so the marks are dropped there.
-  const styled = view.styled?.map((line, index) => {
-    if (index === at) return { ...line, text: rows[at]!, spans: [], wrapped: false };
-    return index >= at - 1 && index <= at + 3 ? { ...line, wrapped: false } : line;
-  });
-  const result = readingReadiness({ rows, styled, expectedDraft: view.expectedDraft,
-    exactEmpty: view.exactEmpty, whenBusy: view.whenBusy }, { ...reading, composer: { text: '^> ' } }, {
-    placeholder: '', continuations: false, placeholderInk: () => false,
-    queueWhileBusy: busyEmpty || busyTyped,
-    composerFramed: true,
-  });
-  // The turn's own hints prove it is running even when no busy line is drawn.
-  if (busyEmpty && result === 'ready' && view.expectedDraft === undefined) return 'queue';
-  return result;
+    !onlyBlankRowsAfter(view.rows, edge + 2)) return 'unknown';
+  const pieces: string[] = [];
+  for (let y = at; y < edge; y++) {
+    const row = view.rows[y]!.trimEnd();
+    if (!row.endsWith('│') || stringWidth(row) !== right + 1 || right <= 6) return 'unknown';
+    const body = row.slice(6, -1).trimEnd();
+    const column = view.cursor?.y === y ? view.cursor.x - 6 : undefined;
+    pieces.push(y === edge - 1 ? cursorTail(body, column) : body);
+  }
+  const occupied = pieces.length !== 1 || pieces[0] !== '';
+  const lines = view.styled ?? view.rows.map(text => ({ text, spans: [] }));
+  const busy = turnIsBusy(lines, reading, at);
+  if (busy && occupied && view.whenBusy && view.expectedDraft === undefined) return 'draft';
+  if (busy && (view.whenBusy === 'skip' || !(busyEmpty || busyTyped))) return 'busy';
+  if (view.expectedDraft !== undefined) {
+    const width = right - 6;
+    const exact = matchesWrappedDraft(pieces, view.expectedDraft, width) ||
+      matchesWrappedDraft(pieces, view.expectedDraft, width - 1);
+    return exact ? 'ready' : 'draft';
+  }
+  if (occupied) return busy ? 'busy' : 'draft';
+  return busy || busyEmpty ? 'queue' : 'ready';
 }

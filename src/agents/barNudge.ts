@@ -19,3 +19,10 @@ export function barIsBusy(view: NudgeView, reading: AgentSignature): boolean {
     return view.rows.some(row => marker.test(row));
   });
 }
+
+/** First gutter row of the uninterrupted input block above the status. */
+export function composerTop(rows: readonly string[], foot: number, gutter: string): number {
+  let top = foot - 2;
+  while (top > 0 && rows[top - 1]!.startsWith(gutter)) top--;
+  return top;
+}

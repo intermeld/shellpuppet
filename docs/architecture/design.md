@@ -420,12 +420,9 @@ message whom, and a clock.
 - **Memory only.** Messages live in memory; a daemon restart clears every
   mailbox.
 - **The nudge.** The daemon types fixed wording with the message ID, the
-  sender and how to read the mailbox. The message wording for the selected
-  IDs sets the width limit in display cells. A nudge can name parent notices
-  and include their children and kinds within that limit. The inbox gives
-  the full details. If the message wording would wrap in Hermes and a shorter
-  line fits the first row, Hermes uses
-  the shorter line with the selected IDs and the inbox tool. A sender's name
+  sender and how to read the mailbox. The line lists up to three entries, with the
+  child and kind for parent notices. The inbox gives the full details.
+  The composer reader checks the whole draft across wrapped rows. A sender's name
   appears only when it is a plain name (letters, digits, dots,
   underscores, hyphens, at most 40 characters); anything else is replaced by
   the participant id. A plain name may read like an instruction; the session

@@ -6,6 +6,7 @@
  */
 import type { AgentSignature } from '../core/reasoning.js';
 import type { CellStyle, StyledLine } from '../core/renderer.js';
+import { stringWidth } from '../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView } from './types.js';
 
 /** How one module treats the composer its signature already names. */
@@ -14,8 +15,6 @@ export interface ReadingNudgeRule {
   selectComposer?: (lines: readonly StyledLine[], view: NudgeView, composer: RegExp) => number | undefined;
   /** Composer text that is a placeholder, once the prompt glyph is removed. */
   placeholder: string;
-  /** Keep rows after the composer until the signature's frame or status row. */
-  continuations: boolean;
   /**
    * The recorded placeholder's own ink. Both the exact words and this ink
    * are required. A row with no spans does not match.
@@ -55,13 +54,6 @@ export interface ReadingNudgeRule {
   queueWhileBusy?: boolean;
   /** An occupied composer takes precedence over a busy signal, including after Enter. */
   draftBeforeBusy?: boolean;
-  /**
-   * The module has already proven that the composer row is its live frame
-   * (Grok matches its own frame and footer). Otherwise a queued nudge needs the
-   * declared rule rows, in their own ink, directly above and below the composer:
-   * a dialog that replaces the composer must never be read as an empty one.
-   */
-  composerFramed?: boolean;
   /**
    * The program's own footer below the composer's lower rule, judged as a whole:
    * the non-blank rows in order. A queued nudge needs it to be exactly the
@@ -129,7 +121,7 @@ function composerIndex(lines: readonly StyledLine[], composer: RegExp): number {
  * status under the composer. An older spinner left in the scrollback does not.
  * With no echoed turn, the whole screen counts: a false busy only waits.
  */
-function turnIsBusy(lines: readonly StyledLine[], reading: AgentSignature, composerAt: number): boolean {
+export function turnIsBusy(lines: readonly StyledLine[], reading: AgentSignature, composerAt: number): boolean {
   const tests = (reading.busy ?? []).flatMap((test) => {
     const compiled = pattern(test.text);
     return compiled === null ? [] : [compiled];
@@ -174,8 +166,15 @@ function composerRegion(
 ): { rows: readonly StyledLine[]; unproven: boolean } | null {
   const first = lines[at];
   if (first === undefined) return null;
-  if (!rule.continuations) return { rows: [first], unproven: false };
   const frame = pattern(reading.frame?.text);
+  // A draft can contain a rule-shaped line. All the text up to the closing
+  // rule belongs to the input, including any earlier imitation of that rule.
+  let closing = -1;
+  if (frame && !rule.selectComposer && !rule.matchesDraft) {
+    for (let i = lines.length - 1; i > at; i--) {
+      if (frame.test(lines[i]!.text)) { closing = i; break; }
+    }
+  }
   const rows: StyledLine[] = [first];
   for (let i = at + 1; i < lines.length; i++) {
     const line = lines[i];
@@ -183,7 +182,7 @@ function composerRegion(
     // xterm can mark the frame row under a wrapped draft as a wrap too. While
     // matching the exact line the daemon typed, a frame row in the module's
     // own rule ink still ends the region: typed text is never drawn in it.
-    if (frame !== null && frame.test(line.text) &&
+    if (i >= closing && frame !== null && frame.test(line.text) &&
       (line.wrapped !== true || (matchingExpected && rule.ruleInk?.(line) === true))) break;
     if (rule.status?.(line, lines.slice(i + 1)) === true) break;
     if (rule.matchesDraft && !matchingExpected && line.text.trim() !== '') {
@@ -205,20 +204,88 @@ function rowClear(line: StyledLine, rule: ReadingNudgeRule, exactEmpty = false):
   return text === rule.placeholder || (!exactEmpty && rule.anyHintInPlaceholderInk === true);
 }
 
-/** Rejoin only visual composer wraps, allowing a space lost at a wrap edge. */
-export function matchesWrappedDraft(pieces: readonly string[], expected: string): boolean {
-  let positions = new Set([0]);
-  for (const piece of pieces) {
-    const next = new Set<number>();
-    for (const position of positions) {
-      if (expected.startsWith(piece, position)) next.add(position + piece.length);
-      const spaces = /^\s+/u.exec(expected.slice(position))?.[0].length ?? 0;
-      if (spaces > 0 && expected.startsWith(piece, position + spaces)) next.add(position + spaces + piece.length);
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** Paint the expected line into the available cells. A word-wrapping editor
+ * moves an overflowing word to a fresh row and drops its separator there.
+ * Both layouts split oversized words at cell boundaries. */
+function* wrappedPieces(expected: string, room: number, width: number, wrapWords: boolean): Generator<string> {
+  let row = '';
+  let cells = 0;
+  const tokens = wrapWords ? expected.match(/ *[^ ]+| +$/gu) ?? [] : [expected];
+  for (let token of tokens) {
+    if (row && wrapWords && token.startsWith(' ') && token.trimStart() && cells + stringWidth(token) > room) {
+      yield row.trimEnd();
+      row = '';
+      cells = 0;
+      room = width;
+      token = token.replace(/^ +/u, '');
     }
-    positions = next;
-    if (positions.size === 0) return false;
+    for (const { segment } of graphemes.segment(token)) {
+      const size = stringWidth(segment);
+      if (cells + size > room) {
+        yield row.trimEnd();
+        row = '';
+        cells = 0;
+        room = width;
+      }
+      row += segment;
+      cells += size;
+    }
   }
-  return positions.has(expected.length);
+  yield row;
+}
+
+/** Only the right padding of a non-final row is lost to the viewport reader.
+ * Compare complete rows, including leading input spaces and the final tail. */
+export function matchesWrappedDraft(pieces: readonly string[], expected: string, width: number, firstWidth = width,
+  layout: 'cells' | 'cells-or-words' = 'cells-or-words'): boolean {
+  if (!expected || /[\r\n\t]/u.test(expected) || width <= 0 || firstWidth <= 0 || !pieces.length) return false;
+  if (pieces.some((piece, i) => stringWidth(piece) > (i ? width : firstWidth))) return false;
+  if (pieces.length === 1) return pieces[0] === expected;
+  const matches = (wrapWords: boolean) => {
+    let i = 0;
+    for (const piece of wrappedPieces(expected, firstWidth, width, wrapWords)) {
+      if (pieces[i++] !== piece) return false;
+    }
+    return i === pieces.length;
+  };
+  return matches(false) || (layout === 'cells-or-words' && matches(true));
+}
+
+/** Restore spaces beyond the visible text only as far as the insertion point. */
+export function cursorTail(piece: string, column: number | undefined): string {
+  return piece + ' '.repeat(Math.max(0, (column ?? 0) - stringWidth(piece)));
+}
+
+/** A terminal wrap has no application indent. The renderer excludes the
+ * unused cell before a wide glyph from the written spaces at its margin. */
+export function matchesTerminalWrap(rows: readonly StyledLine[], expected: string, prefix: number, cursorX?: number): boolean | undefined {
+  if (rows.length < 2 || !rows.slice(1).every(row => row.wrapped)) return undefined;
+  const text = rows.map((row, i) => i === rows.length - 1 ? cursorTail(row.text, cursorX) :
+    row.text + ' '.repeat(row.wrapPadding ?? 0)).join('');
+  return text.slice(prefix) === expected;
+}
+
+function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number): boolean {
+  const head = rows[0]!.text;
+  const prefix = /^\s*[❯›>][\u00a0 ]?/u.exec(head)?.[0];
+  if (!prefix) return false;
+  const tail = rows.at(-1)!.text;
+  const last = at + rows.length - 1;
+  const cursor = view.cursor?.y === last ? view.cursor.x : undefined;
+  const raw = rows.map(row => row.text);
+  raw[raw.length - 1] = cursorTail(tail, cursor);
+  raw[0] = raw[0]!.slice(prefix.length);
+  if (rows.length === 1) return raw[0] === expected;
+  const physical = matchesTerminalWrap(rows, expected, prefix.length, cursor);
+  if (physical) return true;
+  const end = view.viewportCols ?? stringWidth(view.rows[last + 1] ?? '');
+  const indent = ' '.repeat(stringWidth(prefix));
+  if (physical === undefined && matchesWrappedDraft(raw, expected, end, end - indent.length)) return true;
+  if (!raw.slice(1).every(piece => piece.startsWith(indent))) return false;
+  const pieces = raw.map((piece, i) => i === 0 ? piece : piece.slice(indent.length));
+  return [end, end - 1].some(edge => matchesWrappedDraft(pieces, expected, edge - indent.length));
 }
 
 /**
@@ -278,6 +345,15 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   const lines = unwrapBelowRules(viewport, rule);
   const at = rule.selectComposer?.(lines, view, composer) ?? composerIndex(lines, composer);
   if (at < 0) return 'unknown';
+  if (!rule.selectComposer && reading.frame?.text) {
+    // A second prompt glyph inside the same editor cannot start a new draft.
+    const frame = new RegExp(reading.frame.text, 'u');
+    for (let i = at - 1; i >= 0; i--) {
+      const line = lines[i]!;
+      if (frame.test(line.text) || rule.ruleRows?.some(test => test.test(line.text))) break;
+      if (composer.test(line.text)) return 'draft';
+    }
+  }
   const busy = turnIsBusy(lines, reading, at);
   const checkBusyDraft = rule.draftBeforeBusy === true || (view.whenBusy !== undefined && view.expectedDraft === undefined);
   if (busy && !checkBusyDraft && rule.queueWhileBusy !== true) return 'busy';
@@ -287,7 +363,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     if (checkBusyDraft && region.rows.some(line => !rowClear(line, rule, view.exactEmpty))) return 'draft';
     if (view.whenBusy === 'skip' || rule.queueWhileBusy !== true) return 'busy';
   }
-  if (busy && rule.composerFramed !== true) {
+  if (busy) {
     const below = at + region.rows.length;
     if (!framedByRules(lines, at, below, rule) || rule.queueFooter === undefined ||
       !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';
@@ -298,11 +374,10 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     // prompt glyph and forget the earlier copy still waiting above it.
     if (lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
-    const [first, ...rest] = region.rows;
-    const pieces = [stripGlyph(first?.text ?? ''), ...rest.map(line => line.text.trim())].filter(Boolean);
-    return matchesWrappedDraft(pieces, view.expectedDraft) ? 'ready' : 'draft';
+    return promptDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
   }
-  const clear = region.rows.every((line) => rowClear(line, rule, view.exactEmpty));
+  const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
+    region.rows.slice(1).every(line => line.text.trim() === '');
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';
   return clear ? 'ready' : 'draft';

@@ -8,13 +8,16 @@ import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { eventually } from './helpers.js';
 
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
-export function recordedSession(agent: 'claude' | 'codex' | 'hermes' | 'grok' | 'agy' | 'mimo' = 'claude',
+const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [187, 14], agy: [120, 34],
+  mimo: [95, 28], qoder: [80, 24], muse: [94, 47], opencode: [120, 34], generic: [80, 24] } as const;
+
+export function recordedSession(agent: keyof typeof sizes = 'claude',
   options?: { cols: number; rows: number; waitReady?: boolean }) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];
   const observed: { write(data: string): void } = { write() {} };
-  const [cols, rows] = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [187, 14], agy: [120, 34], mimo: [95, 28] }[agent] as [number, number];
+  const [cols, rows] = sizes[agent];
   const pty = {
     pid: 0, cols: options?.cols ?? cols, rows: options?.rows ?? rows,
     process: 'nudge-recorder', handleFlowControl: false,

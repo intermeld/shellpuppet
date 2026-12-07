@@ -715,19 +715,12 @@ The daemon checks for waiting mail on each screen scan. With an empty composer,
 a supported session receives a line naming the waiting mail and the
 `session_inbox` tool. For example, a parent may see
 `[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
-The message wording for the selected ids sets the width limit. Within that
-limit a nudge can show notice kinds, count messages and notices separately,
-and say how many more entries are waiting. Some agents can queue the line during a running turn.
+The nudge lists up to three entries, includes notice kinds, counts messages
+and notices separately, and reports how many more are waiting. Some agents can queue the line during a running turn.
 A person's draft waits for them to submit or clear it. The daemon types the
 line, waits for the agent's paste window and sends its submit key. Further
 typing and clicks follow the submit. Once the agent confirms delivery, a
 later nudge names only new mail, even during the same turn.
-
-Hermes uses a shorter line when the message wording would wrap and the shorter
-line fits after the prompt at the current pane width. For both messages and
-notices, the shorter line gives the selected ids and the `session_inbox`
-instruction. When Hermes uses a full line, it shows notice wording only if it
-fits on one composer row. Otherwise it uses the usual message wording.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can

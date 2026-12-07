@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
+import { buildNudge } from '../../src/core/mailbox.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 
 // Advance the paste and confirmation timers along with their monotonic clock.
@@ -41,7 +42,7 @@ it('reselects waiting mail at the silent Hermes Tab deadline', async () => {
   // The PTY has produced no bytes since the initial frame. It now accepts the next write.
   f.observed.write = data => { if (data === '\t') f.paint('hermes/queued'); };
   await advance(mail.tick(), 600);
-  expect(f.writes).toEqual([batch.line, '\t', `[ShellPuppet] ${id}, ${later} waiting: read them with session_inbox`, '\t']);
+  expect(f.writes).toEqual([batch.line, '\t', buildNudge(waiting), '\t']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged']);
   expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id, later], count: 2, queued: true } }]);
 });

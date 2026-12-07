@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mailbox nudges recognise the complete draft across wrapped composer rows and retain notice details at narrow pane widths.
+
 ## [0.5.11] - 2026-12-07
 
 Parent notices now withdraw themselves once their condition ends, each parent has at most one unread notice per child, peer messages come first, and a held approval sends one notice instead of one per screen refresh.

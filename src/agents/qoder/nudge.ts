@@ -14,7 +14,9 @@ function placeholderInk(line: StyledLine): boolean {
 export function readiness(view: NudgeView): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
-    continuations: true,
+    ruleRows: [/^\s*[─━]{10,}$/u],
+    ruleInk: line => line.spans.length > 0 &&
+      line.spans.every(span => span.fg === '#959490'),
     placeholderInk,
   });
 }

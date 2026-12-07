@@ -299,11 +299,9 @@ ending the child or moving it to another parent withdraws the old notice.
 Retained history shows its `withdrawn` state and `withdrawalReason`. A notice
 already read keeps its `read` state. Reminders continue until the condition ends. Mail includes the
 child id, label, folder, agent, pause kind, age and recognised safe controls.
-Daemon-generated entries carry structured `notice` metadata. A full nudge
-names notices where the wording fits and includes the child and kind when
-space allows. For example,
+Daemon-generated entries carry structured `notice` metadata. A nudge lists up to
+three entries and names the child and kind for parent notices. For example,
 `[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
-The compact Hermes line gives just the ids and the inbox instruction.
 `session_inbox` gives the full details, including reminders. Each notice
 starts with `Daemon parent notice for episode` and the episode number.
 

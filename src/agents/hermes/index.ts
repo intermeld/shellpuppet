@@ -1,7 +1,7 @@
 import { submittingText } from '../input.js';
 import type { AgentModule } from '../types.js';
 import { composer, readyScreen } from './frame.js';
-import { composerBlock, confirmQueued, mailboxLine, readiness } from './nudge.js';
+import { composerBlock, confirmQueued, readiness } from './nudge.js';
 import { incompleteMenu, prompts } from './prompts.js';
 import { answerFloor, hiddenRanges, reading } from './reading.js';
 
@@ -16,6 +16,6 @@ export const hermes: AgentModule = {
       lines.slice(start).some(line => signature.busy.some(test => context.matches(line, test))),
   },
   input: { submit: { key: '\r', auto: true, delayMs: 150, matches: data => submittingText(data) || /^ +\r$/u.test(data) } },
-  nudge: { readiness, mailboxLine, composerBlock, confirmQueued, queueKey: '\t', queueKeyMayRetainDraft: true },
+  nudge: { readiness, composerBlock, confirmQueued, queueKey: '\t', queueKeyMayRetainDraft: true },
   readiness: { readyScreen: (screen, view) => view ? readiness(view()) === 'ready' : readyScreen(screen) },
 };
