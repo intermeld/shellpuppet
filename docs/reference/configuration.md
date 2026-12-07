@@ -836,6 +836,9 @@ The first takeover in another window or viewer makes the dashboard follow
 that grid. Press Fit or Enlarge, or drag that pane's track with Auto fit on,
 to take it back. A hold continues to protect its grid. Wheel scrolling and
 scrollbar dragging work at the reduced text size.
+While the dashboard or viewer controls the grid, an agent can read at a
+larger size with `terminal_snapshot` and `wider`. A plain agent resize is
+refused. Pass `hold: true` to choose a fixed size.
 Font loading and display-scale changes refresh text fitting. With Auto fit on,
 visible unheld panes, including the Focus main pane, refit their grids to their
 own space; followed grids remain protected. This never pulls the Focus main

@@ -459,8 +459,9 @@ A person can see the session and type as soon as it starts.
   takes `hold: true`, `terminal_resize` takes it too and
   `shellpuppet start --hold` / `shellpuppet resize <id> 120 34 --hold` are the
   CLI forms. A held session refuses viewports outright; session state exposes
-  it as `geometryHeld`. Without `hold`, a `terminal_resize` still sets the
-  grid, and the human's next window move takes it back.
+  it as `geometryHeld`. While a dashboard or viewer fits the grid to a
+  person's window, a plain `terminal_resize` is refused. Use
+  `terminal_snapshot` with `wider` for a temporary read at a larger size.
 
   A viewer sizes nothing until the daemon has told it the session's grid and
   who drives it (design §5). If a grid changes when you did not expect it to,

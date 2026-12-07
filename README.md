@@ -454,9 +454,11 @@ their grid needs it. They may therefore look smaller beside the 80 by 24 panes.
 Wheel scrolling and the history scrollbar remain usable at the reduced size.
 With Auto fit on, an above-floor pane also fits when its live controller leaves
 and no valid dashboard reservation remains. A reserved pane keeps following;
-Fit remains available. An unheld resize through HTTP, MCP or the CLI keeps its
-grid until that pane's next layout change, a deliberate Fit or a later live
-controller's grid choice. After that controller leaves, an above-floor pane
+Fit remains available. While your dashboard or viewer controls the grid, an
+agent can use a wider snapshot to read more or pass `hold: true` to keep a
+fixed size. When no viewport controls the grid, a plain resize through HTTP,
+MCP or the CLI keeps its size until the next layout change, a deliberate Fit
+or a later live controller's grid choice. After that controller leaves, an above-floor pane
 can fit again. Pending automatic fits are checked when the daemon applies them,
 after earlier queued work. Reconnecting a pane does not itself end an explicit
 resize's protection.
