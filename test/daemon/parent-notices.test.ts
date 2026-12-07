@@ -1,6 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import type { ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
@@ -65,6 +65,7 @@ function fixture() {
   };
   cleanups.push(() => { daemon['notices']?.stop(); for (const id of sessions.keys()) daemon['clearPromptGraceCheck'](id); removeTempHome(home); });
   return { daemon, box, parent, child, audit, events, viewer, privateText,
+    history: () => box.log({ participantId: parent.claimId }),
     utcOffset: (ms: number) => { utcOffset = ms; },
     time: (t: number) => { time = t; }, tick: () => daemon['notices']?.tick(),
     inbox: (read = false) => {
@@ -72,6 +73,112 @@ function fixture() {
       return box.inbox(parent.claimId, { markRead: read });
     } };
 }
+
+it('withdraws the unread episode when an answer and an identical new prompt fit between scans', () => {
+  const f = fixture(), c = f.child();
+  c.prompt();
+  const [first] = f.inbox();
+  f.box.markNudged([first!.id]);
+  f.time(65000); c.session.reportInputRevision++; c.prompt();
+  const live = f.inbox();
+  expect(live).toHaveLength(1);
+  expect(live[0]?.notice?.episode).not.toBe(first!.notice!.episode);
+  expect(live[0]?.text).toContain('waiting 0 min');
+  expect(f.box.log()[0]).toMatchObject({ state: 'withdrawn', withdrawalReason: 'episode-replaced' });
+  expect(f.audit).toContainEqual(expect.arrayContaining(['parent-notice', c.session.id,
+    expect.objectContaining({ outcome: 'withdrawn', reason: 'episode-replaced', messageId: first!.id })]));
+  c.session.reportInputRevision++; c.clear();
+  f.time(965000); f.tick();
+  expect(f.inbox()).toEqual([]);
+  expect(f.box.unreadAge(965000)).toEqual([]);
+  expect(f.box.log().at(-1)).toMatchObject({ state: 'withdrawn', withdrawalReason: 'pause-ended' });
+});
+
+it.each([false, true])('preserves the first terminal state when a parent read races withdrawal, read first %s', async readFirst => {
+  const f = fixture(), c = f.child();
+  c.prompt();
+  if (readFirst) {
+    f.box.once('state', () => c.exit());
+    expect(f.inbox(true)).toMatchObject([{ state: 'read' }]);
+  } else {
+    let duringWithdrawal: unknown;
+    f.box.once('state', () => { duringWithdrawal = f.inbox(true); });
+    c.exit();
+    expect(duringWithdrawal).toEqual([]);
+  }
+  expect(f.box.log()[0]?.state).toBe(readFirst ? 'read' : 'withdrawn');
+  expect(f.inbox()).toEqual([]);
+  expect(await f.box.waitForMessage(f.parent.claimId, { timeoutMs: 0 })).toBeUndefined();
+});
+
+it('withdraws notices from each former parent and keeps only the current handover', () => {
+  const f = fixture(), c = f.child(), next = f.child(), last = f.child();
+  const child = f.daemon['manager'].get(c.session.id)!;
+  child.parentKind = 'claim';
+  c.prompt();
+  const move = (actor: string, parent: string) => f.daemon['transfers'].change(
+    'reassign', child.id, f.box.participant(actor), 'client', { parent });
+  expect(move(f.parent.claimId, next.session.id).status).toBe(200);
+  expect(f.inbox()).toEqual([]);
+  expect(f.box.inbox(next.session.id, { markRead: false })).toMatchObject([{ notice: { phase: 'handover', kind: 'prompt' } }]);
+  expect(move(next.session.id, last.session.id).status).toBe(200);
+  expect(f.box.inbox(next.session.id)).toEqual([]);
+  c.session.reportInputRevision++; c.clear();
+  expect(f.box.inbox(last.session.id)).toEqual([]);
+  expect(f.box.log().map(m => m.state)).toEqual(['withdrawn', 'withdrawn', 'withdrawn']);
+});
+
+it('keeps the new episode when an older scan resumes after the prompt changes', async () => {
+  const f = fixture(), child = renderedChild(f, 'generic', 70);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const draw = (question: string) => child['renderer'].write('\x1b[2J\x1b[H' + question + '? [y/n]');
+  try {
+    await draw('First decision');
+    await f.daemon['scanForPromptStalls']();
+    const capture = child.snapshot.bind(child);
+    vi.spyOn(child, 'snapshot').mockImplementationOnce(async (...args) => {
+      const previous = await capture(...args);
+      await draw('Next decision');
+      f.daemon['refreshWaitingReport'](child);
+      return previous;
+    });
+    await f.daemon['scanForPromptStalls']();
+    expect(f.history().map(m => m.state)).toEqual(['withdrawn', 'waiting']);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.question).toContain('Next decision');
+  } finally { await child['renderer'].dispose(); }
+});
+
+it('replaces an unread handover without a pause when the first prompt arrives', () => {
+  const f = fixture(), c = f.child(), dest = f.child();
+  const child = f.daemon['manager'].get(c.session.id)!;
+  child.parentKind = 'claim';
+  const change = f.daemon['transfers'].change('reassign', child.id, f.box.participant(f.parent.claimId),
+    'client', { parent: dest.session.id });
+  expect(change.status).toBe(200);
+  const inbox = () => f.box.inbox(dest.session.id, { markRead: false });
+  expect(inbox()).toMatchObject([{ notice: { phase: 'handover' } }]);
+  expect(inbox()[0]?.notice?.episode).toBeUndefined();
+  c.prompt();
+  expect(inbox()).toMatchObject([{ notice: { phase: 'first', kind: 'prompt' } }]);
+  expect(f.box.outbox(child.id)[0]).toMatchObject({ state: 'withdrawn', withdrawalReason: 'episode-replaced' });
+  c.exit();
+  expect(inbox()).toEqual([]);
+});
+
+it('withdraws the notice before the process-tree kill finishes', async () => {
+  const f = fixture(), c = f.child();
+  c.prompt();
+  let finish!: (ok: boolean) => void;
+  vi.spyOn(f.daemon['manager'], 'kill').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const path = '/sessions/' + c.session.id;
+  const killing = f.daemon['handleClientRequest']({ method: 'DELETE', headers: {} } as IncomingMessage,
+    { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, new URL(path, 'http://localhost'),
+    ['sessions', c.session.id], 'client');
+  try {
+    expect(f.inbox()).toEqual([]);
+    expect(f.history()).toMatchObject([{ state: 'withdrawn', withdrawalReason: 'child-ended' }]);
+  } finally { finish(true); await killing; }
+});
 
 it('delivers a pending handover after the pause clears and cancels a superseded destination', () => {
   const f = fixture(), c = f.child(), incoming = f.child(), next = f.child();
@@ -175,7 +282,7 @@ it('delivers first, 15 and 30 minute notices through a claimed inbox even after 
   expect(f.inbox()[0]?.text).toContain('waiting 30 min');
   expect(JSON.stringify([first, f.inbox(), f.audit, buildNudge(first)])).not.toContain(f.privateText);
   c.exit(); f.time(2705000); f.tick();
-  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()).toEqual([]);
 });
 
 it('opens a fresh decision when a resize changes a visible radio marker', () => {
@@ -188,11 +295,12 @@ it('opens a fresh decision when a resize changes a visible radio marker', () => 
   f.time(9600); c.clear();
   f.time(9800); c.show(['Generated request?', '1 (○) Alpha', '2 (•) Beta'].join('\n'), 'grok');
   expect(c.age()).toBe(0);
-  const second = f.inbox()[1]?.notice?.episode;
+  const second = f.inbox()[0]?.notice?.episode;
   expect(second).toBeDefined();
   expect(second).not.toBe(serial);
   f.time(909800); f.tick();
-  expect(f.inbox().map(m => m.notice?.episode)).toEqual([serial, second, second]);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([serial, second, second]);
+  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['reminder']);
 });
 
 it('reports fixed OpenCode controls without a selection, private request or display controls', () => {
@@ -207,7 +315,7 @@ it('reports fixed OpenCode controls without a selection, private request or disp
   expect(mail?.text).not.toMatch(/[\n\u202e]/u);
   expect(JSON.stringify([mail, f.audit])).not.toContain(f.privateText);
   c.show(['  ┃  △ Permission required', '  ┃  Another generated request', '  ┃  Allow once   Always allow   Reject'].join('\n'), 'opencode');
-  const second = f.inbox()[1];
+  const second = f.inbox()[0];
   expect(second?.notice?.episode).toBeDefined();
   expect(second?.notice?.episode).not.toBe(mail?.notice?.episode);
 });
@@ -237,11 +345,11 @@ it('takes the settled stall age and cancels the covered prompt', () => {
   c.prompt(); f.time(6000);
   const stall = { reason: 'server-lost', description: f.privateText, since: new Date(5000).toISOString() };
   c.stall(stall); c.stall(stall);
-  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['prompt', 'stalled']);
+  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['stalled']);
   expect(JSON.stringify(f.audit)).toContain('"ageMs":1000');
-  expect(f.inbox()[1]?.text).not.toContain(f.privateText);
+  expect(f.inbox()[0]?.text).not.toContain(f.privateText);
   c.stall(); f.time(906000); f.tick();
-  expect(f.inbox()).toHaveLength(2);
+  expect(f.inbox()).toEqual([]);
 });
 
 it('retries denied and disabled mail on config changes and coalesces full-inbox retries', () => {
@@ -273,14 +381,15 @@ it('wakes a waiting reader before audit recovery and retries only its metadata a
   expect((await waiting)?.id).toBe('m1');
   c.exit();
   f.time(10000); f.tick();
-  expect(f.daemon['notices'].counts.pendingAudits).toBe(1);
+  expect(f.daemon['notices'].counts.pendingAudits).toBe(2);
   f.daemon['appendNoticeAudit'] = append;
   f.time(15000); f.tick(); f.tick();
   expect(f.daemon['notices'].counts.pendingAudits).toBe(0);
   expect(f.audit.filter(a => Array.isArray(a) && a[1] === 'parent-notice')).toMatchObject([
     ['daemon', 'parent-notice', c.session.id, { messageId: 'm1', outcome: 'accepted' }],
+    ['daemon', 'parent-notice', c.session.id, { messageId: 'm1', outcome: 'withdrawn', reason: 'child-ended' }],
   ]);
-  expect(f.inbox().map(m => m.id)).toEqual(['m1']);
+  expect(f.inbox()).toEqual([]);
   expect(JSON.stringify(f.audit)).not.toContain(f.privateText);
 });
 
@@ -332,8 +441,9 @@ it('shares one freed slot between overdue reminders and first notices and coales
   const f = fixture();
   const early = f.child(), next = f.child();
   early.prompt(); next.prompt();
+  f.inbox(true);
   const name = f.box.participant(f.parent.claimId)!.name;
-  for (let i = 0; i < 198; i++) f.box.send(early.session.id, name, 'generated');
+  for (let i = 0; i < MAX_INBOX_MESSAGES; i++) f.box.send(early.session.id, name, 'generated');
   f.time(905000); f.tick();
   f.time(905100);
   const late = f.child();
@@ -408,11 +518,11 @@ it('distinguishes generated approval stages with identical controls and omits ca
   const captured = dialogPrompt(['Generated title', 'Option ' + f.privateText], custom.dialogs);
   expect(captured?.options).toEqual(['Option ' + f.privateText]);
   f.daemon['updatePromptState'](c.session as unknown as Session, captured);
-  expect(new Set(f.inbox().map(m => m.notice?.episode)).size).toBe(3);
-  expect(JSON.stringify([f.inbox(), f.audit])).not.toContain(f.privateText);
+  expect(new Set(f.history().map(m => m.notice?.episode)).size).toBe(3);
+  expect(JSON.stringify([f.history(), f.audit])).not.toContain(f.privateText);
   f.daemon['updatePromptState'](c.session as unknown as Session, null, true);
   f.time(905000); f.tick();
-  expect(f.inbox()).toHaveLength(3);
+  expect(f.inbox()).toEqual([]);
 });
 
 it.each([1, 30, 200])('measures a burst of %i notices separately from guarded three-id wake-ups', async count => {
@@ -530,24 +640,25 @@ it('starts the reminder clock at insertion before observers and acceptance audit
   f.daemon['notices'].configure(1);
   f.box.on('message', () => {
     times.push(f.daemon['monotonic']());
-    if (times.length === 1) f.time(8000);
+    if (times.length === 1) f.time(10000);
   });
   const append = f.daemon['appendNoticeAudit']!;
   f.daemon['appendNoticeAudit'] = (...args) => {
-    if (times.length === 1) f.time(10000);
+    if (args[3]?.['messageId'] === 'm1' && args[3]?.['outcome'] === 'accepted') f.time(8000);
     append(...args);
   };
   c.prompt();
   f.time(64999); f.tick(); f.time(65000); f.tick();
-  expect(times).toEqual([5000, 65000]);
+  expect(times).toEqual([8000, 65000]);
   expect(f.daemon['notices'].counts.maxLatenessMs).toBe(0);
 
   const closing = fixture(), child = closing.child();
   closing.box.once('message', () => closing.daemon['endMailboxParticipant'](closing.parent.claimId));
   child.prompt();
   const outcomes = closing.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice');
-  expect(outcomes).toHaveLength(1);
-  expect((outcomes[0] as unknown[])[3]).toMatchObject({ outcome: 'accepted', phase: 'first' });
+  expect(outcomes).toHaveLength(2);
+  expect(outcomes).toContainEqual(expect.arrayContaining([expect.objectContaining({ outcome: 'accepted', phase: 'first' })]));
+  expect(outcomes).toContainEqual(expect.arrayContaining([expect.objectContaining({ outcome: 'withdrawn', reason: 'parent-ended' })]));
 });
 
 it('discards a due notice when the current screen clears or the native program ends', () => {
@@ -615,26 +726,26 @@ it('compares complete OpenCode rows including aligned columns and hard breaks', 
   };
   show(['inspect "a b"             status A']);
   show(['inspect "a b"             status B']);
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   show(['inspect "a  b"             status B']);
-  expect(f.inbox()).toHaveLength(3);
+  expect(f.history()).toHaveLength(3);
   show(['inspect', '"a  b"             status C']);
-  expect(f.inbox()).toHaveLength(4);
+  expect(f.history()).toHaveLength(4);
   show(['inspect "a        b"             status C']);
-  expect(f.inbox()).toHaveLength(5);
+  expect(f.history()).toHaveLength(5);
   show(['inspect "unfinished value']);
   show(['inspect "unfinished value']);
-  expect(f.inbox()).toHaveLength(6);
+  expect(f.history()).toHaveLength(6);
   show(['inspect "unfinished  value']);
-  expect(f.inbox()).toHaveLength(7);
+  expect(f.history()).toHaveLength(7);
   show(['inspect        first-file']);
   show(['inspect        second-file']);
-  expect(f.inbox()).toHaveLength(9);
+  expect(f.history()).toHaveLength(9);
   for (const suffix of ['one', 'two']) {
     c.show(['  ┃  △ Permission required        Esc to close', '  ┃  inspect generated-input-with-a-long-name-' + suffix,
       '  ┃   Allow once   Reject'].join('\n'), 'opencode');
   }
-  expect(f.inbox()).toHaveLength(11);
+  expect(f.history()).toHaveLength(11);
 });
 
 it.each(['inbox', 'global'] as const)('saves freed bytes for the older notice at the %s byte cap', scope => {
@@ -685,7 +796,7 @@ it('classifies the old Grok command box as permission and ordinary radio choices
     '  │', '  │  1 (●) Continue', '  │  2 (○) Cancel'].join('\n');
   c.show(box, 'grok');
   c.show('Generated choice?\n1 (●) First\n2 (○) Second', 'grok');
-  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['permission', 'prompt']);
+  expect(f.history().map(m => m.notice?.kind)).toEqual(['permission', 'prompt']);
   expect(JSON.stringify([f.inbox(), f.audit])).not.toContain(f.privateText);
 });
 
@@ -698,7 +809,7 @@ it.each([
     c.show(['  ┃  △ Permission required', ...rows(name).map(row => '  ┃  ' + row), '  ┃   Allow once   Reject'].join('\n'), 'opencode');
     f.time(8500);
   }
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(c.age()).toBe(0);
 });
 
@@ -709,7 +820,7 @@ it('keeps every column of the prompt rows after wide characters', () => {
       '  ┃   Allow once   Reject'].join('\n'), 'opencode');
     f.time(8500);
   }
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(c.age()).toBe(0);
 });
 
@@ -721,7 +832,7 @@ it.each([false, true])('keeps different Grok commands apart with a headline pres
   }
   c.show(controls.join('\n'), 'grok');
   f.time(905000); f.tick();
-  expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([
     ['permission', 'first'], ['permission', 'first'], ['prompt', 'first'], ['prompt', 'reminder'],
   ]);
 });
@@ -737,7 +848,7 @@ it('preserves significant spaces in question text, command rows and options', ()
   const screens = ['Use "a b"? [y/n]', 'Use "a  b"? [y/n]', 'Allow command?\n1 (●) Use a b\n2 (○) Stop',
     'Allow command?\n1 (●) Use a  b\n2 (○) Stop'];
   for (const screen of screens) c.show(screen, 'generic');
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(screens.map(() => 'first'));
+  expect(f.history().map(m => m.notice?.phase)).toEqual(screens.map(() => 'first'));
 });
 
 it('starts a new age for a decision observed during a paste before the remaining chunks arrive', async () => {
@@ -755,7 +866,7 @@ it('starts a new age for a decision observed during a paste before the remaining
     expect(chunks).toBe(4);
     expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first']);
     f.time(9000); await live.resize(90, 24); observe();
-    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
     expect(c.age()).toBe(0);
   } finally { await live['renderer'].dispose(); }
 });
@@ -805,7 +916,7 @@ it('installs the live reminder interval before a changed rule opens another chil
       text: JSON.stringify({ supervision: { reminderMinutes: minutes }, messaging: { enabled: true, allow: ['parent-child'] },
         prompts: { dialogs } }), current: () => true, recheckDirectory: () => Promise.resolve(true),
     }));
-  const mail = () => f.inbox().map(m => [m.from.id, m.notice?.phase]);
+  const mail = () => f.history().map(m => [m.from.id, m.notice?.phase]);
   try {
     await apply(1, []);
     older.prompt(); newer.show('Generated approval\nAllow    Decline', 'generic');
@@ -836,7 +947,7 @@ it('captures changes to a command above a later question-shaped operand in a Gro
     c.show(['  │', '  │  > Allow this command?', '  │  $ inspect ' + stage, '  │  : "why?"', '  │',
       '  │  1 (●) Allow', '  │  2 (○) Deny'].join('\n'), 'grok');
   }
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
 });
 
 it('keeps a possible continuation aligned with the title annotation', () => {
@@ -845,7 +956,7 @@ it('keeps a possible continuation aligned with the title annotation', () => {
     c.show(['  ┃  △ Permission required'.padEnd(42) + 'Annotation', '  ┃  $ inspect',
       '  ┃'.padEnd(42) + operand, '  ┃   Allow once   Reject'].join('\n'), 'opencode');
   }
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
 });
 
 it('opens a new episode on resize when the session cannot confirm the reflow', () => {
@@ -853,7 +964,7 @@ it('opens a new episode on resize when the session cannot confirm the reflow', (
   c.prompt();
   Object.assign(c.session, { canCarryResize: undefined });
   f.time(9000); c.session.reportResizeRevision++; c.prompt();
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(c.age()).toBe(0);
 });
 
@@ -953,7 +1064,7 @@ it.each([
   c.show(frame('first.txt').join('\n'), agent);
   f.time(8500);
   c.show(frame('next.txt').join('\n'), agent);
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(c.age()).toBe(0);
 });
 
@@ -974,7 +1085,7 @@ it('preserves one versus two written spaces at a real Grok command wrap', async 
     }
     expect(identities[0]).toBeDefined();
     expect(identities[1]).not.toBe(identities[0]);
-    expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
+    expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
   } finally { await renderer.dispose(); }
 });
@@ -986,7 +1097,7 @@ it('uses a neutral Grok notice when the command boundary scrolls out of view', (
   c.show(['  │', ...command].join('\n'), 'grok');
   c.show(command.join('\n'), 'grok');
   c.show(radios.join('\n'), 'grok');
-  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['permission', 'prompt', 'prompt']);
+  expect(f.history().map(m => m.notice?.kind)).toEqual(['permission', 'prompt', 'prompt']);
 });
 
 it('keeps cropped Grok prose out of the filtered screen and waiting headline', async () => {
@@ -1105,7 +1216,7 @@ it.each([
       await live['renderer'].write('\x1b[2J\x1b[H' + frame(pass).join('\r\n'));
       await f.daemon['scanForPromptStalls']();
     }
-    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
   } finally { await live['renderer'].dispose(); }
 });
@@ -1125,7 +1236,7 @@ it('uses the raw cells captured with the scanned frame when output changes befor
     });
     await f.daemon['scanForPromptStalls']();
     f.time(8500); await f.daemon['scanForPromptStalls']();
-    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
   } finally { await live['renderer'].dispose(); }
 });
@@ -1168,7 +1279,7 @@ it('keeps the displayed question and its own age together when admission opens t
   c.show(first, 'generic'); f.time(64000); c.show(first, 'generic');
   expect(list()).toEqual([first, 59000]);
   f.time(65000); c.session.getScreen = () => second; f.tick();
-  expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(list()).toEqual([first, 60000]);
   f.time(66000); c.show(second, 'generic');
   expect(list()).toEqual([second, 1000]);
@@ -1180,7 +1291,7 @@ it('keeps a Grok price question neutral when the dollar sign occurs inside the q
   for (const text of ['Choose a budget?', 'Choose a budget under $25?', '$25 or less?', '$ inspect sample', '$sample = 1']) {
     c.show(['  │', '  │  ' + text, ...radios].join('\n'), 'grok');
   }
-  expect(f.inbox().map(m => m.notice?.kind)).toEqual(['prompt', 'prompt', 'prompt', 'permission', 'permission']);
+  expect(f.history().map(m => m.notice?.kind)).toEqual(['prompt', 'prompt', 'prompt', 'permission', 'permission']);
 });
 
 it('keeps the displayed question and its own age paired while the previous alert is retracted', () => {
@@ -1224,7 +1335,7 @@ it.each(['after capture', 'queued press and release'])('counts accepted mouse in
     f.time(10000);
     await draw(question);
     await f.daemon['scanForPromptStalls']();
-    expect(f.inbox().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
   } finally { await child['renderer'].dispose(); }
 });
@@ -1243,7 +1354,7 @@ it.each(['$sample = 1', '$env:SAMPLE = 1', '$sample += 1', '$env:SAMPLE ??= 1'])
         expect(hideReasoning(child['renderer'].styledLines().lines, signatureFor('grok')!)?.lines.join('\n')).toContain(text);
         f.time(8500);
       }
-      expect(f.inbox().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
+      expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
       expect(f.inbox().some(m => m.text.includes(command))).toBe(false);
     } finally { await child['renderer'].dispose(); }
 });
@@ -1314,7 +1425,7 @@ it.each(['resize', 'restore', 'clear'])('installs the current grid after a scan 
     f.time(11000);
     await draw(first);
     await f.daemon['scanForPromptStalls']();
-    expect(f.inbox().map(m => m.notice?.phase)).toEqual(change === 'clear' ? ['first', 'first'] : ['first', 'first', 'first']);
+    expect(f.history().map(m => m.notice?.phase)).toEqual(change === 'clear' ? ['first', 'first'] : ['first', 'first', 'first']);
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
   } finally { await child['renderer'].dispose(); }
 });

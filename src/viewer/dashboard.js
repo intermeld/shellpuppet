@@ -138,7 +138,8 @@
       row.className = 'message-row';
       row.dataset.messageId = entry.id;
       row.setAttribute('aria-current', String(entry.id === messageSelection));
-      row.textContent = `${participantLabel(entry.from)} → ${participantLabel(entry.to)} · ${new Date(entry.time).toLocaleString()} · ${entry.id} · ${entry.state}`;
+      const state = entry.withdrawalReason ? `${entry.state} (${entry.withdrawalReason})` : entry.state;
+      row.textContent = `${participantLabel(entry.from)} → ${participantLabel(entry.to)} · ${new Date(entry.time).toLocaleString()} · ${entry.id} · ${state}`;
       row.addEventListener('click', () => { messageSelection = entry.id; renderMessages(); });
       const listItem = document.createElement('li');
       listItem.append(row);

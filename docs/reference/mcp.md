@@ -52,13 +52,18 @@ use `session_send(to, text)` and read its own
 `session_wait_message(from?, timeoutMs?)` waits for the next unread message
 without marking it read. The timeout is capped at five minutes.
 `from` is a participant id or the name that participant holds now.
+Inbox reads and waits select ordinary messages first, in send order, then live
+parent notices in send order. The inbox applies its limit after ordering. When
+notices are present, both results give the total number of unread notices in
+the inbox before the read, including notices outside the limit or sender filter.
 
 An MCP server running outside a daemon session may call `session_claim(name)`
 to hold a name, then use the same messaging tools. `session_release()` frees
 the name. Agents should use this tool so the claim code stays in the MCP server's memory.
 If the code is lost, call `session_claim` with the same `name` and `replace: true`.
-The old code expires immediately. The new claim receives the waiting and nudged
-messages and keeps any launch grant on the name. A session keeps its own name.
+The old code expires immediately. The new claim receives waiting and nudged
+peer messages and keeps any launch grant on the name. Ending the old parent
+link withdraws its unread notices. A session keeps its own name.
 If the required audit write fails, the tool returns an error and the old claim
 keeps its inbox and event stream. When the daemon supplies recovery advice,
 the tool returns it in a second text item after the error message.
@@ -287,7 +292,12 @@ Invalid proof returns 403.
 Outside agents can use `session_claim` before starting their delegate. With
 messaging enabled and a permitted route, `session_wait_message` waits for the
 first notice or a reminder. Follow the wait with `session_inbox` using
-`markRead: true` to advance beyond that unread message. Reminders continue until the condition ends. Mail includes the
+`markRead: true` to advance beyond that unread message. Each child has one
+live unread notice per parent. Its next reminder or new pause replaces the
+previous unread notice. Answering or clearing the prompt, clearing a stall,
+ending the child or moving it to another parent withdraws the old notice.
+Retained history shows its `withdrawn` state and `withdrawalReason`. A notice
+already read keeps its `read` state. Reminders continue until the condition ends. Mail includes the
 child id, label, folder, agent, pause kind, age and recognised safe controls.
 Daemon-generated entries carry structured `notice` metadata. A full nudge
 names notices where the wording fits and includes the child and kind when

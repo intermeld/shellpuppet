@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- Each parent has at most one unread notice per child. Answering a prompt, clearing a stall, ending the child or changing its parent withdraws the old notice. Peer messages come first in inbox reads and waits, which also report the number of live notices.
+
 ## [0.5.10] - 2026-12-07
 
 Sessions can now be adopted by, or reassigned to, another live parent, with an audited handover, and parent notices are worded as notices rather than messages in mailbox nudges.

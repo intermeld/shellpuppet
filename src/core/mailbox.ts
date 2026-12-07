@@ -5,11 +5,12 @@
  * The rules this module owns:
  * - A message is bound to the recipient INSTANCE that held the name when it
  *   was sent. If that participant ends before reading, the message becomes
- *   `not-delivered`. Explicit replacement of a live claim carries unread mail.
- * - States: `waiting` -> `nudged` -> `read`, or `not-delivered`.
+ *   `not-delivered`. Explicit replacement of a live claim carries unread peer mail.
+ * - Unread mail can become read or not-delivered. A resolved parent notice
+ *   becomes withdrawn and remains available in bounded history.
  * - One message holds at most 16 KiB of UTF-8 text. Each recipient holds at
  *   most 200 messages and 1 MiB of text; when a send would pass those, the
- *   oldest READ messages are dropped to make room, unread messages are never
+ *   oldest read or withdrawn entries are dropped to make room, unread peers are never
  *   dropped, and a send that still does not fit is refused.
  * - Everything lives in memory: a daemon restart clears the mailbox.
  *
@@ -70,7 +71,14 @@ export interface SessionRegistration {
   role?: 'chair' | 'delegate';
 }
 
-export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered';
+export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered' | 'withdrawn';
+
+export type WithdrawalReason = 'pause-ended' | 'episode-replaced' | 'reminder-replaced' |
+  'child-ended' | 'parent-ended' | 'parent-changed' | 'daemon-stopped';
+
+function unread(state: MessageState): boolean {
+  return state === 'waiting' || state === 'nudged';
+}
 
 export type PauseKind = 'permission' | 'prompt' | 'stalled';
 
@@ -84,6 +92,7 @@ export interface ParentNoticeMetadata {
 
 /** A message as a reader sees it: everything, text included. */
 export interface MailboxEntry {
+  withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
   id: string;
   from: ParticipantRef;
@@ -121,6 +130,7 @@ export interface MailboxMessageEvent {
 
 /** The `state` event: a message moved between states. */
 export interface MailboxStateEvent {
+  withdrawalReason?: WithdrawalReason;
   id: string;
   state: MessageState;
 }
@@ -162,6 +172,9 @@ export class MailboxByteLimitError extends MailboxError {
 export type MessagingPolicy = (from: ParticipantRef, to: ParticipantRef) => boolean;
 
 export interface MailboxDeps {
+  onWithdraw?: (record: ParentNoticeMetadata & {
+    messageId: string; child: string; recipient: string; reason: WithdrawalReason;
+  }) => void;
   /** Whether the configuration switches messaging on. */
   enabled: boolean;
   policy?: MessagingPolicy;
@@ -193,6 +206,7 @@ interface ParticipantRecord {
 }
 
 interface StoredMessage {
+  withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
   unknownHoldReported?: true;
   id: string;
@@ -239,7 +253,7 @@ export class Mailbox extends EventEmitter {
   private seq = 0;
   private generation = 0;
 
-  constructor(deps: MailboxDeps) {
+  constructor(private readonly deps: MailboxDeps) {
     super();
     this.enabled = deps.enabled;
     // An absent policy refuses everything: the safe default.
@@ -267,7 +281,7 @@ export class Mailbox extends EventEmitter {
       if (count > MAX_OUTBOX_TOMBSTONES) this.messages.splice(index, 1);
     }
     let bytes = this.messages.reduce((sum, message) => sum + message.bytes, 0);
-    for (const state of ['not-delivered', 'read'] as const) {
+    for (const state of ['not-delivered', 'withdrawn', 'read'] as const) {
       for (let index = 0; index < this.messages.length &&
         (this.messages.length > MAX_MAILBOX_MESSAGES || bytes > MAX_MAILBOX_BYTES);) {
         const message = this.messages[index];
@@ -409,7 +423,9 @@ export class Mailbox extends EventEmitter {
     // Finish required writes before retiring the old reader or changing delivery.
     options.beforeCommit?.(next, previousId);
     if (previousId !== undefined) {
-      for (const message of this.unreadFor(previousId)) message.toId = claimId;
+      for (const message of this.unreadFor(previousId)) {
+        if (!message.notice) message.toId = claimId;
+      }
       this.end(previousId);
     }
     this.participants.set(claimId, { ...next, kind: 'claim', generation: ++this.generation });
@@ -471,12 +487,16 @@ export class Mailbox extends EventEmitter {
   end(participantId: string): void {
     const record = this.participants.get(participantId);
     if (record === undefined) return;
-    const changed: MailboxStateEvent[] = [];
+    const changed: StoredMessage[] = [];
     for (const message of this.messages) {
-      if (message.toId === participantId && message.state !== 'read' && message.state !== 'not-delivered') {
+      if (!unread(message.state)) continue;
+      if (message.notice && (message.from.id === participantId || message.toId === participantId)) {
+        message.state = 'withdrawn';
+        message.withdrawalReason = message.from.id === participantId ? 'child-ended' : 'parent-ended';
+      } else if (message.toId === participantId) {
         message.state = 'not-delivered';
-        changed.push({ id: message.id, state: 'not-delivered' });
-      }
+      } else continue;
+      changed.push(message);
     }
     for (let index = this.messages.length - 1; index >= 0; index--) {
       const message = this.messages[index];
@@ -488,21 +508,42 @@ export class Mailbox extends EventEmitter {
     this.participants.delete(participantId);
     if (this.byName.get(record.name) === participantId) this.byName.delete(record.name);
     this.trimHistory();
-    // One subscriber must not interrupt shutdown or prevent another from seeing it.
-    for (const event of changed) {
-      for (const listener of this.rawListeners('state')) {
-        try { listener.call(this, event); } catch { /* Event subscribers are independent. */ }
-      }
-    }
+    for (const message of changed) this.publishDisposition(message);
   }
 
   // ------------------------------------------------------------------ sending
+
+  withdrawNotices(reason: WithdrawalReason, match: { child?: string; recipient?: string; episode?: number }): void {
+    const changed: StoredMessage[] = [];
+    for (const message of this.messages) {
+      if (message.notice && unread(message.state) &&
+        (match.child === undefined || message.from.id === match.child) &&
+        (match.recipient === undefined || message.toId === match.recipient) &&
+        (match.episode === undefined || message.notice.episode === match.episode)) {
+        message.state = 'withdrawn';
+        message.withdrawalReason = reason;
+        changed.push(message);
+      }
+    }
+    for (const message of changed) this.publishDisposition(message);
+  }
+
+  private publishDisposition(message: StoredMessage): void {
+    const { id, state, withdrawalReason } = message;
+    if (message.notice && withdrawalReason) this.deps.onWithdraw?.({
+      ...message.notice, messageId: id, child: message.from.id, recipient: message.toId, reason: withdrawalReason,
+    });
+    const event = { id, state, ...(withdrawalReason && { withdrawalReason }) };
+    for (const listener of this.rawListeners('state')) {
+      try { listener.call(this, event); } catch { /* Event subscribers are independent. */ }
+    }
+  }
 
   send(fromId: string, toName: string, text: string, now?: number, admission?: {
     recipient: string;
     notice: ParentNoticeMetadata;
     beforeInsert?: (time: number) => void;
-    inserted?: () => void;
+    inserted?: (id: string) => void;
     reserved?: ReservedBytes;
   }): SendResult {
     const from = this.participants.get(fromId);
@@ -538,19 +579,20 @@ export class Mailbox extends EventEmitter {
       );
     }
 
-    // Make room, oldest READ message first. Unread messages are never dropped,
-    // so a send that still does not fit is refused and drops nothing.
+    // Plan the replacement and eviction together. A refused reminder leaves
+    // the previous notice live, even when it could have used its space.
     const held = this.messages.filter(
       (message) => message.toId === to.id && message.state !== 'not-delivered',
     );
-    const readHeld = held.filter((message) => message.state === 'read');
+    const previous = admission && held.find(m => m.notice && m.from.id === fromId && unread(m.state));
+    const reclaimable = held.filter(m => m.state === 'read' || m.state === 'withdrawn' || m === previous);
     let count = held.length + 1;
     let totalBytes = bytes;
     for (const message of held) totalBytes += message.bytes;
     const inboxLimit = MAX_INBOX_BYTES - (admission?.reserved?.inbox ?? 0);
     const globalLimit = MAX_MAILBOX_BYTES - (admission?.reserved?.global ?? 0);
     const dropped = new Set<StoredMessage>();
-    for (const message of readHeld) {
+    for (const message of reclaimable) {
       if (count <= MAX_INBOX_MESSAGES && totalBytes <= inboxLimit) break;
       dropped.add(message);
       count -= 1;
@@ -565,10 +607,11 @@ export class Mailbox extends EventEmitter {
     // Plan global eviction before changing anything. A refused send drops nothing.
     let globalCount = this.messages.length - dropped.size + 1;
     let globalBytes = bytes + this.messages.reduce((sum, item) => sum + (dropped.has(item) ? 0 : item.bytes), 0);
-    for (const state of ['not-delivered', 'read'] as const) {
+    for (const state of ['not-delivered', 'withdrawn', 'read'] as const) {
       for (const item of this.messages) {
         if (globalCount <= MAX_MAILBOX_MESSAGES && globalBytes <= globalLimit) break;
-        if (item.state !== state || dropped.has(item)) continue;
+        const plannedState = item === previous ? 'withdrawn' : item.state;
+        if (plannedState !== state || dropped.has(item)) continue;
         dropped.add(item);
         globalCount--;
         globalBytes -= item.bytes;
@@ -600,7 +643,13 @@ export class Mailbox extends EventEmitter {
     retained.push(message);
     this.messages = retained;
     this.seq = sequence;
-    admission?.inserted?.();
+    const replaced = previous && unread(previous.state) ? previous : undefined;
+    if (replaced) {
+      replaced.state = 'withdrawn';
+      replaced.withdrawalReason = admission?.notice.phase === 'reminder' ? 'reminder-replaced' : 'episode-replaced';
+    }
+    admission?.inserted?.(message.id);
+    if (replaced) this.publishDisposition(replaced);
     this.trimHistory();
     const event = {
       id: message.id,
@@ -612,16 +661,20 @@ export class Mailbox extends EventEmitter {
     for (const listener of this.rawListeners('message')) {
       try { listener.call(this, event); } catch { /* Notify the remaining observers. */ }
     }
-    this.wake(message);
+    // An observation can be superseded synchronously during the same scan.
+    // Let pending readers choose from the settled inbox before returning a notice.
+    if (message.notice) queueMicrotask(() => this.wake(message));
+    else this.wake(message);
     return { id: message.id, to: { id: to.id, name: to.name }, state: 'waiting' };
   }
 
   /** Wake every matching waiter; waiting does not mark the message read. */
   private wake(message: StoredMessage): void {
+    if (message.notice && !unread(message.state)) return;
     for (const waiter of this.waiters) {
       if (waiter.readerId !== message.toId) continue;
       if (waiter.from !== undefined && waiter.from !== message.from.id) continue;
-      waiter.settle(message);
+      waiter.settle(message.notice ? this.unreadFor(waiter.readerId, waiter.from)[0] : message);
     }
   }
 
@@ -658,9 +711,19 @@ export class Mailbox extends EventEmitter {
     return this.messages.filter(
       (message) =>
         message.toId === readerId &&
-        (message.state === 'waiting' || message.state === 'nudged') &&
+        unread(message.state) &&
         (from === undefined || message.from.id === from),
-    );
+    ).sort((a, b) => Number(!!a.notice) - Number(!!b.notice));
+  }
+
+  liveNoticeCount(readerId: string): number {
+    return this.messages.filter(m => m.toId === readerId && m.notice && unread(m.state)).length;
+  }
+
+  /** The nudge can count notices beyond its listed ids. Retain their identities across eviction. */
+  noticeNudgeGuard(readerId: string): () => boolean {
+    const notices = this.messages.filter(m => m.notice && m.toId === readerId && m.state === 'waiting');
+    return () => notices.every(m => m.state === 'waiting');
   }
 
   private static entry(message: StoredMessage): MailboxEntry {
@@ -670,13 +733,14 @@ export class Mailbox extends EventEmitter {
       to: { id: message.toId, name: message.toName },
       time: message.time,
       text: message.text,
+      ...(message.withdrawalReason ? { withdrawalReason: message.withdrawalReason } : {}),
       ...(message.notice ? { notice: { ...message.notice } } : {}),
       state: message.state,
     };
   }
 
   /**
-   * The reader's unread messages, oldest first. `markRead` (the default)
+   * The reader's unread peers, then notices, oldest first within each group. `markRead` (the default)
    * marks the returned messages read; `limit` bounds how many are returned,
    * and marked.
    */
@@ -685,8 +749,8 @@ export class Mailbox extends EventEmitter {
     const unread = this.unreadFor(readerId);
     const chosen = limit === undefined ? unread : unread.slice(0, Math.max(0, limit));
     if (markRead) {
+      for (const message of chosen) message.state = 'read';
       for (const message of chosen) {
-        message.state = 'read';
         this.emit('state', { id: message.id, state: 'read' });
       }
     }

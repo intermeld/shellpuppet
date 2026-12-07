@@ -69,6 +69,8 @@ interface PromptFrame {
 }
 
 interface MailNudge {
+  /** Recheck the selected parent notices before typing or submitting this line. */
+  current?: () => boolean;
   line: string;
   ids: string[];
   messageWidth?: number;
@@ -1535,6 +1537,10 @@ export class Session implements WaitTarget {
     if (this.unconfirmedNudge?.editRevision !== this.promptInputRevision) this.unconfirmedNudge = undefined;
     const previous = this.unconfirmedNudge;
     const composer = previous && this.mailComposer(previous);
+    if (previous?.current?.() === false) {
+      this.cancelMailDraft(previous, composer?.exact === true);
+      return { outcome: 'wait' };
+    }
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
@@ -1558,6 +1564,7 @@ export class Session implements WaitTarget {
     const resume = previous !== undefined && (!previous.lastKey || composer?.exact === true);
     let attempt = resume ? previous : undefined;
     if (!attempt) {
+      if (batch.current?.() === false) return { outcome: 'wait' };
       // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), undefined, true);
       if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait' };
@@ -1567,7 +1574,7 @@ export class Session implements WaitTarget {
       if (this.answerablePrompt(screen)) return { outcome: 'wait' };
       if (this.agentModule.nudge.mailboxLine) {
         const line = this.agentModule.nudge.mailboxLine(this.nudgeView(), batch.line, batch.ids, batch.messageWidth, batch.messageLine);
-        batch = { ids: batch.ids, line };
+        batch = { ...batch, line };
       }
       const placeholdersBefore = submit.pastePlaceholder &&
         Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS
@@ -1610,6 +1617,16 @@ export class Session implements WaitTarget {
     return { outcome: 'wait' };
   }
 
+  private cancelMailDraft(attempt: MailAttempt, exact: boolean): void {
+    this.unconfirmedNudge = undefined;
+    // A different draft, a dialog or an incomplete echo belongs to the user.
+    // Only the exact daemon line in its unchanged composer can be cleared.
+    if (exact && attempt.editRevision === this.promptInputRevision && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+      this.pty.write('\x15');
+      this.reportInputRevision++;
+    }
+  }
+
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
   private async flushMailBefore(deadline: number): Promise<number | undefined> {
     const remaining = deadline - performance.now();
@@ -1636,6 +1653,10 @@ export class Session implements WaitTarget {
       if (await this.flushMailBefore(deadline) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
       this.refuseIfEnded();
       before = this.mailComposer(attempt);
+      if (attempt.current?.() === false) {
+        this.cancelMailDraft(attempt, before.exact);
+        return 'wait';
+      }
       if (this.mailDraftCleared(attempt, before)) return 'sent';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
       if (attempt.lastKey) {
