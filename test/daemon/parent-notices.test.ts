@@ -1123,6 +1123,40 @@ it('keeps Grok command disclosure, repaint and resize in the original episode', 
   expect(age()).toBe(10000);
 });
 
+it.each([
+  ['no input', ['inspect file', 'remove secrets'], false],
+  ['no input', ['inspect file'], false],
+  ['Ctrl+F', ['inspect file', 'remove secrets'], true],
+  ['Ctrl+F', ['inspect another file', 'remove secrets'], false],
+  ['Ctrl+F on the previous scan', ['inspect file', 'remove secrets'], false],
+  ['resize', ['inspect file', 'remove secrets'], true],
+] as const)('reveals a folded approval after %s with %j, retaining the episode = %s', async (change, command, retained) => {
+  const { f, child, frame, scan, age } = grokApproval();
+  const folded = frame(5, ['inspect file'], true);
+  await scan(5000, folded);
+  const first = f.inbox()[0]!;
+  if (change.startsWith('Ctrl+F')) await child.write('\x06', { humanInput: true });
+  if (change === 'Ctrl+F on the previous scan') await scan(7000, folded);
+  if (change === 'resize') await child.resize(90, 25);
+  await scan(10000, frame(10, [...command]));
+  const history = f.history();
+  expect(history.map(m => [m.notice?.phase, m.state])).toEqual(retained
+    ? [['first', 'waiting']] : [['first', 'withdrawn'], ['first', 'waiting']]);
+  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()[0]!.notice!.episode === first.notice!.episode).toBe(retained);
+  expect(age()).toBe(retained ? 5000 : 0);
+});
+
+it('retains a known full approval across a matching fold and reveal without input', async () => {
+  const { f, frame, scan, age } = grokApproval();
+  const full = ['inspect file', 'compare results'];
+  await scan(5000, frame(5, full));
+  await scan(10000, frame(10, full.slice(0, 1), true));
+  await scan(15000, frame(15, full));
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(age()).toBe(10000);
+});
+
 it('opens a second Grok episode for a different command behind the same preview', async () => {
   const { f, child, frame, scan, age } = grokApproval();
   const first = ['inspect 15s', 'compare first.txt'];

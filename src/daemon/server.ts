@@ -5176,10 +5176,14 @@ export class Daemon {
     const identity = decisionForReport(prompt.options);
     const preview = previewForReport(prompt.options);
     const now = this.monotonic();
+    const viewInput = old?.preview?.canToggle && preview?.canToggle && old.input !== input &&
+      session.onlyReportViewInput?.(old.input, input);
+    const sameInput = old && (old.input === input || viewInput);
+    // A folded prefix can belong to several approvals. A changed preview needs
+    // a view action since the last observation or an agreeing full command.
     const samePreview = old?.preview && preview && matchingPreviews(old.preview, preview, old.resize !== resize) &&
-      (old.fullCommand === undefined || showsCommand(preview, old.fullCommand));
-    const sameInput = old && (old.input === input || (old.preview?.canToggle && preview?.canToggle &&
-      session.onlyReportViewInput?.(old.input, input)));
+      (old.fullCommand !== undefined ? showsCommand(preview, old.fullCommand)
+        : old.identity === identity || viewInput || old.resize !== resize);
     const sameDecision = old && sameInput && old.kind === kind &&
       identity !== undefined && (old.identity === identity || samePreview);
     const inGrace = old && now < old.carryUntil && (old.gapResize === resize ||

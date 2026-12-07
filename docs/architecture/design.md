@@ -563,8 +563,10 @@ A recognised permission is labelled `permission`. Other answerable prompts carry
 Grok's framed approval compares its headline, command and choices across repaints.
 The elapsed time above it and the status beneath its closing bar belong to the surrounding display.
 When the controls advertise Ctrl+F, that key can fold or unfold the same command.
-The visible prefix must match, and an operand previously seen in full must still agree
-when revealed again. Hermes' approval clock sits below its decision box.
+A reveal based on a matching prefix keeps the episode only after an accepted view key
+or a confirmed resize since the last observation, or when the full command was
+already seen and agrees. A conflicting operand starts a new episode even after Ctrl+F.
+Hermes' approval clock sits below its decision box.
 Other accepted keyboard, paste or mouse input starts a new age at the next observation.
 A scan captures the accepted-input revision with
 its terminal cells, so input accepted before the scan finishes installing its
