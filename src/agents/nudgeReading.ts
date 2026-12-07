@@ -54,6 +54,8 @@ export interface ReadingNudgeRule {
   queueWhileBusy?: boolean;
   /** An occupied composer takes precedence over a busy signal, including after Enter. */
   draftBeforeBusy?: boolean;
+  /** The module has already proved that this busy composer owns the live frame. */
+  composerFramed?: boolean;
   /**
    * The program's own footer below the composer's lower rule, judged as a whole:
    * the non-blank rows in order. A queued nudge needs it to be exactly the
@@ -368,7 +370,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     if (checkBusyDraft && region.rows.some(line => !rowClear(line, rule, view.exactEmpty))) return 'draft';
     if (view.whenBusy === 'skip' || rule.queueWhileBusy !== true) return 'busy';
   }
-  if (busy) {
+  if (busy && rule.composerFramed !== true) {
     const below = at + region.rows.length;
     if (!framedByRules(lines, at, below, rule) || rule.queueFooter === undefined ||
       !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';

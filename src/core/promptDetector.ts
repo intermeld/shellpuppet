@@ -203,6 +203,7 @@ function isYesNo(text: string): boolean {
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
   const original = screen.split('\n');
+  const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
