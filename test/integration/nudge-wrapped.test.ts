@@ -61,7 +61,8 @@ function frame(agent: Module, cols: number, paint: Paint, body: string): string 
     below = ['  ┃', '  ┃  Build · ' + (agent === 'mimo' ? 'MiMo-example' : 'Example'), '  ╹' + '▀'.repeat(cols - 5),
       agent === 'mimo' ? '   tab switch mode' : '  ~/example  shift+tab agents  ctrl+p commands'];
   } else if (agent === 'codex') {
-    above = [];
+    // Busy delivery also requires evidence that this editor follows a finished turn.
+    above = ['\x1b[2m  Worked for 1s • 00:00' + reset];
     below = ['', '  GPT-example high · Context 99% left · weekly 90% left'];
     if (!body) input[0] += '\x1b[2mAsk Codex to do anything' + reset;
   } else if (agent === 'qoder' && !body) {

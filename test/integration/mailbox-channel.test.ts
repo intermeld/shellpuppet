@@ -140,6 +140,26 @@ it('requires a fresh receipt when a connection is replaced during a write', asyn
   expect(f.input()).toBe('');
 });
 
+it('does not confirm a notice withdrawn while its channel receipt is pending', async () => {
+  const f = await mailFixture();
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const box = f.td.daemon['mailbox'];
+  const sender = f.headers['x-shellpuppet-claim'];
+  const notice = box.send(sender, 'recipient', 'approval pending', undefined, {
+    recipient: f.session.id,
+    notice: { kind: 'permission', phase: 'first', episode: 1, parentRevision: 1 },
+  }).id;
+  const offered = nextFrame(socket, nudgeFrame);
+  const writing = f.tick();
+  const frame = await offered;
+  expect(frame.content).toContain(notice);
+  box.withdrawNotices('pause-ended', { child: sender });
+  socket.send(frame.delivery);
+  await writing;
+  expect(box.log().find(entry => entry.id === notice)?.state).toBe('withdrawn');
+  expect(f.audit('nudge')).toEqual([]);
+});
+
 it('ends pending channel delivery when the recipient exits during a write', async () => {
   const f = await mailFixture();
   const { socket } = await openFeed(f.td, 'channel', f.recipient);

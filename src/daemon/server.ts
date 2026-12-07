@@ -3228,8 +3228,11 @@ export class Daemon {
     const waiting = this.mailbox.inbox(id, { markRead: false }).filter(entry => entry.state === 'waiting');
     if (!waiting.length) return 'done';
     const { ids, line } = buildNudgeBatch(waiting);
+    const current = waiting.some(entry => entry.notice) ? this.mailbox.noticeNudgeGuard(id) : () => true;
+    if (!current()) return 'wait';
     if (!await this.mailboxFeeds.write(id, line)) return 'wait';
     onWrite();
+    if (!current()) return 'wait';
     this.mailbox.markNudged(ids);
     this.audit.record('daemon', 'nudge', id, { messageIds: ids, count: ids.length, channel: true });
     return ids.length < waiting.length ? 'wait' : 'sent';

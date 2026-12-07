@@ -129,7 +129,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
       return at !== undefined && lines[at]?.wrapped !== true && composer.test(lines[at]?.text ?? '') ? at : undefined;
     },
     placeholder: PLACEHOLDER,
-    continuations: true,
     placeholderInk: dimInk,
     matchesDraft,
     queueWhileBusy: queue,
