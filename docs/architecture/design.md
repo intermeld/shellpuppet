@@ -396,10 +396,12 @@ message whom, and a clock.
 - **States.** A message is `waiting` until read, `nudged` after the daemon has
   nudged the session, `read` once the recipient has read it, or
   `not-delivered` when the recipient ended before reading it.
+  An unread parent notice becomes `withdrawn` when its episode or link ends,
+  or another notice replaces it. Its history entry records the reason.
 - **Names.** A participant (a daemon session, or an outside client proving a
   claim with a secret) holds a name unique among live participants. A message
   is bound to the recipient instance that held the name when it was sent.
-  Explicit replacement of a live outside claim transfers its unread messages
+  Explicit replacement of a live outside claim transfers its unread peer messages
   to the new claim. Otherwise, ending the recipient before it reads the message
   marks it `not-delivered`. Group member names are
   reserved for outside claims. A session takes its valid, available label as
@@ -409,11 +411,11 @@ message whom, and a clock.
   their recorded names and recipient ids.
 - **Limits.** One message holds at most 16 KiB of UTF-8 text. One recipient
   holds at most 200 messages and 1 MiB of text; a send that would pass those
-  first drops that recipient's oldest READ messages, never unread ones, and is
+  first reclaims that recipient's oldest read or withdrawn entries, and is
   refused when it still does not fit. Ending a recipient drops its read messages
   and keeps at most 200 not-delivered messages per sender. Across the daemon,
   at most 2,000 messages and 8 MiB of text are retained; the oldest
-  not-delivered messages go first, then the oldest read messages. Waiting and
+  not-delivered messages go first, then withdrawn notices, then read messages. Waiting and
   nudged messages for live recipients are never evicted.
 - **Memory only.** Messages live in memory; a daemon restart clears every
   mailbox.
@@ -440,6 +442,9 @@ message whom, and a clock.
   operation. A person's next input follows it. If the exact line remains, the
   daemon retries its submit key and records `nudge-unconfirmed` once if the line
   stays. Later scans can retry the key while the line remains untouched.
+  A batch containing a notice rechecks its selected notices in the input queue
+  before typing and before each submit key. A stale batch is cancelled. The
+  daemon may clear its own exact draft and leaves an unrecognised draft alone.
 
 Messaging is off by default. The configured rules can connect a session to
 its recorded supervisor or permit messages within a group. Sessions join
@@ -466,13 +471,13 @@ An outside claim lapses after `claimIdleMinutes` without an authenticated
 use of its proof, including a profile launch or an events upgrade. Marked
 requests can use a valid outside proof for messaging and events without
 refreshing its idle time. An outstanding message wait keeps the claim active. Lapse releases its name and
-marks unread messages `not-delivered`. A client that knows it runs inside a
+marks unread peer messages `not-delivered` and withdraws unread parent notices. A client that knows it runs inside a
 session refuses to make a claim. The daemon refuses a claim presenting a
 session identity or the inside-session mark. A request presenting neither is
 treated as an outside claim, and a claim of a configured member name is audited.
 An outside client can recover a held claim with `msg claim <name> --replace`
 (`replace: true` on `session_claim`). The old proof expires immediately. Waiting
-and nudged messages retain their order and state under the new claim. A session
+and nudged peer messages retain their order and state under the new claim. A session
 keeps its name. Claim limits also apply to replacements. After validation,
 an attempt consumes a rate slot even if a required write fails. The daemon
 must append the caller, name and both claim ids to the audit before publishing
@@ -517,8 +522,8 @@ appends the required audit, changes the link and records the request result.
 It publishes the updated parent fields once. The new link immediately governs
 `parent-child` messaging. Each change queues one handover for that revision
 with the original age of any open pause. Mailbox policy can prevent delivery.
-The former parent's pending sends
-are cancelled. A blocked handover survives a cleared pause and is superseded
+The former parent's pending sends are cancelled and its unread notices are
+withdrawn. A blocked handover survives a cleared pause and is superseded
 by a later move. The notice audit includes the request id and link revision.
 A caller supplying a request id must also supply the original daemon instance
 and parent revision. For a new command the adapters can read the current
@@ -582,8 +587,17 @@ controls typed wake-ups. During an audit fault the inbox wakes normally and
 the daemon retries the acceptance record by message id. A failed disposition append
 also retries after its episode ends, including for an unparented child. The owner's unread-age
 response exposes pending audits, deferrals, refusals and maximum lateness.
-Claim replacement transfers previously accepted unread mail and ends the old
-parent links.
+The mailbox retains at most one unread notice per child and parent. A reminder
+can reuse the space occupied by its predecessor. A delivered handover that
+describes a pause follows that episode. A handover with no pause remains live
+until read, replaced, or the link ends. The mailbox settles a read or withdrawal
+synchronously. Only the first transition wins. The audit identifies each
+withdrawal by daemon instance, message id and reason, including at orderly
+shutdown. Mailbox history follows the normal memory limits and clears on restart.
+Inbox reads and waits select peer messages before notices, in send order within
+each group. When the inbox has live notices, both report their total before
+marking any entries read. Claim replacement transfers unread peer messages and
+ends the old parent links.
 
 ### 2.6 Scheduled prompts
 

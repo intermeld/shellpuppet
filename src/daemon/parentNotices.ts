@@ -1,4 +1,4 @@
-import { MailboxError, MailboxByteLimitError, type ParentNoticeMetadata, type PauseKind, type ReservedBytes } from '../core/mailbox.js';
+import { MailboxError, MailboxByteLimitError, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
 
 type Kind = PauseKind | 'transfer';
 export interface NoticeFields {
@@ -73,12 +73,16 @@ export class ParentNotices {
     audit(child: string, fields: Record<string, unknown>): void;
     auditFault(): void;
     refreshPause(child: string): void;
+    withdraw(child: string, recipient: string, reason: WithdrawalReason, episode?: number): void;
     send(episode: Readonly<Episode & { recipient: string }>, meta: ParentNoticeMetadata, age: number, inserted: () => void, reserved?: ReservedBytes): boolean | 'screen-pending' | 'child-ended';
     outcome(episode: Readonly<Episode>, phase: ParentNoticeMetadata['phase'], age: number, reason: string): void;
   }) {}
 
   open(episode: Omit<Episode, 'suspended' | 'retry' | 'openedAt'>): void {
     if (this.episodes.has(episode.serial)) return;
+    for (const old of this.episodes.values()) {
+      if (old.child === episode.child && !old.transfer) this.close(old.serial, 'episode-replaced');
+    }
     const added: Episode = { ...episode, openedAt: this.hooks.now(), suspended: false, retry: 0 };
     this.episodes.set(episode.serial, added);
     // Reconciliation can discover a replacement while admitting the old episode.
@@ -89,6 +93,7 @@ export class ParentNotices {
   transfer(link: { child: string; recipient: string; parentRevision: number; serial: number;
     former: string | null; requestId: string; originalTime: number }): void {
     const { child, recipient, parentRevision, serial, former, requestId, originalTime } = link;
+    if (former) this.hooks.withdraw(child, former, 'parent-changed');
     const previous = this.handovers.get(child);
     if (previous) {
       this.record(previous, 'handover', Math.max(0, this.hooks.now() - previous.since), 'superseded');
@@ -118,11 +123,14 @@ export class ParentNotices {
     this.tick();
   }
 
-  close(serial: number): void {
+  close(serial: number, reason: WithdrawalReason = 'pause-ended'): void {
     const e = this.episodes.get(serial);
-    if (e) this.releaseBytes(e);
-    if (e?.transfer) this.handovers.delete(e.child);
-    if (this.episodes.delete(serial)) this.schedule();
+    if (!e) return;
+    this.releaseBytes(e);
+    this.episodes.delete(serial);
+    if (e.transfer) this.handovers.delete(e.child);
+    else if (e.recipient) this.hooks.withdraw(e.child, e.recipient, reason, serial);
+    this.schedule();
   }
 
   end(id: string): void {
@@ -136,7 +144,7 @@ export class ParentNotices {
       if (episode.child === id && episode.transfer) {
         this.record(episode, 'handover', Math.max(0, this.hooks.now() - episode.since), 'child-ended');
       }
-      if (episode.child === id || episode.transfer) this.close(serial);
+      if (episode.child === id || episode.transfer) this.close(serial, 'child-ended');
       else {
         // A later adoption inherits both the pause age and its reminder deadline.
         episode.recipient = null;
@@ -283,7 +291,7 @@ export class ParentNotices {
         meta, age, inserted, this.reservedBytes(e));
       if (result === 'child-ended') {
         if (phase !== 'reminder' && this.episodes.has(e.serial)) this.record(e, phase, age, result, content);
-        this.close(e.serial);
+        this.close(e.serial, 'child-ended');
       } else if (result === 'screen-pending') {
         this.releaseBytes(e);
         e.retry = time + 25;
@@ -312,8 +320,8 @@ export class ParentNotices {
     this.appendAudit(key, child, fields);
   }
 
-  auditAcceptance(id: string, child: string, fields: Record<string, unknown>): void {
-    this.appendAudit(id, child, fields);
+  auditMessage(id: string, child: string, fields: Record<string, unknown> & { outcome: 'accepted' | 'withdrawn' }): void {
+    this.appendAudit(id + '/' + fields.outcome, child, fields);
   }
 
   private appendAudit(id: string, child: string, fields: Record<string, unknown>): void {

@@ -884,6 +884,9 @@ export class Daemon {
       this.sessionFeed.remove(id);
     });
     this.mailbox = new Mailbox({
+      onWithdraw: ({ child, ...record }) => this.notices.auditMessage(record.messageId, child, {
+        ...record, instance: this.instanceId, outcome: 'withdrawn',
+      }),
       enabled: options.messaging?.enabled === true,
       reservedNames: new Set((options.messaging?.allow ?? []).flatMap((rule) => rule === 'parent-child' ? [] : rule.members)),
       claimIdleMinutes: options.messaging?.claimIdleMinutes,
@@ -899,6 +902,7 @@ export class Daemon {
         this.appendNoticeAudit('daemon', 'parent-notice', child, fields);
       },
       auditFault: () => this.logger.warn('Parent notice audit is pending.'),
+      withdraw: (child, recipient, reason, episode) => this.mailbox.withdrawNotices(reason, { child, recipient, episode }),
       refreshPause: id => {
         const child = this.manager.get(id);
         if (child && !child.noticeObservationPending && this.waitingReports.has(id)) this.refreshWaitingReport(child);
@@ -924,8 +928,13 @@ export class Daemon {
         }
         const body = noticeBody(meta, { id: child.id, label: child.label || null, cwd: child.cwd,
           agent: child.agent, kind: e.kind, ageMs: age, options: e.options }, recipient.id);
-        const message = this.mailbox.send(child.id, recipient.name, body, undefined, {
-          recipient: recipient.id, notice: meta, inserted, reserved,
+        this.mailbox.send(child.id, recipient.name, body, undefined, {
+          recipient: recipient.id, notice: meta, reserved,
+          inserted: messageId => {
+            inserted();
+            this.notices.auditMessage(messageId, child.id, { ...meta, ...e.transfer, instance: this.instanceId, recipient: recipient.id,
+              originalTime: e.originalTime, ageMs: age, messageId, bytes: Buffer.byteLength(body), outcome: 'accepted' });
+          },
           beforeInsert: time => {
             if (this.mailbox.claimExpired(recipient.id, time)) this.lapseClaim(recipient.id);
             if (!this.liveParent(recipient.id) || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
@@ -933,8 +942,6 @@ export class Daemon {
             }
           },
         });
-        this.notices.auditAcceptance(message.id, child.id, { ...meta, ...e.transfer, instance: this.instanceId, recipient: recipient.id,
-          originalTime: e.originalTime, ageMs: age, messageId: message.id, bytes: Buffer.byteLength(body), outcome: 'accepted' });
         return true;
       },
       outcome: (e, phase, ageMs, reason) => this.notices.auditDisposition(e.child, {
@@ -978,8 +985,9 @@ export class Daemon {
       if (this.mailbox.participant(event.to.id)?.kind === 'session') this.nudges.queue(event.to.id);
     });
     this.mailbox.on('state', (event) => {
-      if (event.state === 'read' || event.state === 'not-delivered') this.notices.capacityChanged();
-      if ((event.state === 'read' || event.state === 'not-delivered') && !this.noticeSpacePending) {
+      const released = event.state === 'read' || event.state === 'not-delivered' || event.state === 'withdrawn';
+      if (released) this.notices.capacityChanged();
+      if (released && !this.noticeSpacePending) {
         this.noticeSpacePending = true;
         queueMicrotask(() => {
           this.noticeSpacePending = false;
@@ -1446,6 +1454,7 @@ export class Daemon {
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
+      this.mailbox.withdrawNotices('daemon-stopped', {});
       this.notices.stop();
       this.promptScheduler.stop();
       this.configWatcher?.stop();
@@ -2661,8 +2670,7 @@ export class Daemon {
     }
     this.lastActivity = Date.now();
     this.audit.record('dashboard', 'kill', id);
-    await this.manager.kill(id);
-    this.dropSessionArtifacts(id);
+    await this.killSession(id);
     json(res, 200, { ok: true, killed: id });
   }
 
@@ -3131,7 +3139,7 @@ export class Daemon {
     this.nudges.remove(id);
     // Audit before end can trim old tombstones from retained history.
     for (const entry of this.mailbox.log({ participantId: id })) {
-      if (entry.to.id === id && (entry.state === 'waiting' || entry.state === 'nudged')) {
+      if (!entry.notice && entry.to.id === id && (entry.state === 'waiting' || entry.state === 'nudged')) {
         this.messageAudit('msg-undelivered', entry);
       }
     }
@@ -3205,7 +3213,10 @@ export class Daemon {
     const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
       .filter(entry => entry.state === 'waiting');
     if (waiting.length === 0 && !session.hasUnconfirmedMail) return 'done';
-    const batch = confirmOnly ? null : buildNudgeBatch(waiting);
+    const batch = confirmOnly ? null : {
+      ...buildNudgeBatch(waiting),
+      ...(waiting.some(entry => entry.notice) && { current: this.mailbox.noticeNudgeGuard(id) }),
+    };
     const live = () => !session.exited && !session.programEnded && !session.isKilled &&
       this.manager.get(id) === session && this.mailbox.participant(id)?.kind === 'session';
     const record = (action: 'nudge' | 'nudge-unconfirmed', messageIds: string[], queued: boolean) =>
@@ -3468,9 +3479,10 @@ export class Daemon {
       if (mark !== null && mark !== 'true' && mark !== 'false') {
         json(res, 400, { error: 'markRead must be true or false.' }); return;
       }
+      const liveNotices = this.mailbox.liveNoticeCount(caller);
       const entries = this.mailbox.inbox(caller, { markRead: mark !== 'false', limit });
       this.audit.record(actor, 'msg-read', caller, { count: entries.length, source: 'inbox' });
-      json(res, 200, { messages: entries }); return;
+      json(res, 200, { messages: entries, ...(liveNotices && { liveNotices }) }); return;
     }
     if (req.method === 'GET' && route === 'outbox') {
       const messages = this.mailbox.outbox(caller, { limit });
@@ -3496,7 +3508,8 @@ export class Daemon {
           refreshClaim: caller === claimId && req.headers['x-shellpuppet-inside-session'] !== '1',
         });
         if (entry !== undefined) this.audit.record(actor, 'msg-read', caller, { count: 1, source: 'wait' });
-        if (!res.destroyed) json(res, 200, { message: entry ?? null });
+        const liveNotices = this.mailbox.liveNoticeCount(caller);
+        if (!res.destroyed) json(res, 200, { message: entry ?? null, ...(liveNotices && { liveNotices }) });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
       } finally { res.off('close', onClose); }
@@ -3713,8 +3726,7 @@ export class Daemon {
 
       if (req.method === 'DELETE' && segments.length === 2) {
         this.audit.record(actor, 'kill', id);
-        await this.manager.kill(id);
-        this.dropSessionArtifacts(id);
+        await this.killSession(id);
         json(res, 200, { ok: true, killed: id });
         return;
       }
@@ -4794,6 +4806,13 @@ export class Daemon {
     }
   }
 
+  private async killSession(id: string): Promise<void> {
+    // A process-tree kill can take seconds. Retire its notices before yielding.
+    this.mailbox.withdrawNotices('child-ended', { child: id });
+    await this.manager.kill(id);
+    this.dropSessionArtifacts(id);
+  }
+
   /** Revoke a removed session's viewer grants and credentials and close its watcher sockets. */
   private dropSessionArtifacts(id: string): void {
     this.tokens.revokeViewerTokens(id);
@@ -5083,14 +5102,16 @@ export class Daemon {
       if (this.startingIds.has(session.id)) continue;
 
       let detected: DetectedPrompt | null;
+      const report = this.waitingReports.get(session.id);
       let input = session.reportInputRevision;
       let resize = session.reportResizeRevision;
       try {
         let snapshot = await session.snapshot(true);
         if (session.exited || session.isKilled || this.manager.get(session.id) !== session) continue;
         if (scheduled.has(session.id)) session.nudgeState(this.now());
-        if ((snapshot.promptFrame?.resizeRevision ?? resize) !== session.reportResizeRevision) {
-          // A wider read can restore the pane before the flushed snapshot reaches this scanner.
+        if (this.waitingReports.get(session.id) !== report ||
+            (snapshot.promptFrame?.resizeRevision ?? resize) !== session.reportResizeRevision) {
+          // A resize or a reminder's newer observation can overtake the capture.
           snapshot = session.currentSnapshot(true);
         }
         input = snapshot.promptFrame?.inputRevision ?? input;
@@ -5136,10 +5157,10 @@ export class Daemon {
     else reconcile();
   }
 
-  private clearWaitingReport(id: string): void {
+  private clearWaitingReport(id: string, reason: 'pause-ended' | 'episode-replaced' = 'pause-ended'): void {
     const held = this.waitingReports.get(id);
     if (held) {
-      this.notices.close(held.serial);
+      this.notices.close(held.serial, reason);
       this.manager.get(id)?.trackReport?.(false);
     }
     this.waitingReports.delete(id);
@@ -5164,7 +5185,7 @@ export class Daemon {
       this.notices.suspend(old.serial, false);
       return old.since;
     }
-    this.clearWaitingReport(session.id);
+    this.clearWaitingReport(session.id, 'episode-replaced');
     const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, kind,
       input, resize, missing: false, carryUntil: 0 } as const;
     this.waitingReports.set(session.id, report);

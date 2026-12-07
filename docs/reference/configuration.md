@@ -87,7 +87,9 @@ that has since cleared.
 
 `supervision.reminderMinutes` accepts positive whole minutes and defaults to
 15. Editing it recalculates the next reminder from the most recent accepted
-notice. An overdue episode sends one current reminder. A full inbox keeps its
+notice. An overdue episode sends one current reminder, replacing that child's
+previous unread notice. A new episode starts its own reminder clock. When a
+pause ends, its unread notice is withdrawn and its reminders stop. A full inbox keeps its
 unread messages and retries after space becomes available. Reading a message
 leaves an active pause eligible for reminders. The mailbox admits every due
 child when capacity and permission allow. Typed wake-ups select up to three
@@ -96,8 +98,8 @@ names the child and says it needs approval, asks a question or has stalled.
 The inbox gives the full notice and reminder details. The unread-age summary
 includes deferred and refused intents, pending notice audits and maximum
 insertion lateness in milliseconds. Release, lapse and successful claim
-replacement end supervision. A replacement can read previously accepted unread
-mail. Automatic sends use the exact recorded claim and leave its idle clock alone.
+replacement end supervision. A replacement receives unread peer messages.
+Automatic sends use the exact recorded claim and leave its idle clock alone.
 
 ```json
 {
@@ -708,7 +710,7 @@ both limits. The immediate key retry shares the original scan's allowance.
 number, default 30). Each authenticated outside use, including a profile launch,
 restarts the timer. A request marked as coming from inside a session leaves the
 timer unchanged. A pending `msg wait` keeps the claim active. On lapse
-its unread messages become `not-delivered`.
+its unread peer messages become `not-delivered` and its parent notices become `withdrawn`.
 The daemon checks for waiting mail on each screen scan. With an empty composer,
 a supported session receives a line naming the waiting mail and the
 `session_inbox` tool. For example, a parent may see

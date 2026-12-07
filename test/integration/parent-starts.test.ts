@@ -128,7 +128,7 @@ it('admits people and chairs, resolves inside script starts and enforces the con
   ]));
 });
 
-it('keeps a failed claim recovery intact and transfers only accepted unread mail on replacement', async () => {
+it('keeps a failed claim recovery intact and withdraws its unread reminder on replacement', async () => {
   const name = 'poll-' + randomUUID().slice(0, 8);
   const claim = await api(td.port, td.token, '/messages/claims', { body: { name } });
   const headers = { 'x-shellpuppet-claim': String(claim.body.claimId), 'x-shellpuppet-claim-secret': String(claim.body.secret) };
@@ -163,8 +163,10 @@ it('keeps a failed claim recovery intact and transfers only accepted unread mail
   expect(replacement.status).toBe(201);
   const next = { 'x-shellpuppet-claim': String(replacement.body.claimId), 'x-shellpuppet-claim-secret': String(replacement.body.secret) };
   td.daemon['notices']?.tick();
-  expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages)
-    .toMatchObject([{ id: (waited.body.message as { id: string }).id }]);
+  expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages).toEqual([]);
+  expect(td.daemon['mailbox'].outbox(child)).toContainEqual(expect.objectContaining({
+    id: (waited.body.message as { id: string }).id, state: 'withdrawn', withdrawalReason: 'parent-ended',
+  }));
   time += 900000; td.daemon['notices']?.tick();
   expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages).toEqual([]);
   expect(td.daemon['manager'].get(child)?.parent).toBeUndefined();

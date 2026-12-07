@@ -68,5 +68,5 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   };
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
-  return { mailbox, audits, send, due, tick: () => scheduler.tick() };
+  return { mailbox, audits, send, due, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick() };
 }
