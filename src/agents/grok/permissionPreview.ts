@@ -26,14 +26,20 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   const logicalRows = (start: number, end: number): string[] => {
     const lines: string[] = [];
     for (let i = start; i < end; i++) {
-      const text = cells?.[i]?.text ?? rows[i]!;
+      let line = cells?.[i]?.text ?? rows[i]!;
       // Repainted bar rows can retain xterm's old soft-wrap flag. Only a
       // continuation without a new bar belongs to the preceding physical row.
-      if (i > start && wrapped(i) && !BAR.test(text)) {
-        lines[lines.length - 1] += (cells ? '' : ' '.repeat(styled?.[i - 1]?.wrapPadding ?? 0)) + text;
-      } else lines.push(text);
+      while (i + 1 < end && wrapped(i + 1)) {
+        const next = cells?.[i + 1]?.text ?? rows[i + 1]!;
+        if (BAR.test(next)) break;
+        line += (cells?.[i] ? '' : ' '.repeat(styled?.[i]?.wrapPadding ?? 0)) + next;
+        i++;
+      }
+      // Command cell text ends at the last written cell, including a written space.
+      const commandRow = /^ {2}│ {2}[│:$] /u.test(line);
+      lines.push(commandRow && cells?.[i] ? line : line.replace(/ +$/u, ''));
     }
-    return lines.map(line => line.replace(/ +$/u, ''));
+    return lines;
   };
   const choices = logicalRows(first, bottom);
   if (choices.length !== Number(count[1]) || !choices.every(line => RADIO.test(line))) return;
