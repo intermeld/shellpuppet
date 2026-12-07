@@ -380,8 +380,8 @@ export function readDaemonState(home: string | VerifiedHome): DaemonState | null
 export function removeDaemonState(home: string): void {
   try {
     fs.unlinkSync(daemonStatePath(home));
-  } catch {
-    // Already gone, which is fine.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
