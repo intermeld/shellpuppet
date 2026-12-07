@@ -177,15 +177,18 @@ Antigravity's permission questions are numbered choosers, as are Codex's,
 Qoder's and Grok's; OpenCode and MiMo Code draw a bordered permission dialog
 that the daemon recognises by its title. Their question menu is recognised by
 its `↑↓ select  enter submit  esc dismiss` footer and `Type your own answer`
-choice. When the panel exceeds the viewport, its `Questions` header, question
-and at least two numbered choices in the orange `┃` gutter are required. The
-option block must reach the physical bottom row. The clipped rule checks the
-panel's dark background, orange gutter, grey header and descriptions, and
-bright question and options; OpenCode's blue composer gutter has a different
-background. Earlier transcript and idle chrome may remain above it, while live
-busy chrome vetoes it. Only visible choices are reported. These colours are the
-default theme's; with another theme a clipped panel is not recognised, while a
-fitting one still is. Every session runs
+choice. Four supplied answers put the custom answer on row five of the list.
+When the footer falls below the viewport, the question and at least two
+consecutive numbered choices must be visible. The options or their descriptions
+must reach the bottom row. The measured orange and dark blue gutters frame a
+`Questions` heading. The violet gutter frames the question directly and needs
+one visible orange-highlighted choice. The clipped rule checks the panel's
+default colours. A fitting menu can also be read in other themes.
+Earlier transcript and idle chrome can remain above a clipped menu. Live busy
+chrome prevents detection. Only visible choices are reported.
+On a permission dialog, the focused button takes the gutter's colour as its
+background. A unique highlight places a selection marker before its label.
+Every session runs
 every module's prompt shapes and dialogs in the existing detection order,
 including a known agent session forwarding a child program's prompt. Input,
 resize, settling and reading still follow the session's own resolved module.

@@ -38,7 +38,7 @@
 import { readingContext } from './readingContext.js';
 import { BUILT_IN_DIALOGS, promptShapesFor } from '../agents/index.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
-import { reportRegion } from './promptText.js';
+import { reportRegion, SELECTED_OPTION_MARKER } from './promptText.js';
 import type { DetectedPrompt } from './promptDetector.js';
 
 /** One program's dialog, as data. The shape of a `prompts.dialogs` entry. */
@@ -258,7 +258,10 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
       if (title === null) continue;
       const titleText = title[0].replace(LEADING_BORDER, '');
       const question = normalise(titleText.replace(/^[^\p{L}\p{N}]+/u, ''));
-      const options = bottom[0].replace(LEADING_BORDER, '').trim().split(/\s{2,}/);
+      const labels = bottom[0].replace(LEADING_BORDER, '').trim().split(/\s{2,}/);
+      const buttons = dialog.builtIn && dialog.safeOptions !== undefined;
+      const marked = buttons ? labels.flatMap((label, i) => label.startsWith(SELECTED_OPTION_MARKER) ? [i] : []) : [];
+      const options = buttons ? labels.map(label => label.replace(/^⟦SP:selected⟧ /u, '')) : labels;
       // The border the dialog draws down its left: the box drawing in front
       // of the title's text.
       const frame = [...new Set(titleLine.slice(0, title.index + title[0].length - titleText.length))].filter(
@@ -271,6 +274,8 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
       return {
         question,
         options,
+        ...(buttons ? { optionRows: options.map(() => c) } : {}),
+        ...(marked.length === 1 ? { selectedOption: marked[0] } : {}),
         ...(dialog.builtIn && dialog.safeOptions ? { notice: {
           kind: 'permission' as const,
           options: options.filter(label => dialog.safeOptions!.includes(label)),

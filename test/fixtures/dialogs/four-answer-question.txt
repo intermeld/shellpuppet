@@ -1,0 +1,15 @@
+  ┃
+  ┃  Which compass point should the map show?
+  ┃
+  ┃  1. North
+  ┃     Orient the map towards the hill.
+  ┃  2. East
+  ┃     Orient it towards the river.
+  ┃  3. South
+  ┃     Orient it towards the forest.
+  ┃  4. West
+  ┃     Orient it towards the coast.
+  ┃  5. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃

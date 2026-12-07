@@ -6,6 +6,7 @@ import type { StyledLine } from './renderer.js';
 interface Selection {
   option: number;
   row: number;
+  column?: number;
 }
 
 /** A style must cover at least half the option's visible text, not just an icon. */
@@ -20,9 +21,29 @@ function highlighted(line: StyledLine): boolean {
   return covered * 2 >= visible.length;
 }
 
+/** A permission button takes the gutter's ink as its background across the whole label. */
+function selectedButton(line: StyledLine, row: number, options: string[]): Selection | null {
+  const gutter = line.text.indexOf('┃');
+  const accent = line.spans.find(span => span.from <= gutter && gutter < span.to)?.fg;
+  if (!accent) return null;
+  let selected: Selection | null = null;
+  for (const [option, label] of options.entries()) {
+    const column = line.text.indexOf(label);
+    if (column < 0) return null;
+    const spans = line.spans.filter(span => span.from < column + label.length && span.to > column);
+    if (!spans.some(span => span.bg === accent)) continue;
+    if (selected || !spans.every(span => span.bg === accent)) return null;
+    selected = { option, row, column };
+  }
+  return selected;
+}
+
 function selectedOption(lines: readonly StyledLine[], detected?: DetectedPrompt | null): Selection | null {
   const prompt = detected === undefined ? detectPrompt(lines.map((line) => line.text).join('\n')) : detected;
   if (prompt?.optionRows === undefined || prompt.optionRows.length < 2) return null;
+  const first = prompt.optionRows[0]!;
+  const line = lines[first];
+  if (line && prompt.optionRows.every(row => row === first)) return selectedButton(line, first, prompt.options);
   const selected = prompt.optionRows.flatMap((row, option) => {
     const line = lines[row];
     return line !== undefined && highlighted(line) ? [{ option, row }] : [];
@@ -35,7 +56,7 @@ function selectedOption(lines: readonly StyledLine[], detected?: DetectedPrompt 
 export function markSelectedOption(lines: readonly StyledLine[], prompt?: DetectedPrompt | null): string[] {
   const output = lines.map((line) => line.text);
   const selected = selectedOption(lines, prompt);
-  if (selected !== null) output[selected.row] = SELECTED_OPTION_MARKER + output[selected.row];
+  if (selected !== null) output[selected.row] = mark(output[selected.row]!, selected.column);
   return output;
 }
 
@@ -46,8 +67,12 @@ export function markFilteredSelectedOption(filtered: readonly string[], source: 
   if (selected === null) return output;
   const prompt = detectPrompt(output.join('\n'), agent);
   const row = prompt?.optionRows?.[selected.option];
-  if (row !== undefined && output[row] === source[selected.row]?.text) {
-    output[row] = SELECTED_OPTION_MARKER + output[row];
+  if (row !== undefined && output[row] === source[selected.row]!.text) {
+    output[row] = mark(source[selected.row]!.text, selected.column);
   }
   return output;
+}
+
+function mark(text: string, column = 0): string {
+  return text.slice(0, column) + SELECTED_OPTION_MARKER + text.slice(column);
 }

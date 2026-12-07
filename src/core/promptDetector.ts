@@ -41,7 +41,8 @@ import { dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { PromptRows } from '../agents/types.js';
-import { identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, type PromptCellRow } from './promptText.js';
+import { identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow } from './promptText.js';
+export { SELECTED_OPTION_MARKER };
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 
 /** Compatibility entry point; session readers obtain their settler from the module. */
@@ -60,7 +61,7 @@ export interface DetectedPrompt {
   options: string[];
   /** Index into `options` when cell styling uniquely selects one row. */
   selectedOption?: number;
-  /** Raw screen row for each option, when options occupy separate rows. */
+  /** Raw screen row for each option. Buttons can share a row. */
   optionRows?: number[];
   /**
    * Stable identity for the prompt as currently drawn: the same prompt
@@ -199,8 +200,6 @@ function isYesNo(text: string): boolean {
  * Decide whether the screen is showing a prompt that waits on a human.
  * Returns null when the screen looks busy or shows no prompt shape.
  */
-export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
-
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
   const original = screen.split('\n');
@@ -575,7 +574,9 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
     live = true;
     basis = 'footer';
   } else {
-    live = question !== null && nothingBelow;
+    // A question and an unmarked numbered list also occur in Markdown reports.
+    const heading = question && tail[tail.findIndex(line => line.index === question.index) - 1];
+    live = question !== null && nothingBelow && !/^\s*(?:#{1,6} +)?Questions\s*$/iu.test(heading?.text ?? '');
     basis = 'question';
   }
   if (!live) return null;
