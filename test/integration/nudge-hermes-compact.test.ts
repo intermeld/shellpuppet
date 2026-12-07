@@ -118,6 +118,33 @@ it('delivers a notice at the first-row boundary', async () => {
 });
 
 it.each([
+  { words: 'session_inbox tool.', submits: true },
+  { words: 'Read it', submits: false },
+])('checks a draft missing the space in "$words" at 82 columns', async ({ words, submits }) => {
+  const cols = 82;
+  const width = cols - 1;
+  const f = recordedSession('hermes', { cols, rows: 26 });
+  const mail = recordedMailbox(f.session, Date.now);
+  const id = mail.send();
+  const line = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));
+  const edited = line.replace(words, words.replace(' ', ''));
+  expect(edited).toHaveLength(line.length - 1);
+
+  // Hermes omits the space before a wrapped word. Only at that boundary can
+  // the edited line hard-wrap to the same rows and cursor as the daemon's line.
+  const echo = paint(width, true, edited, hardRows);
+  expect(echo === paint(width, true, line)).toBe(submits);
+  const empty = paint(width, true);
+  f.observed.write = data => f.bytes(data === '\r' ? empty : echo);
+  f.bytes(empty);
+  await settle(f.settle());
+  await settle(mail.tick());
+  expect(f.writes).toEqual(submits ? [line, '\r'] : [line]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false }))
+    .toMatchObject([{ id, state: submits ? 'nudged' : 'waiting' }]);
+});
+
+it.each([
   { name: 'worker', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
   { name: 'worker-node', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
   { name: 'X', cols: 96, width: 53, ids: ['m1'] },
