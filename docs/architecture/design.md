@@ -422,8 +422,10 @@ message whom, and a clock.
 - **The nudge.** The daemon types fixed wording with the message ID, the
   sender and how to read the mailbox. The line lists up to three entries, with the
   child and kind for parent notices. The inbox gives the full details.
-  The composer reader checks the whole draft across wrapped rows. A sender's name
-  appears only when it is a plain name (letters, digits, dots,
+  The composer reader checks the whole draft across wrapped rows.
+  At a Hermes word-wrap point, a missing space is invisible, so the daemon
+  treats the draft as its own line.
+  A sender's name appears only when it is a plain name (letters, digits, dots,
   underscores, hyphens, at most 40 characters); anything else is replaced by
   the participant id. A plain name may read like an instruction; the session
   starter or claim holder sets it locally. `NAME_PATTERN` restricts that name;
