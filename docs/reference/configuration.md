@@ -702,8 +702,8 @@ so a daemon restart clears every mailbox.
 }
 ```
 
-`nudgeIntervalMs` is the minimum time between typed nudges to one session
-(default 30,000 milliseconds). `nudgesPerMinute` caps typed nudges across the
+`nudgeIntervalMs` is the minimum time between mailbox nudges to one recipient
+(default 30,000 milliseconds). `nudgesPerMinute` caps mailbox nudges across the
 daemon in a rolling minute (default 20). Both must be positive integers.
 Each scan that writes a body or retries a submit key uses one allowance under
 both limits. The immediate key retry shares the original scan's allowance.
@@ -712,6 +712,15 @@ number, default 30). Each authenticated outside use, including a profile launch,
 restarts the timer. A request marked as coming from inside a session leaves the
 timer unchanged. A pending `msg wait` keeps the claim active. On lapse
 its unread peer messages become `not-delivered` and its parent notices become `withdrawn`.
+A name created by `session_claim` stays live while its creating MCP connection
+is open, including when channel notifications are off. Disconnect starts a full
+idle period. Explicit release frees the name immediately.
+
+For a launcher profile with `"agent": "claude"`, `mailboxChannel` accepts
+`"development"` or `"plugin"`. It adds the corresponding channel flags and sets
+`SHELLPUPPET_MAILBOX_CHANNEL=1` for that launch. Omit it for ordinary typed
+delivery. See the [mailbox channel launch instructions](mcp.md#mailbox-channels).
+
 The daemon checks for waiting mail on each screen scan. With an empty composer,
 a supported session receives a line naming the waiting mail and the
 `session_inbox` tool. For example, a parent may see

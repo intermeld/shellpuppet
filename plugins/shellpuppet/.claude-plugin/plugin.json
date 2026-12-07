@@ -1,0 +1,14 @@
+{
+  "name": "shellpuppet",
+  "version": "0.1.0",
+  "author": { "name": "Red Eagle Tech Ltd" },
+  "description": "Receive local mailbox notifications from ShellPuppet.",
+  "license": "Apache-2.0",
+  "mcpServers": {
+    "shellpuppet": {
+      "command": "node",
+      "args": ["${INTERMELD_MCP_ENTRY}"]
+    }
+  },
+  "channels": [{ "server": "shellpuppet", "displayName": "ShellPuppet mailbox" }]
+}

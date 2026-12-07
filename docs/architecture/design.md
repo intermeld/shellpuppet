@@ -452,6 +452,18 @@ message whom, and a clock.
   daemon keeps checking a partial echo on later scans. It clears its exact
   line and waits for the empty composer to repaint. Intervening input gives
   control of the draft to the person typing.
+- The channel rechecks selected notices before dispatch and again before
+  confirming delivery. A withdrawn notice is not marked nudged.
+- An opted-in Claude Code connection can receive the same batch on a private
+  mailbox subscription to `/events`. The daemon admits a managed session
+  with its verified session identity. An outside subscription receives a
+  single-use ticket, which the adapter presents when creating a claim. The
+  daemon binds the subscription to that new recipient in the claim operation.
+  Only its formatted nudge and a delivery identifier travel on this feed.
+  The adapter confirms the identifier on the same socket after its stdio
+  notification write. The daemon marks only that batch nudged. A closed or
+  unresponsive channel leaves unconfirmed mail waiting for the ordinary
+  scheduler. A terminal write already in progress finishes before registration.
 
 Messaging is off by default. The configured rules can connect a session to
 its recorded supervisor or permit messages within a group. Sessions join
@@ -478,7 +490,10 @@ An outside claim lapses after `claimIdleMinutes` without an authenticated
 use of its proof, including a profile launch or an events upgrade. Marked
 requests can use a valid outside proof for messaging and events without
 refreshing its idle time. An outstanding message wait keeps the claim active. Lapse releases its name and
-marks unread peer messages `not-delivered` and withdraws unread parent notices. A client that knows it runs inside a
+marks unread peer messages `not-delivered` and withdraws unread parent notices. A claim created on a live MCP connection
+also stays active until that connection closes, when a full idle period begins.
+An inherited proof and an ordinary events subscription confer no connection-bound
+hold. A reconnecting adapter claims the name again. A client that knows it runs inside a
 session refuses to make a claim. The daemon refuses a claim presenting a
 session identity or the inside-session mark. A request presenting neither is
 treated as an outside claim, and a claim of a configured member name is audited.

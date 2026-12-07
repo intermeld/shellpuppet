@@ -25,6 +25,7 @@ import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
+import { MailboxFeeds } from './mailboxFeeds.js';
 import { ConfigReload, parseConfigCandidate, unavailableConfig } from './configReload.js';
 import { ConfigPermissions, ConfigWatcher } from './configWatcher.js';
 import { standaloneOptions } from './standaloneOptions.js';
@@ -672,6 +673,8 @@ export class Daemon {
   private readonly manager: SessionManager;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
+  private typedNudge?: { id: string; done: Promise<'sent' | 'wait' | 'done'> };
+  private readonly mailboxFeeds = new MailboxFeeds(id => this.nudges.queue(id), id => this.mailbox.touchClaim(id));
   private readonly notices: ParentNotices;
   private readonly transfers: ParentTransfers;
   private noticeSpacePending = false;
@@ -887,6 +890,7 @@ export class Daemon {
       onWithdraw: ({ child, ...record }) => this.notices.auditMessage(record.messageId, child, {
         ...record, instance: this.instanceId, outcome: 'withdrawn',
       }),
+      claimConnected: id => this.mailboxFeeds.holds(id),
       enabled: options.messaging?.enabled === true,
       reservedNames: new Set((options.messaging?.allow ?? []).flatMap((rule) => rule === 'parent-child' ? [] : rule.members)),
       claimIdleMinutes: options.messaging?.claimIdleMinutes,
@@ -973,7 +977,12 @@ export class Daemon {
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
-      deliver: (id, onWrite) => this.deliverNudge(id, onWrite),
+      deliver: async (id, onWrite) => {
+        if (this.mailboxFeeds.channel(id)) return this.deliverChannelNudge(id, onWrite);
+        const done = this.deliverNudge(id, onWrite);
+        this.typedNudge = { id, done };
+        try { return await done; } finally { this.typedNudge = undefined; }
+      },
     });
     this.promptScheduler = new PromptScheduler(() => this.schedules, () => this.now(),
       (schedule, current) => this.deliverScheduled(schedule, current),
@@ -985,7 +994,7 @@ export class Daemon {
       if (entry !== undefined) this.messageAudit('msg-send', entry);
       this.emitMessageEvent({ type: 'message', ...event }, entry);
       this.emitDashboardEvent({ type: 'message', ...event });
-      if (this.mailbox.participant(event.to.id)?.kind === 'session') this.nudges.queue(event.to.id);
+      if (this.mailbox.participant(event.to.id)?.kind === 'session' || this.mailboxFeeds.channel(event.to.id)) this.nudges.queue(event.to.id);
     });
     this.mailbox.on('state', (event) => {
       const released = event.state === 'read' || event.state === 'not-delivered' || event.state === 'withdrawn';
@@ -2432,6 +2441,7 @@ export class Daemon {
     }
 
     const { env, copied } = copyDaemonEnv(profile.envFromDaemon, this.daemonEnv, undefined, this.omitInheritedNoColor);
+    if (profile.mailboxChannel) env['SHELLPUPPET_MAILBOX_CHANNEL'] = '1';
     const envNames = Object.keys(env);
     const folderLabel = freeCwd !== undefined ? freeCwd : folder?.name ?? (rootCwd !== undefined ? folderName : undefined);
     const profileOptions = {
@@ -3180,6 +3190,7 @@ export class Daemon {
   }
 
   private closeParticipantSockets(id: string): void {
+    this.mailboxFeeds.close(id);
     for (const [ws, participant] of this.eventSockets) {
       if (participant === id) ws.close();
     }
@@ -3206,6 +3217,17 @@ export class Daemon {
       }
     }
     return result === 'unknown' ? 'wait' : result;
+  }
+
+  private async deliverChannelNudge(id: string, onWrite: () => void): Promise<'sent' | 'wait' | 'done'> {
+    const waiting = this.mailbox.inbox(id, { markRead: false }).filter(entry => entry.state === 'waiting');
+    if (!waiting.length) return 'done';
+    const { ids, line } = buildNudgeBatch(waiting);
+    if (!await this.mailboxFeeds.write(id, line)) return 'wait';
+    onWrite();
+    this.mailbox.markNudged(ids);
+    this.audit.record('daemon', 'nudge', id, { messageIds: ids, count: ids.length, channel: true });
+    return ids.length < waiting.length ? 'wait' : 'sent';
   }
 
   private async tryDeliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done' | 'unknown'> {
@@ -3416,6 +3438,10 @@ export class Daemon {
         json(res, 400, { error: 'replace must be a boolean.' }); return;
       }
       if (replace) this.lapseIdleClaims();
+      const bind = this.mailboxFeeds.claimBinding(body['mailboxTicket']);
+      if (body['mailboxTicket'] !== undefined && !bind) {
+        json(res, 409, { error: 'The claiming connection has closed or already claimed a name.' }); return;
+      }
       const now = this.now();
       while (this.claimTimes.length > 0 && (this.claimTimes[0] ?? now) <= now - 60_000) this.claimTimes.shift();
       if (this.claimCount >= 64) {
@@ -3434,6 +3460,7 @@ export class Daemon {
         },
       });
       if (previousId !== undefined) {
+        this.nudges.remove(previousId);
         this.notices.end(previousId);
         this.publishParentChanges(this.unlinkChildren(previousId));
         this.closeParticipantSockets(previousId);
@@ -3444,6 +3471,7 @@ export class Daemon {
           messageId: null, length: 0, member: this.isReservedClaimName(name),
         });
       }
+      bind?.(newId);
       json(res, 201, { claimId: newId, secret });
       return;
     }
@@ -5480,6 +5508,30 @@ export class Daemon {
       if (caller.presented && caller.session === undefined) {
         this.audit.record('client', 'refuse', undefined, { reason: 'session identity not recognised' });
         reject(403, 'Forbidden');
+        return;
+      }
+      const mailbox = url.searchParams.get('mailbox');
+      if (mailbox !== null) {
+        // A bearer proof can read ordinary events. It cannot attach an existing claim to a connection.
+        if ((mailbox !== 'channel' && mailbox !== 'hold') ||
+            req.headers['x-shellpuppet-claim'] !== undefined || req.headers['x-shellpuppet-claim-secret'] !== undefined ||
+            (caller.session === undefined && req.headers['x-shellpuppet-inside-session'] !== undefined) ||
+            (caller.session !== undefined && (mailbox !== 'channel' || this.manager.get(caller.session)?.agent !== 'claude'))) {
+          reject(403, 'Forbidden'); return;
+        }
+        this.wss.handleUpgrade(req, socket, head, ws => {
+          this.sockets.add(ws);
+          ws.once('close', () => { this.sockets.delete(ws); this.lastActivity = Date.now(); });
+          ws.on('error', () => ws.close());
+          const attach = () => {
+            if (ws.readyState !== ws.OPEN) return;
+            if (caller.session && !this.resolveCallerIdentity(req).session) { ws.close(); return; }
+            this.mailboxFeeds.open(ws, mailbox === 'channel', caller.session);
+          };
+          // Finish an already selected terminal write before advertising a live channel.
+          if (this.typedNudge && this.typedNudge.id === caller.session) void this.typedNudge.done.then(attach, attach);
+          else attach();
+        });
         return;
       }
       if (req.headers['x-shellpuppet-claim'] !== undefined || req.headers['x-shellpuppet-claim-secret'] !== undefined) {

@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { ClaimFeed } from './mailboxFeed.js';
 import { ensureDaemon, request } from '../client/http.js';
 import { preparedInput } from '../client/input.js';
 import { changeParent, ParentAuditError, throwIfParentAuditFailed, type ParentSelection } from '../client/parentTransfer.js';
@@ -112,6 +113,7 @@ function params<T extends z.ZodRawShape>(shape: T): z.ZodObject<T, z.core.$stric
 }
 
 export interface McpToolOptions extends ClientOptions {
+  openClaimFeed?: (connection: DaemonConnection) => Promise<ClaimFeed>;
   /** §4.4 framing toggle: config `mcp.untrustedFraming`, default true. */
   untrustedFraming?: boolean;
   /**
@@ -228,8 +230,9 @@ export interface PassLists {
 export function registerTools(server: McpServer, options: McpToolOptions = {}): () => Promise<void> {
   const framing = options.untrustedFraming ?? true;
   let cached: DaemonConnection | null = null;
-  let heldClaim: { id: string; proof: string } | undefined;
+  let heldClaim: { id: string; proof: string; feed?: ClaimFeed } | undefined;
   let rejectedInheritedClaim: string | undefined;
+  let creatingClaim = false;
 
   const frame = (screen: string): string => (framing ? frameUntrusted(screen) : screen);
   const frameList = (records: string): string => (framing ? frameContent(records, SESSION_LIST_FRAME) : records);
@@ -351,10 +354,24 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     title: 'Claim a messaging name', description: 'Hold a name in memory. Set replace to recover a held outside claim and its unread messages.',
     inputSchema: params({ name: z.string(), replace: z.boolean().optional() }),
   }, async ({ name, replace }) => run(async () => {
-    const { payload } = await call('POST', '/messages/claims', { name, replace });
-    const id = String(payload['claimId']);
-    heldClaim = { id, proof: `${id}:${String(payload['secret'])}` };
-    return text(`Claimed ${name}.`);
+    if (creatingClaim) throw new Error('A claim is already being created on this connection.');
+    creatingClaim = true;
+    let feed: ClaimFeed | undefined;
+    try {
+      const outside = !['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE']
+        .some(key => process.env[key] !== undefined);
+      if (outside && !heldClaim && options.openClaimFeed) {
+        cached = await ensureDaemon(options);
+        feed = await options.openClaimFeed(cached);
+      }
+      const { payload } = await call('POST', '/messages/claims', { name, replace, mailboxTicket: feed?.ticket });
+      const id = String(payload['claimId']);
+      heldClaim = { id, proof: `${id}:${String(payload['secret'])}`, feed };
+      return text(`Claimed ${name}.`);
+    } catch (error) {
+      feed?.close();
+      throw error;
+    } finally { creatingClaim = false; }
   }));
   server.registerTool('session_release', {
     title: 'Release messaging name', description: 'Release this MCP server\'s claim.', inputSchema: params({}),
@@ -365,14 +382,6 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     if (heldClaim === claim) heldClaim = undefined;
     return text('Claim released.');
   }));
-  const releaseOnClose = async (): Promise<void> => {
-    const claim = heldClaim;
-    if (claim === undefined || cached === null) return;
-    heldClaim = undefined;
-    await request(cached, 'DELETE', `/messages/claims/${claim.id}`, undefined,
-      { ...options, claim: claim.proof, autoStart: false }).catch(() => undefined);
-  };
-  process.once('beforeExit', () => { void releaseOnClose(); });
 
   const parentSelection = {
     session: z.string().describe('Live child session id from terminal_list.'),
@@ -1130,5 +1139,9 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         );
       }),
   );
-  return releaseOnClose;
+  return () => {
+    heldClaim?.feed?.close();
+    heldClaim = undefined;
+    return Promise.resolve();
+  };
 }

@@ -76,6 +76,135 @@ A non-browser client can send claim headers on the upgrade; browser WebSocket
 APIs cannot, so a claim holder using that API receives no message notifications.
 A client token alone also receives none.
 
+## Mailbox channels
+
+Claude Code can receive a mailbox nudge while idle, during a turn or with an
+unsent draft. The notification contains the same fixed line as a typed nudge.
+Read the body with `session_inbox`. The daemon marks the listed IDs nudged
+after the adapter writes the notification. Reading the inbox marks them read.
+The ordinary nudge limits apply to both delivery methods. If a channel closes
+or its adapter fails to confirm a write, waiting mail in a managed session is
+eligible for typing at the next permitted scan. An outside client has no
+managed terminal and can read its pending inbox on reconnect.
+If the connection drops between a successful write and its receipt at the
+daemon, the same IDs can appear again. The inbox keeps one entry per ID.
+
+Enable ShellPuppet messaging and an allow rule for the participants. On Team
+and Enterprise, have the organisation owner enable channels as well. Set
+`SHELLPUPPET_MAILBOX_CHANNEL=1` only for launches that also load the channel.
+Claude Code can silently discard a notification if launch flags or organisation
+policy prevent registration. MCP provides no client receipt for that case.
+[Channel reference](https://code.claude.com/docs/en/channels-reference.md)
+
+### Development launch
+
+Register the built server under the name `shellpuppet` in the project's
+`.mcp.json`. Use the absolute path to your built checkout or installation.
+This example uses a checkout at `D:/src/shellpuppet`.
+
+```json
+{
+  "mcpServers": {
+    "shellpuppet": {
+      "command": "node",
+      "args": ["D:/src/shellpuppet/dist/mcp/index.js"]
+    }
+  }
+}
+```
+
+Launch from an outside PowerShell terminal in that project.
+
+```powershell
+$env:SHELLPUPPET_MAILBOX_CHANNEL = '1'
+claude --dangerously-load-development-channels server:shellpuppet
+```
+
+The trial also delivered with a separate configuration file supplied on the command line.
+
+```powershell
+claude --strict-mcp-config --mcp-config ./mcp.json --dangerously-load-development-channels server:shellpuppet
+```
+
+Use an interactive launch. The development flag can present a confirmation
+before registration. The individual Max trial displayed it. In the Team
+organisation's trial it did not appear. Acceptance on later starts has not
+been established. The documentation lists no flag, setting or environment
+variable to pre-accept it. A command-line MCP configuration delivered in the
+trial despite a startup notice that the named server was missing.
+[Channels reference](https://code.claude.com/docs/en/channels-reference.md#test-during-the-research-preview)
+and [CLI reference](https://code.claude.com/docs/en/cli-reference.md)
+
+Inside ShellPuppet, add a profile to `launcher.profiles` in `config.json`.
+Set its working directory to a trusted project containing the registration above.
+
+```json
+{
+  "name": "mail-reader",
+  "command": "claude",
+  "agent": "claude",
+  "cwd": "D:/work/project",
+  "mailboxChannel": "development"
+}
+```
+
+Select **mail-reader** in the dashboard, or run `shellpuppet launch mail-reader`
+from a participant granted profile launches. This launches
+`claude --dangerously-load-development-channels server:shellpuppet` with the
+adapter switch set. Managed sessions already have mailbox identities.
+Outside ShellPuppet, ask the running session to call `session_claim` with
+its name. That connection keeps its own claim live, even with channels off.
+On disconnect the full idle period starts. Reconnect and claim the same name
+with `replace: true` to recover unread mail while the old claim is still live.
+
+### Allowlisted plugin launch
+
+The repository includes a marketplace named `intermeld` and a `shellpuppet`
+plugin which starts the locally installed adapter. Build the checkout, then
+register the marketplace and install the plugin from the repository root.
+
+```powershell
+$env:INTERMELD_MCP_ENTRY = (Resolve-Path ./dist/mcp/index.js).Path
+claude plugin marketplace add .
+claude plugin install shellpuppet@intermeld
+```
+
+A Team or Enterprise admin can allow this plugin in managed settings. The
+list replaces the default allowlist, so include the other plugins your
+organisation wants to retain. Individual plans use the publisher's allowlist.
+[Managed settings](https://code.claude.com/docs/en/settings-reference.md#allowedchannelplugins)
+
+```json
+{
+  "channelsEnabled": true,
+  "allowedChannelPlugins": [{ "marketplace": "intermeld", "plugin": "shellpuppet" }]
+}
+```
+
+With the plugin supplying the ShellPuppet registration, start an outside
+session from the same terminal.
+
+```powershell
+$env:SHELLPUPPET_MAILBOX_CHANNEL = '1'
+claude --channels plugin:shellpuppet@intermeld
+```
+
+This route uses the organisation's allowlist and has no development-flag
+confirmation. For a managed session, set `"mailboxChannel": "plugin"` on
+the profile and add `"envFromDaemon": ["INTERMELD_MCP_ENTRY"]`. Start the
+daemon with that variable pointing at the built entry. Use a single
+ShellPuppet registration in each launch.
+
+On the v2 client runtime, a server negotiating revision `2026-07-28` cannot
+register as a channel. Set `$env:MCP_PROTOCOL_NEGOTIATION = 'legacy'` in the
+terminal launching Claude Code to force the older handshake for all its
+servers. For a profile, pass that variable from the daemon through
+`envFromDaemon`. The SDK shipped with this checkout negotiated `2025-11-25`
+in both `auto` and `legacy` checks.
+[MCP client runtimes and channels](https://code.claude.com/docs/en/mcp.md#push-messages-with-channels)
+
+## Terminal readiness
+
 Pass `waitReady: true` to `terminal_start` when starting an agent CLI to
 delegate work to. Waiting is off by default. The daemon uses the resolved
 agent module's recorded ready signals. An explicit `readyText` (a literal,

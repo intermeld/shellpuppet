@@ -786,6 +786,11 @@ export function buildSessionEnv(
     }
   }
   const overrides = Object.fromEntries(Object.entries(passed).filter(([name]) => !isReserved(name)));
+  // The channel switch belongs to the launch which supplied it. A daemon started
+  // by an outside chair must not opt later passthrough sessions in by inheritance.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'SHELLPUPPET_MAILBOX_CHANNEL') delete env[key];
+  }
   return childEnv(platform, env, overrides, { TERM: 'xterm-256color', COLORTERM: 'truecolor' });
 }
 

@@ -1,0 +1,12 @@
+{
+  "name": "intermeld",
+  "description": "Local integrations for ShellPuppet.",
+  "owner": { "name": "Red Eagle Tech Ltd" },
+  "plugins": [
+    {
+      "name": "shellpuppet",
+      "source": "./plugins/shellpuppet",
+      "description": "Receive ShellPuppet mailbox notifications."
+    }
+  ]
+}

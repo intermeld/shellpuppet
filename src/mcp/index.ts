@@ -12,6 +12,7 @@ import process from 'node:process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readMcpConfig } from './config.js';
+import { MailboxFeed, channelCapabilities } from './mailboxFeed.js';
 import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
 import { registerTools } from './tools.js';
 import type { PassLists } from './tools.js';
@@ -30,9 +31,11 @@ const stderrLogger: Logger = {
 
 async function main(): Promise<void> {
   assertNodeVersion();
+  const channel = process.env['SHELLPUPPET_MAILBOX_CHANNEL'] === '1';
   const server = new McpServer(
     { name: 'shellpuppet', version: packageVersion() },
     {
+      capabilities: channelCapabilities(channel),
       instructions:
         'Important: A session whose model is a Claude model should ALWAYS pass hideReasoning: true ' +
         'on every call that reads a screen: terminal_snapshot, terminal_wait, terminal_find, ' +
@@ -66,7 +69,12 @@ async function main(): Promise<void> {
     };
   };
   readPassLists();
-  const releaseClaim = registerTools(server, {
+  const feed = new MailboxFeed(content => server.server.notification({
+    method: 'notifications/claude/channel', params: { content },
+  }));
+  const channelClient = () => channel && server.server.getClientVersion()?.name === 'claude-code';
+  registerTools(server, {
+    openClaimFeed: connection => feed.open(connection, channelClient()),
     logger: stderrLogger,
     untrustedFraming: config.untrustedFraming,
     readPassLists,
@@ -79,6 +87,15 @@ async function main(): Promise<void> {
     },
   });
   const transport = new StdioServerTransport();
+  server.server.oninitialized = () => {
+    const id = process.env['SHELLPUPPET_SESSION'];
+    const token = process.env['SHELLPUPPET_SESSION_TOKEN'];
+    const instance = process.env['SHELLPUPPET_DAEMON_INSTANCE'];
+    if (!channelClient() || !id || !token || !instance) return;
+    void discoverDaemon({ home }).then(connection => {
+      if (connection?.instanceId === instance) return feed.open(connection, true, { id, token });
+    }).catch(() => stderrLogger.warn('Mailbox channel unavailable. Typed delivery is active.'));
+  };
   await server.connect(transport);
   const stopResumeWatch = process.env['SHELLPUPPET_PROFILE_AGENT'] === 'claude' &&
     process.env['SHELLPUPPET_SESSION'] && process.env['SHELLPUPPET_SESSION_TOKEN'] &&
@@ -98,8 +115,10 @@ async function main(): Promise<void> {
   transport.onclose = () => {
     previousClose?.();
     stopResumeWatch?.();
-    void releaseClaim();
+    feed.close();
   };
+  process.stdin.once('end', () => { void transport.close(); });
+  process.stdout.once('error', () => { void transport.close(); });
 }
 
 main().catch((error: unknown) => {
