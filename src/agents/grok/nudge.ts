@@ -37,7 +37,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   // above owns the rows; only right padding is removed, never body cells.
   const status = (view.rows[edge + 1] ?? '').trimEnd();
   const hints = (view.rows[edge + 2] ?? '').trimEnd();
-  const right = stringWidth(top.trimEnd()) - 1;
+  const right = stringWidth(view.rows[at]!.trimEnd()) - 1;
   const afterTurn = STATUS.test(status) && IDLE_HINTS.test(hints);
   // During a turn the empty composer keeps the status row and shows the turn's
   // key hints. A typed line under those hints is queued by Enter.
@@ -58,6 +58,9 @@ export function readiness(view: NudgeView): NudgeReadiness {
     /\bGrok\b/u.test(bottom) && view.cursor?.y === edge - 1 && view.cursor.x >= 6 && view.cursor.x <= right;
   if ((!afterTurn && !welcome && !welcomeTyped && !busyEmpty && !(busyTyped && view.expectedDraft !== undefined)) ||
     !onlyBlankRowsAfter(view.rows, edge + 2)) return 'unknown';
+  // The typed welcome composer's right bar can sit one cell inside the top corner.
+  const topRight = stringWidth(top.trimEnd()) - 1;
+  if (right !== topRight && !(welcomeTyped && right === topRight - 1)) return 'unknown';
   const pieces: string[] = [];
   for (let y = at; y < edge; y++) {
     const row = view.rows[y]!.trimEnd();
