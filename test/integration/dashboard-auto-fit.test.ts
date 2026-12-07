@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, it } from 'vitest';
 import { captureDashboard, dashboardDiagnosticsScript, dashboardTimeoutProbe } from './dashboardCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
-import { api, eventually, startTestDaemon } from './helpers.js';
+import { api, eventually, setUnheldGrid, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 import { decisionStall, deliveredPairs } from './decision-stall.js';
 
@@ -103,8 +103,7 @@ it('retries the same Auto fit size after a held take is refused', async (context
     interact: async ({ evaluate }) => {
       await eventually(async () => (await evaluate('window.__heldAttempts?.length')) === 1 &&
         !String(await evaluate(`document.querySelector('.pane-size')?.textContent`)).includes('following'), 10_000);
-      expect((await api(daemon.port, daemon.token, `/sessions/${id}/resize`,
-        { body: { cols: 129, rows: 49, hold: false } })).status).toBe(200);
+      await setUnheldGrid(daemon, id, 129, 49);
       await eventually(async () => String(await evaluate(`document.querySelector('.pane-size')?.textContent`)).includes('following'),
         10_000);
       await evaluate(`(() => {

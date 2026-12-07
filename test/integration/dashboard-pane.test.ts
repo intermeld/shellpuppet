@@ -29,6 +29,7 @@ import {
 import type { TestDaemon } from './helpers.js';
 
 interface AuditLine {
+  time: string;
   actor: string;
   action: string;
   session?: string;
@@ -292,6 +293,54 @@ async function gridOf(daemon: PaneDaemon, id: string): Promise<{ cols: number; r
     screen: String(snapshot.body['screen']),
   };
 }
+
+it('refuses a plain agent resize while a dashboard fits the pane to its window', async () => {
+  const daemon = await startPane();
+  const caller = await startGrid(daemon, 'parent');
+  const id = await startGrid(daemon, 'watched', true);
+  const route = `/sessions/${id}`;
+  const headers = {
+    'x-shellpuppet-actor': 'mcp',
+    'x-shellpuppet-session': caller,
+    'x-shellpuppet-session-token': daemon.daemon['manager']['identities'].get(caller)!.token,
+  };
+  const resize = (cols: number, rows: number, hold?: boolean) =>
+    api(daemon.port, daemon.token, route + '/resize', { headers, body: { cols, rows, hold } });
+  expect((await resize(98, 30)).status).toBe(200);
+  const { cookie, proof } = await openDashboard(daemon);
+  const pane = await connectDash(daemon.port, id, cookie, proof);
+  try {
+    await pane.waitForControl(frame => frame.control === 'adopt');
+    expect((await resize(99, 31)).status).toBe(200);
+    pane.send(JSON.stringify({ type: 'resize', cols: 100, rows: 32, take: true }));
+    await pane.waitForControl(frame => frame.control === 'yours' && frame.cols === 100);
+    const refused = await resize(182, 90);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('pane-watched');
+    for (const hint of ['person is watching', 'follows their window', 'terminal_snapshot', 'wider',
+      'terminal_find', 'terminal_result', 'hold: true']) expect(refused.body.error).toContain(hint);
+    expect(await gridOf(daemon, id)).toMatchObject({ cols: 100, rows: 32 });
+    const refusals = auditOf(daemon.home).filter(entry => entry.action === 'refuse' && entry.session === id);
+    expect(refusals).toHaveLength(1);
+    const { time, ...entry } = refusals[0]!;
+    expect(typeof time).toBe('string');
+    expect(entry).toEqual({ actor: 'mcp', action: 'refuse', session: id,
+      callerSession: caller, meta: { reason: 'pane-watched', cols: 182, rows: 90 } });
+    expect(auditOf(daemon.home).filter(entry => entry.action === 'resize' && entry.meta?.cols === 182)).toEqual([]);
+
+    await eventually(async () => (await gridOf(daemon, id)).screen.includes('ECHO READY'));
+    const wider = await api(daemon.port, daemon.token, route + '/snapshot?wider=182x90');
+    expect(wider.status).toBe(200);
+    expect(wider.body).toMatchObject({ cols: 182, rows: 90, restored: true });
+    await eventually(() => pane.controls().at(-1)?.control === 'yours' && pane.controls().at(-1)?.cols === 100);
+    expect(await gridOf(daemon, id)).toMatchObject({ cols: 100, rows: 32 });
+    pane.send(JSON.stringify({ type: 'resize', cols: 108, rows: 36, take: true }));
+    await pane.waitForControl(frame => frame.control === 'yours' && frame.cols === 108);
+    expect((await resize(182, 46, true)).body).toMatchObject({ cols: 182, rows: 46, geometryHeld: true });
+    await pane.waitForControl(frame => frame.control === 'held' && frame.cols === 182);
+    expect((await resize(110, 35)).body).toMatchObject({ cols: 110, rows: 35, geometryHeld: false });
+  } finally { pane.close(); }
+});
 
 it('transfers a dashboard grid only after its controller releases it', async () => {
   const daemon = await startPane();
@@ -791,6 +840,11 @@ describe('the single-session viewer still drives as it does today', () => {
     const viewer = await connectWsWithCookie(daemon.port, id, cookie);
     const geometry = await viewer.waitForControl((control) => control['type'] === 'geometry');
     expect(geometry['control']).toBe('yours');
+    const plain = await api(daemon.port, daemon.token, `/sessions/${id}/resize`, {
+      body: { cols: geometry.cols, rows: geometry.rows, hold: false },
+      headers: { 'x-shellpuppet-actor': 'viewer' },
+    });
+    expect(plain).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
     viewer.ws.send(JSON.stringify({ type: 'resize', cols: 96, rows: 28 }));
     await eventually(async () => (await gridOf(daemon, id)).cols === 96);
     const resized = await gridOf(daemon, id);

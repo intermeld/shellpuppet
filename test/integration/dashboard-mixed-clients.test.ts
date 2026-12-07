@@ -85,9 +85,9 @@ it('bounds resize frames across two dashboards and a passive single-session view
       expect(fittedFrames - before).toBeGreaterThanOrEqual(1);
       expect(fittedFrames - before).toBeLessThanOrEqual(2);
 
-      for (const [cols, rows] of [[194, 100], [210, 110]]) {
-        expect((await api(daemon.port, daemon.token, `/sessions/${id}/resize`, { body: { cols, rows } })).status).toBe(200);
-        const received = `${geometry}?.cols === ${cols} && ${geometry}.rows === ${rows} && ${geometry}.control === 'adopt'`;
+      for (const [cols, rows, hold] of [[194, 100, true], [210, 110, false]] as const) {
+        expect((await api(daemon.port, daemon.token, `/sessions/${id}/resize`, { body: { cols, rows, hold } })).status).toBe(200);
+        const received = `${geometry}?.cols === ${cols} && ${geometry}.rows === ${rows} && ${geometry}.control === '${hold ? 'held' : 'adopt'}'`;
         await eventually(async () => await evaluate(received) === true && await viewer(received) === true);
         expect(await evaluate(frameCount)).toBe(fittedFrames);
         expect(await viewer(frameCount)).toBe(0);

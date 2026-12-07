@@ -7,7 +7,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { AGENT_MODULES } from '../../src/agents/index.js';
 import { captureDashboard } from './dashboardCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, connectWs, eventually, repoRoot, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, repoRoot, setUnheldGrid, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let browser: string | null = null;
@@ -92,8 +92,7 @@ it('ends an unheld HTTP resize when a later live controller leaves', async conte
       probe: `!!${stream(id)}`,
       interact: async ({ evaluate }) => {
         await eventually(async () => Number(String(await evaluate(badge(id))).split('×')[0]) > 83);
-        expect((await api(port, token, `/sessions/${id}/resize`,
-          { body: { cols: 108, rows: 36 } })).status).toBe(200);
+        await setUnheldGrid(daemon!, id, 108, 36);
         await eventually(async () => await evaluate(badge(id)) === '108×36 (following)');
         const before = Number(await evaluate(`${stream(id)}.resizes.length`));
         const driver = await connectWs(port, id, token);
@@ -212,8 +211,7 @@ it('keeps an explicit resize made while disconnected until a real layout change'
       await eventually(async () => await evaluate(badge(id)) === `${fit.cols}×${fit.rows}`);
       expect((await api(port, token, `/sessions/${id}/snapshot`)).body)
         .toMatchObject({ cols: fit.cols, rows: fit.rows });
-      expect((await api(port, token, `/sessions/${id}/resize`,
-        { body: { cols: 110, rows: 37 } })).status).toBe(200);
+      await setUnheldGrid(daemon!, id, 110, 37);
       await eventually(async () => await evaluate(badge(id)) === '110×37 (following)');
       const socket = [...daemon!.daemon['sessionSockets'].get(id)!.keys()][0]!;
       const virtualId = daemon!.daemon['dashboardLayouts'].get(socket)!.id + 1000;
@@ -303,23 +301,29 @@ it.for(['HTTP', 'MCP', 'CLI'] as const)(
           await eventually(async () => await evaluate(badge(id)) === '83×25 (following)');
           driver.close();
           await eventually(async () => await evaluate('typeof window.__deliverFit') === 'function');
-          if (kind === 'HTTP') {
-            expect((await api(port, token, `/sessions/${id}/resize`,
-              { body: { cols: 108, rows: 36 } })).status).toBe(200);
-          } else if (kind === 'CLI') {
-            await promisify(execFile)(process.execPath, [join(repoRoot, 'dist', 'cli', 'index.js'),
-              'resize', id, '108', '36'], { env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 30_000 });
-          } else {
-            const client = new Client({ name: 'geometry-test', version: '1.0.0' });
-            try {
-              await client.connect(new StdioClientTransport({ command: process.execPath,
-                args: [join(repoRoot, 'dist', 'mcp', 'index.js')],
-                env: { ...process.env, SHELLPUPPET_HOME: home }, stderr: 'pipe' }));
-              const result = await client.callTool({ name: 'terminal_resize',
-                arguments: { session: id, cols: 108, rows: 36 } });
-              expect(result.isError).not.toBe(true);
-            } finally { await client.close(); }
-          }
+          const checkResize = async (watched: boolean) => {
+            if (kind === 'HTTP') {
+              const response = await api(port, token, `/sessions/${id}/resize`, { body: { cols: 108, rows: 36 } });
+              expect(response.status).toBe(watched ? 409 : 200);
+            } else if (kind === 'CLI') {
+              const command = promisify(execFile)(process.execPath, [join(repoRoot, 'dist', 'cli', 'index.js'),
+                'resize', id, '108', '36'], { env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 30_000 });
+              if (watched) await expect(command).rejects.toHaveProperty('stderr', expect.stringContaining('person is watching'));
+              else await command;
+            } else {
+              const client = new Client({ name: 'geometry-test', version: '1.0.0' });
+              try {
+                await client.connect(new StdioClientTransport({ command: process.execPath,
+                  args: [join(repoRoot, 'dist', 'mcp', 'index.js')],
+                  env: { ...process.env, SHELLPUPPET_HOME: home }, stderr: 'pipe' }));
+                const result = await client.callTool({ name: 'terminal_resize',
+                  arguments: { session: id, cols: 108, rows: 36 } });
+                expect(result.isError === true).toBe(watched);
+                if (watched) expect(JSON.stringify(result.content)).toContain('person is watching');
+              } finally { await client.close(); }
+            }
+          };
+          await checkResize(false);
           await eventually(async () => await evaluate(badge(id)) === '108×36 (following)');
           await evaluate('window.__deliverFit()');
           await eventually(async () => Number(await evaluate(`${stream(id)}.geometry.at(-1).refusedTakeId`)) === 1);
@@ -330,6 +334,7 @@ it.for(['HTTP', 'MCP', 'CLI'] as const)(
           await eventually(async () => Number(String(await evaluate(badge(id))).split('×')[0]) > 108);
           const size = String(await evaluate(badge(id)));
           const [cols, rows] = size.split('×').map(Number);
+          await checkResize(true);
           expect((await api(port, token, `/sessions/${id}/snapshot`)).body).toMatchObject({ cols, rows });
         },
       });
@@ -426,6 +431,8 @@ it.for(['after', 'before'] as const)(
       probe: `${stream(id)}?.geometry.at(-1)?.control === 'yours'`,
       interact: async ({ evaluate, send }) => {
         await eventually(async () => Number(String(await evaluate(badge(id))).split('×')[0]) > 83);
+        await setUnheldGrid(daemon!, id, 100, 32);
+        await eventually(async () => await evaluate(badge(id)) === '100×32 (following)');
         await evaluate(`(() => {
           const socket = ${stream(id)}.socket;
           const receive = socket.onmessage, send = socket.send.bind(socket), messages = [];
@@ -527,8 +534,7 @@ it('leaves an explicit grid in an unchanged pane after neighbour and catalogue e
       probe: `document.querySelectorAll('.pane').length === 3`,
       interact: async ({ evaluate }) => {
         await eventually(async () => Number(String(await evaluate(badge(first))).split('×')[0]) > 83);
-        expect((await api(port, token, `/sessions/${first}/resize`,
-          { body: { cols: 108, rows: 36 } })).status).toBe(200);
+        await setUnheldGrid(daemon!, first, 108, 36);
         await eventually(async () => await evaluate(badge(first)) === '108×36 (following)');
         const box = await evaluate(`document.querySelector('.pane[data-session="${first}"] .pane-wrap')
           .getBoundingClientRect().toJSON()`) as { width: number; height: number };

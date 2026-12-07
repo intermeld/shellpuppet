@@ -39,7 +39,7 @@ it.each(['before', 'after'] as const)('serialises a deliberate resize queued %s 
     state.submissionsQueued = 1;
     const blocked = state.writeChain;
     const deliberateResize = () => api(td.port, td.token, `/sessions/${session.id}/resize`, {
-      method: 'POST', body: { cols: 150, rows: 45 },
+      method: 'POST', body: { cols: 150, rows: 45, hold: true },
     });
     let deliberate: ReturnType<typeof deliberateResize>;
     if (order === 'before') {

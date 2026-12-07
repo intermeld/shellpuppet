@@ -4,7 +4,7 @@ import { afterEach, beforeAll, expect, it } from 'vitest';
 import { captureDashboard } from './dashboardCapture.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, setUnheldGrid, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let browser: string | null = null;
@@ -278,8 +278,7 @@ it('scrolls a short Focus menu to its Restart and Dismiss actions', async (conte
         ?.querySelector('.pane-message-count')?.textContent === '3 messages'`) === true,
       10_000, 100, 'the unread message count');
       phase = 'setting the following grid';
-      expect((await api(daemon!.port, daemon!.token, `/sessions/${launched}/resize`,
-        { body: { cols: 400, rows: 150 } })).status).toBe(200);
+      await setUnheldGrid(daemon!, launched, 400, 150);
       await eventually(async () => await evaluate(`document.querySelector(${JSON.stringify(cardSelector)})
         ?.querySelector('.pane-size')?.textContent === '400×150 (following)'`) === true,
       10_000, 100, 'the following grid');
@@ -595,8 +594,7 @@ it('keeps Focus independent and preserves held and followed grids beside the sha
       await evaluate(`window.__settlePanes(4)`);
       await evaluate(`(() => { document.querySelector('.pane[data-session="${main}"]').click(); document.getElementById('focus').click(); })()`);
       await evaluate(`window.__settlePanes(4)`);
-      expect((await api(daemon!.port, daemon!.token, `/sessions/${followed}/resize`,
-        { body: { cols: 140, rows: 45 } })).status).toBe(200);
+      await setUnheldGrid(daemon!, followed, 140, 45);
       const before = await evaluate(`window.__settlePanes(4)`) as PaneMeasurement[];
       await evaluate(`document.querySelector('.pane[data-session="${followed}"] button[aria-label="Fit"]').click()`);
       const taken = await evaluate(`window.__settlePanes(4)`) as PaneMeasurement[];

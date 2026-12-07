@@ -1215,7 +1215,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     // narrower keeps everything beyond the new last column as stale borders
     // and duplicated boxes.
     const session = await startNodeSession('geometry-broadcast');
-    const watcher = await connectWs(td.port, session.id, td.token);
+    const watcher = await connectWs(td.port, session.id, td.token, {}, { drive: false });
 
     const resized = await api(td.port, td.token, `/sessions/${session.id}/resize`, {
       body: { cols: 100, rows: 30 },
@@ -1229,8 +1229,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
       (c) => c['type'] === 'geometry' && c['cols'] === 100,
     );
     expect(geometry['rows']).toBe(30);
-    // An API resize takes the grid away from whichever viewport was driving
-    // it, so nobody is left believing they still are.
+    // A passive watcher adopts the new grid.
     expect(geometry['control']).toBe('adopt');
     watcher.close();
   });

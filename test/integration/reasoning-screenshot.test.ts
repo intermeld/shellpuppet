@@ -145,7 +145,7 @@ describe('filtered screenshot in Chromium', () => {
           document.querySelector('.pane-size')?.textContent.includes('×') ? true : null)()`,
         interact: async () => {
           expect((await api(watched.port, watched.token, `/sessions/${id}/resize`,
-            { body: { cols: 129, rows: 31 } })).status).toBe(200);
+            { body: { cols: 129, rows: 31, hold: true } })).status).toBe(200);
           await eventually(async () => {
             const screen = String((await api(watched.port, watched.token,
               `/sessions/${id}/snapshot`)).body['screen']);

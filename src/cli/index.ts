@@ -154,8 +154,8 @@ Usage:
       Reuses a connected dashboard. --install adds or updates a per-user shortcut;
       --uninstall removes that shortcut. Neither option starts the daemon.
   shellpuppet resize <id> <cols> <rows> [--hold]    Set screen geometry
-      Without --hold the human's window reshapes it again the moment they
-      move it, which is what lets the viewer fill.
+      While a pane fits the grid to a person's window, use snap --wider,
+      find or result to read it. Pass --hold to keep a fixed size.
   shellpuppet kill <id>                             Kill the session and its process tree
   shellpuppet daemon status|start|stop|restart      Manage the shared daemon
       start/restart: --direct starts without daemon.startWith.
