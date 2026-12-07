@@ -325,8 +325,9 @@ A module may also offer a nudge judgement. It reuses that module's composer,
 busy and turn lines, and it repeats that module's placeholder wording and ink
 rule. It reports ready, busy, queue, draft or unknown. `queue` is a running
 turn with a visible, empty composer, reported only by a module whose program
-takes a submitted line while it works (Claude Code, Grok Build and OpenCode queue it,
-and Muse Code hands it to the turn). The core accepts `queue` once the composer
+takes a submitted line while it works. Codex and Hermes queue with Tab.
+Antigravity, Claude Code, Grok Build, MiMo Code, OpenCode and Qoder CLI queue
+with Enter. Muse Code hands the line to the turn. The core accepts `queue` once the composer
 block, from the rule or frame edge above the composer to the foot of the
 screen, has stayed unchanged for the quiet period; the spinner and timer above
 it may keep repainting. A draft during a turn stays busy. Claude Code and Muse Code also need
@@ -430,9 +431,14 @@ message whom, and a clock.
   the participant id. A plain name may read like an instruction; the session
   starter or claim holder sets it locally. `NAME_PATTERN` restricts that name;
   it appears only inside the fixed sentence and is never a command. The daemon
-  checks delivery on its screen scan, types only when a supported module sees an idle empty composer
-  (or a queueing module sees an empty composer under a running turn, audited as `queued`),
-  and marks the waiting IDs when the module confirms submission. A later message
+  checks delivery on its screen scan. By default it types into a supported
+  empty composer as soon as it settles, including during a running turn.
+  The wake-up only setting, `messaging.nudgeWhenBusy: "hold"`, requires the
+  session to be idle. A draft, open prompt or unrecognised input box holds the line.
+  For Codex, Antigravity, MiMo Code and Qoder CLI the daemon checks its typed
+  body before the busy submit key and looks for that line in the program's
+  queue. An empty repaint alone leaves the IDs waiting. Confirmation marks the
+  IDs as nudged and records `queued` for busy delivery. A later message
   gets a new nudge even if the recipient is still working. The default limits
   are one nudge per session in 30 seconds and 20 per rolling minute across
   the daemon. Both limits apply across configuration changes.

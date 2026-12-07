@@ -82,6 +82,11 @@ export function onlyBlankRowsAfter(rows: readonly string[], footer: number): boo
   return rows.slice(footer + 1).every((row) => row.trim() === '');
 }
 
+export function lastMatchingRow(rows: readonly string[], pattern: RegExp): number {
+  for (let i = rows.length - 1; i >= 0; i--) if (pattern.test(rows[i]!)) return i;
+  return -1;
+}
+
 function stripGlyph(text: string): string {
   return text.replace(STRIP_GLYPH, '').trim();
 }

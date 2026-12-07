@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import { bodyStyles, matchesTerminalWrap, matchesWrappedDraft, onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, matchesTerminalWrap, matchesWrappedDraft, onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
 
@@ -8,6 +8,16 @@ const PLACEHOLDER = 'Auto mode: edits & safe commands auto-approved (shift+tab t
 const RULE = /^\s*[─━]{10,}/u;
 const TASK_ROW = /^ {2}● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] cron \([^()\s]+(?: [^()\s]+)*\) running$/u;
 const TASK_RULE = /^[─━]{10,}$/u;
+const BUSY_FOOTER = /^(?:esc to cancel| {2}Press up to edit queued messages) +auto · [^·]+ · (?:low|medium|high|xhigh|max)(?: · \d+ task\(s\) · \/tasks)?$/u;
+
+export function queuedLine(view: NudgeView, line: string): boolean {
+  const at = lastMatchingRow(view.rows, /^>/u);
+  if (!TASK_RULE.test(view.rows[at - 1] ?? '')) return false;
+  for (let i = at - 2; view.rows[i]?.startsWith('▸ '); i--) {
+    if (view.rows[i] === '▸ ' + line + ' (alt+m to send immediately)') return true;
+  }
+  return false;
+}
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
@@ -76,17 +86,29 @@ export function readiness(view: NudgeView): NudgeReadiness {
   }
   const footer = view.rows[footerAt] ?? '';
   if (taskCount > 0 && !footer.endsWith(` · ${taskCount} task(s) · /tasks`)) return 'unknown';
-  const busyTaskFooter = taskCount > 0 && /^esc to cancel\s+auto · \S/u.test(footer);
-  if ((!busyTaskFooter && !/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
+  const busyFooter = BUSY_FOOTER.test(footer);
+  if ((!busyFooter && !/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
     !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
-  return readingReadiness(view, reading, {
+  const cursor = view.cursor;
+  const queue = busyFooter && cursor !== undefined && cursor.y >= composer && cursor.y < bottom &&
+    (view.expectedDraft !== undefined || (cursor.y === composer && cursor.x <= 2)) &&
+    TASK_RULE.test(upperRule) && upperRule === lowerRule;
+  const result = readingReadiness(view, reading, {
     selectComposer: () => composer,
     // A scheduled turn can start while the mailbox line is still in the composer.
-    draftBeforeBusy: true,
+    draftBeforeBusy: !busyFooter || !cursor,
+    queueWhileBusy: queue,
+    composerFramed: queue,
     placeholder: PLACEHOLDER,
     placeholderInk,
     ...(multiRowDraft && {
       matchesDraft: (_rows, expected) => matchesWrap(view, composer, bottom, expected),
     }),
   });
+  // The queue hint replaces the cancel hint while the turn is taking a message.
+  if (busyFooter && footer.startsWith('  Press up')) {
+    if (view.whenBusy === 'skip' || !queue) return 'busy';
+    if (view.expectedDraft === undefined) return result === 'ready' || result === 'queue' ? 'queue' : 'busy';
+  }
+  return result;
 }

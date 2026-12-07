@@ -145,6 +145,7 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
       claimIdleMinutes: c.messaging?.claimIdleMinutes ?? 30,
       enabled: c.messaging?.enabled === true, allow: c.messaging?.allow ?? [],
       nudgeIntervalMs: c.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
+      nudgeWhenBusy: c.messaging?.nudgeWhenBusy ?? 'queue',
       nudgesPerMinute: c.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
     } satisfies MessagingConfig,
   };
