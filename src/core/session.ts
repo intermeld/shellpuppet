@@ -881,6 +881,7 @@ export class Session implements WaitTarget {
   reportInputRevision = 0;
   reportResizeRevision = 0;
   private reportTracked = false;
+  private viewInput?: { from: number; to: number };
   private reflow?: { revision: number; until: number; decision?: string | null };
   /** Every queued PTY write, including terminal reports, preserves submit ordering. */
   private writeQueueVersion = 0;
@@ -1409,7 +1410,9 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!terminalReport && data.length > 0) this.noteRawInput(data);
       this.pty.write(data);
-      if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) this.reportInputRevision++;
+      if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
+        this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
+      }
     });
   }
 
@@ -1938,7 +1941,7 @@ export class Session implements WaitTarget {
     onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
-      if (hasInput(chunk.length)) this.reportInputRevision++;
+      if (hasInput(chunk.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
     };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
@@ -2300,6 +2303,18 @@ export class Session implements WaitTarget {
       this.scheduleStall();
     }
     if (options.hold !== undefined) this.geometryHeldFlag = options.hold;
+  }
+
+  private acceptReportInput(key?: string): void {
+    const before = this.reportInputRevision++;
+    if (key && key === this.agentModule?.permissionViewKey) {
+      this.viewInput = { from: this.viewInput?.to === before ? this.viewInput.from : before, to: this.reportInputRevision };
+    }
+  }
+
+  /** Whether every accepted input between the two observations was the module's standalone view key. */
+  onlyReportViewInput(before: number, after: number): boolean {
+    return !!this.viewInput && before >= this.viewInput.from && after <= this.viewInput.to && before < after;
   }
 
   trackReport(tracked: boolean): void {

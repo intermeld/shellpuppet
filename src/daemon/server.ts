@@ -51,7 +51,7 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
-import { decisionForReport, REPORT_REPAINT_GRACE_MS } from '../core/promptText.js';
+import { decisionForReport, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, noticeBody } from './parentNotices.js';
@@ -677,7 +677,7 @@ export class Daemon {
   private noticeSpacePending = false;
   private serial = 0;
   private readonly waitingReports = new Map<string, {
-    serial: number; identity?: string; kind: PauseKind; since: number; originalTime: number;
+    serial: number; identity?: string; preview?: PermissionPreview; fullCommand?: string; kind: PauseKind; since: number; originalTime: number;
     input: number; resize: number; gapResize?: number; missing: boolean; carryUntil: number;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
@@ -5174,23 +5174,36 @@ export class Daemon {
     const old = this.waitingReports.get(session.id);
     const kind = prompt.notice?.kind ?? 'prompt';
     const identity = decisionForReport(prompt.options);
+    const preview = previewForReport(prompt.options);
     const now = this.monotonic();
-    const sameDecision = old && old.input === input && old.kind === kind &&
-      identity !== undefined && old.identity === identity;
-    const continuous = old && !old.missing && old.resize === resize;
+    const samePreview = old?.preview && preview && matchingPreviews(old.preview, preview, old.resize !== resize) &&
+      (old.fullCommand === undefined || showsCommand(preview, old.fullCommand));
+    const sameInput = old && (old.input === input || (old.preview?.canToggle && preview?.canToggle &&
+      session.onlyReportViewInput?.(old.input, input)));
+    const sameDecision = old && sameInput && old.kind === kind &&
+      identity !== undefined && (old.identity === identity || samePreview);
+    const inGrace = old && now < old.carryUntil && (old.gapResize === resize ||
+      (samePreview && old.gapResize === old.resize && old.resize + 1 === resize));
+    const continuous = old && old.resize === resize && (!old.missing || (samePreview && inGrace));
     const reflow = old && identity !== undefined && old.resize + 1 === resize &&
-      (!old.missing || (old.gapResize === resize && now < old.carryUntil)) &&
-      session.canCarryResize?.(old.resize, identity) === true;
+      (!old.missing || inGrace) && (session.canCarryResize?.(old.resize, identity) === true ||
+        (samePreview && old.identity !== undefined && session.canCarryResize?.(old.resize, old.identity) === true));
     if (sameDecision && (continuous || reflow)) {
       // The detector can hold the decision while its focus marker moves.
       old.resize = resize;
+      old.input = input;
+      old.identity = identity;
+      old.preview = preview;
+      // A collapse must not forget an operand that was visible in the full command.
+      if (preview && !preview.clipped) old.fullCommand = preview.command;
       old.missing = false;
       old.carryUntil = 0;
       this.notices.suspend(old.serial, false);
       return old.since;
     }
     this.clearWaitingReport(session.id, 'episode-replaced');
-    const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, kind,
+    const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, preview,
+      fullCommand: preview?.clipped ? undefined : preview?.command, kind,
       input, resize, missing: false, carryUntil: 0 } as const;
     this.waitingReports.set(session.id, report);
     session.trackReport?.(identity !== undefined);
@@ -5206,7 +5219,9 @@ export class Daemon {
         report.carryUntil = this.monotonic() + REPORT_REPAINT_GRACE_MS;
       }
       report.missing = true;
-      if (report.input !== session.reportInputRevision || this.monotonic() >= report.carryUntil) {
+      const edited = report.input !== session.reportInputRevision && !(report.preview?.canToggle &&
+        session.onlyReportViewInput?.(report.input, session.reportInputRevision));
+      if (edited || this.monotonic() >= report.carryUntil) {
         this.clearWaitingReport(session.id);
       } else {
         this.notices.suspend(report.serial, true);

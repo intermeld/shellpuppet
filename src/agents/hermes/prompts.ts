@@ -1,4 +1,5 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
+import { reportRegion } from '../../core/promptText.js';
 import type { StyledLine } from '../../core/renderer.js';
 import type { PromptShape } from '../types.js';
 import { colour, ink, paintedFooter } from './frame.js';
@@ -90,6 +91,8 @@ export function activePrompt(raw: readonly string[], styled?: readonly StyledLin
   }
   if (selected === undefined || (approval ? options.join('\n') !== permission.join('\n') :
     options.length < 2 || options.at(-1) !== 'Other (type your answer)')) return null;
+  // The navigation hint below the box counts seconds while the decision is held.
+  if (approval) reportRegion(options, top, bottom);
   return { question, options, optionRows, selectedOption: selected, rows: [top, hint],
     ...(approval ? { notice: { kind: 'permission' as const, options: permission } } : {}),
     signature: rows.slice(top, bottom + 1).join('\n'), basis: 'frame' };
