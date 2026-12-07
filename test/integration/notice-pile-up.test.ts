@@ -62,7 +62,7 @@ it('returns the peer ruling before one live permission notice after several unan
   }
 }, 90000);
 
-it('retains withdrawal in the audit across restart and starts with an empty mailbox', async () => {
+it('retains withdrawal across restart after the first shutdown audit write fails', async () => {
   const home = makeTempHome();
   const options = { home, audit: createAuditor(home), messaging: { enabled: true, allow: ['parent-child' as const] } };
   const first = await startTestDaemon(options);
@@ -79,7 +79,17 @@ it('retains withdrawal in the audit across restart and starts with an empty mail
       return box.inbox(parent.claimId, { markRead: false }).length === 1;
     });
     const [notice] = box.inbox(parent.claimId, { markRead: false });
+    const append = first.daemon['appendNoticeAudit']!;
+    let failed = false;
+    first.daemon['appendNoticeAudit'] = (...args) => {
+      if (!failed && args[3]?.outcome === 'withdrawn') {
+        failed = true;
+        throw new Error('Temporary audit write failure');
+      }
+      append(...args);
+    };
     await first.daemon.stop({ restart: true });
+    expect(failed).toBe(true);
     current = await startTestDaemon(options);
     expect(current.daemon['mailbox'].log()).toEqual([]);
     const rows = readFileSync(auditLogPath(home), 'utf8').trim().split('\n')

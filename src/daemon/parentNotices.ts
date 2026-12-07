@@ -71,7 +71,7 @@ export class ParentNotices {
   constructor(private readonly hooks: {
     now(): number;
     audit(child: string, fields: Record<string, unknown>): void;
-    auditFault(): void;
+    auditFault(failure?: Record<string, unknown>): void;
     refreshPause(child: string): void;
     withdraw(child: string, recipient: string, reason: WithdrawalReason, episode?: number): void;
     send(episode: Readonly<Episode & { recipient: string }>, meta: ParentNoticeMetadata, age: number, inserted: () => void, reserved?: ReservedBytes): boolean | 'screen-pending' | 'child-ended';
@@ -321,7 +321,7 @@ export class ParentNotices {
   }
 
   auditMessage(id: string, child: string, fields: Record<string, unknown> & { outcome: 'accepted' | 'withdrawn' }): void {
-    this.appendAudit(id + '/' + fields.outcome, child, fields);
+    this.appendAudit(id + '/' + fields.outcome, child, { ...fields, messageId: id });
   }
 
   private appendAudit(id: string, child: string, fields: Record<string, unknown>): void {
@@ -339,9 +339,17 @@ export class ParentNotices {
     }
   }
 
-  private retryAudits(): void {
+  private retryAudits(stopping = false): void {
     for (const [id, record] of this.pendingAudits) {
-      try { this.hooks.audit(record.child, record.fields); } catch { break; }
+      try {
+        this.hooks.audit(record.child, record.fields);
+      } catch (error) {
+        if (!stopping) break;
+        const { messageId, reason, outcome, instance } = record.fields;
+        try {
+          this.hooks.auditFault({ child: record.child, instance, messageId, reason, outcome, error: String(error) });
+        } catch { /* Continue the final pass even if the logger also fails. */ }
+      }
       this.pendingAudits.delete(id);
     }
     this.counts.pendingAudits = this.pendingAudits.size;
@@ -352,7 +360,7 @@ export class ParentNotices {
     this.episodes.clear();
     this.handovers.clear();
     this.byteLimits.clear();
-    this.pendingAudits.clear();
     clearTimeout(this.timer);
+    this.retryAudits(true);
   }
 }

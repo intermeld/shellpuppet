@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -391,6 +392,55 @@ it('wakes a waiting reader before audit recovery and retries only its metadata a
   ]);
   expect(f.inbox()).toEqual([]);
   expect(JSON.stringify(f.audit)).not.toContain(f.privateText);
+});
+
+it.each([false, true])('writes a live wait result when the child exits an extra microtask later %s', async later => {
+  const f = fixture(), child = f.child(), peer = f.child();
+  const request = { method: 'GET', headers: { 'x-shellpuppet-claim': f.parent.claimId,
+    'x-shellpuppet-claim-secret': f.parent.secret } } as unknown as IncomingMessage;
+  const response = Object.assign(new EventEmitter(), { writeHead: vi.fn(), end: vi.fn((body: string) => {
+    const { message } = JSON.parse(body) as { message: { id: string; text: string } };
+    const live = f.box.inbox(f.parent.claimId, { markRead: false });
+    expect(message.id).toBe(live[0]?.id);
+    if (!later) expect(message.text).toBe('peer ruling');
+  }) });
+  const wait = f.daemon['handleMessages'](request, response as unknown as ServerResponse,
+    new URL('http://localhost/messages/wait?timeoutMs=1000'), ['messages', 'wait'], 'client');
+  child.prompt();
+  const replace = () => {
+    child.exit();
+    f.box.send(peer.session.id, f.box.participant(f.parent.claimId)!.name, 'peer ruling');
+  };
+  queueMicrotask(later ? () => queueMicrotask(replace) : replace);
+  await wait;
+  expect(response.end).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])('retries each pending withdrawal on stop, with a persistent first fault %s', persistent => {
+  const f = fixture(), first = f.child(), second = f.child();
+  first.prompt(); second.prompt();
+  const append = f.daemon['appendNoticeAudit']!;
+  const writes: string[] = [];
+  const logged = vi.spyOn(f.daemon['logger'], 'error');
+  f.daemon['appendNoticeAudit'] = (...args) => {
+    const id = String(args[3]?.messageId);
+    const retry = writes.includes(id);
+    writes.push(id);
+    if (!retry || (persistent && id === 'm1')) throw Error('audit file unavailable');
+    append(...args);
+  };
+  f.box.withdrawNotices('daemon-stopped', {});
+  f.daemon['notices'].stop();
+  expect(writes).toEqual(['m1', 'm2', 'm1', 'm2']);
+  expect(f.daemon['notices'].counts.pendingAudits).toBe(0);
+  const saved = f.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice' &&
+    (row[3] as Record<string, unknown>).outcome === 'withdrawn');
+  expect(saved).toHaveLength(persistent ? 1 : 2);
+  if (persistent) {
+    expect(logged).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      messageId: 'm1', reason: 'daemon-stopped', error: expect.stringContaining('audit file unavailable') as string,
+    }));
+  } else expect(logged).not.toHaveBeenCalled();
 });
 
 it.each([[1, 15], [30, 15], [200, 15], [30, 1]])('delivers %i simultaneous reminders at their %i minute deadline', async (count, minutes) => {

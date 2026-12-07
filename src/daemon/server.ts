@@ -901,7 +901,10 @@ export class Daemon {
         if (!this.appendNoticeAudit) throw new Error('Notice audit unavailable.');
         this.appendNoticeAudit('daemon', 'parent-notice', child, fields);
       },
-      auditFault: () => this.logger.warn('Parent notice audit is pending.'),
+      auditFault: failure => {
+        if (failure) this.logger.error('Parent notice audit failed at shutdown.', failure);
+        else this.logger.warn('Parent notice audit is pending.');
+      },
       withdraw: (child, recipient, reason, episode) => this.mailbox.withdrawNotices(reason, { child, recipient, episode }),
       refreshPause: id => {
         const child = this.manager.get(id);
@@ -3502,14 +3505,15 @@ export class Daemon {
       const onClose = (): void => controller.abort();
       res.on('close', onClose);
       try {
-        const entry = await this.mailbox.waitForMessage(caller, {
+        await this.mailbox.waitForMessage(caller, {
           ...(url.searchParams.has('from') ? { from: url.searchParams.get('from')! } : {}),
           timeoutMs: Math.min(requested, MAX_WAIT_TIMEOUT_MS), signal: controller.signal,
           refreshClaim: caller === claimId && req.headers['x-shellpuppet-inside-session'] !== '1',
+        }, entry => {
+          const liveNotices = this.mailbox.liveNoticeCount(caller);
+          if (!res.destroyed) json(res, 200, { message: entry ?? null, ...(liveNotices && { liveNotices }) });
+          if (entry) this.audit.record(actor, 'msg-read', caller, { count: 1, source: 'wait' });
         });
-        if (entry !== undefined) this.audit.record(actor, 'msg-read', caller, { count: 1, source: 'wait' });
-        const liveNotices = this.mailbox.liveNoticeCount(caller);
-        if (!res.destroyed) json(res, 200, { message: entry ?? null, ...(liveNotices && { liveNotices }) });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
       } finally { res.off('close', onClose); }

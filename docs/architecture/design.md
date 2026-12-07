@@ -444,7 +444,9 @@ message whom, and a clock.
   stays. Later scans can retry the key while the line remains untouched.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
-  daemon may clear its own exact draft and leaves an unrecognised draft alone.
+  daemon keeps checking a partial echo on later scans. It clears its exact
+  line and waits for the empty composer to repaint. Intervening input gives
+  control of the draft to the person typing.
 
 Messaging is off by default. The configured rules can connect a session to
 its recorded supervisor or permit messages within a group. Sessions join
@@ -593,9 +595,14 @@ describes a pause follows that episode. A handover with no pause remains live
 until read, replaced, or the link ends. The mailbox settles a read or withdrawal
 synchronously. Only the first transition wins. The audit identifies each
 withdrawal by daemon instance, message id and reason, including at orderly
-shutdown. Mailbox history follows the normal memory limits and clears on restart.
+shutdown. Before stopping, the daemon retries each pending audit write once.
+If a withdrawal still fails, it logs the message id, withdrawal reason and write
+error and proceeds with the remaining records. Mailbox history follows the
+normal memory limits and clears on restart.
 Inbox reads and waits select peer messages before notices, in send order within
-each group. When the inbox has live notices, both report their total before
+each group. A pending wait checks the live inbox again before returning a notice.
+If it finds no eligible entry, it continues with its original sender filter and
+timeout. When the inbox has live notices, both report their total before
 marking any entries read. Claim replacement transfers unread peer messages and
 ends the old parent links.
 
