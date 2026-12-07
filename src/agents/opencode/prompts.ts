@@ -15,23 +15,30 @@ const QUESTION_MENU_BAR = /^ *┃\s*$/u;
 // The wide layout can put the sidebar path to the right of the last bare gutter.
 const QUESTION_MENU_TRAILER = /^(?: *┃(?:\s*$| {12,}\S)| +(?:.* {2,})?ctrl\+p (?:commands|settings)\b)/u;
 
-/** Numbered answers, indented descriptions and the question above their separator. */
+interface OptionRange {
+  numbered: number;
+  last: number;
+}
+
+/** Numbered answers, their indented rows and the question above their separator. */
 function questionBody(raw: readonly string[], end: number) {
   let divider = end;
   while (QUESTION_MENU_OPTION.test(raw[divider] ?? '') || QUESTION_MENU_DESCRIPTION.test(raw[divider] ?? '')) divider--;
   if (!QUESTION_MENU_BAR.test(raw[divider] ?? '')) return null;
 
   const options: string[] = [];
-  const optionRows: number[] = [];
+  const optionRanges: OptionRange[] = [];
   for (let i = divider + 1; i <= end; i++) {
     const option = QUESTION_MENU_OPTION.exec(raw[i]!);
     if (option === null) {
-      if (options.length === 0) return null;
+      const previous = optionRanges.at(-1);
+      if (!previous) return null;
+      previous.last = i;
       continue;
     }
     if (option[1] !== String(options.length + 1)) return null;
     options.push(normalise(option[2]!));
-    optionRows.push(i);
+    optionRanges.push({ numbered: i, last: i });
   }
   if (options.length < 2) return null;
 
@@ -45,7 +52,8 @@ function questionBody(raw: readonly string[], end: number) {
     question.push(text[1]!);
   }
   if (!question.length) return null;
-  return { question: normalise(question.reverse().join(' ')), first: row + 1, questionEnd, options, optionRows };
+  return { question: normalise(question.reverse().join(' ')), first: row + 1, questionEnd, options,
+    optionRanges, optionRows: optionRanges.map(range => range.numbered) };
 }
 
 function hasClippedOptions(raw: readonly string[], viewportRows?: number): boolean {
@@ -106,21 +114,39 @@ function focusedChoice(line: StyledLine, label: number, panel: (typeof panels)[n
     panelStyle(line, label, line.text.length, panel.label, panel.fill);
 }
 
-function fittingSelection(raw: string[], first: number, optionRows: number[], styled?: readonly StyledLine[]): number | undefined {
+function fittingSelection(raw: string[], first: number, optionRanges: OptionRange[], styled?: readonly StyledLine[]): number | undefined {
   if (!styled || styled.length !== raw.length) return undefined;
   const header = QUESTION_MENU_HEADER.test(raw[first - 2] ?? '');
-  const firstChoice = styled[optionRows[0]!]!;
-  const panel = panels.find(p => p.header === header && panelStyle(firstChoice, 2, 3, p.gutter));
+  const firstChoice = styled[optionRanges[0]!.numbered];
+  const panel = firstChoice && panels.find(p => p.header === header && panelStyle(firstChoice, 2, 3, p.gutter));
   if (!panel) return undefined;
+  const panelRow = (row: number) => {
+    const line = styled[row];
+    return line && line.text === raw[row]!.trimEnd() && line.text.startsWith('  ┃') && panelStyle(line, 2, 3, panel.gutter)
+      ? line : undefined;
+  };
   let selected: number | undefined;
-  for (const [index, row] of optionRows.entries()) {
-    const line = styled[row]!;
-    if (line.text !== raw[row]!.trimEnd() || !line.text.startsWith('  ┃') || !panelStyle(line, 2, 3, panel.gutter)) return undefined;
+  for (const [index, { numbered, last }] of optionRanges.entries()) {
+    const line = panelRow(numbered);
+    if (!line) return undefined;
     const label = line.text.indexOf('. ') + 2;
-    if (focusedChoice(line, label, panel)) {
+    const focused = focusedChoice(line, label, panel);
+    if (focused) {
       if (selected !== undefined) return undefined;
       selected = index;
     } else if (!panelStyle(line, label, line.text.length, panel.text)) return undefined;
+
+    // Wrapped labels and descriptions share an indent. Grey starts the description,
+    // which must stay grey until the next numbered answer.
+    let description = false;
+    for (let row = numbered + 1; row <= last; row++) {
+      const continuation = panelRow(row);
+      if (!continuation) return undefined;
+      const end = continuation.text.length;
+      if (panelStyle(continuation, 8, end, '#808080')) description = true;
+      else if (description || !panelStyle(continuation, 8, end, focused ? panel.label : panel.text,
+        focused ? panel.fill : '#141414')) return undefined;
+    }
   }
   return selected;
 }
@@ -178,7 +204,7 @@ function openCodeQuestionMenu(raw: string[], busy: (text: string) => boolean, vi
   const { question, options, optionRows, first } = body;
   let top = first;
   while (top > 0 && /^ *┃/u.test(raw[top - 1]!)) top--;
-  const selectedOption = fittingSelection(raw, first, optionRows, styled);
+  const selectedOption = fittingSelection(raw, first, body.optionRanges, styled);
   reportRegion(options, top, footer);
   return { question, options, optionRows, signature: normalise(raw.slice(first, footer + 1).join(' ')),
     rows: [first, footer], basis: 'footer', ...(selectedOption === undefined ? {} : { selectedOption }) };
