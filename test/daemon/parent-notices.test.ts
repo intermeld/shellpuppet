@@ -1108,6 +1108,17 @@ it('keeps one Grok permission episode as its action timer ticks on successive sc
   expect(f.history().at(-1)).toMatchObject({ state: 'withdrawn', withdrawalReason: 'pause-ended' });
 });
 
+it('opens a new Grok permission episode when a written space before a hard line break is removed', async () => {
+  const { f, frame, scan, age } = grokApproval();
+  await scan(5000, frame(5, ['echo "foo ', 'bar"']));
+  await scan(10000, frame(5, ['echo "foo', 'bar"']));
+  expect(f.history()).toMatchObject([
+    { state: 'withdrawn', notice: { kind: 'permission', phase: 'first', episode: 1 } },
+    { state: 'waiting', notice: { kind: 'permission', phase: 'first', episode: 2 } },
+  ]);
+  expect(age()).toBe(0);
+});
+
 it('keeps Grok command disclosure, repaint and resize in the original episode', async () => {
   const { f, child, frame, scan, age } = grokApproval();
   const preview = ['compare left.txt'], full = [...preview, 'compare right.txt'];
