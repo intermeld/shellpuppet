@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.11** (2026-12-07). Parent notices withdraw themselves when resolved, one live notice per child, peer messages first, and one notice per held approval.
 - **0.5.10** (2026-12-07). Adopt and reassign sessions between parents; parent notices worded as notices in nudges; Antigravity scheduled-task rows no longer stop nudges.
 - **0.5.9** (2026-12-06). Parents receive waiting and stalled notices for the sessions they start, and the session list has its own untrusted data frame.
 - **0.5.8** (2026-12-05). Messages between sessions are framed as peer messages, and
