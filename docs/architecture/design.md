@@ -2010,9 +2010,11 @@ setting, never their values. Free-form client starts retain their usual environm
   the viewer. `POST /dashboard/open` mints the one-use grant and opens that page through
   the existing launcher. `/dashboard/events` is the session feed already kept by the
   daemon: hello, a snapshot, then `session-added`, `session-updated` and `session-removed`.
-  Registered windows send focus, designation and move requests on this feed. The daemon pings dashboard event sockets every 15 seconds
-  and terminates one that gives no pong within 10 seconds, so a stale connection
-  cannot suppress a later desktop open. `prompt-stall` stays on `/events`, which
+  Registered windows send focus, designation and move requests on this feed.
+  The daemon pings each dashboard event socket and session pane socket every 15 seconds.
+  If a pong does not arrive within 10 seconds of the ping, the daemon terminates that socket.
+  Closing a silent pane releases its live geometry control. Closing a silent event socket
+  lets a later desktop open a dashboard. `prompt-stall` stays on `/events`, which
   remains client-token only.
 
 ---

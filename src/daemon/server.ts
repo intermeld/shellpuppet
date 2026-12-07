@@ -283,8 +283,8 @@ const dashboardHtmlPath = path.join(viewerDir, 'dashboard.html');
  * xterm uses to size itself. Scripts stay under `default-src 'self'`.
  */
 const PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
-const DASHBOARD_HEARTBEAT_INTERVAL_MS = 15_000;
-const DASHBOARD_HEARTBEAT_TIMEOUT_MS = 10_000;
+const SOCKET_HEARTBEAT_INTERVAL_MS = 15_000;
+const SOCKET_HEARTBEAT_TIMEOUT_MS = 10_000;
 const DASHBOARD_PROOF_META = '<meta name="sp-csrf" content="">';
 const DASHBOARD_FONT_META = '<meta name="sp-dashboard-font-size" content="">';
 
@@ -323,7 +323,7 @@ export interface DaemonOptions {
   viewer?: ViewerLaunchConfig;
   /** Initial dashboard text size, served to the page without a write route. */
   dashboardFontSize?: number;
-  /** Test hooks for the dashboard event socket heartbeat. */
+  /** Test timings shared by dashboard event sockets and session pane sockets. */
   dashboardHeartbeatIntervalMs?: number;
   dashboardHeartbeatTimeoutMs?: number;
   /**
@@ -5752,6 +5752,27 @@ export class Daemon {
     return proof;
   }
 
+  private startSocketHeartbeat(ws: WebSocket): void {
+    const intervalMs = this.options.dashboardHeartbeatIntervalMs ?? SOCKET_HEARTBEAT_INTERVAL_MS;
+    const timeoutMs = this.options.dashboardHeartbeatTimeoutMs ?? SOCKET_HEARTBEAT_TIMEOUT_MS;
+    let deadline: NodeJS.Timeout | null = null;
+    const heartbeat = setInterval(() => {
+      if (ws.readyState !== ws.OPEN || deadline !== null) return;
+      deadline = setTimeout(() => ws.terminate(), timeoutMs);
+      deadline.unref();
+      ws.ping();
+    }, intervalMs);
+    heartbeat.unref();
+    ws.on('pong', () => {
+      if (deadline !== null) clearTimeout(deadline);
+      deadline = null;
+    });
+    ws.once('close', () => {
+      clearInterval(heartbeat);
+      if (deadline !== null) clearTimeout(deadline);
+    });
+  }
+
   private attachDashboardSocket(ws: WebSocket, credential: string): void {
     const proof = this.retainSocketProof(ws, credential);
     if (proof === undefined) return;
@@ -5760,23 +5781,7 @@ export class Daemon {
     this.liveDashboardEventSockets.add(ws);
     this.dashboardWindowStartedAt = 0;
     this.lastActivity = Date.now();
-    const heartbeatIntervalMs = this.options.dashboardHeartbeatIntervalMs ?? DASHBOARD_HEARTBEAT_INTERVAL_MS;
-    const heartbeatTimeoutMs = this.options.dashboardHeartbeatTimeoutMs ?? DASHBOARD_HEARTBEAT_TIMEOUT_MS;
-    let deadline: NodeJS.Timeout | null = null;
-    const heartbeat = setInterval(() => {
-      if (ws.readyState !== ws.OPEN || deadline !== null) return;
-      deadline = setTimeout(() => {
-        this.liveDashboardEventSockets.delete(ws);
-        ws.terminate();
-      }, heartbeatTimeoutMs);
-      deadline.unref();
-      ws.ping();
-    }, heartbeatIntervalMs);
-    heartbeat.unref();
-    ws.on('pong', () => {
-      if (deadline !== null) clearTimeout(deadline);
-      deadline = null;
-    });
+    this.startSocketHeartbeat(ws);
     const unsubscribe = this.subscribeDashboardFeed((frame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
       if ((frame.type === 'session-added' || frame.type === 'session-removed') &&
@@ -5849,8 +5854,6 @@ export class Daemon {
           if (peer.readyState === peer.OPEN) peer.send(notice);
         }
       }
-      clearInterval(heartbeat);
-      if (deadline !== null) clearTimeout(deadline);
       this.liveDashboardEventSockets.delete(ws);
       if (this.dashboardEventSockets.size === 0) this.dashboardWindowStartedAt = 0;
       this.lastActivity = Date.now();
@@ -5991,6 +5994,7 @@ export class Daemon {
     if (credential.kind === 'dashboard' &&
         this.retainSocketProof(ws, credential.dashboardToken) === undefined) return;
     this.sockets.add(ws);
+    this.startSocketHeartbeat(ws);
     let watchers = this.sessionSockets.get(session.id);
     if (watchers === undefined) {
       watchers = new Map();
