@@ -82,6 +82,8 @@ interface MailAttempt extends MailNudge {
   needsDraft: boolean;
   /** The retained editor has been cleared after Tab. Only its queue receipt still matters. */
   receiptOnly?: boolean;
+  /** The bounded wait for a readable editor expired before a submit key was sent. */
+  cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
   cancelled?: { clearOutput?: number };
   audited: boolean;
@@ -220,6 +222,7 @@ export const NUDGE_SUBMIT_DELAY_MS = 150;
 /** How long a nudge may wait after that pause for the program to paint its line. */
 export const NUDGE_SUBMIT_WAIT_MS = 2000;
 const NUDGE_SUBMIT_POLL_MS = 50;
+const MAIL_CLEANUP_MS = 2000;
 /** How long ordinary input may still be buffered behind an empty composer. */
 const RECENT_INPUT_MS = 10_000;
 /** Rows at the foot of the screen that hold a composer, its frame and its footer. */
@@ -1510,7 +1513,8 @@ export class Session implements WaitTarget {
 
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
   deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
-    onConfirmed?: (ids: string[], queued: boolean) => void, mayQueue = () => true): Promise<MailNudgeResult> {
+    onConfirmed?: (ids: string[], queued: boolean) => void, mayQueue = () => true,
+    onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     if (!this.painted) return Promise.resolve({ outcome: 'wait' });
     if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
       return Promise.resolve({ outcome: 'unknown' });
@@ -1525,7 +1529,7 @@ export class Session implements WaitTarget {
       // A schedule and a mail scan can both select the same waiting IDs. If an
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
-      const result = await this.deliverMailInQueue(batch, now, mayQueue, onWrite);
+      const result = await this.deliverMailInQueue(batch, now, mayQueue, onWrite, onCleanupTimeout);
       if (result.outcome === 'sent') {
         try { onConfirmed?.(result.ids, result.queued); }
         finally { this.confirmedMailVersion++; }
@@ -1537,7 +1541,7 @@ export class Session implements WaitTarget {
   }
 
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
-    onWrite?: () => void): Promise<MailNudgeResult> {
+    onWrite?: () => void, onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
     if (!submit || !this.agentModule?.nudge || !this.painted || this.scheduleDraft !== null) return { outcome: 'wait' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
@@ -1596,19 +1600,24 @@ export class Session implements WaitTarget {
       this.lastInputAt = Date.now();
       this.inputVersion++;
       this.promptInputRevision++;
+      const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
+      attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
+        placeholdersBefore, needsDraft, audited: false };
       let typedChars = 0;
       try {
         await this.writeData(batch.line, chunk => {
           if (chunk.length) this.reportInputRevision++;
-          if (typedChars === 0) onWrite?.();
+          const first = typedChars === 0;
           typedChars += chunk.length;
+          if (first) onWrite?.();
         });
-      } catch (error) { throw new MailNudgeWriteError(typedChars, error); }
-      // A stable editor can outlive a work indicator. Wait for the typed
-      // footer before choosing between its idle and busy submit keys.
-      const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
-      attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
-        placeholdersBefore, needsDraft, audited: false };
+      } catch (error) {
+        if (typedChars && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
+          this.unconfirmedNudge = attempt;
+          await this.cleanUnsubmittedMail(attempt, typedChars, onCleanupTimeout);
+        }
+        throw new MailNudgeWriteError(typedChars, error);
+      }
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
       deadline += delay;
       await new Promise(resolve => setTimeout(resolve, delay));
@@ -1624,7 +1633,9 @@ export class Session implements WaitTarget {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
       }
     } finally {
-      if (result !== 'sent' && (attempt.lastKey || result === undefined) && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
+      if (result !== 'sent' && !attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
+        await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
+      } else if (result !== 'sent' && attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
         await this.flushMailBefore(performance.now() + settleMs) === this.outputVersion &&
         attempt.editRevision === this.promptInputRevision) {
         const final = this.mailComposer(attempt);
@@ -1687,6 +1698,34 @@ export class Session implements WaitTarget {
     else this.unconfirmedNudge = undefined;
   }
 
+  /** Keep the writer slot until a fresh frame proves the unsent text, or the grace period expires. */
+  private async cleanUnsubmittedMail(attempt: MailAttempt, typedChars: number,
+    onTimeout?: (ids: string[], typedChars: number) => void): Promise<void> {
+    const deadline = performance.now() + (attempt.cleanupTimedOut ? NUDGE_SUBMIT_POLL_MS : MAIL_CLEANUP_MS);
+    // A failed chunked paste can own only the prefix accepted by the PTY.
+    const written = typedChars === attempt.line.length ? attempt : { ...attempt, line: attempt.line.slice(0, typedChars) };
+    while (performance.now() < deadline) {
+      try {
+        if (await this.flushMailBefore(deadline) !== this.outputVersion || attempt.editRevision !== this.promptInputRevision) break;
+        const frame = this.mailComposer(written);
+        if ((frame.stagedDraft || frame.exact) && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+          this.clearStagedMail(attempt);
+          return;
+        }
+      } catch (error) {
+        if (this.exited || this.isKilled || this.programEnded || error instanceof SessionInputFailedError) return;
+        // A transient read or PTY write failure needs another fresh proof before retrying.
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, NUDGE_SUBMIT_POLL_MS)));
+    }
+    if (!attempt.cleanupTimedOut) {
+      attempt.cleanupTimedOut = true;
+      onTimeout?.(attempt.ids, typedChars);
+    }
+  }
+
   private async submitMailNudge(attempt: MailAttempt, deadline: number, settleMs: number,
     mayQueue: () => boolean, onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
     const staged = attempt.startedQueued && !attempt.lastKey && this.agentModule?.nudge?.stagedDraft !== undefined;
@@ -1702,7 +1741,6 @@ export class Session implements WaitTarget {
       if (this.mailDraftCleared(attempt, before)) return 'sent';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
       if ((before.queued && !mayQueue()) || (staged && !before.exact && performance.now() >= deadline)) {
-        if (staged && before.stagedDraft) this.clearStagedMail(attempt);
         return 'wait';
       }
       if (attempt.lastKey) {
@@ -2007,10 +2045,11 @@ export class Session implements WaitTarget {
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
     if (ready !== undefined) await this.renderer.flush();
-    if (!terminalReport && data.length > 0 &&
-      this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
-      await this.renderer.flush();
-      if (this.stallInk?.possible) this.refreshStall();
+    // An unreadable mailbox editor has already used its input hold. A person's
+    // next write must not wait on the same parser again for optional stall discovery.
+    if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
+      if (!this.unconfirmedNudge?.cleanupTimedOut) await this.renderer.flush();
+      if (!this.renderer.hasPendingWrites && this.stallInk?.possible) this.refreshStall();
     }
     if (ready !== undefined) {
       this.refuseIfEnded();

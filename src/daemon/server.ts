@@ -3231,7 +3231,10 @@ export class Daemon {
         this.mailbox.markNudged(confirmed);
         record('nudge', confirmed, queued);
         if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
-      }, () => this.reload?.state.messaging.nudgeWhenBusy !== 'hold');
+      }, () => this.reload?.state.messaging.nudgeWhenBusy !== 'hold', (messageIds, typedChars) => {
+        if (live()) this.audit.record('daemon', 'nudge-aborted', id, { reason: 'cleanup-timeout',
+          messageIds, count: messageIds.length, pendingBody: true, submitSent: false, typedChars });
+      });
     } catch (failure) {
       const error = failure instanceof MailNudgeWriteError ? failure.cause : failure;
       if (failure instanceof MailNudgeWriteError && failure.typedChars > 0) {
