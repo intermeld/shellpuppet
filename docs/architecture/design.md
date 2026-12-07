@@ -185,7 +185,10 @@ slot or by atomic replacement of the observed stale record or restart handoff.
   requested hold is written after an accepted shutdown, before this wait, and
   remains on timeout. If the shutdown response is lost, exact exit proof is
   still required and a hold is written only after that proof. A received response
-  must match the preflight identity. Embedded and older daemons retain the listener completion
+  must match the preflight identity. After observing exit, the CLI clears the
+  original daemon's discovery record unless it carries restart evidence. A
+  replacement record or a cleanup error makes the stop command fail.
+  Embedded and older daemons retain the listener completion
   rule. `daemon restart` retains its existing listener wait and published budgets;
   it does not wait for process exit. Session tree cleanup remains bounded and
   verifies roots, but cannot prove that every descendant has exited.

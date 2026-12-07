@@ -27,7 +27,7 @@ import { NO_MATCHES } from '../core/find.js';
 import { claimRecoveryCommand } from '../core/mailbox.js';
 import { visibleMessageText } from '../core/messageText.js';
 import { resultRefusal } from '../core/reasoning.js';
-import { inspectDaemonState, readDaemonState, shellpuppetHome } from '../daemon/paths.js';
+import { inspectDaemonState, readDaemonState, removeDaemonState, shellpuppetHome } from '../daemon/paths.js';
 import { clearRestartHold, readRestartHold, writeRestartHold } from '../daemon/restartHold.js';
 import { observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
 import { planPassedEnv } from '../mcp/config.js';
@@ -946,6 +946,21 @@ async function main(): Promise<void> {
 
 type StopInfo = { version: 1; role: 'standalone' | 'embedded'; pid: number; instanceId: string };
 
+/** An exited daemon may have left its discovery record behind. */
+function clearExitedDaemon(connection: DaemonConnection): void {
+  const home = shellpuppetHome();
+  const file = inspectDaemonState(home);
+  if (file.kind === 'unreadable') throw new Error('Could not read daemon.json to verify stop completion.');
+  if (file.kind !== 'record') return;
+  const state = file.state;
+  if (state.pid !== connection.pid || state.port !== connection.port || state.token !== connection.token ||
+      (state.instanceId !== undefined && state.instanceId !== connection.instanceId)) {
+    throw new Error('The daemon changed before stop completed. Check daemon status.');
+  }
+  // Discovery can be the only remaining evidence for a restart snapshot.
+  if (state.restartFrom === undefined) removeDaemonState(home);
+}
+
 class DaemonHandleMissingError extends Error {}
 class DaemonWatcherNotReadyError extends Error {}
 
@@ -1057,7 +1072,10 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           ...(windowsDeadline === undefined ? {} : { observeStopUntil: windowsDeadline, signal: observer.signal }),
         });
       } catch (error) {
-        if (error instanceof DaemonGoneError) return false;
+        if (error instanceof DaemonGoneError) {
+          if (observedProcessExit(connection.pid, null)) clearExitedDaemon(connection);
+          return false;
+        }
         throw error;
       }
       if (preflight.status === 200) {
@@ -1089,20 +1107,21 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         watcher = await openDaemonExitWatcher(connection.pid, stopDeadline);
       } catch (error) {
         if (!(error instanceof DaemonHandleMissingError || error instanceof DaemonWatcherNotReadyError)) throw error;
-        // A missing PID or unanswered watcher is insufficient: the record or
-        // PID may now name another process. Check discovery once, then ask the
-        // preflight endpoint with its original token before reporting a stop.
-        const discovered = await discoverDaemon({ logger: stderrLogger });
-        if (discovered !== null) {
+        // A timed-out watcher alone proves nothing about the target process.
+        if (error instanceof DaemonWatcherNotReadyError && !observedProcessExit(connection.pid, null)) {
           throw new Error('The daemon changed or is still running; its process handle could not be established. Try again.',
             { cause: error });
         }
+        // Probe the original endpoint with its token before retiring its record.
         try {
           await request(connection, 'GET', '/daemon/stop-info', undefined, {
             logger: stderrLogger, actor: 'cli', ...daemonOnly,
           });
         } catch (probeError) {
-          if (probeError instanceof DaemonGoneError) return false;
+          if (probeError instanceof DaemonGoneError) {
+            clearExitedDaemon(connection);
+            return false;
+          }
           throw probeError;
         }
         throw new Error('The preflight daemon still answers; its process handle could not be established. Try again.',
@@ -1113,15 +1132,6 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       if (wantJson) printJson({ stopped: false, teardown: 'in-progress', pid: connection.pid,
         instanceId: stopInfo?.instanceId, ...warningFields() });
       throw new Error(message);
-    };
-    const reconcilePosixExit = async (): Promise<void> => {
-      if (process.platform === 'win32') return;
-      // The POSIX exit proof can finish after request() has already decided the
-      // daemon went away. Discovery clears that stale record, as it does for a
-      // daemon that vanishes before stop starts.
-      if (await discoverDaemon({ logger: stderrLogger }) !== null) {
-        throw new Error('A daemon is still running after the original process exited. Try again.');
-      }
     };
     let response;
     try {
@@ -1142,7 +1152,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           if (!await waitForStandaloneExit(connection, watcher, originalTick, stopDeadline)) {
             unproved(`Daemon teardown is still in progress (pid ${String(connection.pid)}, instance ${String(stopInfo?.instanceId)}). Check daemon.log.`);
           }
-          await reconcilePosixExit();
+          clearExitedDaemon(connection);
           if (holdSeconds !== undefined) writeRestartHold(shellpuppetHome(), holdSeconds);
           return true;
         } finally { watcher?.close(); }
@@ -1191,7 +1201,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         if (!await waitForStandaloneExit(connection, watcher, originalTick, stopDeadline)) {
           unproved(`Daemon teardown is still in progress (pid ${String(connection.pid)}, instance ${String(stopInfo?.instanceId)}). Check daemon.log.`);
         }
-        await reconcilePosixExit();
+        clearExitedDaemon(connection);
         return true;
       } finally { watcher?.close(); }
     }

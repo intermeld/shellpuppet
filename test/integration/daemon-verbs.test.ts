@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { daemonLogPath, daemonStatePath, readDaemonState } from '../../src/daemon/paths.js';
 import { api, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { lockRecord } from './record-lock.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -113,7 +114,20 @@ describe('daemon verbs on a daemon that goes as it is asked', () => {
     expect(result.code, result.stderr).toBe(0);
     expect(result.elapsed).toBeGreaterThanOrEqual(1_000);
     expect(JSON.parse(result.stdout)).toMatchObject({ stopped: true, warnings: ['snapshot warning'] });
+    expect(readDaemonState(home)).toBeNull();
   }, 20_000);
+
+  it.runIf(process.platform === 'win32')('reports failure when Windows refuses to remove the stopped daemon record', async () => {
+    const { home, pid } = await homeWithVanishingDaemon('standalone-preflight-exit');
+    const unlock = await lockRecord(daemonStatePath(home));
+    try {
+      const result = await cli(home, 'daemon', 'stop', '--json');
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('daemon.json');
+      expect(readDaemonState(home)?.pid).toBe(pid);
+    } finally { await unlock(); }
+  });
 
   it('reports a surviving standalone process and keeps a requested hold', async () => {
     const { home, pid } = await homeWithVanishingDaemon('standalone-survive');
@@ -133,6 +147,7 @@ describe('daemon verbs on a daemon that goes as it is asked', () => {
     expect(result.elapsed).toBeGreaterThanOrEqual(7_000);
     if (process.platform === 'win32') expect(result.elapsed).toBeGreaterThanOrEqual(13_000);
     expect(JSON.parse(result.stdout)).toMatchObject({ stopped: true, holdRemainingSeconds: 1 });
+    expect(readDaemonState(home)).toBeNull();
     expect(fs.existsSync(path.join(home, 'restart-hold.json'))).toBe(true);
   }, 45_000);
 

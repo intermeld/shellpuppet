@@ -20,6 +20,7 @@ version may change behaviour, and every such change is listed here.
 
 - Mailbox nudges recognise the complete draft across wrapped composer rows and retain notice details at narrow pane widths.
 - Question menus with four supplied answers now appear as waiting with their visible choices and notify the parent. Clipped menus do the same when exactly one visible choice has focus. Permission dialogs with a highlighted button now show which choice Enter will confirm. An OpenCode question menu padded with trailing spaces is recognised, and a menu that fits on screen reports its focused answer when exactly one label carries the focus colour.
+- `daemon stop` clears a standalone daemon's stale discovery record after observing its exit on Windows. A failed removal of `daemon.json` now makes the command report an error.
 
 ## [0.5.11] - 2026-12-07
 
