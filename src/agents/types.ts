@@ -178,8 +178,6 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
-    /** The message form supplies the compact threshold and the exact wrapped wording. */
-    mailboxLine?(view: NudgeView, full: string, ids: readonly string[], messageWidth?: number, messageLine?: string): string;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
     queueKey?: string;

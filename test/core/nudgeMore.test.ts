@@ -330,7 +330,7 @@ describe('Grok square composer', () => {
     expect(judgement(grok, screen)).toBe('ready');
     expect(judgement(grok, { rows: screen.rows.slice(0, -1) })).toBe('unknown');
     expect(judgement(grok, { rows: [...screen.rows, 'Later output'] })).toBe('unknown');
-    const draft = screen.rows.map((row) => row.replace('│ > ', '│ > typed '));
+    const draft = screen.rows.map((row) => row.replace('│ >       ', '│ > typed '));
     expect(judgement(grok, { rows: draft })).toBe('draft');
   });
 

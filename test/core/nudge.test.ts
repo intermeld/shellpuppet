@@ -565,7 +565,10 @@ describe('nudge readiness', () => {
         .toEqual({ ready: false, reason: 'draft' });
       const wrapped = fromRows(['❯ [ShellPuppet] Message m1', '  is waiting.',
         '────────────────────────────────────────────────────────────────────────────────']);
-      expect(nudgeVerdict(muse, { ...wrapped, unchangedMs: 0, expectedDraft: line })).toEqual({ ready: true });
+      expect(nudgeVerdict(muse, { ...wrapped, unchangedMs: 0, expectedDraft: line }).ready).toBe(false);
+      const cols = wrapped.rows[0]!.length;
+      expect(nudgeVerdict(muse, { ...wrapped, rows: [...wrapped.rows.slice(0, 2), '─'.repeat(cols)],
+        viewportCols: cols, unchangedMs: 0, expectedDraft: line })).toEqual({ ready: true });
     });
     it('before Enter, accepts a captured daemon line wrapped above a frame row marked as a wrap', async () => {
       const line = '[ShellPuppet] Message m1 from chair-mute is waiting. Read it with the session_inbox tool, ' +

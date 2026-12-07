@@ -29,7 +29,6 @@ import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { NUDGE_QUIET_MS } from './nudge.js';
-import { stringWidth } from './stringWidth.js';
 
 /** A participant name: 1 to 40 letters, digits, dots, underscores or hyphens. */
 export const NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
@@ -911,8 +910,8 @@ function nudgeGroup(count: number, noun: string, items: string[]): string {
   return label + (count === 1 ? ' ' : ': ') + items.join(', ');
 }
 
-function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) {
-  if (!entries.length) return { line: '', messageLine: '', messageWidth: 0 };
+function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
+  if (!entries.length) return '';
   const listed = entries.slice(0, NUDGE_LIST_CAP).map(entry => ({
     id: shown(entry?.id, '?'),
     name: shown(entry?.from?.name, shown(entry?.from?.id, 'unknown')),
@@ -923,50 +922,31 @@ function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) 
   const from = listed.map(({ id, name }) => `${id} from ${name}`).join(', ');
   const line = (summary: string) => `[ShellPuppet] ${summary}. Read ${listed.length === 1 ? 'it' : 'them'} with the session_inbox tool.`;
   const notices = entries.filter(entry => entry?.notice).length;
-  // Delivery budgets notices against the message line for the selected ids alone.
-  const messageCount = notices ? listed.length : messageOnlyCount;
-  const messageLine = line(messageCount === 1 ? `Message ${from} is waiting` :
-    `${messageCount} messages are waiting: ${from}${countMore(messageCount, listed.length)}`);
-  const messageWidth = stringWidth(messageLine);
-  const candidates: string[] = [];
-  if (listed.length === 1 && first.notice) {
-    candidates.push(`Notice ${first.id}: ${noticeStatus(first.name, first.notice)}`, `Notice ${from} is waiting`);
-  } else if (notices > 0) {
-    const tail = countMore(entries.length, listed.length);
-    const ids = listed.map(item => item.id).join(', ');
-    if (notices === entries.length) {
-      const kind = first.kind;
-      if (kind && entries.every(entry => nudgeKind(entry.notice) === kind)) {
-        candidates.push(`${notices} ${kind} notices: ${from}${tail}`);
-      }
-      const kinds = listed.map(({ id, name, kind }) => nudgeItem(id, name, kind)).join(', ');
-      const names = listed.map(({ id, name }) => nudgeItem(id, name)).join(', ');
-      candidates.push(`${notices} notices: ${kinds}${tail}`, `${notices} notices are waiting: ${from}${tail}`,
-        `${notices} notices: ${names}${tail}`, `${notices} notices: ${ids}${tail}`);
-    } else {
-      const messages = entries.length - notices;
-      for (const detail of ['kind', 'name', 'id'] as const) {
-        const listedMessages: string[] = [];
-        const listedNotices: string[] = [];
-        for (const { id, name, notice, kind } of listed) {
-          const item = detail === 'id' ? id : nudgeItem(id, name, detail === 'kind' ? kind : undefined);
-          (notice ? listedNotices : listedMessages).push(item);
-        }
-        candidates.push(nudgeGroup(messages, 'message', listedMessages) + '; ' + nudgeGroup(notices, 'notice', listedNotices) + tail);
-      }
-    }
+  if (!notices) return line(messageOnlyCount === 1 ? `Message ${from} is waiting` :
+    `${messageOnlyCount} messages are waiting: ${from}${countMore(messageOnlyCount, listed.length)}`);
+  if (entries.length === 1 && first.notice) return line(`Notice ${first.id}: ${noticeStatus(first.name, first.notice)}`);
+
+  const tail = countMore(entries.length, listed.length);
+  if (notices === entries.length) {
+    const kind = first.kind;
+    if (kind && entries.every(entry => nudgeKind(entry.notice) === kind)) return line(`${notices} ${kind} notices: ${from}${tail}`);
+    return line(`${notices} notices: ${listed.map(({ id, name, kind }) => nudgeItem(id, name, kind)).join(', ')}${tail}`);
   }
-  const fitted = candidates.map(line).find(candidate => stringWidth(candidate) <= messageWidth);
-  return { line: fitted ?? messageLine, messageLine, messageWidth };
+  const messages: string[] = [];
+  const noticeItems: string[] = [];
+  for (const { id, name, notice, kind } of listed) {
+    (notice ? noticeItems : messages).push(nudgeItem(id, name, kind));
+  }
+  return line(nudgeGroup(entries.length - notices, 'message', messages) + '; ' + nudgeGroup(notices, 'notice', noticeItems) + tail);
 }
 
 /** Format a supplied batch, using only plain names, ids and notice metadata. */
 export function buildNudge(entries: readonly NudgeMessage[]): string {
-  return nudgeLines(entries, entries.length).line;
+  return nudgeLine(entries, entries.length);
 }
 
 /** Delivery confirms only the listed ids, even when the wording can include the backlog. */
 export function buildNudgeBatch(waiting: readonly NudgeMessage[]) {
   const ids = waiting.slice(0, NUDGE_LIST_CAP).map(entry => entry.id);
-  return { ids, ...nudgeLines(waiting, ids.length) };
+  return { ids, line: nudgeLine(waiting, ids.length) };
 }

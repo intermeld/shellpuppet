@@ -1,5 +1,4 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { mailboxLine } from '../../src/agents/hermes/nudge.js';
 import { buildNudge, buildNudgeBatch } from '../../src/core/mailbox.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
 import { recordedMailbox, recordedSession } from './recorded-nudge.js';
@@ -24,7 +23,7 @@ function wordRows(width: number, body: string): string[] {
   return rows;
 }
 
-// The review's hard-wrapping editor preserves every byte of these ASCII notices.
+// The editor preserves every byte of these ASCII notices at hard wraps.
 function hardRows(width: number, body: string): string[] {
   const line = '❯ ' + body;
   const rows: string[] = [];
@@ -53,7 +52,7 @@ async function settle<T>(operation: Promise<T>): Promise<T> {
 
 it.each([
   [112, true, 1], [112, false, 1], [80, true, 1], [80, false, 3], [160, true, 3], [160, false, 3],
-] as const)('delivers one notice at %i columns (welcome %j, %i messages) and keeps fitting bytes', async (cols, welcome, count) => {
+] as const)('delivers one notice at %i columns (welcome %j, %i messages) before and after widening', async (cols, welcome, count) => {
   const f = recordedSession('hermes', { cols, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
   const name = 'synthetic-hermes-mailbox-sender1';
@@ -62,33 +61,30 @@ it.each([
   let width = cols - 1;
   const draw = (body?: string) => f.bytes(paint(width, welcome, body));
   f.observed.write = data => draw(data === '\r' ? undefined : data);
-  for (const compact of [true, false]) {
+  for (const originalWidth of [true, false]) {
     const ids = Array.from({ length: count }, () => mail.send(sender.claimId));
     const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }).filter(m => m.state === 'waiting'));
-    if (!compact) {
+    if (!originalWidth) {
       width = stringWidth('❯ ' + full);
       await f.session.resize(width + 1, 26);
     }
     draw();
     await settle(f.settle());
-    expect(stringWidth('❯ ' + full) > width).toBe(compact);
-    if (cols === 112 && compact) expect(stringWidth('❯ ' + full)).toBe(116);
-    const expected = compact ? `[ShellPuppet] ${ids.join(', ')} waiting: read ${count === 1 ? 'it' : 'them'} with session_inbox` : full;
-    expect(stringWidth('❯ ' + expected)).toBeLessThanOrEqual(width);
+    expect(stringWidth('❯ ' + full) > width).toBe(originalWidth);
+    if (cols === 112 && originalWidth) expect(stringWidth('❯ ' + full)).toBe(116);
     const before = f.writes.length;
     await settle(mail.tick());
     await settle(mail.tick());
-    expect(f.writes.slice(before)).toEqual([expected, '\r']);
+    expect(f.writes.slice(before)).toEqual([full, '\r']);
     expect(mail.audits.at(-1)).toEqual({ action: 'nudge', meta: { messageIds: ids, count } });
     expect(mail.mailbox.inbox(f.session.id, { markRead: false }).every(m => m.state === 'nudged')).toBe(true);
   }
   expect(mail.audits.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
 });
 
-it.each([
-  [128, '[ShellPuppet] 1 message m1 (sender); 3 notices: m2 (child1), m3 (child2), and 1 more. Read them with the session_inbox tool.'],
-  [126, '[ShellPuppet] m1, m2, m3 waiting: read them with session_inbox'],
-] as const)('delivers notice ids in a mixed batch at %i columns', async (cols, expected) => {
+it.each([128, 126])('delivers notice ids in a mixed batch at %i columns', async cols => {
+  const expected = '[ShellPuppet] 1 message m1 (sender); 3 notices: m2 (child1, prompt), m3 (child2, prompt), ' +
+    'and 1 more. Read them with the session_inbox tool.';
   const f = recordedSession('hermes', { cols, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
   mail.send();
@@ -109,29 +105,27 @@ it.each([
     .toEqual(['nudged', 'nudged', 'nudged', 'waiting']);
 });
 
-it('keeps the compact line when only the notice wording would fit the first row', async () => {
+it('delivers a notice at the first-row boundary', async () => {
   const batch = buildNudgeBatch([{ id: 'm1', from: { id: 's3', name: 'child' }, notice: { kind: 'permission', phase: 'first' } }]);
   expect(stringWidth(batch.line)).toBe(83);
-  expect(batch.messageWidth).toBe(84);
   const f = recordedSession('hermes', { cols: 86, rows: 26 });
   const draw = (body: string) => f.bytes(paint(85, true, body));
   f.observed.write = data => draw(data === '\r' ? '' : data);
   draw('');
   await settle(f.settle());
   expect(await settle(f.session.deliverMailNudge(batch, Date.now))).toMatchObject({ outcome: 'sent', ids: ['m1'] });
-  expect(f.writes).toEqual(['[ShellPuppet] m1 waiting: read it with session_inbox', '\r']);
+  expect(f.writes).toEqual([batch.line, '\r']);
 });
 
 it.each([
   { name: 'worker', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
   { name: 'worker-node', cols: 80, width: 79, ids: ['m1000000', 'm1000001', 'm1000002'] },
   { name: 'X', cols: 96, width: 53, ids: ['m1'] },
-])('submits the exact message line for $name across a $width-cell rule', async ({ name, cols, width, ids }) => {
+])('submits the full notice wording for $name across a $width-cell rule', async ({ name, cols, width, ids }) => {
   const f = recordedSession('hermes', { cols, rows: 26 });
   const entries = ids.map(id => ({ id, from: { id: 's3', name },
     notice: { kind: 'permission', phase: 'first' } as const }));
   const batch = buildNudgeBatch(entries);
-  const messageLine = buildNudge(entries.map(({ id, from }) => ({ id, from })));
   expect(hardRows(width, batch.line).length).toBeGreaterThan(1);
   const draw = (body: string) => f.bytes(paint(width, true, body, hardRows));
   f.observed.write = data => draw(data === '\r' ? '' : data);
@@ -139,7 +133,7 @@ it.each([
   await settle(f.settle());
   const result = await settle(f.session.deliverMailNudge(batch, Date.now));
   expect(result).toMatchObject({ outcome: 'sent', ids });
-  expect(f.writes).toEqual([messageLine, '\r']);
+  expect(f.writes).toEqual([batch.line, '\r']);
 });
 
 it('waits for a recognisable composer in a 30-column pane and delivers the full notice when it grows', async () => {
@@ -190,17 +184,6 @@ it.each([
   expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(ids.map(() => 'nudged'));
 });
 
-it('counts wide and combining text at the live first-row boundary', async () => {
-  const f = recordedSession('hermes', { cols: 112, rows: 26 });
-  f.bytes(paint(80, true));
-  await settle(f.settle());
-  const view = f.session['nudgeView']();
-  for (const full of ['a'.repeat(105) + '界界', 'e\u0301'.repeat(109)]) {
-    expect(mailboxLine(view, full, ['m1'])).toBe(full);
-    expect(mailboxLine(view, full + 'x', ['m1'])).toBe('[ShellPuppet] m1 waiting: read it with session_inbox');
-  }
-});
-
 it('uses the live width when a smaller viewport still shows the old rule', async () => {
   const f = recordedSession('hermes', { cols: 88, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
@@ -208,11 +191,12 @@ it('uses the live width when a smaller viewport still shows the old rule', async
   f.bytes(paint(87, true));
   await settle(f.settle());
   f.observed.write = data => f.bytes(paint(86, true, data === '\r' ? undefined : data));
+  const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));
   const scan = mail.tick();
   await f.session.resize(87, 26);
   await settle(scan);
   await settle(mail.tick());
-  expect(f.writes).toEqual(['[ShellPuppet] m1 waiting: read it with session_inbox', '\r']);
+  expect(f.writes).toEqual([full, '\r']);
   expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
 });

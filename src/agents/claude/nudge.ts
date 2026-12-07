@@ -26,7 +26,6 @@ function placeholderInk(line: StyledLine): boolean {
 export function readiness(view: NudgeView): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
-    continuations: true,
     placeholderInk,
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
     anyHintInPlaceholderInk: true,

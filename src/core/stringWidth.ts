@@ -16,3 +16,16 @@ export function stringWidth(text: string): number {
   }
   return widthService.getStringCellWidth(text);
 }
+
+/** String offset at a terminal column, keeping a wide cell and its marks together. */
+export function columnOffset(text: string, column: number): number {
+  if (stringWidth(text) <= column) return text.length;
+  let cells = 0;
+  let offset = 0;
+  for (const glyph of text) {
+    cells += stringWidth(glyph);
+    if (cells > column) break;
+    offset += glyph.length;
+  }
+  return offset;
+}

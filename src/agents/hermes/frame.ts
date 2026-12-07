@@ -142,14 +142,12 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   const kind = paintedFooter(lines[foot]!, edge);
   if (!kind || (foot !== lines.length - 1 && kind !== 'initial')) return;
   let first = foot - 2;
-  while (first > 0) {
+  // Locate the styled upper edge first. Neither a trimmed space nor a
+  // double-width glyph changes which rows the two painted rules enclose.
+  while (first > 0 && !(kind === 'busy' ? spinning(lines[first - 1]) : upperRule(lines[first - 1]!))) {
     const row = lines[first]!;
-    const previous = lines[first - 1]!;
-    // The classic input widget explicitly starts a new row one cell before
-    // the physical margin. Its continuation has no prefix or indentation.
-    if (!row.wrapped && !(previous.text.length === edge.text.length && /^[\x20-\x7e❯☤]+$/u.test(previous.text) &&
-      row.text !== '' && ink(row, 0, row.text.length, s => (s.fg === null || (kind !== 'busy' && s.fg === CREAM)) &&
-        !s.bold && !s.italic))) break;
+    if (!row.text || !ink(row, 0, row.text.length, s => (s.fg === null || (kind !== 'busy' && s.fg === CREAM)) &&
+      !s.bold && !s.italic)) return;
     first--;
   }
   const top = first - 1;
