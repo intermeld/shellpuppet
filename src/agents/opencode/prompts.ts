@@ -1,5 +1,5 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
-import type { PromptLine as Line, PromptShape } from '../types.js';
+import type { PromptShape } from '../types.js';
 import { normalise, reportRegion, SELECTED_OPTION_MARKER } from '../../core/promptText.js';
 
 import type { DialogSignature } from '../../core/dialogs.js';
@@ -48,8 +48,7 @@ function questionBody(raw: readonly string[], end: number) {
   return { question: normalise(question.reverse().join(' ')), first: row + 1, questionEnd, options, optionRows };
 }
 
-/** A cheap gate before reading cell styles on a screen with no visible controls. */
-export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: number): boolean {
+function hasClippedOptions(raw: readonly string[], viewportRows?: number): boolean {
   if (viewportRows !== undefined && raw.length !== viewportRows) return false;
   const last = raw.at(-1) ?? '';
   const offset = last.startsWith(SELECTED_OPTION_MARKER) ? SELECTED_OPTION_MARKER.length : 0;
@@ -63,6 +62,23 @@ export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: n
     if (!option && !QUESTION_MENU_DESCRIPTION.test(line)) return false;
   }
   return false;
+}
+
+/** A fitting menu can have up to two non-empty status or gutter rows below its controls. */
+function questionFooter(raw: readonly string[], busy?: (text: string) => boolean): number | undefined {
+  let trailers = 0;
+  for (let row = raw.length - 1; row >= 0; row--) {
+    const text = raw[row]!.trimEnd();
+    if (!text) continue;
+    if (QUESTION_MENU_FOOTER.test(text)) return row;
+    if (++trailers > 2 || !QUESTION_MENU_TRAILER.test(text) || busy?.(text)) break;
+  }
+  return undefined;
+}
+
+/** The renderer requests styles for clipped choices and for focus on a fitting menu. */
+export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: number): boolean {
+  return hasClippedOptions(raw, viewportRows) || questionFooter(raw) !== undefined;
 }
 
 // The measured default themes. In the headerless panel the active number and
@@ -84,9 +100,34 @@ function panelStyle(line: StyledLine, from: number, to: number, ink: string, fil
   return false;
 }
 
+function focusedChoice(line: StyledLine, label: number, panel: (typeof panels)[number]): boolean {
+  // The blank after the number can retain its old ink as the focus moves.
+  return panelStyle(line, 5, label - 1, panel.number, panel.fill) &&
+    panelStyle(line, label, line.text.length, panel.label, panel.fill);
+}
+
+function fittingSelection(raw: string[], first: number, optionRows: number[], styled?: readonly StyledLine[]): number | undefined {
+  if (!styled || styled.length !== raw.length) return undefined;
+  const header = QUESTION_MENU_HEADER.test(raw[first - 2] ?? '');
+  const firstChoice = styled[optionRows[0]!]!;
+  const panel = panels.find(p => p.header === header && panelStyle(firstChoice, 2, 3, p.gutter));
+  if (!panel) return undefined;
+  let selected: number | undefined;
+  for (const [index, row] of optionRows.entries()) {
+    const line = styled[row]!;
+    if (line.text !== raw[row]!.trimEnd() || !line.text.startsWith('  ┃') || !panelStyle(line, 2, 3, panel.gutter)) return undefined;
+    const label = line.text.indexOf('. ') + 2;
+    if (focusedChoice(line, label, panel)) {
+      if (selected !== undefined) return undefined;
+      selected = index;
+    } else if (!panelStyle(line, label, line.text.length, panel.text)) return undefined;
+  }
+  return selected;
+}
+
 /** The numbered block must reach the bottom of the viewport in the panel's own colours. */
 function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
-  if (!styled || styled.length !== raw.length || !hasClippedQuestionShape(raw, viewportRows)) return null;
+  if (!styled || styled.length !== raw.length || !hasClippedOptions(raw, viewportRows)) return null;
   const last = raw.length - 1;
   const body = questionBody(raw, last);
   if (!body) return null;
@@ -109,9 +150,7 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
     const option = QUESTION_MENU_OPTION.exec(text);
     if (option) {
       const label = text.length - option[2]!.length;
-      // The blank after the number can retain its old ink as the focus moves.
-      if (panelStyle(line, 5, label - 1, panel.number, panel.fill) &&
-          panelStyle(line, label, text.length, panel.label, panel.fill)) focused++;
+      if (focusedChoice(line, label, panel)) focused++;
       else if (!panelStyle(line, 5, label - 1, '#808080') || !panelStyle(line, label, text.length, panel.text)) return null;
     } else {
       const description = row > questionEnd;
@@ -126,24 +165,23 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
 }
 
 /** A fitting question menu has both its footer and the final custom-answer choice. */
-function openCodeQuestionMenu(raw: string[], lines: Line[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
+function openCodeQuestionMenu(raw: string[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
   const clipped = clippedQuestionMenu(raw, busy, viewportRows, styled);
   if (clipped !== null) return clipped;
-  const footer = [...lines].reverse().find(line => QUESTION_MENU_FOOTER.test(line.text));
-  if (!footer) return null;
-  const after = lines.filter(line => line.index > footer.index);
-  if (after.length > 2 || after.some(line => busy(line.text) || !QUESTION_MENU_TRAILER.test(line.text))) return null;
+  const footer = questionFooter(raw, busy);
+  if (footer === undefined) return null;
 
-  let end = footer.index - 1;
+  let end = footer - 1;
   while (QUESTION_MENU_BAR.test(raw[end] ?? '')) end--;
   const body = questionBody(raw, end);
   if (!body || body.options.at(-1) !== 'Type your own answer') return null;
   const { question, options, optionRows, first } = body;
   let top = first;
   while (top > 0 && /^ *┃/u.test(raw[top - 1]!)) top--;
-  reportRegion(options, top, footer.index);
-  return { question, options, optionRows, signature: normalise(raw.slice(first, footer.index + 1).join(' ')),
-    rows: [first, footer.index], basis: 'footer' };
+  const selectedOption = fittingSelection(raw, first, optionRows, styled);
+  reportRegion(options, top, footer);
+  return { question, options, optionRows, signature: normalise(raw.slice(first, footer + 1).join(' ')),
+    rows: [first, footer], basis: 'footer', ...(selectedOption === undefined ? {} : { selectedOption }) };
 }
 
 const buttonMarker = `(?:${SELECTED_OPTION_MARKER})?`;
@@ -158,6 +196,6 @@ export const permissionDialog: DialogSignature = {
   };
 
 export const prompts: PromptShape[] = [
-  { kind: 'menu', order: 1, detect: (raw, lines, _tail, busy, viewportRows, styled) => openCodeQuestionMenu(raw, lines, busy, viewportRows, styled) },
+  { kind: 'menu', order: 1, detect: (raw, _lines, _tail, busy, viewportRows, styled) => openCodeQuestionMenu(raw, busy, viewportRows, styled) },
   { kind: 'dialog', signature: permissionDialog },
 ];
