@@ -558,10 +558,15 @@ decision identity. It compares the raw terminal cells of every attributed row,
 including a question the module reads above its frame. An unbounded chooser
 uses the whole visible context. The comparison discards unused terminal
 padding and joins rows at recorded soft wraps, preserving the characters
-written there, including Unicode spaces. Only an exact match with no intervening accepted input can keep the age
-through a confirmed reflow. A recognised permission is labelled `permission`.
-Other answerable prompts carry the neutral kind `prompt`. Each accepted keyboard, paste or mouse chunk starts a new
-age at the next observation. A scan captures the accepted-input revision with
+written there, including Unicode spaces. A confirmed reflow of the same decision keeps its age.
+A recognised permission is labelled `permission`. Other answerable prompts carry the neutral kind `prompt`.
+Grok's framed approval compares its headline, command and choices across repaints.
+The elapsed time above it and the status beneath its closing bar belong to the surrounding display.
+When the controls advertise Ctrl+F, that key can fold or unfold the same command.
+The visible prefix must match, and an operand previously seen in full must still agree
+when revealed again. Hermes' approval clock sits below its decision box.
+Other accepted keyboard, paste or mouse input starts a new age at the next observation.
+A scan captures the accepted-input revision with
 its terminal cells, so input accepted before the scan finishes installing its
 observation belongs to the next decision. It captures the grid revision with the
 same cells. If a resize or the restoration of a wider snapshot intervenes, the

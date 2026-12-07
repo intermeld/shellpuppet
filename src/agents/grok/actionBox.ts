@@ -32,10 +32,10 @@ function isBoxAction(line: Row | undefined, footer: string): boolean {
     label?.fg === '#6c6c6c' && label.bg === '#404040' && label.to === line.text.length;
 }
 
-const FOOTER = /^ {2}1\/([1-9]\d*):select\b/u;
+export const actionBoxFooter = /^ {2}1\/([1-9]\d*):select\b/u;
 
 export function hasActionBoxFooter(lines: readonly string[]): boolean {
-  return FOOTER.test(lines.at(-1) ?? '');
+  return actionBoxFooter.test(lines.at(-1) ?? '');
 }
 
 /** Read the visible controls, or verify their ink when claiming rows for the filter. */
@@ -43,7 +43,7 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
   let footerRow = lines.length - 1;
   while (footerRow >= 0 && text(lines[footerRow]).trim() === '') footerRow--;
   const footer = text(lines[footerRow]);
-  const count = FOOTER.exec(footer);
+  const count = actionBoxFooter.exec(footer);
   if (!count) return null;
   let row = footerRow - 1;
   const status = lines[row];

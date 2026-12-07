@@ -12,6 +12,37 @@ type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'wrapped' | 'wrapP
 const regions = new WeakMap<readonly string[], Region>();
 const decisions = new WeakMap<readonly string[], string>();
 
+/** A permission box may show only the first lines of the command it describes. */
+export interface PermissionPreview {
+  controls: string;
+  command: string;
+  clipped: boolean;
+  canToggle: boolean;
+}
+const previews = new WeakMap<readonly string[], PermissionPreview>();
+
+export function identifyPermissionPreview(options: readonly string[], preview: PermissionPreview): void {
+  previews.set(options, preview);
+  decisions.set(options, JSON.stringify([preview.controls, preview.command, preview.clipped]));
+}
+
+export function previewForReport(options: readonly string[]): PermissionPreview | undefined {
+  return previews.get(options);
+}
+
+export function showsCommand(preview: PermissionPreview, command: string): boolean {
+  return preview.command === command || (preview.clipped &&
+    (preview.command ? command.startsWith(preview.command + '\n') : preview.canToggle));
+}
+
+/** A fold or resize can expose additional complete lines of the same command. */
+export function matchingPreviews(a: PermissionPreview, b: PermissionPreview, resized: boolean): boolean {
+  if (a.controls !== b.controls) return false;
+  if (a.command === b.command) return true;
+  if (!resized && a.clipped === b.clipped) return false;
+  return showsCommand(a, b.command) || showsCommand(b, a.command);
+}
+
 /** Some prompts own more visible context than the answering or reasoning reader needs. */
 export function reportRegion(options: readonly string[], first: number, last: number): void {
   regions.set(options, [first, last]);

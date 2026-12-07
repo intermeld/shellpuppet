@@ -10,6 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Changed
 
 - Each parent has at most one unread notice per child. Answering a prompt, clearing a stall, ending the child or changing its parent withdraws the old notice. Peer messages come first in inbox reads and waits, which also report the number of live notices.
+- A held Grok approval keeps its waiting age and sends one first notice across timer ticks, repaints, command expansion and resizing. A changed command starts a new episode. Hermes approvals also keep their age while their navigation timer ticks.
 
 ## [0.5.10] - 2026-12-07
 

@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -1068,6 +1068,137 @@ function renderedChild(f: ReturnType<typeof fixture>, agent: string, cols: numbe
   f.daemon['manager']['sessions'].set(live.id, live);
   return live;
 }
+
+function grokApproval() {
+  const f = fixture(), child = renderedChild(f, 'grok', 110);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const scan = async (time: number, rows: string[]) => {
+    f.time(time);
+    await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    await f.daemon['scanForPromptStalls']();
+  };
+  const frame = (seconds: number, commands: string[], collapsed = false) => [
+    '   ♦ Run filtered tests… ' + seconds + 's 36m13s ↓172k [↓][stop]', '  │',
+    '  │  >  Compare the saved files', ...commands.map(command => '  │  │ ' + command),
+    ...(collapsed ? ['  │  … +1 lines  Ctrl+F to expand'] : []), '  │',
+    '  │  1 (○) Always allow', '  │  2 (•) Yes, proceed', '  │  3 (○) No, reject', '  │',
+    '  1/3:select  │  Tab:next option  │  Ctrl+f:' + (collapsed ? 'expand' : 'collapse'),
+  ];
+  return { f, child, frame, scan, age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
+}
+
+it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
+  const { f, frame, scan, age } = grokApproval();
+  // The command's first-row bars remain on screen when the headline scrolls away.
+  const commands = Array.from({ length: 10 }, (_, i) => 'inspect file-' + i);
+  for (const seconds of [5, 10, 15, 20]) {
+    const rows = frame(seconds, commands);
+    await scan(seconds * 1000, [rows[0]!, ...rows.slice(3)]);
+  }
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+  expect(age()).toBe(15000);
+  f.daemon['notices'].configure(1);
+  f.time(65000); f.tick();
+  const episode = f.history()[0]!.notice!.episode;
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[episode, 'first'], [episode, 'reminder']]);
+  await scan(66000, []);
+  await scan(67500, []);
+  expect(f.inbox()).toEqual([]);
+  expect(f.history().at(-1)).toMatchObject({ state: 'withdrawn', withdrawalReason: 'pause-ended' });
+});
+
+it('keeps Grok command disclosure, repaint and resize in the original episode', async () => {
+  const { f, child, frame, scan, age } = grokApproval();
+  const preview = ['compare left.txt'], full = [...preview, 'compare right.txt'];
+  await scan(5000, frame(5, preview, true));
+  await child.write('\x06', { humanInput: true });
+  await scan(9000, []);
+  await child.resize(45, 25);
+  await scan(9200, frame(9, full));
+  await scan(10000, frame(10, full));
+  await child.writeBinary(Buffer.from([6]));
+  await scan(15000, frame(15, preview, true));
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(age()).toBe(10000);
+});
+
+it('opens a second Grok episode for a different command behind the same preview', async () => {
+  const { f, child, frame, scan, age } = grokApproval();
+  const first = ['inspect 15s', 'compare first.txt'];
+  await scan(5000, frame(5, first));
+  await child.write('\x06');
+  await scan(10000, frame(10, first.slice(0, 1), true));
+  await child.write('\x06');
+  await scan(15000, frame(15, [first[0]!, 'compare second.txt']));
+  expect(f.history().map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'waiting']]);
+  expect(age()).toBe(0);
+  await child.write('\r');
+  await scan(16000, frame(16, [first[0]!, 'compare second.txt']));
+  expect(f.history()).toHaveLength(3);
+});
+
+it('keeps timer-like command operands, alternative choices and mixed input significant', async () => {
+  const { f, child, frame, scan } = grokApproval();
+  await scan(5000, frame(5, ['inspect --wait 15s']));
+  await scan(10000, frame(10, ['inspect --wait 20s']));
+  const changed = frame(15, ['inspect --wait 20s']).map(line => line.replace('Always allow', 'Allow this project'));
+  await scan(15000, changed);
+  await child.writeBinary(Buffer.from([6, 13]));
+  await scan(20000, changed);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first', 'first', 'first']);
+});
+
+it('keeps the episode when a labelled Grok disclosure reveals the whole command', async () => {
+  const { f, child, frame, scan } = grokApproval();
+  const folded = frame(5, [], true).map(line => line.replace('… +1 lines  Ctrl+F to expand', 'Ctrl+F to view command'));
+  await scan(5000, folded);
+  await child.write('\x06');
+  await scan(9000, frame(9, ['inspect private-file']));
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+});
+
+it('keeps the Hermes approval while only the seconds in its navigation hint change', async () => {
+  const f = fixture(), child = renderedChild(f, 'hermes', 105);
+  const capture = readFileSync(new URL('../fixtures/hermes/approval.ansi', import.meta.url), 'utf8');
+  try {
+    await child.resize(105, 37);
+    for (const seconds of [268, 273, 278]) {
+      f.time((seconds - 263) * 1000);
+      await child['renderer'].write('\x1b[2J\x1b[H' + capture.replace('(268s)', '(' + seconds + 's)'));
+      f.daemon['updatePromptState'](child, child.answerablePrompt(child.getScreen()));
+    }
+    expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(10000);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it('ignores a changing status below the closing bar of the recorded Grok action box', async () => {
+  const f = fixture(), child = renderedChild(f, 'grok', 196);
+  const capture = readFileSync(new URL('../fixtures/reasoning/grok-permission-edit-pattern.ansi', import.meta.url), 'utf8');
+  try {
+    await child.resize(196, 99);
+    await child['renderer'].write(capture);
+    for (const seconds of [5, 10, 15]) {
+      f.time(seconds * 1000);
+      await child['renderer'].write('\x1b[97;1H\x1b[2K  Waiting ' + seconds + 's');
+      f.daemon['updatePromptState'](child, child.answerablePrompt(child.getScreen()));
+    }
+    expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(10000);
+  } finally { await child['renderer'].dispose(); }
+});
+
+it.each(['opencode', 'mimo'])('keeps the %s approval when activity above the dialog repaints', agent => {
+  const f = fixture(), child = f.child();
+  const frame = readFileSync(new URL('../fixtures/dialogs/opencode-permission-dialog.txt', import.meta.url), 'utf8');
+  for (const seconds of [5, 10, 15]) {
+    f.time(seconds * 1000);
+    child.show(frame.replace('2.3s', seconds + 's').replace('⠙', seconds === 10 ? '⠹' : '⠙'), agent);
+  }
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+  expect(child.age()).toBe(10000);
+});
 
 it('retains a custom rule after a budget fault during deferred mail and resize recognition', async () => {
   const f = fixture(), live = renderedChild(f, 'generic', 70);

@@ -41,7 +41,7 @@ import { dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { PromptRows } from '../agents/types.js';
-import { identifyVisibleDecision, reportRegion, normalise, radioLabel, type PromptCellRow } from './promptText.js';
+import { identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, type PromptCellRow } from './promptText.js';
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 
 /** Compatibility entry point; session readers obtain their settler from the module. */
@@ -207,7 +207,14 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   const plain = original.map((line) => line.replace(/^⟦SP:selected⟧ /, ''));
   const prompt = detectPlainPrompt(plain.join('\n'), agent, viewportRows, styled, observe);
   // Compare the physical prompt region before any answering normalisation.
-  if (prompt) identifyVisibleDecision(prompt.options, original, prompt.rows, styled, readCells?.());
+  if (prompt) {
+    const cells = readCells?.();
+    const preview = moduleFor(agent)?.permissionPreview?.(plain, prompt, cells, styled);
+    if (preview) {
+      prompt.notice ??= { kind: 'permission' };
+      identifyPermissionPreview(prompt.options, preview);
+    } else identifyVisibleDecision(prompt.options, original, prompt.rows, styled, cells);
+  }
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>
     original[row]?.startsWith(SELECTED_OPTION_MARKER) ? [index] : []);

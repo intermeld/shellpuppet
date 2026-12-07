@@ -1,4 +1,5 @@
 import { prompts } from './prompts.js';
+import { permissionPreview } from './permissionPreview.js';
 import type { AgentModule } from '../types.js';
 import { reading } from './reading.js';
 import { readingRules } from './readingRules.js';
@@ -6,7 +7,7 @@ import { readiness } from './nudge.js';
 import { submittingText } from '../input.js';
 
 export const grok: AgentModule = {
-  name: reading.name, programs: reading.programs, reading, prompts, readingRules,
+  name: reading.name, programs: reading.programs, reading, prompts, readingRules, permissionPreview, permissionViewKey: '\x06',
   input: { submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
   nudge: { readiness },
   readiness: { readyText: ['│ >'] },
