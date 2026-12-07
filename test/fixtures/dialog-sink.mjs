@@ -1,6 +1,6 @@
 // Test fixture: draws a captured screen holding a permission dialog, and on
 // Enter draws a second captured screen, the one the program showed once the
-// dialog was answered. Usage: node dialog-sink.mjs <dialog-screen> <answered-screen>
+// dialog was answered. Escape dismisses the dialog. Usage: node dialog-sink.mjs <dialog-screen> <answered-screen>
 // [paint-delay-ms] [exit-after-ms].
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -19,6 +19,7 @@ if (exitAfter?.startsWith('file:')) {
 } else if (exitAfter !== undefined) setTimeout(() => process.exit(0), Number(exitAfter));
 
 process.stdin.on('data', (bytes) => {
-  if (!bytes.toString('utf8').includes('\r')) return;
-  process.stdout.write(`\x1b[2J\x1b[H${screen(answeredFile)}`);
+  const input = bytes.toString('utf8');
+  if (input === '\x1b') process.stdout.write('\x1b[2J\x1b[HQuestion dismissed.');
+  else if (input.includes('\r')) process.stdout.write(`\x1b[2J\x1b[H${screen(answeredFile)}`);
 });

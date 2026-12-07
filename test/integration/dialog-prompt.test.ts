@@ -52,8 +52,10 @@ interface Listed {
 
 describe('a dialog drawn inside a TUI', () => {
   it.each([
-    ['mimo', 'fitting'], ['opencode', 'fitting'], ['mimo', 'clipped'], ['opencode', 'clipped'],
-  ])('reports a %s %s question to the waiting list, wait and parent inbox', async (agent, layout) => {
+    ['mimo', 'fitting', 'enter'], ['opencode', 'fitting', 'enter'],
+    ['mimo', 'clipped', 'enter'], ['opencode', 'clipped', 'enter'],
+    ['mimo', 'clipped', 'escape'], ['opencode', 'clipped', 'escape'],
+  ])('reports a %s %s question to the waiting list, wait and parent inbox, then clears WAITING on %s', async (agent, layout, key) => {
     const headers = await claimFixtureParent(td.port, td.token);
     const clipped = layout === 'clipped';
     const heading = agent === 'opencode' ? '  ┃\n  ┃  Questions\n' : '';
@@ -83,7 +85,13 @@ describe('a dialog drawn inside a TUI', () => {
       expect(entry?.waitingMs).toBeGreaterThanOrEqual(0);
       const inbox = await api(td.port, td.token, '/messages/inbox', { headers });
       expect(inbox.body.messages).toMatchObject([{ notice: { kind: 'prompt', phase: 'first' } }]);
-      await api(td.port, td.token, `/sessions/${id}/key`, { body: { key: 'enter' } });
+      expect((await api(td.port, td.token, `/sessions/${id}/key`, { body: { key } })).status).toBe(200);
+      if (key === 'escape') {
+        await eventually(async () => {
+          const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+          return String(snap.body.screen).trim() === 'Question dismissed.';
+        }, 15000);
+      }
       await eventually(async () => (await waiting()) === undefined, 15000);
     } finally { await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' }); }
   });
