@@ -42,7 +42,7 @@ const timer = setInterval(() => {
   if (working && existsSync(file + '.idle')) {
     clearInterval(timer);
     working = false;
-    if (mode === 'codex-echo') transcript += '• Done\r\n\r\n';
+    if (mode === 'codex-echo') transcript += '• Done\r\n\r\n\x1b[2m  Worked for 2s • 11:25\x1b[0m\r\n\r\n';
     process.stdout.write(mode === 'codex-echo' ? editor() : idle);
   }
 }, 20);
