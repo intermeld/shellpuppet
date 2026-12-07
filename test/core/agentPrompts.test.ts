@@ -5,12 +5,32 @@ import { AGENT_MODULES } from '../../src/agents/index.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { ScreenRenderer, type StyledLine, type StyleSpan } from '../../src/core/renderer.js';
 import { useDialogSignatures } from '../../src/core/dialogs.js';
+import { markFilteredSelectedOption } from '../../src/core/selection.js';
+import { clippedQuestion } from '../fixtures/dialogs/clipped-question.js';
 
 const fixture = (name: string): string => fs.readFileSync(path.join(__dirname, '..', 'fixtures', name), 'utf8');
 
 afterEach(() => { useDialogSignatures([]); });
 
 describe('prompt shapes by resolved agent', () => {
+  const fourAnswers = fixture('dialogs/four-answer-question.txt').trimEnd();
+  it.each(['opencode', 'mimo'])('reads all four supplied answers and the custom answer for %s', agent => {
+    const screen = agent === 'opencode' ? '  ┃\n  ┃  Questions\n' + fourAnswers : fourAnswers;
+    expect(detectPrompt(screen, agent)).toMatchObject({
+      question: 'Which compass point should the map show?',
+      options: ['North', 'East', 'South', 'West', 'Type your own answer'],
+    });
+  });
+
+  it('requires the question controls and consecutive numbers even for a long list', () => {
+    for (const screen of [
+      '# Questions\n' + fourAnswers.replaceAll('  ┃', '').replace('↑↓ select  enter submit  esc dismiss', ''),
+      fourAnswers.replace('4. West', '7. West'),
+      fourAnswers + '\nThe survey is complete.',
+      fourAnswers + '\n  ┃  A new draft\n  ╹▀▀▀▀▀▀▀▀',
+    ]) expect(detectPrompt(screen, 'mimo')).toBeNull();
+  });
+
   it.each(['opencode', 'mimo'])('runs %s menus and the shared generic detector', (agent) => {
     expect(detectPrompt(fixture('dialogs/mimo-question-menu.txt'), agent)?.options).toContain('Type your own answer');
     expect(detectPrompt(fixture('dialogs/opencode-permission-dialog.txt'), agent)?.question).toContain('Permission required');
@@ -33,7 +53,44 @@ describe('prompt shapes by resolved agent', () => {
   });
 });
 
+describe('permission buttons', () => {
+  const buttons = ['Allow once', 'Always allow', 'Reject'];
+  it.each([0, 1, 2, -1, -2])('marks only a single fully highlighted button (selection %i)', async selection => {
+    const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent: 'opencode' });
+    const accent = '\x1b[48;2;35;52;75m';
+    const panel = '\x1b[48;2;32;32;32m';
+    const painted = buttons.map((label, i) => (i === selection || selection === -2 ? accent : panel) + label + panel);
+    try {
+      await renderer.write('  ┃  △ Permission required\r\n  ┃  Read a file\r\n' +
+        '  \x1b[38;2;35;52;75m┃\x1b[39m' + panel + '   ' + painted.join('   ') + '    ⇆ select  enter confirm\x1b[0m');
+      const screen = renderer.snapshot().screen;
+      const plain = renderer.styledLines().lines;
+      const prompt = detectPrompt(screen)!;
+      expect(prompt.options).toEqual(buttons);
+      expect(prompt.signature).toBe(detectPrompt(plain.map(line => line.text).join('\n'))?.signature);
+      expect(prompt.selectedOption).toBe(selection >= 0 ? selection : undefined);
+      expect(screen.includes('⟦SP:selected⟧')).toBe(selection >= 0);
+      if (selection >= 0) expect(screen).toContain('⟦SP:selected⟧ ' + buttons[selection]);
+      expect(markFilteredSelectedOption(plain.map(line => line.text), plain).join('\n')).toBe(screen);
+    } finally { await renderer.dispose(); }
+  });
+});
+
 describe('clipped OpenCode question panels', () => {
+  it.each(['opencode', 'mimo'])('reads the current %s panel when descriptions push the controls below the viewport', async agent => {
+    const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent });
+    try {
+      await renderer.write(clippedQuestion(agent).join('\r\n'));
+      const screen = renderer.snapshot();
+      const styles = renderer.promptStyles(screen.lines);
+      expect(detectPrompt(screen.screen, agent, screen.rows, styles)).toMatchObject({
+        question: 'Which route should we take?', options: ['Canal', 'Hills'],
+      });
+      expect(detectPrompt(screen.screen, agent, screen.rows)).toBeNull();
+      expect(detectPrompt(screen.screen, agent, screen.rows + 1, styles)).toBeNull();
+    } finally { await renderer.dispose(); }
+  });
+
   const clipped = fixture('dialogs/opencode-question-clipped.txt').trimEnd();
   const rows = clipped.split('\n');
   const question = 'Which release plan should the team use for the next iteration? Consider the schedule, available people and support work before making a choice. The options below describe three ways to organise the next set of tasks so the team can begin.';

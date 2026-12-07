@@ -10,8 +10,9 @@ import * as path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
-import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, claimFixtureParent, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
+import { clippedQuestion } from '../fixtures/dialogs/clipped-question.js';
 
 const fixtures = path.join(repoRoot, 'test', 'fixtures');
 const SINK = path.join(fixtures, 'dialog-sink.mjs');
@@ -28,6 +29,7 @@ beforeAll(async () => {
     audit: createAuditor(home, { captureContent: false }),
     promptScanIntervalMs: 100,
     promptStallMs: 300,
+    messaging: { enabled: true, allow: ['parent-child'] },
   });
 });
 
@@ -49,6 +51,42 @@ interface Listed {
 }
 
 describe('a dialog drawn inside a TUI', () => {
+  it.each([
+    ['mimo', 'fitting'], ['opencode', 'fitting'], ['mimo', 'clipped'], ['opencode', 'clipped'],
+  ])('reports a %s %s question to the waiting list, wait and parent inbox', async (agent, layout) => {
+    const headers = await claimFixtureParent(td.port, td.token);
+    const clipped = layout === 'clipped';
+    const heading = agent === 'opencode' ? '  ┃\n  ┃  Questions\n' : '';
+    const frame = clipped ? clippedQuestion(agent).join('\n') :
+      heading + fs.readFileSync(path.join(fixtures, 'dialogs', 'four-answer-question.txt'), 'utf8');
+    const question = clipped ? 'Which route should we take?' : 'Which compass point should the map show?';
+    const options = clipped ? ['Canal', 'Hills'] : ['North', 'East', 'South', 'West', 'Type your own answer'];
+    const file = path.join(td.home, agent + '-question.txt');
+    fs.writeFileSync(file, frame);
+    const started = await api(td.port, td.token, '/sessions', { headers, body: {
+      command: process.execPath, args: [SINK, file, ANSWERED], agent, shell: false, cols: 80, rows: clipped ? 24 : 40,
+    } });
+    expect(started.status).toBe(200);
+    const id = String(started.body.id);
+    try {
+      for (const hide of [0, 1]) {
+        const waited = await api(td.port, td.token, `/sessions/${id}/wait?prompt=true&hideReasoning=${String(hide)}&timeout=15000`);
+        expect(waited.body).toMatchObject({ matched: true, prompt: { question, options } });
+      }
+      const waiting = async () => {
+        const list = await api(td.port, td.token, '/sessions?waitingOnly=true');
+        return (list.body.sessions as { id: string; options: string[]; waitingMs: number }[]).find(s => s.id === id);
+      };
+      await eventually(async () => (await waiting()) !== undefined, 15000);
+      const entry = await waiting();
+      expect(entry?.options).toEqual(options);
+      expect(entry?.waitingMs).toBeGreaterThanOrEqual(0);
+      const inbox = await api(td.port, td.token, '/messages/inbox', { headers });
+      expect(inbox.body.messages).toMatchObject([{ notice: { kind: 'prompt', phase: 'first' } }]);
+      await api(td.port, td.token, `/sessions/${id}/key`, { body: { key: 'enter' } });
+      await eventually(async () => (await waiting()) === undefined, 15000);
+    } finally { await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' }); }
+  });
   it('reports a MiMo Code question in wait and list, with filtered list text omitted', async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${String(td.port)}/events?token=${td.token}`);
     const events: Record<string, unknown>[] = [];
@@ -87,6 +125,29 @@ describe('a dialog drawn inside a TUI', () => {
       await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' });
     }
   });
+  it('shows the highlighted permission button in a snapshot, prompt wait and waiting list', async () => {
+    const file = path.join(td.home, 'permission-buttons.txt');
+    fs.writeFileSync(file, '  ┃  △ Permission required\n  ┃  Read the sample\n' +
+      '  \x1b[38;2;35;52;75m┃\x1b[39;48;2;32;32;32m   Allow once  \x1b[48;2;35;52;75m Always allow ' +
+      '\x1b[48;2;32;32;32m  Reject     ⇆ select  enter confirm\x1b[0m\n  ┃');
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: process.execPath, args: [SINK, file, ANSWERED], agent: 'opencode', shell: false, cols: 80, rows: 24,
+    } });
+    const id = String(started.body.id);
+    try {
+      const waited = await api(td.port, td.token, `/sessions/${id}/wait?prompt=true&timeout=5000`);
+      expect(waited.body).toMatchObject({ matched: true, prompt: { selectedOption: 1 } });
+      for (const hide of [0, 1]) {
+        const snap = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=${String(hide)}`);
+        expect(snap.body.screen).toContain('⟦SP:selected⟧ Always allow');
+      }
+      await eventually(async () => {
+        const listed = await api(td.port, td.token, '/sessions?waitingOnly=true');
+        return (listed.body.sessions as { id: string; selectedOption?: number }[]).some(s => s.id === id && s.selectedOption === 1);
+      }, 5000);
+    } finally { await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' }); }
+  });
+
   it('satisfies wait prompt:true with its title and choices', async () => {
     const id = await startDialog();
     const waited = await api(td.port, td.token, `/sessions/${id}/wait?prompt=true&timeout=15000`);

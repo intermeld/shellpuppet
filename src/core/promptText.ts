@@ -1,4 +1,5 @@
 export const REPORT_REPAINT_GRACE_MS = 1000;
+export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
 
 /** Text through the last written terminal cell, before selection decoration. */
 export interface PromptCellRow {

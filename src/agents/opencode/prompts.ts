@@ -1,6 +1,6 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import type { PromptLine as Line, PromptShape } from '../types.js';
-import { normalise, reportRegion } from '../../core/promptText.js';
+import { normalise, reportRegion, SELECTED_OPTION_MARKER } from '../../core/promptText.js';
 
 import type { DialogSignature } from '../../core/dialogs.js';
 import type { StyledLine } from '../../core/renderer.js';
@@ -8,168 +8,145 @@ import type { StyledLine } from '../../core/renderer.js';
 /** The fixed controls at the foot of OpenCode and MiMo Code's question menu. */
 const QUESTION_MENU_FOOTER = /^ *┃ {2}↑↓ select {2}enter submit {2}esc dismiss\s*$/u;
 const QUESTION_MENU_HEADER = /^ *┃ {2}Questions\s*$/u;
-const QUESTION_MENU_OPTION = /^ *┃ {2}([1-4])\. (\S.*)$/u;
+const QUESTION_MENU_OPTION = /^ *┃ {2}([1-9]\d*)\. (\S.*)$/u;
 const QUESTION_MENU_DESCRIPTION = /^ *┃ {5}\S/u;
 const QUESTION_MENU_TEXT = /^ *┃ {2}(\S.*)$/u;
 const QUESTION_MENU_BAR = /^ *┃\s*$/u;
+// The wide layout can put the sidebar path to the right of the last bare gutter.
+const QUESTION_MENU_TRAILER = /^(?: *┃(?:\s*$| {12,}\S)| +(?:.* {2,})?ctrl\+p (?:commands|settings)\b)/u;
 
-/** Cheap text gate for the styled clipped-panel rule. Descriptions may separate choices. */
-export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: number): boolean {
-  const last = raw.length - 1;
-  if (viewportRows !== undefined && raw.length !== viewportRows) return false;
-  // The live panel's gutter is at cell two. An ordinary MiMo composer or
-  // transcript cannot end in a clipped panel without that bottom-row gutter.
-  const bottom = raw[last] ?? '';
-  const marker = '⟦SP:selected⟧ ';
-  const offset = bottom.startsWith(marker) ? marker.length : 0;
-  if (bottom.charCodeAt(offset + 2) !== 0x2503 || bottom.charCodeAt(offset + 3) !== 0x20 ||
-      bottom.charCodeAt(offset + 4) !== 0x20) return false;
-  const line = (row: number): string => (raw[row] ?? '').replace(/^⟦SP:selected⟧ /u, '');
-  if (!QUESTION_MENU_OPTION.test(line(last)) && !QUESTION_MENU_DESCRIPTION.test(line(last))) return false;
-  let header = last - 1;
-  while (header >= 0 && !QUESTION_MENU_HEADER.test(line(header))) header--;
-  if (header < 1 || !QUESTION_MENU_BAR.test(line(header - 1)) || !QUESTION_MENU_BAR.test(line(header + 1))) return false;
-  let questionEnd = header + 2;
-  while (questionEnd < last && !QUESTION_MENU_BAR.test(line(questionEnd))) questionEnd++;
-  if (questionEnd === header + 2 || questionEnd >= last) return false;
-  let nextChoice = 1;
-  for (let row = questionEnd + 1; row <= last; row++) {
-    const choice = QUESTION_MENU_OPTION.exec(line(row));
-    if (choice !== null) {
-      if (Number(choice[1]) !== nextChoice++) return false;
-    } else if (nextChoice === 1 || !QUESTION_MENU_DESCRIPTION.test(line(row))) return false;
-  }
-  return nextChoice >= 3;
-}
-
-/** OpenCode 2.2.5 draws the live menu on this panel, unlike its blue composer gutter. */
-function panelStyle(line: StyledLine | undefined, from: number, to: number, colours: readonly string[]): boolean {
-  if (line === undefined || to > line.text.length) return false;
-  return Array.from({ length: to - from }, (_, offset) => line.spans.find(span =>
-    span.from <= from + offset && span.to > from + offset)).every(span =>
-    span !== undefined && span.bg === '#141414' && colours.includes(span.fg ?? '') &&
-    !span.bold && !span.dim && !span.italic && !span.inverse);
-}
-
-function livePanelRow(raw: string, line: StyledLine | undefined, kind: 'bar' | 'header' | 'question' | 'option' | 'description'): boolean {
-  const text = raw.trimEnd();
-  if (line?.text !== text || !panelStyle(line, 2, 3, ['#fab283'])) return false;
-  if (kind === 'bar') return true;
-  const start = kind === 'description' ? 8 : 5;
-  if (kind === 'option') {
-    return (panelStyle(line, 5, 8, ['#fab283']) && panelStyle(line, 8, text.length, ['#fab283'])) ||
-      (panelStyle(line, 5, 8, ['#808080']) && panelStyle(line, 8, text.length, ['#eeeeee']));
-  }
-  return panelStyle(line, start, text.length, kind === 'header' || kind === 'description' ? ['#808080'] : ['#eeeeee']);
-}
-
-/** A menu taller than the viewport has no footer or custom-answer row on screen. */
-function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
-  const last = raw.length - 1;
-  if (!hasClippedQuestionShape(raw, viewportRows)) return null;
-
-  let header = last - 1;
-  while (header >= 0 && !QUESTION_MENU_HEADER.test(raw[header] ?? '')) header--;
-  if (header < 1 || !QUESTION_MENU_BAR.test(raw[header - 1] ?? '') || !QUESTION_MENU_BAR.test(raw[header + 1] ?? '')) return null;
-  if (styled?.length !== raw.length || !livePanelRow(raw[header]!, styled[header], 'header') ||
-      !livePanelRow(raw[header - 1]!, styled[header - 1], 'bar') ||
-      !livePanelRow(raw[header + 1]!, styled[header + 1], 'bar')) return null;
-  // Earlier transcript and idle chrome can remain above a live panel.
-  if (raw.slice(0, header).some((line) =>
-    busy(line) || /\besc interrupt\b|^ {3,}[⠀-⣿] |^ {3,}\+ Thought\s*$|^ {5}▣ {2}\S/iu.test(line))) return null;
-
-  const question: string[] = [];
-  let cursor = header + 2;
-  while (cursor < last && !QUESTION_MENU_BAR.test(raw[cursor] ?? '')) {
-    const text = QUESTION_MENU_TEXT.exec(raw[cursor] ?? '');
-    if (text === null || QUESTION_MENU_OPTION.test(raw[cursor] ?? '') ||
-        !livePanelRow(raw[cursor]!, styled[cursor], 'question')) return null;
-    question.push(text[1]!);
-    cursor++;
-  }
-  if (question.length === 0 || cursor >= last) return null;
-  if (!livePanelRow(raw[cursor]!, styled[cursor], 'bar')) return null;
-  cursor++;
+/** Numbered answers, indented descriptions and the question above their separator. */
+function questionBody(raw: readonly string[], end: number) {
+  let divider = end;
+  while (QUESTION_MENU_OPTION.test(raw[divider] ?? '') || QUESTION_MENU_DESCRIPTION.test(raw[divider] ?? '')) divider--;
+  if (!QUESTION_MENU_BAR.test(raw[divider] ?? '')) return null;
 
   const options: string[] = [];
   const optionRows: number[] = [];
-  for (; cursor <= last; cursor++) {
-    const line = raw[cursor] ?? '';
-    const option = QUESTION_MENU_OPTION.exec(line);
-    if (option !== null) {
-      if (Number(option[1]) !== options.length + 1 || options.length === 4) return null;
-      if (!livePanelRow(line, styled[cursor], 'option')) return null;
-      options.push(normalise(option[2]!));
-      optionRows.push(cursor);
-    } else if (options.length === 0 || !QUESTION_MENU_DESCRIPTION.test(line) ||
-               !livePanelRow(line, styled[cursor], 'description')) {
-      return null;
+  for (let i = divider + 1; i <= end; i++) {
+    const option = QUESTION_MENU_OPTION.exec(raw[i]!);
+    if (option === null) {
+      if (options.length === 0) return null;
+      continue;
     }
+    if (option[1] !== String(options.length + 1)) return null;
+    options.push(normalise(option[2]!));
+    optionRows.push(i);
   }
-  if (options.length < 2 || options.at(-1) === 'Type your own answer') return null;
-  reportRegion(options, header - 1, last);
-  return {
-    question: normalise(question.join(' ')),
-    options,
-    optionRows,
-    signature: normalise(raw.slice(header, last + 1).join(' ')),
-    rows: [header, last],
-    basis: 'frame',
-  };
+  if (options.length < 2) return null;
+
+  let row = divider - 1;
+  while (QUESTION_MENU_BAR.test(raw[row] ?? '')) row--;
+  const questionEnd = row;
+  const question: string[] = [];
+  for (; row >= 0; row--) {
+    const text = QUESTION_MENU_TEXT.exec(raw[row]!);
+    if (!text || QUESTION_MENU_OPTION.test(raw[row]!)) break;
+    question.push(text[1]!);
+  }
+  if (!question.length) return null;
+  return { question: normalise(question.reverse().join(' ')), first: row + 1, questionEnd, options, optionRows };
 }
 
-/** A live left-ruled question menu with its fixed footer and custom-answer choice. */
+/** A cheap gate before reading cell styles on a screen with no visible controls. */
+export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: number): boolean {
+  if (viewportRows !== undefined && raw.length !== viewportRows) return false;
+  const last = raw.at(-1) ?? '';
+  const offset = last.startsWith(SELECTED_OPTION_MARKER) ? SELECTED_OPTION_MARKER.length : 0;
+  if (!last.startsWith('  ┃  ', offset)) return false;
+  let second = false;
+  for (let i = raw.length - 1; i > 0; i--) {
+    const line = raw[i]!.replace(/^⟦SP:selected⟧ /u, '');
+    const option = QUESTION_MENU_OPTION.exec(line);
+    if (option?.[1] === '1') return second && QUESTION_MENU_BAR.test(raw[i - 1]!);
+    if (option?.[1] === '2') second = true;
+    if (!option && !QUESTION_MENU_DESCRIPTION.test(line)) return false;
+  }
+  return false;
+}
+
+// The measured default themes. In the headerless panel the active number and
+// label use different inks on a raised background.
+const panels = [
+  { gutter: '#fab283', header: true, text: '#eeeeee', number: '#fab283', label: '#fab283', fill: '#141414' },
+  { gutter: '#23344b', header: true, text: '#ffffff', number: '#7699fe', label: '#7699fe', fill: '#141414' },
+  { gutter: '#818cf8', header: false, text: '#eeeeee', number: '#cc8657', label: '#ff8a3c', fill: '#1e1e1e' },
+];
+
+function panelStyle(line: StyledLine, from: number, to: number, ink: string, fill = '#141414'): boolean {
+  for (const span of line.spans) {
+    if (span.to <= from) continue;
+    if (span.from > from || span.fg !== ink || span.bg !== fill ||
+        span.bold || span.dim || span.italic || span.inverse) return false;
+    if (span.to >= to) return true;
+    from = span.to;
+  }
+  return false;
+}
+
+/** The numbered block must reach the bottom of the viewport in the panel's own colours. */
+function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
+  if (!styled || styled.length !== raw.length || !hasClippedQuestionShape(raw, viewportRows)) return null;
+  const last = raw.length - 1;
+  const body = questionBody(raw, last);
+  if (!body) return null;
+  const { first, questionEnd, question, options, optionRows } = body;
+  const header = QUESTION_MENU_HEADER.test(raw[first - 2] ?? '');
+  const top = header ? first - 3 : first - 1;
+  if (!QUESTION_MENU_BAR.test(raw[top] ?? '') || !QUESTION_MENU_BAR.test(raw[first - 1] ?? '')) return null;
+  const panel = panels.find(p => p.header === header && panelStyle(styled[top]!, 2, 3, p.gutter));
+  if (!panel) return null;
+  // Earlier transcript can remain above the panel. Live working chrome vetoes it.
+  if (raw.slice(0, top).some(line =>
+    busy(line) || /\besc interrupt\b|^ {3,}[⠀-⣿] |^ {3,}\+ Thought\s*$|^ {5}▣ {2}\S/iu.test(line))) return null;
+
+  let focused = 0;
+  for (let row = top; row <= last; row++) {
+    const line = styled[row]!;
+    const text = raw[row]!.trimEnd();
+    if (line.text !== text || !text.startsWith('  ┃') || !panelStyle(line, 2, 3, panel.gutter)) return null;
+    if (QUESTION_MENU_BAR.test(text)) continue;
+    const option = QUESTION_MENU_OPTION.exec(text);
+    if (option) {
+      const label = text.length - option[2]!.length;
+      // The blank after the number can retain its old ink as the focus moves.
+      if (panelStyle(line, 5, label - 1, panel.number, panel.fill) &&
+          panelStyle(line, label, text.length, panel.label, panel.fill)) focused++;
+      else if (!panelStyle(line, 5, label - 1, '#808080') || !panelStyle(line, label, text.length, panel.text)) return null;
+    } else {
+      const description = row > questionEnd;
+      const ink = description || row < first ? '#808080' : panel.text;
+      if (!panelStyle(line, description ? 8 : 5, text.length, ink)) return null;
+    }
+  }
+  if (!header && focused !== 1) return null;
+  const start = header ? top + 1 : first;
+  reportRegion(options, top, last);
+  return { question, options, optionRows, signature: normalise(raw.slice(start).join(' ')), rows: [start, last], basis: 'frame' };
+}
+
+/** A fitting question menu has both its footer and the final custom-answer choice. */
 function openCodeQuestionMenu(raw: string[], lines: Line[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
   const clipped = clippedQuestionMenu(raw, busy, viewportRows, styled);
   if (clipped !== null) return clipped;
-  const footer = [...lines].reverse().find((line) => QUESTION_MENU_FOOTER.test(line.text));
-  if (footer === undefined) return null;
-  const after = lines.filter((line) => line.index > footer.index);
-  // The programme may draw a status line below the menu, but another input
-  // box or a resumed transcript means this menu is no longer waiting.
-  if (after.length > 2 || after.some((line) => busy(line.text) || /[╭╰│❯›]/u.test(line.text))) return null;
+  const footer = [...lines].reverse().find(line => QUESTION_MENU_FOOTER.test(line.text));
+  if (!footer) return null;
+  const after = lines.filter(line => line.index > footer.index);
+  if (after.length > 2 || after.some(line => busy(line.text) || !QUESTION_MENU_TRAILER.test(line.text))) return null;
 
-  let cursor = footer.index - 1;
-  while (QUESTION_MENU_BAR.test(raw[cursor] ?? '')) cursor--;
-  const options: string[] = [];
-  for (let count = 0; count < 4 && cursor >= 0; count++) {
-    while (QUESTION_MENU_DESCRIPTION.test(raw[cursor] ?? '')) cursor--;
-    const row = QUESTION_MENU_OPTION.exec(raw[cursor] ?? '');
-    if (row === null) break;
-    options.unshift(row[2]!);
-    cursor--;
-  }
-  // The walk above collects option rows from the bottom. Their numbers must
-  // be consecutive, with the final row offering the custom answer.
-  if (options.length < 2 || options.length > 4 || options.at(-1) !== 'Type your own answer') return null;
-  const firstOption = cursor + 1;
-  const numbered = raw.slice(firstOption, footer.index).map((line) => QUESTION_MENU_OPTION.exec(line)?.[1]);
-  if (numbered.filter((value) => value !== undefined).join(',') !== options.map((_, i) => String(i + 1)).join(',')) return null;
-  if (!QUESTION_MENU_BAR.test(raw[cursor] ?? '')) return null;
-  while (QUESTION_MENU_BAR.test(raw[cursor] ?? '')) cursor--;
-  const question: string[] = [];
-  while (cursor >= 0 && question.length < 8) {
-    const row = QUESTION_MENU_TEXT.exec(raw[cursor] ?? '');
-    if (row === null || QUESTION_MENU_OPTION.test(raw[cursor] ?? '')) break;
-    question.unshift(row[1]!);
-    cursor--;
-  }
-  if (question.length === 0) return null;
-  const first = cursor + 1;
-  const title = normalise(question.join(' '));
+  let end = footer.index - 1;
+  while (QUESTION_MENU_BAR.test(raw[end] ?? '')) end--;
+  const body = questionBody(raw, end);
+  if (!body || body.options.at(-1) !== 'Type your own answer') return null;
+  const { question, options, optionRows, first } = body;
   let top = first;
   while (top > 0 && /^ *┃/u.test(raw[top - 1]!)) top--;
   reportRegion(options, top, footer.index);
-  return {
-    question: title,
-    options,
-    optionRows: raw.slice(firstOption, footer.index).map((line, index) => QUESTION_MENU_OPTION.test(line) ? firstOption + index : -1).filter((index) => index >= 0),
-    signature: normalise(raw.slice(first, footer.index + 1).join(' ')),
-    rows: [first, footer.index],
-    basis: 'footer',
-  };
+  return { question, options, optionRows, signature: normalise(raw.slice(first, footer.index + 1).join(' ')),
+    rows: [first, footer.index], basis: 'footer' };
 }
 
+const buttonMarker = `(?:${SELECTED_OPTION_MARKER})?`;
 export const permissionDialog: DialogSignature = {
     // OpenCode offers three choices, the middle one "Always allow"; MiMo
     // Code, built from it, calls that one "Allow always", and leaves it out
@@ -177,7 +154,7 @@ export const permissionDialog: DialogSignature = {
     name: 'OpenCode and MiMo Code',
     safeOptions: ['Allow once', 'Always allow', 'Allow always', 'Reject'],
     title: '^ *┃ +△ Permission required',
-    choices: '^ *┃ +Allow once {2,}(?:(?:Always allow|Allow always) {2,})?Reject',
+    choices: `^ *┃ +${buttonMarker}Allow once {2,}(?:${buttonMarker}(?:Always allow|Allow always) {2,})?${buttonMarker}Reject`,
   };
 
 export const prompts: PromptShape[] = [
