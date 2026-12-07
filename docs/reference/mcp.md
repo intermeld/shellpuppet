@@ -247,6 +247,16 @@ unchanged. `readyReason: not-tracked` is never evidence that typing is safe.
 
 ## HTTP representation
 
+`terminal_resize` sets the grid through `POST /sessions/<id>/resize`.
+While a dashboard or viewer fits the grid to a person's window, a resize with
+`hold` omitted or false returns HTTP 409 with `code: "pane-watched"` and an
+`error` message. The pane keeps its size and control. To read more of the
+screen, use `terminal_snapshot` with `wider`, `terminal_find` to search the
+viewport, or `terminal_result` for the latest answer. To keep a fixed size
+even while someone is watching, pass `hold: true`. A plain resize still
+works when the session has no controlling viewport, including when all
+connected panes are passive or the grid is held.
+
 `terminal_snapshot` accepts `wider: { cols, rows }` and optional
 `widerTimeout` in milliseconds. The HTTP spelling is
 `GET /sessions/<id>/snapshot?wider=200x80&widerTimeout=1500`.

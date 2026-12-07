@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- A plain agent resize is refused while a dashboard or viewer fits the terminal to a person's window. Use a wider snapshot to read more, or pass `hold: true` to keep a fixed grid.
+
 ### Fixed
 
 - Dashboard panes assigned while Messages is open now appear when you return to the terminals.

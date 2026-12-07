@@ -1873,8 +1873,14 @@ setting, never their values. Free-form client starts retain their usual environm
     output is compared against a known width, where a reflow invalidates the run and
     bars are the right answer. A held session refuses a viewport and answers with the
     real grid, so the page stops asking for one it will never be given. Session state
-    exposes the hold as `geometryHeld`. `terminal_resize` sets the grid without holding
-    it unless asked, so the human's next window move takes it back.
+    exposes the hold as `geometryHeld`. While a live viewport controls an
+    unheld grid, an HTTP, MCP or CLI resize needs `hold: true` to take it.
+    The daemon checks control when the resize reaches the session queue.
+    A plain request returns HTTP 409 with code `pane-watched` and leaves
+    the grid and controller in place. Its refusal audit records the actor,
+    verified caller session when available, target session, requested size
+    and reason. Passive sockets and a disconnected dashboard's reservation
+    still allow a plain resize.
   - **A wider snapshot is temporary.** `terminal_snapshot` may request `wider:
     { cols, rows }` to reveal a dialog clipped by its normal grid. Each side
     may grow but never shrink. The request is refused outside the viewport grid
@@ -2117,7 +2123,8 @@ controlling window hands the pane over because it was moved to another window,
 including Pop out;
 a reload, reconnect, closed pane or closed window does not give another window or viewer
 the grid while its reservation remains valid. An unheld HTTP, MCP or CLI resize
-keeps its grid until that pane's next real layout change, deliberate Fit or
+accepted while no live viewport controls the grid keeps its size until that
+pane's next real layout change, deliberate Fit or
 later controller grid choice. After that controller leaves, an above-floor pane
 can fit again. A reconnecting pane registers its current layout on the new
 session socket before an automatic fit. If the daemon rejects a stale layout ID,
