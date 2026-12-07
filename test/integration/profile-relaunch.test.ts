@@ -88,8 +88,8 @@ it('records a live agent conversation before restart and relaunches it from the 
     const names = (await client.listTools()).tools.map(tool => tool.name);
     expect(names.sort()).toEqual([
       'session_claim', 'session_directory', 'session_inbox', 'session_outbox', 'session_release',
-      'session_send', 'session_wait_message', 'terminal_find', 'terminal_key', 'terminal_kill',
-      'terminal_list', 'terminal_resize', 'terminal_result', 'terminal_screenshot', 'terminal_snapshot',
+      'session_send', 'session_wait_message', 'terminal_adopt', 'terminal_find', 'terminal_key', 'terminal_kill',
+      'terminal_list', 'terminal_reassign', 'terminal_resize', 'terminal_result', 'terminal_screenshot', 'terminal_snapshot',
       'terminal_start', 'terminal_type', 'terminal_viewer_url', 'terminal_wait',
     ]);
     const previous = await client.callTool({ name: 'terminal_list', arguments: { previous: true } });
