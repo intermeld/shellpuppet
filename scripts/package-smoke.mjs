@@ -40,6 +40,7 @@ const expectedTools = [
   'terminal_start', 'terminal_snapshot', 'terminal_type', 'terminal_key',
   'terminal_wait', 'terminal_find', 'terminal_result', 'terminal_list',
   'terminal_resize', 'terminal_screenshot', 'terminal_viewer_url', 'terminal_kill',
+  'terminal_adopt', 'terminal_reassign',
   'session_send', 'session_inbox', 'session_outbox', 'session_directory',
   'session_wait_message', 'session_claim', 'session_release',
 ];
