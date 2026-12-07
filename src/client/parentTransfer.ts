@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDaemonInstanceId } from '../daemon/paths.js';
 
 type Body = Record<string, unknown>;
 
@@ -8,6 +9,27 @@ export interface ParentSelection {
   expectedParentRevision?: number;
   requestId?: string;
   parent?: string;
+}
+
+type ParentRetry = Required<Pick<ParentSelection, 'requestId' | 'instanceId' | 'expectedParentRevision'>>;
+
+export class ParentAuditError extends Error {
+  constructor(message: string, readonly retry: ParentRetry) { super(message); }
+
+  result(hint: string) {
+    return { status: 503, error: this.message, ...this.retry, hint };
+  }
+}
+
+/** Preserve the daemon's retry fields before an adapter reduces an HTTP error to text. */
+export function throwIfParentAuditFailed(method: string, path: string, status: number, payload: Body): void {
+  if (status !== 503 || method !== 'POST' || !/^\/sessions\/s[1-9][0-9]{0,15}\/(?:adopt|reassign)$/.test(path)) return;
+  const { error, requestId, instanceId, expectedParentRevision } = payload;
+  if (typeof error === 'string' && typeof requestId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(requestId) &&
+      isDaemonInstanceId(instanceId) && typeof expectedParentRevision === 'number' &&
+      Number.isSafeInteger(expectedParentRevision) && expectedParentRevision >= 0) {
+    throw new ParentAuditError(error, { requestId, instanceId, expectedParentRevision });
+  }
 }
 
 /** Keep the selected instance and revision with this request through transport retries. */

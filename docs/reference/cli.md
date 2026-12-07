@@ -75,7 +75,10 @@ after a lost reply, supply all three on the first call and repeat the same
 command with the same live identity within one hour of commit. Use the
 revision observed before the move. A replacement daemon refuses the original
 instance. Text and JSON both show the previous and new revisions, instance,
-new parent and request id.
+new parent and request id. If the transfer audit fails, the CLI exits with
+code 1 and prints the retry flags on stderr. With `--json`, stdout contains
+the 503 error, the three retry values and a one-line hint. Repeat the original
+command with those values once the audit recovers.
 
 ## Scheduled prompts
 

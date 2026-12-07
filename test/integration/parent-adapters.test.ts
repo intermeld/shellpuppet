@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
+import { maxParentAuditFailuresPerActor } from '../../src/daemon/parentTransfers.js';
 import { registerTools } from '../../src/mcp/tools.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
@@ -20,6 +21,26 @@ const start = async (headers?: Record<string, string>) => {
   expect(result.status).toBe(200);
   return String(result.body.id);
 };
+const identity = (id: string) => ({ SHELLPUPPET_SESSION: id, SHELLPUPPET_DAEMON_INSTANCE: td.daemon['instanceId'],
+  SHELLPUPPET_SESSION_TOKEN: td.daemon['manager']['identities'].get(id)!.token });
+const proof = (id: string) => ({ 'x-shellpuppet-session': id, 'x-shellpuppet-session-token': identity(id).SHELLPUPPET_SESSION_TOKEN });
+
+type AuditFailure = {
+  status: number; error: string; hint: string; requestId: string; instanceId: string; expectedParentRevision: number;
+};
+
+// Leave the final slot for an unkeyed adapter call, then restore the real audit before its retry.
+async function atAuditLimit<T>(actor: string, session: string, parent: string | undefined, lastAttempt: () => Promise<T>) {
+  const route = '/sessions/' + session + (parent === undefined ? '/adopt' : '/reassign');
+  const fault = vi.spyOn(td.daemon['audit'], 'recordRequired').mockImplementation(() => { throw new Error('Audit unavailable.'); });
+  try {
+    for (let i = 1; i < maxParentAuditFailuresPerActor; i++) {
+      expect((await api(td.port, td.token, route, { headers: proof(actor), body: { parent } })).status).toBe(503);
+    }
+    return await lastAttempt();
+  } finally { fault.mockRestore(); }
+}
+
 const outsideEnv = () => {
   const env = { ...process.env, SHELLPUPPET_HOME: home } as NodeJS.ProcessEnv;
   for (const key of ['SHELLPUPPET_SESSION', 'SHELLPUPPET_SESSION_TOKEN', 'SHELLPUPPET_DAEMON_INSTANCE', 'SHELLPUPPET_CLAIM']) delete env[key];
@@ -49,8 +70,6 @@ afterAll(async () => {
 
 it('uses both adapters as the verified parent and replays their original observation', async () => {
   const instanceId = td.daemon['instanceId'];
-  const identity = (id: string) => ({ SHELLPUPPET_SESSION: id, SHELLPUPPET_DAEMON_INSTANCE: instanceId,
-    SHELLPUPPET_SESSION_TOKEN: td.daemon['manager']['identities'].get(id)!.token });
   const cli = (id: string, ...args: string[]) => runCli({ ...outsideEnv(), ...identity(id) }, ...args);
   vi.stubEnv('SHELLPUPPET_CLAIM', undefined);
   for (const [key, value] of Object.entries(identity(first))) vi.stubEnv(key, value);
@@ -147,3 +166,67 @@ it('refuses incomplete and stale CLI and MCP retries across private daemon repla
     expect(td.daemon['mailbox'].inbox(first)).toEqual([]);
   } finally { vi.unstubAllEnvs(); }
 }, 180000);
+
+it('recovers a CLI adoption at the audit limit with the flags and JSON fields it prints', async () => {
+  const actor = await start(), session = await start();
+  const cli = (...args: string[]) => runCli({ ...outsideEnv(), ...identity(actor) }, 'adopt', session, ...args);
+  const failed = async (...args: string[]) => {
+    try { await cli(...args); } catch (error) {
+      expect(error).toMatchObject({ code: 1 });
+      return error as { stdout: string; stderr: string };
+    }
+    throw new Error('Expected the CLI to report a failed adoption.');
+  };
+  const retry = await atAuditLimit(actor, session, undefined, async () => {
+    const plain = await failed();
+    expect(plain.stderr).toContain('error (503): Could not write the parent change audit record.');
+    const hint = plain.stderr.trim().split(/\r?\n/).at(-1)!;
+    const prefix = 'Retry the same command with ';
+    expect(hint.startsWith(prefix)).toBe(true);
+    const flags = hint.slice(prefix.length).split(' ');
+    expect(flags).toEqual(['--request-id', expect.stringMatching(/^[\w.-]+$/), '--instance', td.daemon['instanceId'],
+      '--expected-parent-revision', '1']);
+    const json = await failed(...flags, '--json');
+    const result = JSON.parse(json.stdout) as AuditFailure;
+    expect(result).toMatchObject({ status: 503, error: 'Could not write the parent change audit record.',
+      requestId: flags[1], instanceId: flags[3], expectedParentRevision: 1, hint });
+    return result;
+  });
+
+  expect((await failed()).stderr).toContain('error (429)');
+  expect(td.daemon['manager'].get(session)?.parentRevision).toBe(1);
+  const args = ['--request-id', retry.requestId, '--instance', retry.instanceId,
+    '--expected-parent-revision', String(retry.expectedParentRevision), '--json'];
+  const accepted = (await cli(...args)).stdout;
+  expect(JSON.parse(accepted)).toMatchObject({ session, parent: actor, requestId: retry.requestId, beforeRevision: 1, parentRevision: 2 });
+  expect((await cli(...args)).stdout).toBe(accepted);
+}, 120000);
+
+it('recovers an MCP reassignment at the audit limit with the fields returned by the tool', async () => {
+  const actor = await start(), session = await start(proof(actor));
+  const args = { session, parent: first };
+  for (const [key, value] of Object.entries(identity(actor))) vi.stubEnv(key, value);
+  vi.stubEnv('SHELLPUPPET_CLAIM', undefined);
+  const { client, close } = await connectMcp();
+  const move = (retry = {}) => client.callTool({ name: 'terminal_reassign', arguments: { ...args, ...retry } });
+  try {
+    const failure = await atAuditLimit(actor, session, first, () => move());
+    expect(failure.isError).toBe(true);
+    const result = failure.structuredContent as AuditFailure;
+    expect(result).toMatchObject({ status: 503, error: 'Could not write the parent change audit record.',
+      requestId: expect.stringMatching(/^[\w.-]+$/) as string, instanceId: td.daemon['instanceId'], expectedParentRevision: 1 });
+    const { requestId, instanceId, expectedParentRevision } = result;
+    const retry = { requestId, instanceId, expectedParentRevision };
+    expect(result.hint).toBe('Retry the same tool call with ' + JSON.stringify(retry));
+    expect(failure.content).toEqual([{ type: 'text', text: 'error (503): ' + result.error + '\n' + result.hint }]);
+
+    const fresh = await move();
+    expect(fresh.isError).toBe(true);
+    expect(JSON.stringify(fresh.content)).toMatch(/audit retry limit/i);
+    expect(td.daemon['manager'].get(session)).toMatchObject({ parent: actor, parentRevision: 1 });
+    const accepted = await move(retry);
+    expect(accepted.isError).not.toBe(true);
+    expect(td.daemon['manager'].get(session)).toMatchObject({ parent: first, parentRevision: 2 });
+    expect(await move(retry)).toEqual(accepted);
+  } finally { await close(); vi.unstubAllEnvs(); }
+}, 120000);

@@ -308,6 +308,9 @@ an earlier selection. Supplying `requestId` requires both `instanceId` and
 `expectedParentRevision`. To recover a lost reply, supply all three on the
 first call and repeat the original arguments within one hour of commit.
 The original live caller can recover the result after handing the child over.
+If the transfer audit fails, the tool returns an error with a one-line retry
+hint. Its structured result includes `requestId`, `instanceId` and
+`expectedParentRevision`. Repeat the same tool call with those values.
 A move queues one handover. Mailbox policy can prevent delivery, and a later
 move supersedes a pending handover.
 

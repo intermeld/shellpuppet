@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ensureDaemon, request } from '../client/http.js';
 import { preparedInput } from '../client/input.js';
-import { changeParent, type ParentSelection } from '../client/parentTransfer.js';
+import { changeParent, ParentAuditError, throwIfParentAuditFailed, type ParentSelection } from '../client/parentTransfer.js';
 import type { ClientOptions, DaemonConnection } from '../client/http.js';
 import { NO_MATCHES } from '../core/find.js';
 import { visibleMessageText } from '../core/messageText.js';
@@ -262,6 +262,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       if (claim === undefined && inherited) rejectedInheritedClaim = inherited;
     }
     if (response.status >= 400) {
+      throwIfParentAuditFailed(method, path, response.status, payload);
       const message = typeof payload['error'] === 'string' ? payload['error'] : 'Request failed.';
       const hint = payload['hint'];
       if (typeof hint === 'string') throw new DaemonRequestError(message, hint);
@@ -274,6 +275,10 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     try {
       return await fn();
     } catch (error) {
+      if (error instanceof ParentAuditError) {
+        const hint = `Retry the same tool call with ${JSON.stringify(error.retry)}`;
+        return { ...text(`error (503): ${error.message}\n${hint}`, true), structuredContent: error.result(hint) };
+      }
       const result = text(error instanceof Error ? error.message : String(error), true);
       if (error instanceof DaemonRequestError) result.content.push({ type: 'text', text: error.hint });
       return result;

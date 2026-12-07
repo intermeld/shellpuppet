@@ -20,7 +20,7 @@ import { createInterface } from 'node:readline';
 import { DaemonGoneError, daemonStartMode, discoverDaemon, ensureDaemon, request, waitForPendingDaemon, withDaemonStartLock } from '../client/http.js';
 import type { DaemonConnection } from '../client/http.js';
 import { preparedInput } from '../client/input.js';
-import { changeParent } from '../client/parentTransfer.js';
+import { changeParent, ParentAuditError, throwIfParentAuditFailed } from '../client/parentTransfer.js';
 import type { ListedSchedule } from '../daemon/schedules.js';
 import { assertNodeVersion, packageVersion } from '../daemon/meta.js';
 import { NO_MATCHES } from '../core/find.js';
@@ -310,6 +310,7 @@ async function call(
   });
   const payload = response.body as Body;
   if (response.status >= 400) {
+    throwIfParentAuditFailed(method, path, response.status, payload);
     const message = typeof payload['error'] === 'string' ? payload['error'] : 'request failed';
     // A 400 is the daemon refusing THIS caller's own input: an unparsable
     // `--regex`, a grid outside the bounds, a `cwd` that is not one. That is
@@ -606,13 +607,23 @@ async function main(): Promise<void> {
           [...parsed.flags.keys()].some(key => !allowed.includes(key)) || (verb === 'reassign' && typeof parent !== 'string')) {
         fail(2, verb === 'adopt' ? 'Usage: shellpuppet adopt <session>' : 'Usage: shellpuppet reassign <child> --parent <session>');
       }
-      const result = await changeParent(verb, { session, parent: parent as string | undefined,
-        instanceId: parsed.flags.get('instance') as string | undefined, expectedParentRevision: intFlag(parsed, 'expected-parent-revision'),
-        requestId: parsed.flags.get('request-id') as string | undefined },
-      (method, path, body, expectedInstanceId) => call(connection, method, path, body, { expectedInstanceId }));
-      if (wantJson) printJson(result);
-      else console.log(session + '  parent:' + String(result.parent) + '  revision:' + String(result.beforeRevision) + ' -> ' + String(result.parentRevision) +
-        '  instance:' + String(result.instanceId) + '  request:' + String(result.requestId));
+      try {
+        const result = await changeParent(verb, { session, parent: parent as string | undefined,
+          instanceId: parsed.flags.get('instance') as string | undefined, expectedParentRevision: intFlag(parsed, 'expected-parent-revision'),
+          requestId: parsed.flags.get('request-id') as string | undefined },
+        (method, path, body, expectedInstanceId) => call(connection, method, path, body, { expectedInstanceId }));
+        if (wantJson) printJson(result);
+        else console.log(session + '  parent:' + String(result.parent) + '  revision:' + String(result.beforeRevision) + ' -> ' + String(result.parentRevision) +
+          '  instance:' + String(result.instanceId) + '  request:' + String(result.requestId));
+      } catch (error) {
+        if (!(error instanceof ParentAuditError)) throw error;
+        const { requestId, instanceId, expectedParentRevision } = error.retry;
+        const hint = `Retry the same command with --request-id ${requestId} --instance ${instanceId} --expected-parent-revision ${String(expectedParentRevision)}`;
+        if (wantJson) printJson(error.result(hint));
+        else console.error(`error (503): ${error.message}\n${hint}`);
+        process.exitCode = 1;
+        return;
+      }
       break;
     }
     case 'list': {
