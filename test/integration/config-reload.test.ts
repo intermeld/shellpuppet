@@ -394,6 +394,7 @@ it('gives a child session the caller\'s spelling of the home alias', async () =>
     expect(response.status).toBe(200);
     await eventually(() => fs.existsSync(output), 5_000);
     expect(fs.readFileSync(output, 'utf8')).toBe(home);
+    await eventually(() => daemon['manager'].liveCount() === 0);
   } finally { await daemon.stop(); removeTempHome(root); }
 }, 30_000);
 
@@ -495,6 +496,7 @@ it('lists messaging tools offline with or without an existing home', async () =>
 it('holds settings while discovery is uncertain and accepts edits after the owner republishes', async () => {
   const home = makeTempHome();
   const config = join(home, 'config.json');
+  const finished = join(home, 'finished');
   const save = (rate: number) => fs.writeFileSync(config, JSON.stringify({ launcher: { launchesPerMinute: rate } }));
   save(3);
   const td = await startTestDaemon({ home, statePublishCheckMs: 60_000 });
@@ -502,7 +504,8 @@ it('holds settings while discovery is uncertain and accepts edits after the owne
     // Give the owner live work. The startup check can then run at any point
     // without mistaking this simulated record replacement for a lost start.
     expect((await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
-      args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, openViewer: false } })).status).toBe(200);
+      args: ['-e', "setInterval(() => { if (require('node:fs').existsSync(process.argv[1])) process.exit(0); }, 50)", finished],
+      shell: false, openViewer: false } })).status).toBe(200);
     const original = readDaemonState(home)!;
     fs.unlinkSync(join(home, 'daemon.json'));
     save(4);
@@ -516,6 +519,8 @@ it('holds settings while discovery is uncertain and accepts edits after the owne
     save(5);
     await eventually(() => td.daemon['launchesPerMinute'] === 5, 5_000);
     expect(td.daemon['reload']!.status.watcher).toBe('watching');
+    fs.writeFileSync(finished, '');
+    await eventually(() => td.daemon['manager'].liveCount() === 0);
   } finally { await td.stop(); }
 }, 30_000);
 

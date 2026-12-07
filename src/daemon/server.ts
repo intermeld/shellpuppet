@@ -121,6 +121,7 @@ import { SessionFeed } from './sessionFeed.js';
 import type { FeedFrame, FeedSummary } from './sessionFeed.js';
 import {
   compileProfilePolicy,
+  mailboxChannelProblem,
   copyDaemonEnv,
   describeProfileText,
   expandProfileText,
@@ -2441,7 +2442,11 @@ export class Daemon {
     }
 
     const { env, copied } = copyDaemonEnv(profile.envFromDaemon, this.daemonEnv, undefined, this.omitInheritedNoColor);
-    if (profile.mailboxChannel) env['SHELLPUPPET_MAILBOX_CHANNEL'] = '1';
+    if (profile.mailboxChannel) {
+      const problem = mailboxChannelProblem(profile.mailboxChannel, args);
+      if (problem) { json(res, 400, { error: problem }); return; }
+      env['SHELLPUPPET_MAILBOX_CHANNEL'] = '1';
+    }
     const envNames = Object.keys(env);
     const folderLabel = freeCwd !== undefined ? freeCwd : folder?.name ?? (rootCwd !== undefined ? folderName : undefined);
     const profileOptions = {

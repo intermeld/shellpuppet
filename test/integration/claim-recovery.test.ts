@@ -129,41 +129,61 @@ it('recovers a lost CLI code and restores only the replacement after restart', a
   } finally { await td.stop(); }
 }, 180_000);
 
-it('returns the recovery hint once and clears an expired ordinary MCP claim', async () => {
+function connectMcp(client: Client, env: Record<string, string>, entry = join(repoRoot, 'dist/mcp/index.js')) {
+  return client.connect(new StdioClientTransport({ command: process.execPath, args: [entry], env, stderr: 'pipe' }));
+}
+
+async function disconnectAndLapse(f: ReturnType<typeof fixture>, td: TestDaemon, client: Client) {
+  const box = td.daemon['mailbox'];
+  const id = box.savedClaims(['desk'])[0]!.id;
+  expect(td.daemon['mailboxFeeds'].holds(id)).toBe(true);
+  f.advance(31 * minute); // Make disconnect visibly later than the last tool call.
+  await client.close();
+  await eventually(() => !td.daemon['mailboxFeeds'].holds(id));
+  f.advance(30 * minute - 1);
+  // Trying to create the name without its proof does not refresh the deadline.
+  expect((await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).status).toBe(409);
+  f.advance(1);
+  td.daemon['lapseIdleClaims']();
+  expect(box.participant(id)).toBeUndefined();
+}
+
+it('keeps launch access while connected and can reclaim the name after disconnect and lapse', async () => {
   const f = fixture();
   const td = await startTestDaemon(f.options);
-  const client = new Client({ name: 'sample-client', version: '1' });
+  let client = new Client({ name: 'sample-client', version: '1' });
   const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
   try {
-    await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: [join(repoRoot, 'dist', 'mcp', 'index.js')], env: f.env, stderr: 'pipe' }));
+    await connectMcp(client, f.env);
     expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
     f.advance(30 * minute);
-    const launch = await call('terminal_start', { profile: 'sample' });
-    expect(launch.isError).toBe(true);
-    expect(launch.content).toEqual([{ type: 'text', text: parentRefusal }, { type: 'text', text: hint }]);
-    const release = await call('session_release');
-    expect(release.isError).toBeFalsy();
-    expect(release.content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
+    expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
+    await disconnectAndLapse(f, td, client);
+    client = new Client({ name: 'sample-client', version: '1' });
+    await connectMcp(client, f.env);
     expect((await call('session_release')).content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
   } finally {
     try { await client.close(); } finally { await td.stop(); }
   }
 }, 120_000);
 
 const comparisonAdapter = process.env['SHELLPUPPET_TEST_MCP_ENTRY'];
-const adapters = [{ label: 'current', entry: join(repoRoot, 'dist', 'mcp', 'index.js') }];
+const adapters = [{ label: 'without a hold', entry: join(repoRoot, 'test/fixtures/mcp-without-hold.mjs') }];
 if (comparisonAdapter) adapters.push({ label: 'comparison', entry: comparisonAdapter });
 
-it.each(adapters)('clears an expired ordinary claim before release with the $label MCP adapter', async ({ entry }) => {
+it.each(adapters)('lapses after 30 minutes with a connected adapter ($label)', async ({ entry }) => {
   const f = fixture();
   const td = await startTestDaemon(f.options);
   const client = new Client({ name: 'sample-client', version: '1' });
   const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
   try {
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry], env: f.env, stderr: 'pipe' }));
+    await connectMcp(client, f.env, entry);
     expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
-    f.advance(30 * minute);
+    f.advance(30 * minute - 1);
+    expect((await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).status).toBe(409);
+    f.advance(1);
     const directory = await call('session_directory');
     expect(directory.isError).toBe(true);
     if (entry === comparisonAdapter) {
@@ -172,19 +192,47 @@ it.each(adapters)('clears an expired ordinary claim before release with the $lab
     const release = await call('session_release');
     expect(release.isError).toBeFalsy();
     expect(release.content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    if (entry !== comparisonAdapter) {
+      f.advance(30 * minute);
+      const launch = await call('terminal_start', { profile: 'sample' });
+      expect(launch.isError).toBe(true);
+      expect(launch.content).toEqual([{ type: 'text', text: parentRefusal }, { type: 'text', text: hint }]);
+      expect((await call('session_release')).content).toEqual([{ type: 'text', text: 'No claim is held.' }]);
+    }
   } finally {
     try { await client.close(); } finally { await td.stop(); }
   }
 }, 120_000);
 
-it('uses an MCP replacement from memory for launches and gives a fixed recovery hint', async () => {
+it('keeps the directory available while connected and can release the recovered claim', async () => {
   const f = fixture();
   const td = await startTestDaemon(f.options);
-  const client = new Client({ name: 'sample-client', version: '1' });
+  let client = new Client({ name: 'sample-client', version: '1' });
+  const call = (name: string, args = {}) => client.callTool({ name, arguments: args });
+  try {
+    await connectMcp(client, f.env);
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    f.advance(31 * minute);
+    expect((await call('session_directory')).isError).toBeFalsy();
+    await disconnectAndLapse(f, td, client);
+    client = new Client({ name: 'sample-client', version: '1' });
+    await connectMcp(client, f.env);
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    expect((await call('session_release')).content).toEqual([{ type: 'text', text: 'Claim released.' }]);
+    expect((await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } })).status).toBe(201);
+  } finally {
+    try { await client.close(); } finally { await td.stop(); }
+  }
+}, 120_000);
+
+it('uses an in-memory replacement for launches until disconnect and recovers after the idle period', async () => {
+  const f = fixture();
+  const td = await startTestDaemon(f.options);
+  let client = new Client({ name: 'sample-client', version: '1' });
   const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
   try {
-    await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: [join(repoRoot, 'dist', 'mcp', 'index.js')], env: f.env, stderr: 'pipe' }));
+    await connectMcp(client, f.env);
     await f.cli(['msg', 'claim', 'desk']);
     const conflict = await call('session_claim', { name: 'desk' });
     const recovered = await call('session_claim', { name: 'desk', replace: true });
@@ -195,9 +243,12 @@ it('uses an MCP replacement from memory for launches and gives a fixed recovery 
     expect(recovered.content).toEqual([{ type: 'text', text: 'Claimed desk.' }]);
     expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
     f.advance(30 * minute);
-    const lapsed = await call('terminal_start', { profile: 'sample' });
-    expect(lapsed.isError).toBe(true);
-    expect(lapsed.content).toEqual([{ type: 'text', text: parentRefusal }, { type: 'text', text: hint }]);
+    expect((await call('terminal_start', { profile: 'sample' })).isError).toBeFalsy();
+    await disconnectAndLapse(f, td, client);
+    client = new Client({ name: 'sample-client', version: '1' });
+    await connectMcp(client, f.env);
+    expect((await call('session_claim', { name: 'desk' })).isError).toBeFalsy();
+    expect((await call('session_release')).isError).toBeFalsy();
     expect((await call('session_claim', { name: 'ordinary' })).isError).toBeFalsy();
     const refused = await call('terminal_start', { profile: 'sample' });
     expect(refused.content).toEqual([{ type: 'text', text: 'Session launch permission required.' }]);

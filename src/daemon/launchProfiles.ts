@@ -45,7 +45,22 @@ export const PROFILE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 const MAILBOX_CHANNEL_ARGS = {
   development: ['--dangerously-load-development-channels', 'server:shellpuppet'],
   plugin: ['--channels', 'plugin:shellpuppet@intermeld'],
-};
+} as const;
+
+/** Validate the same argv the launcher will pass, including any resume arguments. */
+export function mailboxChannelProblem(channel: keyof typeof MAILBOX_CHANNEL_ARGS, args: readonly string[]): string | undefined {
+  const [flag, target] = MAILBOX_CHANNEL_ARGS[channel];
+  if (args[0] !== flag || args[1] !== target) {
+    return `mailboxChannel requires ${flag} ${target} before profile arguments and the -- terminator`;
+  }
+  for (const arg of args) {
+    if (arg === '--') break;
+    // -c (continue) can precede another short option, as in -cp (continue and print).
+    if (/^-c*[phv]/.test(arg) || ['--print', '--help', '--version', '--init-only'].includes(arg)) {
+      return `mailboxChannel requires an interactive launch and cannot be used with ${arg}`;
+    }
+  }
+}
 
 export const LAUNCH_OPEN_MODES = ['grid', 'focus', 'window'] as const;
 export type LaunchOpen = (typeof LAUNCH_OPEN_MODES)[number];
@@ -386,6 +401,11 @@ export function parseLaunchProfile(
       (agent !== 'claude' || (mailboxChannel !== 'development' && mailboxChannel !== 'plugin'))) {
     return { problem: 'mailboxChannel requires the claude agent and must be "development" or "plugin"' };
   }
+  const launchArgs = mailboxChannel ? [...MAILBOX_CHANNEL_ARGS[mailboxChannel], ...(args ?? [])] : args ?? [];
+  if (mailboxChannel) {
+    const problem = mailboxChannelProblem(mailboxChannel, [...launchArgs, ...(resume ?? [])]);
+    if (problem) return { problem };
+  }
   if (agent !== undefined) {
     if (typeof agent !== 'string' || !knownAgents.has(agent)) {
       return { problem: 'agent must be a built-in or configured signature name' };
@@ -449,7 +469,7 @@ export function parseLaunchProfile(
       name,
       ...(raw['role'] === 'chair' ? { role: 'chair' as const } : {}),
       command,
-      args: mailboxChannel ? [...(args ?? []), ...MAILBOX_CHANNEL_ARGS[mailboxChannel]] : (args ?? []),
+      args: launchArgs,
       ...(mailboxChannel === undefined ? {} : { mailboxChannel }),
       ...(resume === undefined ? {} : { resume }),
       ...(typeof shell === 'boolean' ? { shell } : {}),
