@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.10] - 2026-12-07
+
+Sessions can now be adopted by, or reassigned to, another live parent, with an audited handover, and parent notices are worded as notices rather than messages in mailbox nudges.
+
 ### Added
 
 - Live sessions can adopt unparented children. Current parents can reassign them by CLI, MCP or HTTP. Each change queues a handover with the original age of any open pause. Mailbox policy can prevent delivery, and a later move supersedes a pending handover. Caller-supplied request IDs require the original daemon instance and parent revision.
