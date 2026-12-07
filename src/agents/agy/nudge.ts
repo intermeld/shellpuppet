@@ -91,9 +91,11 @@ export function readiness(view: NudgeView): NudgeReadiness {
     !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
   const cursor = view.cursor;
   // The wrapped matcher checks the final insertion cell, including a trailing space.
-  const queue = busyFooter && cursor?.y === bottom - 1 && TASK_RULE.test(upperRule) && upperRule === lowerRule &&
+  const focused = cursor?.y === bottom - 1 &&
     (view.expectedDraft === undefined ? cursor.x === 2 : multiRowDraft ||
       (view.rows[composer] === '> ' + view.expectedDraft && cursor.x === stringWidth(view.rows[composer]!)));
+  if (view.requireDraftEnd && !focused) return 'draft';
+  const queue = busyFooter && focused && TASK_RULE.test(upperRule) && upperRule === lowerRule;
   const result = readingReadiness(view, reading, {
     selectComposer: () => composer,
     // A scheduled turn can start while the mailbox line is still in the composer.

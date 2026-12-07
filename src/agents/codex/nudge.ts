@@ -62,17 +62,43 @@ function dimInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.dim);
 }
 
-/** The latest turn must have ended, or the initial welcome must still be on screen. */
-function idleTurn(view: NudgeView, composer: number): boolean {
+function lastTurnRow(view: NudgeView, composer: number): number {
   let end = composer - 1;
   while (end >= 0 && (!view.rows[end]!.trim() || QUOTA.test(view.rows[end]!))) end--;
-  if (end < 0) return false;
+  return end;
+}
+
+function completionTrailer(view: NudgeView, end: number): boolean {
   const trailer = view.styled?.[end];
-  if (trailer && COMPLETED.test(trailer.text) && dimInk(trailer)) return true;
+  return trailer !== undefined && COMPLETED.test(trailer.text) && dimInk(trailer);
+}
+
+/** The latest turn must have ended, or the initial welcome must still be on screen. */
+function idleTurn(view: NudgeView, composer: number): boolean {
+  const end = lastTurnRow(view, composer);
+  if (end < 0) return false;
+  if (completionTrailer(view, end)) return true;
   const history = view.rows.slice(0, end + 1);
   const help = history.indexOf('  /review - review any changes and find issues');
   if (help < 0 || !history.slice(0, help).some(row => WELCOME.test(row)) || history.some(row => row.startsWith('› '))) return false;
   return history.slice(help + 1).every(row => !row.trim() || row === '• Daybreak is on for new turns.' || QUOTA_NOTICE.test(row));
+}
+
+/** Inspect the same editor immediately before submitting or erasing its owned line. */
+export function stagedDraft(view: NudgeView, line: string): 'idle' | 'queue' | 'clear' | undefined {
+  const { rows, styled } = view;
+  const at = lastMatchingRow(rows, /^› /u);
+  const status = lastMatchingRow(rows, MODEL_STATUS);
+  if (!styled || at < 0 || view.cursor?.y !== status - 2 || rows[status - 1] !== '') return undefined;
+  const hints = rows.slice(status + 1).filter(row => row.trim());
+  if (hints.length > 1 || (hints[0] && hints[0] !== TAB_HINT && !BUSY_SHORTCUTS.test(hints[0]))) return undefined;
+  if (!matchesDraft(styled.slice(at, status), line, view, at, true)) return undefined;
+  if (hints[0] === TAB_HINT) return 'queue';
+  if (completionTrailer(view, lastTurnRow(view, at))) {
+    const history = rows.slice(0, at);
+    if (!history.slice(lastMatchingRow(history, /^› /u) + 1).some(row => WORKING.test(row))) return 'idle';
+  }
+  return 'clear';
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
