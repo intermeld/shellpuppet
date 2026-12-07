@@ -156,6 +156,14 @@ export async function api(
   };
 }
 
+/** Set up an explicit grid that a connected dashboard can take back on its next fit. */
+export async function setUnheldGrid(daemon: TestDaemon, id: string, cols: number, rows: number): Promise<void> {
+  for (const hold of [true, false]) {
+    const response = await api(daemon.port, daemon.token, `/sessions/${id}/resize`, { body: { cols, rows, hold } });
+    if (response.status !== 200) throw new Error(`Could not set the fixture grid: ${String(response.body.error)}`);
+  }
+}
+
 /** Raw request with an arbitrary Host header: fetch refuses to forge one. */
 export function rawRequestWithHost(
   port: number,

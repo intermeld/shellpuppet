@@ -241,7 +241,7 @@ it('repaints an idle full-screen program from the daemon after narrowing and wid
     const before = await api(running!.port, running!.token, `/sessions/${id}/snapshot`);
     expect(before.status).toBe(200);
     expect((await api(running!.port, running!.token, `/sessions/${id}/resize`,
-      { body: { cols: 80, rows: 24 } })).status).toBe(200);
+      { body: { cols: 80, rows: 24, hold: true } })).status).toBe(200);
     await eventually(async () => {
       const snapshot = await api(running!.port, running!.token, `/sessions/${id}/snapshot`);
       return snapshot.body['cols'] === 80 && snapshot.body['rows'] === 24 &&

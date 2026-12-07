@@ -45,7 +45,7 @@ beforeAll(async () => {
   id = String(started.body['id']);
   // Record exactly the program this test owns, for cleanup diagnostics.
   fs.writeFileSync(path.join(td.home, 'fixture-pid.json'), JSON.stringify({ pid: started.body['pid'], id }));
-  viewer = await connectWs(td.port, id, td.token);
+  viewer = await connectWs(td.port, id, td.token, {}, { drive: false });
   await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('✗ Error'));
   await new Promise(resolve => setTimeout(resolve, 1500));
 });
@@ -197,7 +197,7 @@ describe('provider stall supervision', () => {
     try {
       await eventually(async () => await state() !== undefined);
       const before = await state();
-      live = await connectWs(td.port, clippedId, td.token);
+      live = await connectWs(td.port, clippedId, td.token, {}, { drive: false });
       for (const [cols, rows] of [[80, 24], [120, 30]]) {
         diagnostics.resize(cols!, rows!, 'requested');
         await api(td.port, td.token, `/sessions/${clippedId}/resize`, { body: { cols, rows } });
@@ -272,7 +272,7 @@ describe('provider stall supervision', () => {
     };
     await eventually(async () => await state() !== undefined);
     const before = await state();
-    const live = await connectWs(td.port, responsiveId, td.token);
+    const live = await connectWs(td.port, responsiveId, td.token, {}, { drive: false });
     try {
       for (const [cols, rows] of [[80, 24], [180, 45], [240, 60], [120, 30]]) {
         await api(td.port, td.token, `/sessions/${responsiveId}/resize`, { body: { cols, rows } });

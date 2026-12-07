@@ -497,6 +497,12 @@ const MIN_GRID_SIDE = 2;
 const MAX_GRID_COLS = 1_000;
 const MAX_GRID_ROWS = 500;
 const GRID_BOUNDS_ERROR = 'cols must be an integer from 2 to 1000 and rows from 2 to 500.';
+const WATCHED_PANE_REFUSAL = {
+  code: 'pane-watched',
+  error: 'A person is watching this pane and its size follows their window. ' +
+    'To read more of the screen, use terminal_snapshot with wider, terminal_find or terminal_result. ' +
+    'To keep a fixed size, pass hold: true (--hold in the CLI).',
+};
 
 function gridOutOfBounds(cols: number | undefined, rows: number | undefined): boolean {
   if (
@@ -866,11 +872,11 @@ export class Daemon {
     this.audit = {
       captureContent: auditor.captureContent,
       recordRequired: auditor.recordRequired?.bind(auditor),
-      record: (actor, action, session, meta) => auditor.record(
+      record: (actor, action, session, meta, callerSession) => auditor.record(
         actor, action, session, meta,
         // A session's timers and listeners can inherit the request that created
         // them. Daemon observations must not inherit that caller's identity.
-        actor === 'daemon' ? undefined : this.callerContext.getStore(),
+        callerSession ?? (actor === 'daemon' ? undefined : this.callerContext.getStore()),
       ),
     };
     this.sessionEnv = options.sessionEnv ?? DEFAULT_SESSION_ENV;
@@ -4424,17 +4430,12 @@ export class Daemon {
         }
         const hold = body['hold'] === true;
         try {
-          await session.resize(cols, rows, { hold, onApplied: () => {
-            this.audit.record(actor, 'resize', id, { cols, rows, hold });
-            this.geometryEpoch.set(id, (this.geometryEpoch.get(id) ?? 0) + 1);
-            this.explicitResizeRevision.set(id, this.recordGeometryChoice(id));
-            // An API resize takes the grid away from whichever viewport had it.
-            this.geometryController.delete(id);
-            this.dashboardGeometryOwner.delete(id);
-            this.dashboardCredentialOwner.delete(id);
-            this.dashboardTransferable.delete(id);
-            this.announceGeometry(id, session, { clientResize: true });
-          } });
+          if (!await this.resizeFromClient(session, cols, rows, hold, actor)) {
+            this.audit.record(actor, 'refuse', id, { cols, rows, reason: WATCHED_PANE_REFUSAL.code },
+              this.callerContext.getStore());
+            json(res, 409, WATCHED_PANE_REFUSAL);
+            return;
+          }
         } catch (error) {
           if (!(error instanceof SessionProgramEndedError)) throw error;
           json(res, 409, { error: endedRefusal(id, error.exitCode) });
@@ -4877,6 +4878,28 @@ export class Daemon {
     this.choiceRevision.delete(id);
     this.controllerChoiceRevision.delete(id);
     this.explicitResizeRevision.delete(id);
+  }
+
+  private async resizeFromClient(session: Session, cols: number, rows: number, hold: boolean, actor: string): Promise<boolean> {
+    const id = session.id;
+    let applied = false;
+    // A viewport can take or leave the grid while this resize waits behind a submit.
+    await session.resize(cols, rows, {
+      hold,
+      shouldApply: () => hold || session.geometryHeld || !this.hasGeometryController(id),
+      onApplied: () => {
+        applied = true;
+        this.audit.record(actor, 'resize', id, { cols, rows, hold });
+        this.geometryEpoch.set(id, (this.geometryEpoch.get(id) ?? 0) + 1);
+        this.explicitResizeRevision.set(id, this.recordGeometryChoice(id));
+        this.geometryController.delete(id);
+        this.dashboardGeometryOwner.delete(id);
+        this.dashboardCredentialOwner.delete(id);
+        this.dashboardTransferable.delete(id);
+        this.announceGeometry(id, session, { clientResize: true });
+      },
+    });
+    return applied;
   }
 
   /** Whether a live viewport is currently driving this session's grid. */

@@ -1095,9 +1095,9 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     {
       title: 'Resize the session',
       description:
-        'Set the screen geometry. By default the human watching keeps the last word: their window ' +
-        'reshapes the grid again as soon as they move it, which is what makes the viewer fill. ' +
-        'Pass hold to stop that, for a run whose output you compare against a known width.',
+        "Set the screen geometry. While a pane fits the grid to a person's window, use " +
+        'terminal_snapshot with wider, terminal_find or terminal_result to read it. ' +
+        'Pass hold: true to keep a fixed size.',
       inputSchema: params({
         session: z.string().describe('Session id.'),
         cols: z.number().int().min(2).max(1000).describe('Columns.'),

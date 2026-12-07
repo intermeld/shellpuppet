@@ -194,7 +194,7 @@ it('keeps age through a resize repaint, then restarts after input and clears', a
   });
   expect(started.status).toBe(200);
   const id = String(started.body['id']);
-  const viewer = await connectWs(td.port, id, td.token);
+  const viewer = await connectWs(td.port, id, td.token, {}, { drive: false });
   const waiting = async (): Promise<{ question: string; waitingMs: number; alerted: boolean } | undefined> => {
     const result = await api(td.port, td.token, '/sessions');
     return (result.body['sessions'] as { id: string; waitingOnPrompt?: { question: string; waitingMs: number; alerted: boolean } }[])

@@ -212,7 +212,7 @@ describe('a viewer is a mirror of the daemon renderer', () => {
       const beforeAny = viewer.wipes();
 
       const first = await api(td.port, td.token, `/sessions/${id}/resize`, {
-        body: { cols: 96, rows: 26 },
+        body: { cols: 96, rows: 26, hold: true },
       });
       expect(first.status).toBe(200);
       await eventually(() => viewer.wipes() > beforeAny, 20_000);
@@ -243,7 +243,7 @@ describe('a viewer is a mirror of the daemon renderer', () => {
       await settled(first);
       await settled(second);
       const resized = await api(td.port, td.token, `/sessions/${id}/resize`, {
-        body: { cols: 90, rows: 20 },
+        body: { cols: 90, rows: 20, hold: true },
       });
       expect(resized.status).toBe(200);
       for (const viewer of [first, second]) {
