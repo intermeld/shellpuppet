@@ -15,7 +15,7 @@ const BUSY_QUEUED_HINTS = '  Enter:send now  │  Shift+Tab:mode  │  Ctrl+c:ca
 const TYPED_BUSY_HINTS = '  Enter:queue  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+Enter:send now  │  Ctrl+x:shortcuts';
 
 /** A Grok Build 1.0.89 square composer frame, each row painted out to the full width. */
-function grokFrame(draft: string, cols = COLS): string[] {
+function grokFrame(draft: string, cols = COLS): [string, string, string] {
   const label = ' Grok 4.7 (xhigh) · auto-review ─┘';
   return [
     `  ┌${'─'.repeat(cols - 4)}┐`,
@@ -68,6 +68,20 @@ describe('Grok composer frame painted to the full width', () => {
         `  Enter:queue  │  ${newline}  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+Enter:send now  │  Ctrl+x:shortcuts`], 187);
       expect(grok.nudge!.readiness({ ...busy, expectedDraft: line })).toBe('ready');
     }
+  });
+
+  it('measures a wrapped welcome draft to its inset right bar', () => {
+    const head = '界'.repeat(34);
+    const tail = 'ok ';
+    const [top, , bottom] = grokFrame('', 76);
+    const rows = [top, `  │ > ${head}│`, `  │   ${tail.padEnd(68)}│`, bottom, ' '.repeat(80),
+      '  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts'.padEnd(80)];
+    const view = { rows, cursor: { x: 6 + tail.length, y: 2 }, expectedDraft: head + tail };
+    expect(grok.nudge!.readiness(view)).toBe('ready');
+    expect(grok.nudge!.readiness({ ...view, expectedDraft: head + tail.trimEnd() })).toBe('draft');
+    const misaligned = [...rows];
+    misaligned[2] = `  │   ${tail.padEnd(67)}│`;
+    expect(grok.nudge!.readiness({ ...view, rows: misaligned })).toBe('unknown');
   });
 
   it('reads a draft as a draft', async () => {
