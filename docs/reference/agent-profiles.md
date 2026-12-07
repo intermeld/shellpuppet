@@ -229,12 +229,16 @@ While Codex streams an answer its work line can disappear. The focused
 placeholder and footer identify the input box during those repaints. If the
 latest turn's completion trailer appears before Tab is offered, the daemon
 submits its exact, focused draft with idle Enter and checks that the editor
-clears or a new turn starts. If the submit window closes while that draft is
-still waiting for a key, the daemon clears it with Ctrl-U before the next
-person's input. The mail stays waiting for another delivery attempt.
-After Tab, only the matching queue entry confirms the mail.
+clears or a new turn starts. After Tab, only the matching queue entry confirms
+the mail.
 Antigravity, MiMo Code and Qoder require the terminal cursor at the empty
 editor's insertion point before typing and at the end of the draft before Enter.
+
+For all four harnesses, if a busy paste ends before a submit key is sent, the
+daemon waits up to two more seconds for a fresh view of the editor. It clears
+its exact, focused text with Ctrl-U before passing on the person's input.
+If it cannot establish ownership in time, it releases input and records
+`nudge-aborted` with reason `cleanup-timeout`. The mail stays waiting.
 The agent decides when to read its queue. The wake-up only choice
 (`messaging.nudgeWhenBusy` set to `"hold"`) keeps a nudge waiting until idle.
 

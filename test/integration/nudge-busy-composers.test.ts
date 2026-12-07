@@ -100,6 +100,119 @@ it('uses the queue hint while an answer streams without a work line', async () =
   expect(f.writes).toEqual([batch.line, '\t']);
 });
 
+it.each(agents)('%s cleans up a busy write after its renderer misses the submit deadline', async agent => {
+  const f = recordedSession(agent, size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  f.bytes(frame(agent));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let held = false, editor = '';
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(async () => {
+    if (held) await gate;
+    await flush();
+  });
+  const reply = 'my own reply';
+  let person: Promise<string> | undefined;
+  f.observed.write = data => {
+    editor = data === '\x15' ? '' : editor + data;
+    f.bytes(frame(agent, editor));
+    if (data === batch.line) {
+      held = true;
+      person = f.session.write(reply, { humanInput: true });
+    }
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    const delivery = mail.tick();
+    await vi.advanceTimersByTimeAsync(agent === 'codex' ? 2100 : 650);
+    expect.soft(f.writes).toEqual([batch.line]);
+    held = false;
+    release();
+    await vi.advanceTimersByTimeAsync(3000);
+    await delivery;
+    await person;
+    expect.soft(editor).toBe(reply);
+    expect(f.writes).toEqual([batch.line, '\x15', reply]);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+    expect(mail.audits).toEqual([]);
+  } finally { held = false; release(); drain.mockRestore(); vi.useRealTimers(); }
+});
+
+it.each(agents)('%s releases person input and audits once when the editor stays unreadable', async agent => {
+  const f = recordedSession(agent, size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  f.bytes(frame(agent));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let held = false;
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => held ? gate : flush());
+  let person: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data !== batch.line) return;
+    f.bytes(frame(agent, data + ' changed'));
+    held = true;
+    person = f.session.write('x', { humanInput: true });
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    const delivery = mail.tick();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect.soft(f.writes).toEqual([batch.line, 'x']);
+    expect(mail.audits).toEqual([{ action: 'nudge-aborted', meta: { reason: 'cleanup-timeout',
+      messageIds: [id], count: 1, pendingBody: true, submitSent: false, typedChars: batch.line.length } }]);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+    await delivery;
+    await person;
+  } finally { held = false; release(); drain.mockRestore(); vi.useRealTimers(); }
+});
+
+it.each(agents)('%s clears its busy draft if delivery changes to wake-up only after the paste', async agent => {
+  const f = recordedSession(agent, size);
+  f.bytes(frame(agent));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  let queue = true;
+  let person: Promise<void> | undefined;
+  f.observed.write = data => {
+    if (data !== batch.line) return;
+    f.bytes(frame(agent, data));
+    queue = false;
+    person = f.session.writeBinary(Buffer.from('x'));
+  };
+  const result = await f.session.deliverMailNudge(batch, Date.now, undefined, undefined, () => queue);
+  await person;
+  expect(result.outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line, '\x15', 'x']);
+});
+
+it('clears only the accepted prefix after an interrupted chunked busy paste', async () => {
+  const f = recordedSession('codex', { cols: 1300, rows: 32 });
+  f.bytes(frame('codex'));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  let person: Promise<void> | undefined;
+  const line = 'x'.repeat(1200);
+  f.observed.write = data => {
+    if (data.length < 2) return;
+    f.bytes(frame('codex', data));
+    person = f.session.writeBinary(Buffer.from('z'));
+  };
+  const delivery = f.session.deliverMailNudge({ ...batch, line }, Date.now, () => { throw new Error('interrupted'); });
+  await expect(delivery).rejects.toMatchObject({ typedChars: 1024 });
+  await person;
+  expect(f.writes).toEqual([line.slice(0, 1024), '\x15', 'z']);
+});
+
 it('clears the exact unsubmitted streaming draft before releasing input and retries waiting mail once', async () => {
   const f = recordedSession('codex', size);
   const mail = recordedMailbox(f.session);
