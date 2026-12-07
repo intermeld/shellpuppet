@@ -123,6 +123,7 @@ export interface MessagingConfig {
   enabled: boolean;
   allow: MessagingAllowRule[];
   nudgeIntervalMs?: number;
+  nudgeWhenBusy?: 'queue' | 'hold';
   nudgesPerMinute?: number;
   claimIdleMinutes?: number;
 }
@@ -351,7 +352,7 @@ function parsePolicy(raw: unknown, problems: string[]): PolicyConfig {
   };
 }
 
-const MESSAGING_KEYS = new Set(['enabled', 'allow', 'nudgeIntervalMs', 'nudgesPerMinute', 'claimIdleMinutes']);
+const MESSAGING_KEYS = new Set(['enabled', 'allow', 'nudgeIntervalMs', 'nudgeWhenBusy', 'nudgesPerMinute', 'claimIdleMinutes']);
 export const DEFAULT_NUDGE_INTERVAL_MS = 30_000;
 export const DEFAULT_NUDGES_PER_MINUTE = 20;
 const MAX_MESSAGING_ALLOW = 64;
@@ -391,7 +392,10 @@ function parseMessaging(raw: unknown, problems: string[]): MessagingConfig | und
   if (typeof claimIdle !== 'number' || !Number.isFinite(claimIdle) || claimIdle <= 0) {
     return off('claimIdleMinutes must be a positive number');
   }
-  const limits = { nudgeIntervalMs: interval as number, nudgesPerMinute: perMinute as number, claimIdleMinutes: claimIdle };
+  const busy = raw['nudgeWhenBusy'];
+  if (busy !== undefined && busy !== 'queue' && busy !== 'hold') return off('nudgeWhenBusy must be queue or hold');
+  const limits: Partial<MessagingConfig> = { nudgeIntervalMs: interval as number, nudgesPerMinute: perMinute as number,
+    claimIdleMinutes: claimIdle, ...(busy !== undefined && { nudgeWhenBusy: busy }) };
   const allowRaw = raw['allow'];
   if (allowRaw === undefined) {
     if (enabled) problems.push('messaging is enabled without allow rules: no participants may message each other');

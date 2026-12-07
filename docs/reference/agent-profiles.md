@@ -214,10 +214,22 @@ Codex composer row spells that line at the current input width. Codex 0.171.0
 leaves two cells for the prompt and one at the right edge. A Windows drive
 prefix or a directory ending in a slash can finish a row when the next piece
 would overflow. Without an expected line, continuation text leaves the reader
-waiting. A running turn is busy even when the composer is empty or still shows
-its placeholder. The screen must also have no prompt waiting, no settled
-stall, and no change for 1,500 ms before that empty composer counts as ready
-to nudge.
+waiting. Mailbox delivery needs 1,500 ms of quiet in the empty composer during
+a running turn. A prompt, dialog or settled stall holds the message.
+
+| Busy composer | Submit | Visible confirmation |
+| --- | --- | --- |
+| Codex 0.172.0 | Tab when the typed line shows `tab to queue message` | The line follows the arrow under `Queued follow-up inputs`. Enter steers the current turn. |
+| Antigravity 1.5.25 | Enter | A `▸` row above the input shows the line and the immediate-send hint. |
+| MiMo Code 0.1.17 and 0.1.18 | Enter | The message row appears above the input with `QUEUED` beneath it. Tab changes mode. |
+| Qoder CLI 1.1.100 | Enter | The line appears under `Queued (press ↑ to edit):`. |
+
+The daemon waits for the matching queue entry before marking mail as nudged.
+While Codex streams an answer its work line can disappear. The focused
+placeholder and footer identify the input box during those repaints. The
+queue hint on the typed line selects Tab.
+The agent decides when to read its queue. The wake-up only choice
+(`messaging.nudgeWhenBusy` set to `"hold"`) keeps a nudge waiting until idle.
 
 OpenCode reads the Build or Plan composer up to its right edge, including when
 the standard sidebar shares those rows. On the welcome screen, the entire

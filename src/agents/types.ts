@@ -185,10 +185,12 @@ export interface AgentModule {
     queueKeyMayRetainDraft?: boolean;
     /** Positive acknowledgement when the busy queue has its own display. */
     confirmQueued?(view: NudgeView): boolean;
+    /** The busy queue paints a receipt identifying the submitted line. */
+    queuedLine?(view: NudgeView, line: string): boolean;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */
-    idlePane?: (view: NudgeView) => string | undefined;
+    idlePane?: (view: NudgeView, mailbox?: boolean) => string | undefined;
   };
   /** Conversation id exported to a child tool by this agent, when available. */
   resumeIdMarkers?: readonly string[];

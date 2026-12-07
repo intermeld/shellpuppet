@@ -71,6 +71,15 @@ describe('parseDaemonConfig: the messaging section', () => {
     expect(config.messaging).toEqual({ enabled: false, allow: ['parent-child'], nudgeIntervalMs: 30_000, nudgesPerMinute: 20, claimIdleMinutes: 30 });
   });
 
+  it('accepts both busy policies and rejects an unrecognised value', () => {
+    for (const nudgeWhenBusy of ['queue', 'hold']) {
+      expect(parseDaemonConfig({ messaging: { nudgeWhenBusy } }).config.messaging?.nudgeWhenBusy).toBe(nudgeWhenBusy);
+    }
+    const invalid = parseDaemonConfig({ messaging: { nudgeWhenBusy: 'sometimes' } });
+    expect(invalid.config.messaging).toBeUndefined();
+    expect(invalid.problems.join(' ')).toContain('nudgeWhenBusy');
+  });
+
   it('accepts nudge limits and reports invalid values', () => {
     const valid = parseDaemonConfig({ messaging: { enabled: true, allow: [],
       nudgeIntervalMs: 1_000, nudgesPerMinute: 2 } });

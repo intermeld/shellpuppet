@@ -242,6 +242,7 @@ target and outcome, including a reason for a skipped or aborted run.
   "messaging": {
     "enabled": true,
     "nudgeIntervalMs": 30000,
+    "nudgeWhenBusy": "queue",
     "nudgesPerMinute": 20,
     "allow": [
       "parent-child",
@@ -717,6 +718,12 @@ a supported session receives a line naming the waiting mail and the
 `[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
 The nudge lists up to three entries, includes notice kinds, counts messages
 and notices separately, and reports how many more are waiting. Some agents can queue the line during a running turn.
+
+`nudgeWhenBusy` defaults to `"queue"`. The daemon submits the nudge as soon
+as the agent's empty input box has settled, including during a running turn.
+Set `"hold"` for **wake-up only** delivery. The daemon then waits for an idle,
+empty composer. Both choices respect open prompts, dialogs and recent input.
+Shells and unrecognised programs have no busy delivery path.
 A person's draft waits for them to submit or clear it. The daemon types the
 line, waits for the agent's paste window and sends its submit key. Further
 typing and clicks follow the submit. Once the agent confirms delivery, a
@@ -726,7 +733,9 @@ If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
 submit that same line until a person edits it. If the composer only redraws
 empty and the agent gives no sign of submission, the mail stays waiting.
-The next scan that finds the composer available can send the nudge again.
+For an agent with an identifiable queue entry, the daemon keeps watching for
+the submitted line. A later scan can confirm it without typing it again.
+For other agents the next scan that finds the composer available can retry.
 When Hermes queues mail with Tab, a finishing turn can leave the line in its
 idle composer. For up to 1,500 milliseconds after Tab, mail scans and due
 schedules leave that delivery pending while the composer is empty or unclear.
