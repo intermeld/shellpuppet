@@ -174,6 +174,7 @@ export interface MailboxDeps {
   onWithdraw?: (record: ParentNoticeMetadata & {
     messageId: string; child: string; recipient: string; reason: WithdrawalReason;
   }) => void;
+  claimConnected?: (id: string) => boolean;
   /** Whether the configuration switches messaging on. */
   enabled: boolean;
   policy?: MessagingPolicy;
@@ -240,6 +241,7 @@ export class Mailbox extends EventEmitter {
   private readonly now: () => number;
   private reservedNames: ReadonlySet<string>;
   private claimIdleMs: number;
+  private readonly claimConnected?: (id: string) => boolean;
 
   private readonly participants = new Map<string, ParticipantRecord>();
   private readonly pendingNames = new Map<string, string>();
@@ -251,6 +253,7 @@ export class Mailbox extends EventEmitter {
 
   constructor(private readonly deps: MailboxDeps) {
     super();
+    this.claimConnected = deps.claimConnected;
     this.enabled = deps.enabled;
     // An absent policy refuses everything: the safe default.
     this.policy = deps.policy ?? (() => false);
@@ -349,7 +352,7 @@ export class Mailbox extends EventEmitter {
   claimExpired(id: string, now = this.now()): boolean {
     const record = this.participants.get(id);
     return record?.kind === 'claim' && now - (record.lastActivity ?? 0) >= this.claimIdleMs &&
-      ![...this.waiters].some(waiter => waiter.readerId === id);
+      !this.claimConnected?.(id) && ![...this.waiters].some(waiter => waiter.readerId === id);
   }
 
   expiredClaims(): string[] {
@@ -434,7 +437,7 @@ export class Mailbox extends EventEmitter {
     const now = this.now();
     return [...this.participants.values()]
       .filter(p => p.kind === 'claim' && granted.includes(p.name))
-      .map(({ id, name, digest, lastActivity }) => ({ id, name, digest, lastActivity: waiting.has(id) ? now : lastActivity }));
+      .map(({ id, name, digest, lastActivity }) => ({ id, name, digest, lastActivity: waiting.has(id) || this.claimConnected?.(id) ? now : lastActivity }));
   }
 
   restoreClaims(rows: unknown, granted: readonly string[]): number {

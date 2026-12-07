@@ -147,6 +147,8 @@ An outside claim lapses after the configured idle period. An unmarked,
 authenticated use of the claim, including a profile launch, restarts the timer.
 A request marked as coming from inside a session can use the proof to read the
 inbox without changing the idle deadline. A pending `msg wait` keeps the claim active.
+An outside name created with `session_claim` also stays active while its MCP
+connection is open. Disconnect starts a full idle period.
 Treat a claim as a local same-user credential and keep it out of logs.
 
 The dashboard launcher has a Name box filled with the selected profile's

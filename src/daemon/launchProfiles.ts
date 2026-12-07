@@ -42,6 +42,11 @@ export const ALL_PROFILE_ENV_EXCLUSIONS: ReadonlySet<string> = new Set([
 /** The name pattern a profile and each of its folders must match. */
 export const PROFILE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
+const MAILBOX_CHANNEL_ARGS = {
+  development: ['--dangerously-load-development-channels', 'server:shellpuppet'],
+  plugin: ['--channels', 'plugin:shellpuppet@intermeld'],
+};
+
 export const LAUNCH_OPEN_MODES = ['grid', 'focus', 'window'] as const;
 export type LaunchOpen = (typeof LAUNCH_OPEN_MODES)[number];
 
@@ -134,6 +139,7 @@ export interface LaunchProfilePolicy {
 }
 
 export interface LaunchProfile {
+  mailboxChannel?: 'development' | 'plugin';
   /** Original position in launcher.profiles, before invalid entries were omitted. */
   configIndex?: number;
   resume?: string[];
@@ -185,6 +191,7 @@ export function parseLaunchesPerMinute(raw: unknown): { value: number; problem?:
 }
 
 const PROFILE_KEYS = new Set([
+  'mailboxChannel',
   'name',
   'command',
   'args',
@@ -374,6 +381,11 @@ export function parseLaunchProfile(
   }
 
   const agent = raw['agent'];
+  const mailboxChannel = raw['mailboxChannel'];
+  if (mailboxChannel !== undefined &&
+      (agent !== 'claude' || (mailboxChannel !== 'development' && mailboxChannel !== 'plugin'))) {
+    return { problem: 'mailboxChannel requires the claude agent and must be "development" or "plugin"' };
+  }
   if (agent !== undefined) {
     if (typeof agent !== 'string' || !knownAgents.has(agent)) {
       return { problem: 'agent must be a built-in or configured signature name' };
@@ -437,7 +449,8 @@ export function parseLaunchProfile(
       name,
       ...(raw['role'] === 'chair' ? { role: 'chair' as const } : {}),
       command,
-      args: args ?? [],
+      args: mailboxChannel ? [...(args ?? []), ...MAILBOX_CHANNEL_ARGS[mailboxChannel]] : (args ?? []),
+      ...(mailboxChannel === undefined ? {} : { mailboxChannel }),
       ...(resume === undefined ? {} : { resume }),
       ...(typeof shell === 'boolean' ? { shell } : {}),
       ...(askCwd ? { askCwd: true } : { askCwd: false }),

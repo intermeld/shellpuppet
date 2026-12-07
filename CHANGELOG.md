@@ -7,6 +7,11 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- Mailbox nudges can reach an opted-in Claude Code session through a channel, including an outside chair. Managed sessions fall back to typed nudges when the connection drops.
+- A name claimed through MCP stays live while its creating connection is open. On disconnect the usual idle period starts.
+
 ### Changed
 
 - Mailbox nudges use the agent's queue as soon as its empty input box is available during a turn. Set `messaging.nudgeWhenBusy` to `"hold"` for wake-up only delivery.
