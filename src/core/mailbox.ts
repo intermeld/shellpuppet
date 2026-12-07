@@ -822,10 +822,20 @@ export interface NudgeMessage {
 /** How many mailbox entries the nudge line lists before counting the rest. */
 export const NUDGE_LIST_CAP = 3;
 
-function noticeStatus({ kind, phase }: NonNullable<NudgeMessage['notice']>): string {
-  if (kind === 'stalled') return phase === 'reminder' ? 'remains stalled' : 'has stalled';
+function nudgeKind(notice: NudgeMessage['notice']) {
+  return notice?.phase === 'handover' ? 'handover' : notice?.kind;
+}
+
+function noticeStatus(name: string, { kind, phase }: NonNullable<NudgeMessage['notice']>): string {
+  if (phase === 'handover') return `handover of ${name}`;
+  if (!kind) return `${name} is waiting`;
+  if (kind === 'stalled') return `${name} ${phase === 'reminder' ? 'remains stalled' : 'has stalled'}`;
   const action = kind === 'permission' ? 'needs approval' : 'asks a question';
-  return phase === 'reminder' ? 'still ' + action : action;
+  return `${name} ${phase === 'reminder' ? 'still ' : ''}${action}`;
+}
+
+function nudgeItem(id: string, name: string, kind?: string): string {
+  return kind ? `${id} (${name}, ${kind})` : `${id} (${name})`;
 }
 
 function shown(value: string | undefined, fallback: string): string {
@@ -848,6 +858,7 @@ function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) 
     id: shown(entry?.id, '?'),
     name: shown(entry?.from?.name, shown(entry?.from?.id, 'unknown')),
     notice: entry?.notice,
+    kind: nudgeKind(entry?.notice),
   }));
   const first = listed[0]!;
   const from = listed.map(({ id, name }) => `${id} from ${name}`).join(', ');
@@ -860,17 +871,17 @@ function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) 
   const messageWidth = stringWidth(messageLine);
   const candidates: string[] = [];
   if (listed.length === 1 && first.notice) {
-    candidates.push(`Notice ${first.id}: ${first.name} ${noticeStatus(first.notice)}`, `Notice ${from} is waiting`);
+    candidates.push(`Notice ${first.id}: ${noticeStatus(first.name, first.notice)}`, `Notice ${from} is waiting`);
   } else if (notices > 0) {
     const tail = countMore(entries.length, listed.length);
     const ids = listed.map(item => item.id).join(', ');
     if (notices === entries.length) {
-      const kind = first.notice!.kind;
-      if (entries.every(entry => entry.notice?.kind === kind)) {
+      const kind = first.kind;
+      if (kind && entries.every(entry => nudgeKind(entry.notice) === kind)) {
         candidates.push(`${notices} ${kind} notices: ${from}${tail}`);
       }
-      const kinds = listed.map(({ id, name, notice }) => `${id} (${name}, ${notice!.kind})`).join(', ');
-      const names = listed.map(({ id, name }) => `${id} (${name})`).join(', ');
+      const kinds = listed.map(({ id, name, kind }) => nudgeItem(id, name, kind)).join(', ');
+      const names = listed.map(({ id, name }) => nudgeItem(id, name)).join(', ');
       candidates.push(`${notices} notices: ${kinds}${tail}`, `${notices} notices are waiting: ${from}${tail}`,
         `${notices} notices: ${names}${tail}`, `${notices} notices: ${ids}${tail}`);
     } else {
@@ -878,9 +889,8 @@ function nudgeLines(entries: readonly NudgeMessage[], messageOnlyCount: number) 
       for (const detail of ['kind', 'name', 'id'] as const) {
         const listedMessages: string[] = [];
         const listedNotices: string[] = [];
-        for (const { id, name, notice } of listed) {
-          const kind = detail === 'kind' && notice ? `, ${notice.kind}` : '';
-          const item = detail === 'id' ? id : `${id} (${name}${kind})`;
+        for (const { id, name, notice, kind } of listed) {
+          const item = detail === 'id' ? id : nudgeItem(id, name, detail === 'kind' ? kind : undefined);
           (notice ? listedNotices : listedMessages).push(item);
         }
         candidates.push(nudgeGroup(messages, 'message', listedMessages) + '; ' + nudgeGroup(notices, 'notice', listedNotices) + tail);

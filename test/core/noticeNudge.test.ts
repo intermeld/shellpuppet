@@ -66,6 +66,34 @@ it('uses the participant id for an unsafe name in single and mixed notice lines'
   );
 });
 
+const handover = { id: 'm1', from: { id: 's3', name: 'child' }, notice: { phase: 'handover' } } as const;
+
+it.each([undefined, 'permission', 'prompt', 'stalled'] as const)('names the child in a handover with pause kind %s', kind => {
+  const entry = kind ? { ...handover, notice: { ...handover.notice, kind } } : handover;
+  expect(buildNudge([entry])).toBe('[ShellPuppet] Notice m1: handover of child. Read it with the session_inbox tool.');
+});
+
+it('groups handovers together across pause kinds', () => {
+  expect(buildNudge([handover, notice('m2', 'helper', 'prompt', 'handover')])).toBe(
+    '[ShellPuppet] 2 handover notices: m1 from child, m2 from helper. Read them with the session_inbox tool.',
+  );
+});
+
+it('distinguishes a handover from a reminder with the same pause kind', () => {
+  expect(buildNudge([notice('m1', 'child', 'prompt', 'handover'), notice('m2', 'helper', 'prompt', 'reminder')])).toBe(
+    '[ShellPuppet] 2 notices: m1 (child, handover), m2 (helper, prompt). Read them with the session_inbox tool.',
+  );
+});
+
+it('labels handovers in mixed mail when the kind fits', () => {
+  expect(buildNudge([handover, message])).toBe(
+    '[ShellPuppet] 1 message m330 (X); 1 notice m1 (child, handover). Read them with the session_inbox tool.',
+  );
+  expect(buildNudge([handover, message, stalled])).toBe(
+    '[ShellPuppet] 1 message m330 (X); 2 notices: m1 (child), m331 (c4_x). Read them with the session_inbox tool.',
+  );
+});
+
 it('never exceeds the message-form width across seeded random batches', () => {
   let seed = 0x4692adf;
   const next = (limit: number) => {
@@ -73,12 +101,14 @@ it('never exceeds the message-form width across seeded random batches', () => {
     return Math.floor(seed / 0x100000000 * limit);
   };
   const kinds = ['permission', 'prompt', 'stalled'] as const;
+  const phases = ['first', 'reminder', 'handover'] as const;
   const names = ['worker', 'X', '界', 'e\u0301', 'two words', 'x'.repeat(40), 'x'.repeat(41)];
   for (let sample = 0; sample < 512; sample++) {
     const length = sample % 8 === 0 ? next(201) : next(8);
     const entries: NudgeMessage[] = Array.from({ length }, () => {
-      const entry = notice('m' + next(10000000), names[next(names.length)]!, kinds[next(kinds.length)],
-        next(2) ? 'first' : 'reminder');
+      const phase = phases[next(phases.length)]!;
+      const kind = phase === 'handover' && next(2) ? undefined : kinds[next(kinds.length)];
+      const entry = notice('m' + next(10000000), names[next(names.length)]!, kind, phase);
       const isNotice = sample % 5 === 0 || (sample % 5 !== 1 && next(2) === 1);
       return isNotice ? entry : { id: entry.id, from: entry.from };
     });
@@ -87,6 +117,7 @@ it('never exceeds the message-form width across seeded random batches', () => {
     const batch = buildNudgeBatch(entries);
     const selected = asMessages.slice(0, 3);
     expect(batch.ids).toEqual(selected.map(entry => entry.id));
+    expect(batch.line).not.toContain('undefined');
     expect(batch.messageWidth).toBe(stringWidth(buildNudge(selected)));
     expect(stringWidth(batch.line)).toBeLessThanOrEqual(batch.messageWidth);
     if (entries.some(entry => entry.notice)) expect(buildNudge(entries)).toBe(batch.line);
