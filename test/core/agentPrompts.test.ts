@@ -7,6 +7,7 @@ import { ScreenRenderer, type StyledLine, type StyleSpan } from '../../src/core/
 import { useDialogSignatures } from '../../src/core/dialogs.js';
 import { markFilteredSelectedOption } from '../../src/core/selection.js';
 import { clippedQuestion } from '../fixtures/dialogs/clipped-question.js';
+import { materialAnswered, materialMenu, materialOptions, materialQuestion } from '../fixtures/dialogs/material-question.js';
 
 const fixture = (name: string): string => fs.readFileSync(path.join(__dirname, '..', 'fixtures', name), 'utf8');
 
@@ -72,6 +73,56 @@ describe('permission buttons', () => {
       expect(screen.includes('⟦SP:selected⟧')).toBe(selection >= 0);
       if (selection >= 0) expect(screen).toContain('⟦SP:selected⟧ ' + buttons[selection]);
       expect(markFilteredSelectedOption(plain.map(line => line.text), plain).join('\n')).toBe(screen);
+    } finally { await renderer.dispose(); }
+  });
+});
+
+describe('fitting blue OpenCode question panel', () => {
+  const cases = [[2, 'brief'], [1, 'brief'], [4, 'brief'], [2, 'screenshot']] as const;
+  it.each(cases)('reports the wrapped question with focus on option %i (%s)', async (focus, layout) => {
+    const renderer = new ScreenRenderer({ cols: 89, rows: 29, agent: 'opencode' });
+    try {
+      await renderer.write(materialMenu([focus], layout).join('\r\n'));
+      const screen = renderer.snapshot();
+      expect(screen.lines).toHaveLength(29);
+      expect(screen.lines[0]).toBe(' ? Material sample display +');
+      expect(screen.lines.at(-1)?.trimEnd()).toBe('  ┃');
+      const prompt = detectPrompt(screen.screen, 'opencode', screen.rows, renderer.promptStyles(screen.lines));
+      expect(prompt).toMatchObject({ basis: 'footer', question: materialQuestion, options: materialOptions });
+      expect(prompt?.selectedOption).toBe(focus - 1);
+    } finally { await renderer.dispose(); }
+  });
+
+  it.each([
+    { state: 'no focus', frame: materialMenu([]) },
+    { state: 'two focused choices', frame: materialMenu([1, 2]) },
+    { state: 'only a focused label', frame: materialMenu([]).map(row =>
+      row.replace('Corrugated card', '\x1b[38;2;118;153;254mCorrugated card')) },
+    { state: 'an unexpected ink on another label', frame: materialMenu([2]).map(row =>
+      row.replace('Ceramic tile', '\x1b[38;2;128;128;128mCeramic tile')) },
+    { state: 'only a blue description', frame: materialMenu([]).map(row =>
+      row.replace('before making', '\x1b[38;2;118;153;254mbefore making')) },
+  ])('keeps the fitting menu waiting with $state and no selected index', async ({ frame }) => {
+    const renderer = new ScreenRenderer({ cols: 89, rows: 29, agent: 'opencode' });
+    try {
+      await renderer.write(frame.join('\r\n'));
+      const screen = renderer.snapshot();
+      const prompt = detectPrompt(screen.screen, 'opencode', screen.rows, renderer.promptStyles(screen.lines));
+      expect(prompt?.options).toEqual(materialOptions);
+      expect(prompt).not.toHaveProperty('selectedOption');
+    } finally { await renderer.dispose(); }
+  });
+
+  it('clears the prompt when the answered screen replaces the menu', async () => {
+    const renderer = new ScreenRenderer({ cols: 89, rows: 29, agent: 'opencode' });
+    try {
+      await renderer.write(materialMenu([2]).join('\r\n'));
+      const before = renderer.snapshot();
+      expect(detectPrompt(before.screen, 'opencode', before.rows, renderer.promptStyles(before.lines))?.options).toEqual(materialOptions);
+      await renderer.write('\x1b[2J\x1b[H' + materialAnswered.replaceAll('\n', '\r\n'));
+      const after = renderer.snapshot();
+      expect(after.screen).toBe(materialAnswered);
+      expect(detectPrompt(after.screen, 'opencode', after.rows, renderer.promptStyles(after.lines))).toBeNull();
     } finally { await renderer.dispose(); }
   });
 });

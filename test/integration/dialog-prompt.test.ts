@@ -13,6 +13,7 @@ import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, claimFixtureParent, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 import { clippedQuestion } from '../fixtures/dialogs/clipped-question.js';
+import { materialAnswered, materialMenu, materialOptions, materialQuestion } from '../fixtures/dialogs/material-question.js';
 
 const fixtures = path.join(repoRoot, 'test', 'fixtures');
 const SINK = path.join(fixtures, 'dialog-sink.mjs');
@@ -51,6 +52,40 @@ interface Listed {
 }
 
 describe('a dialog drawn inside a TUI', () => {
+  it('reports the focused material in the blue OpenCode menu and clears WAITING after Enter', async () => {
+    const menu = path.join(td.home, 'material-menu.txt');
+    const answered = path.join(td.home, 'material-answered.txt');
+    fs.writeFileSync(menu, materialMenu([2], 'screenshot').join('\n'));
+    fs.writeFileSync(answered, materialAnswered);
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: process.execPath, args: [SINK, menu, answered], agent: 'opencode', shell: false, cols: 89, rows: 29,
+    } });
+    expect(started.status).toBe(200);
+    const id = String(started.body.id);
+    const waiting = async () => {
+      const list = await api(td.port, td.token, '/sessions?waitingOnly=true');
+      return (list.body.sessions as { id: string; selectedOption?: number }[]).find(entry => entry.id === id);
+    };
+    try {
+      for (const hide of [0, 1]) {
+        const waited = await api(td.port, td.token, `/sessions/${id}/wait?prompt=true&hideReasoning=${String(hide)}&timeout=15000`);
+        expect(waited.body).toMatchObject({ matched: true, prompt: { question: materialQuestion, options: materialOptions } });
+        expect.soft(waited.body.prompt, `wait, hideReasoning=${String(hide)}`).toHaveProperty('selectedOption', 1);
+      }
+      await eventually(async () => (await waiting()) !== undefined);
+      const entry = await waiting();
+      expect(entry).toMatchObject({ question: materialQuestion, options: materialOptions });
+      expect.soft(entry, 'waiting list').toHaveProperty('selectedOption', 1);
+
+      expect((await api(td.port, td.token, `/sessions/${id}/key`, { body: { key: 'enter' } })).status).toBe(200);
+      await eventually(async () => {
+        const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+        return snap.body.screen === materialAnswered;
+      });
+      await eventually(async () => (await waiting()) === undefined);
+    } finally { await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' }); }
+  });
+
   it.each([
     ['mimo', 'fitting', 'enter'], ['opencode', 'fitting', 'enter'],
     ['mimo', 'clipped', 'enter'], ['opencode', 'clipped', 'enter'],
