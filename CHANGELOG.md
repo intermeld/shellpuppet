@@ -10,7 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Mailbox nudges recognise the complete draft across wrapped composer rows and retain notice details at narrow pane widths.
-- Question menus with four supplied answers or a clipped list now appear as waiting with their visible choices and notify the parent. Permission dialogs with a highlighted button now show which choice Enter will confirm.
+- Question menus with four supplied answers now appear as waiting with their visible choices and notify the parent. Clipped menus do the same when exactly one visible choice has focus. Permission dialogs with a highlighted button now show which choice Enter will confirm.
 
 ## [0.5.11] - 2026-12-07
 

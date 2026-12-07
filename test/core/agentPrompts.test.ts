@@ -77,6 +77,23 @@ describe('permission buttons', () => {
 });
 
 describe('clipped OpenCode question panels', () => {
+  it.each([
+    { state: 'with no focused choice', focused: [] },
+    { state: 'with two focused choices during a repaint', focused: [1, 2] },
+  ])('rejects a clipped panel $state', async ({ focused }) => {
+    for (const layout of ['opencode', 'mimo']) {
+      const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent: layout });
+      try {
+        await renderer.write(clippedQuestion(layout, focused).join('\r\n'));
+        const screen = renderer.snapshot();
+        const styles = renderer.promptStyles(screen.lines);
+        for (const agent of ['opencode', 'mimo', 'generic', 'codex']) {
+          expect.soft(detectPrompt(screen.screen, agent, screen.rows, styles), `${layout} frame, ${agent} reader`).toBeNull();
+        }
+      } finally { await renderer.dispose(); }
+    }
+  });
+
   it.each(['opencode', 'mimo'])('reads the current %s panel when descriptions push the controls below the viewport', async agent => {
     const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent });
     try {

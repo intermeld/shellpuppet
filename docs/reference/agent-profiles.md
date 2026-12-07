@@ -179,11 +179,11 @@ that the daemon recognises by its title. Their question menu is recognised by
 its `↑↓ select  enter submit  esc dismiss` footer and `Type your own answer`
 choice. Four supplied answers put the custom answer on row five of the list.
 When the footer falls below the viewport, the question and at least two
-consecutive numbered choices must be visible. The options or their descriptions
-must reach the bottom row. The measured orange and dark blue gutters frame a
-`Questions` heading. The violet gutter frames the question directly and needs
-one visible orange-highlighted choice. The clipped rule checks the panel's
-default colours. A fitting menu can also be read in other themes.
+consecutive numbered choices must be visible, with exactly one choice
+highlighted. The options or their descriptions must reach the bottom row.
+The measured orange and dark blue gutters frame a `Questions` heading.
+The violet gutter frames the question directly. The clipped rule checks the
+panel's default colours. A fitting menu can also be read in other themes.
 Earlier transcript and idle chrome can remain above a clipped menu. Live busy
 chrome prevents detection. Only visible choices are reported.
 On a permission dialog, the focused button takes the gutter's colour as its

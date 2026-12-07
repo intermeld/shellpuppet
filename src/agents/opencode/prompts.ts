@@ -119,7 +119,7 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
       if (!panelStyle(line, description ? 8 : 5, text.length, ink)) return null;
     }
   }
-  if (!header && focused !== 1) return null;
+  if (focused !== 1) return null;
   const start = header ? top + 1 : first;
   reportRegion(options, top, last);
   return { question, options, optionRows, signature: normalise(raw.slice(start).join(' ')), rows: [start, last], basis: 'frame' };
