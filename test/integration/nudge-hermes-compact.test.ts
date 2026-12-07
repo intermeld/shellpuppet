@@ -86,15 +86,16 @@ it.each([
 });
 
 it.each([
-  [128, '[ShellPuppet] 1 message m1 (sender); 3 notices: m2 (worker), m3 (worker), and 1 more. Read them with the session_inbox tool.'],
+  [128, '[ShellPuppet] 1 message m1 (sender); 3 notices: m2 (child1), m3 (child2), and 1 more. Read them with the session_inbox tool.'],
   [126, '[ShellPuppet] m1, m2, m3 waiting: read them with session_inbox'],
 ] as const)('delivers notice ids in a mixed batch at %i columns', async (cols, expected) => {
   const f = recordedSession('hermes', { cols, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
   mail.send();
-  mail.mailbox.register({ kind: 'session', id: 'child', name: 'worker' });
+  // One live notice per child: three different children give three notices.
   for (const episode of [1, 2, 3]) {
-    mail.mailbox.send('child', 'recipient', 'private notice body', Date.now(), {
+    mail.mailbox.register({ kind: 'session', id: `child${episode}`, name: `child${episode}` });
+    mail.mailbox.send(`child${episode}`, 'recipient', 'private notice body', Date.now(), {
       recipient: f.session.id, notice: { kind: 'prompt', phase: 'first', episode, parentRevision: 1 },
     });
   }
