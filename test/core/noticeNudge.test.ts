@@ -77,7 +77,7 @@ it('never exceeds the message-form width across seeded random batches', () => {
   for (let sample = 0; sample < 512; sample++) {
     const length = sample % 8 === 0 ? next(201) : next(8);
     const entries: NudgeMessage[] = Array.from({ length }, () => {
-      const entry = notice('m' + next(10000000), names[next(names.length)]!, kinds[next(kinds.length)]!,
+      const entry = notice('m' + next(10000000), names[next(names.length)]!, kinds[next(kinds.length)],
         next(2) ? 'first' : 'reminder');
       const isNotice = sample % 5 === 0 || (sample % 5 !== 1 && next(2) === 1);
       return isNotice ? entry : { id: entry.id, from: entry.from };
