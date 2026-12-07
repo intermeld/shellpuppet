@@ -39,7 +39,8 @@ function* wrappedRows(words: readonly string[], width: number): Generator<string
   yield row;
 }
 
-export function matchesDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number): boolean {
+export function matchesDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number,
+  requireEnd = false): boolean {
   if (!expected) return false;
   const words = draftWords(expected);
   let count = rows.length;
@@ -76,6 +77,8 @@ export function matchesDraft(rows: readonly StyledLine[], expected: string, view
   // The footer has one blank row above it, in addition to any insertion row.
   if (rows.length - count > (full ? 2 : 1)) return false;
   const cursor = view.cursor;
+  if (requireEnd && !(cursor?.y === last && cursor.x === end) &&
+    !(full && cursor?.y === last + 1 && cursor.x === 2)) return false;
   if (cursor && cursor.y >= last) {
     if (cursor.y === last) {
       if (cursor.x > end) return false;

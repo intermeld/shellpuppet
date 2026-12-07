@@ -226,10 +226,13 @@ a running turn. A prompt, dialog or settled stall holds the message.
 
 The daemon waits for the matching queue entry before marking mail as nudged.
 While Codex streams an answer its work line can disappear. The focused
-placeholder and footer identify the input box during those repaints. Once
-mail delivery starts there, the daemon waits for the exact draft and its Tab
-hint, then for the matching queue entry. Idle Enter requires the initial
-welcome screen or the latest turn's completion trailer.
+placeholder and footer identify the input box during those repaints. If the
+latest turn's completion trailer appears before Tab is offered, the daemon
+submits its exact, focused draft with idle Enter and checks that the editor
+clears or a new turn starts. If the submit window closes while that draft is
+still waiting for a key, the daemon clears it with Ctrl-U before the next
+person's input. The mail stays waiting for another delivery attempt.
+After Tab, only the matching queue entry confirms the mail.
 Antigravity, MiMo Code and Qoder require the terminal cursor at the empty
 editor's insertion point before typing and at the end of the draft before Enter.
 The agent decides when to read its queue. The wake-up only choice

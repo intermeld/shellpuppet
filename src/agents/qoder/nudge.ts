@@ -27,6 +27,10 @@ function placeholderInk(line: StyledLine): boolean {
 export function readiness(view: NudgeView): NudgeReadiness {
   const rows = view.rows;
   const at = lastMatchingRow(rows, /^ > /u);
+  const cursor = view.cursor;
+  const draftAtEnd = view.expectedDraft !== undefined && rows[at] === ' > ' + view.expectedDraft &&
+    cursor?.y === at && cursor.x === stringWidth(rows[at]);
+  if (view.requireDraftEnd && !draftAtEnd) return 'draft';
   const upper = rows[at - 1] ?? '';
   const spinner = lastMatchingRow(rows, SPINNER);
   if (spinner >= 0 && !rows.slice(spinner + 1, at).some(row => row.startsWith(' > '))) {
@@ -41,10 +45,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
       s.from === 0 && s.to === upper.length && s.fg === '#959490'));
     if (!ruled || view.whenBusy === 'skip') return 'busy';
     const row = view.styled?.[at];
-    const cursor = view.cursor;
     if (!row || row.text !== rows[at] || cursor?.y !== at) return 'busy';
-    if (view.expectedDraft !== undefined) return row.text === ' > ' + view.expectedDraft &&
-      cursor.x === stringWidth(row.text) ? 'ready' : 'busy';
+    if (view.expectedDraft !== undefined) return draftAtEnd ? 'ready' : 'busy';
     // Ordinary input removes the grey hint and its painted insertion cell.
     if (cursor.x === 3 && row.text === ' >   ' + PLACEHOLDER && placeholderInk(row) &&
       row.spans.some(s => s.from === 3 && s.to === 4 && s.bg === '#95958f')) return 'queue';

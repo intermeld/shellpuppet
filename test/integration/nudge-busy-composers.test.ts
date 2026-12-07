@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
@@ -91,6 +91,7 @@ it('uses the queue hint while an answer streams without a work line', async () =
   expect(f.session.nudgeState(Date.now(), undefined, true).ready).toBe(true);
   f.observed.write = data => {
     if (data === batch.line) {
+      f.bytes(streaming('• Still answering', data).replace('  tab to queue message', '  ? for shortcuts'));
       // The paste window expires before the TUI paints the typed queue hint.
       setTimeout(() => f.bytes(streaming('• Still answering', data)), 450);
     } else if (data === '\t') f.bytes(streaming('• Still answering', '', batch.line));
@@ -99,7 +100,7 @@ it('uses the queue hint while an answer streams without a work line', async () =
   expect(f.writes).toEqual([batch.line, '\t']);
 });
 
-it('waits across scans for the exact streaming draft, the Tab hint and then its receipt', async () => {
+it('clears the exact unsubmitted streaming draft before releasing input and retries waiting mail once', async () => {
   const f = recordedSession('codex', size);
   const mail = recordedMailbox(f.session);
   const id = mail.send();
@@ -110,42 +111,134 @@ it('waits across scans for the exact streaming draft, the Tab hint and then its 
   f.bytes(stream());
   await f.session.snapshot();
   f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+  const reply = 'my own reply';
+  let editor = '';
+  let person: Promise<string> | undefined;
   f.observed.write = data => {
-    if (data === batch.line) f.bytes(stream(data).replace('  tab to queue message', '  ? for shortcuts'));
-    else f.bytes(frame('codex', '', 'an earlier message'));
+    if (data === '\x15') editor = '';
+    else editor += data;
+    f.bytes(stream(editor).replace('  tab to queue message', '  ? for shortcuts'));
+    if (data === batch.line) person = f.session.write(reply, { humanInput: true });
   };
-  await mail.tick(); // The body has been visible for the entire submit window.
-  expect.soft(f.writes).toEqual([batch.line]);
-  expect.soft(state()).toBe('waiting');
-  f.bytes(stream(batch.line + 'x'));
   await mail.tick();
-  expect(f.writes).toEqual([batch.line]);
-  f.bytes(stream(batch.line));
-  await mail.tick();
-  expect(f.writes).toEqual([batch.line, '\t']);
+  await person;
+  expect(editor).toBe(reply);
+  expect(f.writes).toEqual([batch.line, '\x15', reply]);
   expect(state()).toBe('waiting');
-  f.bytes(frame('codex').replace('• Working (4s • esc to interrupt)', dim('  Worked for 4s • 11:23')));
-  await mail.tick();
-  expect(state()).toBe('waiting');
-  f.bytes(stream('', batch.line));
-  await mail.tick();
-  expect(state()).toBe('nudged');
-  expect(f.writes).toEqual([batch.line, '\t']);
-  expect(mail.audits).toContainEqual({ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } });
-});
-
-it('keeps an ambiguous Codex attempt on the queue path when the turn finishes before the hint', async () => {
-  const f = recordedSession('codex', size);
-  const trailer = dim('  Worked for 4s • 11:23');
-  const screen = (answer: string, draft = '') => frame('codex', draft)
-    .replace('• Working (4s • esc to interrupt)', answer)
-    .replace('  tab to queue message', '  ? for shortcuts');
-  f.bytes(screen('• Still answering'));
+  // After the person's reply is submitted and the ordinary quiet period
+  // expires, the same waiting ID may be delivered into a fresh editor.
+  f.observed.write = () => f.bytes(stream());
+  await f.session.write('\r');
   await f.session.snapshot();
   f.session.nudgeState(0, undefined, true);
-  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, 'skip', true)).toMatchObject({ ready: false, reason: 'busy' });
-  f.observed.write = data => f.bytes(screen(trailer, data));
-  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(stream(data));
+    else f.bytes(frame('codex', '', 'an earlier message'));
+  };
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 12_000);
+  try {
+    await mail.tick();
+    expect(f.writes).toEqual([batch.line, '\x15', reply, '\r', batch.line, '\t']);
+    expect(state()).toBe('waiting');
+    f.bytes(frame('codex').replace('• Working (4s • esc to interrupt)', dim('  Worked for 4s • 11:23')));
+    await mail.tick();
+    expect(state()).toBe('waiting');
+    f.bytes(stream('', batch.line));
+    await mail.tick();
+    expect(state()).toBe('nudged');
+    expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+  } finally { now.mockRestore(); }
+});
+
+function finished(agent: Agent, draft: string) {
+  const body = frame(agent, draft);
+  switch (agent) {
+    case 'codex': return body.replace('• Working (4s • esc to interrupt)', dim('  Worked for 4s • 11:23'))
+      .replace('  tab to queue message', '  ? for shortcuts');
+    case 'agy': return body.replace('⣻  Working...', '  Done').replace('esc to cancel', draft ? '             ' : '? for shortcuts');
+    case 'mimo': return body.replace('▣  Build · MiMo-Example', '▣  Build · MiMo-Example · 4s')
+      .replace('🛸∙˙·∙˙          esc interrupt', '12K/944K (1%)');
+    case 'qoder': return body.replace(' ⠸ Generating... (esc to cancel, 4s)', '                                    ');
+  }
+}
+
+it('clears a retained Codex draft after Tab and observes its late receipt across person input', async () => {
+  const f = recordedSession('codex', size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  const state = () => mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state;
+  const reply = 'my own reply';
+  let editor = '';
+  let person: Promise<string> | undefined;
+  f.bytes(frame('codex'));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  f.observed.write = data => {
+    if (data === '\t') {
+      f.bytes(finished('codex', editor));
+      person = f.session.write(reply, { humanInput: true });
+    } else if (data === batch.line) {
+      editor += data;
+      f.bytes(frame('codex', editor));
+    } else {
+      editor = data === '\x15' ? '' : editor + data;
+      f.bytes(finished('codex', editor));
+    }
+  };
+  await mail.tick();
+  await person;
+  expect(editor).toBe(reply);
+  expect(state()).toBe('waiting');
+  f.bytes(frame('codex', editor, batch.line));
+  await mail.tick();
+  expect(state()).toBe('nudged');
+  expect(f.writes).toEqual([batch.line, '\t', '\x15', reply]);
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+});
+
+it.each(agents)('%s delivers the staged mail once when the turn finishes just before a person types', async agent => {
+  const f = recordedSession(agent, size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  const reply = 'my own reply';
+  const submitted: string[] = [];
+  let editor = '';
+  let person: Promise<string> | undefined;
+  f.bytes(frame(agent).replace('• Working (4s • esc to interrupt)', '• Still answering'));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  f.observed.write = data => {
+    if (data === '\r') { submitted.push(editor); editor = ''; }
+    else editor += data;
+    if (data === batch.line) {
+      f.bytes(frame(agent, editor).replace('  tab to queue message', '  ? for shortcuts'));
+      f.bytes(finished(agent, editor));
+      person = f.session.write(reply, { humanInput: true });
+    } else f.bytes(finished(agent, editor));
+  };
+  await mail.tick();
+  await person;
+  expect.soft(editor).toBe(reply);
+  await f.session.write('\r');
+  await mail.tick();
+  expect(submitted).toEqual([batch.line, reply]);
+  expect(f.writes).toEqual([batch.line, '\r', reply, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+});
+
+it.each([
+  ['a changed draft', () => finished('codex', batch.line + ' plus my text')],
+  ['a partial echo', () => finished('codex', batch.line.slice(0, -1))],
+  ['a trailing space', () => finished('codex', batch.line + ' ')],
+  ['a cursor inside the line', () => finished('codex', batch.line) + '\x1b[1D'],
+  ['a queue hint on different text', () => frame('codex', batch.line + 'x')],
+] as const)('Codex preserves %s when releasing the input slot', async (_case, repaint) => {
+  const f = recordedSession('codex', size);
+  f.bytes(frame('codex'));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  f.observed.write = () => f.bytes(repaint());
   expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
   expect(f.writes).toEqual([batch.line]);
 });
@@ -184,6 +277,18 @@ it('keeps idle Codex mail waiting through an unrecognised repaint after Enter', 
 });
 
 const enterAgents = ['qoder', 'agy', 'mimo'] as const;
+it.each(enterAgents)('%s rechecks ownership and focus when a busy draft reaches the idle editor', async agent => {
+  const f = recordedSession(agent, size);
+  f.bytes(frame(agent));
+  await f.session.snapshot();
+  f.session.nudgeState(0, undefined, true);
+  f.observed.write = () => f.bytes(finished(agent, batch.line) + '\x1b[1;1H');
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  f.bytes(finished(agent, batch.line + ' '));
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  expect(f.writes).toEqual([batch.line]);
+});
+
 it.each(enterAgents)('%s leaves the body unwritten while a menu owns the cursor', async agent => {
   const f = recordedSession(agent, size);
   f.bytes(frame(agent, '', '', false, ['Menu filter']) + '\x1b[1;6H');

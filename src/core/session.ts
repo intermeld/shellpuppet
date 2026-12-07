@@ -75,10 +75,13 @@ interface MailNudge {
   ids: string[];
 }
 interface MailAttempt extends MailNudge {
+  startedQueued: boolean;
   queued: boolean;
   editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
+  /** The retained editor has been cleared after Tab. Only its queue receipt still matters. */
+  receiptOnly?: boolean;
   lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
   cancelled?: { clearOutput?: number };
   audited: boolean;
@@ -1500,7 +1503,10 @@ export class Session implements WaitTarget {
     return module.programs.some(pattern => pattern === program || module.matchesProgram?.(pattern, program) === true);
   }
 
-  get hasUnconfirmedMail(): boolean { return this.unconfirmedNudge?.editRevision === this.promptInputRevision; }
+  get hasUnconfirmedMail(): boolean {
+    const attempt = this.unconfirmedNudge;
+    return attempt !== undefined && (attempt.receiptOnly === true || attempt.editRevision === this.promptInputRevision);
+  }
 
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
   deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
@@ -1537,8 +1543,8 @@ export class Session implements WaitTarget {
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
     if (await this.flushMailBefore(deadline) !== this.outputVersion) return { outcome: 'wait' };
-    if (this.unconfirmedNudge?.editRevision !== this.promptInputRevision) this.unconfirmedNudge = undefined;
-    const previous = this.unconfirmedNudge;
+    if (!this.hasUnconfirmedMail) this.unconfirmedNudge = undefined;
+    let previous = this.unconfirmedNudge;
     const composer = previous && this.mailComposer(previous);
     if (previous && composer && this.cancelStaleMail(previous, composer)) return { outcome: 'wait' };
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
@@ -1547,11 +1553,13 @@ export class Session implements WaitTarget {
     }
     // A delayed queue repaint can arrive on a later scan. Keep the same IDs
     // pending without retyping the body into the newly cleared editor.
-    if (previous?.lastKey?.receiptBefore !== undefined && !composer?.exact) {
-      if (batch === null || batch.ids.some(id => previous.ids.includes(id))) return { outcome: 'wait' };
+    if (previous?.lastKey?.receiptBefore !== undefined && (previous.receiptOnly || !composer?.exact)) {
+      const pendingIds = previous.ids;
+      if (batch === null || batch.ids.some(id => pendingIds.includes(id))) return { outcome: 'wait' };
       // All those IDs have left the waiting batch (for example, the agent
       // read them). A new batch can now use the available composer.
       this.unconfirmedNudge = undefined;
+      previous = undefined;
     }
     // A finishing Hermes turn can move the pasted line into its idle composer
     // after Tab. Unrelated output tells us nothing about that handoff.
@@ -1599,7 +1607,7 @@ export class Session implements WaitTarget {
       // A stable editor can outlive a work indicator. Wait for the typed
       // footer before choosing between its idle and busy submit keys.
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
-      attempt = { ...batch, queued: state.queued, editRevision: this.promptInputRevision,
+      attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
         placeholdersBefore, needsDraft, audited: false };
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
       deadline += delay;
@@ -1609,9 +1617,20 @@ export class Session implements WaitTarget {
     // A failed key write can also leave the complete body in the composer.
     this.unconfirmedNudge = attempt;
     const firstKey = !attempt.lastKey;
-    let result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, resume ? onWrite : undefined);
-    if (result === 'exact' && firstKey) {
-      result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
+    let result: 'sent' | 'exact' | 'wait' | undefined;
+    try {
+      result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, resume ? onWrite : undefined);
+      if (result === 'exact' && firstKey) {
+        result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
+      }
+    } finally {
+      if (result !== 'sent' && (attempt.lastKey || result === undefined) && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
+        await this.flushMailBefore(performance.now() + settleMs) === this.outputVersion &&
+        attempt.editRevision === this.promptInputRevision) {
+        const final = this.mailComposer(attempt);
+        if (this.mailDraftCleared(attempt, final)) result = 'sent';
+        else if (final.stagedDraft && !this.answerablePrompt(this.renderer.snapshot().screen)) this.clearStagedMail(attempt);
+      }
     }
     if (result === 'sent') {
       this.unconfirmedNudge = undefined;
@@ -1660,16 +1679,32 @@ export class Session implements WaitTarget {
     } finally { clearTimeout(timer); }
   }
 
+  /** Called on a freshly proved exact draft, still inside its serialised input slot. */
+  private clearStagedMail(attempt: MailAttempt): void {
+    this.pty.write('\x15');
+    this.reportInputRevision++;
+    if (attempt.lastKey?.receiptBefore !== undefined) attempt.receiptOnly = true;
+    else this.unconfirmedNudge = undefined;
+  }
+
   private async submitMailNudge(attempt: MailAttempt, deadline: number, settleMs: number,
     mayQueue: () => boolean, onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
+    const staged = attempt.startedQueued && !attempt.lastKey && this.agentModule?.nudge?.stagedDraft !== undefined;
+    // Give the final read its own drain budget. The key or clear must use
+    // the current editor, including a repaint at the end of the paste window.
+    const drainUntil = staged ? deadline + settleMs : deadline;
     let before;
     for (;;) {
-      if (await this.flushMailBefore(deadline) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
+      if (await this.flushMailBefore(drainUntil) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
       this.refuseIfEnded();
       before = this.mailComposer(attempt);
       if (this.cancelStaleMail(attempt, before)) return 'wait';
       if (this.mailDraftCleared(attempt, before)) return 'sent';
-      if (!before.safe || (before.queued && !mayQueue()) || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
+      if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
+      if ((before.queued && !mayQueue()) || (staged && !before.exact && performance.now() >= deadline)) {
+        if (staged && before.stagedDraft) this.clearStagedMail(attempt);
+        return 'wait';
+      }
       if (attempt.lastKey) {
         if (!before.exact) return 'wait';
         // A different turn can start over the still-visible draft after an
@@ -1677,14 +1712,14 @@ export class Session implements WaitTarget {
         if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
         break;
       }
-      const requiresEcho = before.queued && this.agentModule?.nudge?.queuedLine !== undefined;
+      const requiresEcho = (before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined;
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
       attempt.needsDraft = true;
       await new Promise(resolve => setTimeout(resolve, Math.min(deadline - performance.now(), NUDGE_SUBMIT_POLL_MS)));
     }
-    if (performance.now() >= deadline) return 'wait';
+    if (performance.now() >= drainUntil) return 'wait';
     attempt.queued = before.queued;
     const output = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
@@ -1721,13 +1756,16 @@ export class Session implements WaitTarget {
     const safe = !hasNudgePrompt(view.rows, this.agentModule!, view.viewportRows, view.styled) && !this.getStalled();
     const reading = safe ? module.readiness(view) : 'unknown';
     const needsQueue = reading === 'busy' || reading === 'queue';
-    // A distinct queue key with a line-specific receipt commits this attempt
-    // to the queue, even if the idle composer reappears on a later scan.
-    const keepQueue = attempt.queued && module.queueKey !== undefined && module.queuedLine !== undefined;
-    const queued = keepQueue || (reading === 'unknown' ? attempt.queued : needsQueue);
-    const exact = safe && module.readiness({ ...view, expectedDraft: attempt.line,
-      queueDraft: queued && module.queueKey !== undefined }) === 'ready';
-    const ownDraft = exact || (safe && attempt.placeholdersBefore !== undefined &&
+    const inspectDraft = attempt.startedQueued ? module.stagedDraft : undefined;
+    const stagedDraft = safe ? inspectDraft?.(view, attempt.line) : undefined;
+    // A completion can change the first key. Once a key has been sent,
+    // retries and confirmation belong to that key's delivery path.
+    const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
+      : (reading === 'unknown' ? attempt.queued : needsQueue);
+    const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
+      safe && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
+        requireDraftEnd: attempt.startedQueued && module.queuedLine !== undefined }) === 'ready';
+    const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore));
     const acknowledged = safe && module.confirmQueued?.(view) === true;
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
@@ -1737,14 +1775,14 @@ export class Session implements WaitTarget {
       ? module.readiness({ ...view, mailbox: false }) : reading;
     const empty = safe && (observed === 'ready' || observed === 'queue' || acknowledged);
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
-    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt };
+    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft };
   }
 
   private mailDraftCleared(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
     const before = attempt.lastKey;
     if (!before || this.outputVersion === before.output) return false;
     if (before.receiptBefore !== undefined) {
-      return !before.receiptBefore && composer.safe && !composer.ownDraft && composer.receipt === true;
+      return !before.receiptBefore && composer.safe && (attempt.receiptOnly === true || !composer.ownDraft) && composer.receipt === true;
     }
     if (composer.ownDraft) {
       before.draftSeen = true;

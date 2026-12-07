@@ -119,6 +119,8 @@ export interface NudgeView {
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */
   expectedDraft?: string;
+  /** Keep the busy editor's exact cursor check when its draft reaches an idle turn. */
+  requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */
   whenBusy?: 'skip' | 'queue';
   /** Prove a draft for the distinct key that queues it during a running turn. */
@@ -189,6 +191,8 @@ export interface AgentModule {
     confirmQueued?(view: NudgeView): boolean;
     /** The busy queue paints a receipt identifying the submitted line. */
     queuedLine?(view: NudgeView, line: string): boolean;
+    /** Which key a focused, exact mailbox draft staged during a turn can take. */
+    stagedDraft?: (view: NudgeView, line: string) => 'idle' | 'queue' | 'clear' | undefined;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */
