@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Mailbox, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
 
 function fixture() {
@@ -46,4 +46,53 @@ it('keeps waiting when a notice is withdrawn before the wake runs', async () => 
   await Promise.resolve();
   const peer = box.send('peer', 'parent', 'ruling').id;
   expect((await wait)?.id).toBe(peer);
+});
+
+it.each(['peer', 'notice'] as const)('selects the live %s when the child ends just after waking a wait', async replacement => {
+  const { box, notice } = fixture();
+  const wait = box.waitForMessage('parent', { timeoutMs: 1000 });
+  notice(1);
+  queueMicrotask(() => {
+    box.end('child');
+    box.send('peer', 'parent', replacement, undefined, replacement === 'notice' ? {
+      recipient: 'parent', notice: { phase: 'first', kind: 'prompt', episode: 2, parentRevision: 1 },
+    } : undefined);
+  });
+  expect((await wait)?.text).toBe(replacement);
+});
+
+it('keeps the original timeout and sender filter after a withdrawn wake', async () => {
+  vi.useFakeTimers();
+  try {
+    const { box, notice } = fixture();
+    const received = vi.fn();
+    const wait = box.waitForMessage('parent', { from: 'child', timeoutMs: 1000 }).then(received);
+    await vi.advanceTimersByTimeAsync(900);
+    notice(1);
+    queueMicrotask(() => {
+      box.end('child');
+      box.send('peer', 'parent', 'other sender');
+    });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(received).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toHaveBeenCalledWith(undefined);
+    await wait;
+  } finally { vi.useRealTimers(); }
+});
+
+it('continues waiting for the original sender when its name changes after withdrawal', async () => {
+  const { box, notice } = fixture();
+  box.rename('child', 'delegate');
+  const wait = box.waitForMessage('parent', { from: 'delegate', timeoutMs: 1000 });
+  notice(1);
+  await new Promise<void>(resolve => queueMicrotask(() => {
+    box.withdrawNotices('pause-ended', { child: 'child' });
+    resolve();
+  }));
+  box.rename('child', 'former-delegate');
+  box.rename('peer', 'delegate');
+  box.send('peer', 'parent', 'new name holder');
+  const expected = box.send('child', 'parent', 'original sender');
+  expect((await wait)?.id).toBe(expected.id);
 });

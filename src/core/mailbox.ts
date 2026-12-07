@@ -226,9 +226,6 @@ interface StoredMessage {
 interface Waiter {
   readerId: string;
   from?: string;
-  timer?: ReturnType<typeof setTimeout>;
-  signal?: AbortSignal;
-  onAbort?: () => void;
   settle: (message: StoredMessage | undefined) => void;
 }
 
@@ -674,7 +671,7 @@ export class Mailbox extends EventEmitter {
     for (const waiter of this.waiters) {
       if (waiter.readerId !== message.toId) continue;
       if (waiter.from !== undefined && waiter.from !== message.from.id) continue;
-      waiter.settle(message.notice ? this.unreadFor(waiter.readerId, waiter.from)[0] : message);
+      waiter.settle(message);
     }
   }
 
@@ -813,64 +810,62 @@ export class Mailbox extends EventEmitter {
    * `undefined` on timeout or when the reader ends; rejects with an
    * `AbortError` when the signal fires. `from` waits for one sender only,
    * named by participant id or by the name it holds now.
+   * A synchronous consumer can respond in the same turn as the final selection.
    */
   async waitForMessage(
     readerId: string,
     opts: { from?: string; timeoutMs?: number; signal?: AbortSignal; refreshClaim?: boolean } = {},
+    onResult?: (entry: MailboxEntry | undefined) => void,
   ): Promise<MailboxEntry | undefined> {
     const { timeoutMs, signal } = opts;
     const from = opts.from === undefined || this.participants.has(opts.from)
       ? opts.from
       : this.byName.get(opts.from) ?? opts.from;
-    if (!this.participants.has(readerId)) return undefined;
+    const result = (entry?: MailboxEntry) => {
+      onResult?.(entry);
+      return entry;
+    };
+    const reader = this.participants.get(readerId);
+    if (!reader) return result();
     const waiting = this.unreadFor(readerId, from)[0];
-    if (waiting !== undefined) return Mailbox.entry(waiting);
-    if (signal?.aborted) {
-      const error = new Error('The wait for a message was aborted.');
-      error.name = 'AbortError';
-      throw error;
+    if (waiting) return result(Mailbox.entry(waiting));
+    const abortError = () => new DOMException('The wait for a message was aborted.', 'AbortError');
+    if (signal?.aborted) throw abortError();
+
+    type Wake = MailboxEntry | undefined | 'notice' | 'aborted';
+    let wake!: (value: Wake) => void;
+    const waiter: Waiter = {
+      readerId, from,
+      settle: message => wake(message?.notice ? 'notice' : message && Mailbox.entry(message)),
+    };
+    const onAbort = () => wake('aborted');
+    let timedOut = false;
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+      timedOut = true;
+      waiter.settle(this.unreadFor(readerId, from)[0]);
+    }, timeoutMs);
+    timer?.unref();
+    this.waiters.add(waiter);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      for (;;) {
+        const received = await new Promise<Wake>(resolve => { wake = resolve; });
+        if (received === 'aborted') throw abortError();
+        if (received !== 'notice') return result(received);
+        // A child can end after waking this reader. Keep the same claim, sender
+        // and deadline while looking for a replacement.
+        if (signal?.aborted) throw abortError();
+        if (this.participants.get(readerId) !== reader) return result();
+        const live = this.unreadFor(readerId, from)[0];
+        if (live) return result(Mailbox.entry(live));
+        if (timedOut) return result();
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      this.waiters.delete(waiter);
+      if (opts.refreshClaim && this.participants.get(readerId) === reader) this.touchClaim(readerId);
     }
-    return new Promise<MailboxEntry | undefined>((resolve, reject) => {
-      let done = false;
-      const waiter: Waiter = {
-        readerId,
-        from,
-        settle: (message) => {
-          if (done) return;
-          done = true;
-          if (waiter.timer !== undefined) clearTimeout(waiter.timer);
-          if (waiter.signal !== undefined && waiter.onAbort !== undefined) {
-            waiter.signal.removeEventListener('abort', waiter.onAbort);
-          }
-          if (opts.refreshClaim) this.touchClaim(readerId);
-          this.waiters.delete(waiter);
-          resolve(message === undefined ? undefined : Mailbox.entry(message));
-        },
-      };
-      if (timeoutMs !== undefined) {
-        waiter.timer = setTimeout(() => {
-          waiter.settle(this.unreadFor(readerId, from)[0]);
-        }, timeoutMs);
-        waiter.timer.unref();
-      }
-      if (signal !== undefined) {
-        const onAbort = (): void => {
-          if (done) return;
-          done = true;
-          if (waiter.timer !== undefined) clearTimeout(waiter.timer);
-          signal.removeEventListener('abort', onAbort);
-          if (opts.refreshClaim) this.touchClaim(readerId);
-          this.waiters.delete(waiter);
-          const error = new Error('The wait for a message was aborted.');
-          error.name = 'AbortError';
-          reject(error);
-        };
-        waiter.signal = signal;
-        waiter.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      this.waiters.add(waiter);
-    });
   }
 }
 

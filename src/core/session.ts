@@ -82,6 +82,7 @@ interface MailAttempt extends MailNudge {
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
   lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number };
+  cancelled?: { clearOutput?: number };
   audited: boolean;
 }
 type MailNudgeResult = { outcome: 'wait' | 'unknown' } | { outcome: 'done' } |
@@ -1537,10 +1538,7 @@ export class Session implements WaitTarget {
     if (this.unconfirmedNudge?.editRevision !== this.promptInputRevision) this.unconfirmedNudge = undefined;
     const previous = this.unconfirmedNudge;
     const composer = previous && this.mailComposer(previous);
-    if (previous?.current?.() === false) {
-      this.cancelMailDraft(previous, composer?.exact === true);
-      return { outcome: 'wait' };
-    }
+    if (previous && composer && this.cancelStaleMail(previous, composer)) return { outcome: 'wait' };
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
@@ -1617,14 +1615,21 @@ export class Session implements WaitTarget {
     return { outcome: 'wait' };
   }
 
-  private cancelMailDraft(attempt: MailAttempt, exact: boolean): void {
-    this.unconfirmedNudge = undefined;
-    // A different draft, a dialog or an incomplete echo belongs to the user.
-    // Only the exact daemon line in its unchanged composer can be cleared.
-    if (exact && attempt.editRevision === this.promptInputRevision && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+  private cancelStaleMail(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
+    if (!attempt.cancelled && attempt.current?.() !== false) return false;
+    const cancelled = attempt.cancelled ??= {};
+    const output = this.outputVersion;
+    if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
+      (cancelled.clearOutput !== undefined && cancelled.clearOutput !== output && composer.empty && !composer.ownDraft)) {
+      this.unconfirmedNudge = undefined;
+    } else if (composer.exact && cancelled.clearOutput !== output && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+      // A partial echo can finish on a later scan. Clear only the exact owned
+      // line, then wait for a repaint to confirm that the composer is empty.
       this.pty.write('\x15');
       this.reportInputRevision++;
+      cancelled.clearOutput = output;
     }
+    return true;
   }
 
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
@@ -1653,10 +1658,7 @@ export class Session implements WaitTarget {
       if (await this.flushMailBefore(deadline) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
       this.refuseIfEnded();
       before = this.mailComposer(attempt);
-      if (attempt.current?.() === false) {
-        this.cancelMailDraft(attempt, before.exact);
-        return 'wait';
-      }
+      if (this.cancelStaleMail(attempt, before)) return 'wait';
       if (this.mailDraftCleared(attempt, before)) return 'sent';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
       if (attempt.lastKey) {
@@ -1685,6 +1687,7 @@ export class Session implements WaitTarget {
     while (performance.now() < confirmUntil) {
       if (await this.flushMailBefore(confirmUntil) !== this.outputVersion) return 'wait';
       const after = this.mailComposer(attempt);
+      if (this.cancelStaleMail(attempt, after)) return 'wait';
       if (this.mailDraftCleared(attempt, after)) return 'sent';
       if (this.outputVersion !== output && after.safe && !after.ownDraft &&
         ((!before.queued && after.busy) || (attempt.queued && !before.acknowledged && after.acknowledged))) return 'sent';
