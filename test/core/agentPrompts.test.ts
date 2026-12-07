@@ -125,6 +125,34 @@ describe('fitting blue OpenCode question panel', () => {
       expect(detectPrompt(after.screen, 'opencode', after.rows, renderer.promptStyles(after.lines))).toBeNull();
     } finally { await renderer.dispose(); }
   });
+
+  const blue = '\x1b[38;2;118;153;254m';
+  const white = '\x1b[38;2;255;255;255m';
+  const grey = '\x1b[38;2;128;128;128m';
+  it.each([
+    { state: 'focused label continues in body ink', first: [white + 'with a smooth face'], second: [], selected: undefined },
+    { state: 'another label continues in focus ink', first: [], second: [blue + 'with a folded edge'], selected: undefined },
+    { state: 'all label rows match', first: [blue + 'with a smooth face', blue + 'and rounded edges'],
+      second: [white + 'with a folded edge'], selected: 0 },
+    { state: 'part of a continuation is repainted', first: [blue + 'with a smooth ' + white + 'face'], second: [], selected: undefined },
+    { state: 'continuation has no panel styling', first: ['\x1b[0mwith a smooth face'], second: [], selected: undefined },
+    { state: 'label ink follows a grey description', first: [grey + 'Inspect the sample.', blue + 'Check its edges.'], second: [], selected: undefined },
+  ])('checks wrapped option labels when $state', async ({ first, second, selected }) => {
+    const continuation = (text: string) => '  \x1b[48;2;20;20;20m\x1b[38;2;35;52;75m┃     ' + text + '\x1b[0m';
+    const frame = materialMenu([1]).flatMap(row => {
+      if (row.includes(materialOptions[0])) return [row, ...first.map(continuation)];
+      if (row.includes(materialOptions[1])) return [row, ...second.map(continuation)];
+      return [row];
+    });
+    const renderer = new ScreenRenderer({ cols: 89, rows: frame.length, agent: 'opencode' });
+    try {
+      await renderer.write(frame.join('\r\n'));
+      const screen = renderer.snapshot();
+      const prompt = detectPrompt(screen.screen, 'opencode', screen.rows, renderer.promptStyles(screen.lines));
+      expect(prompt?.basis).toBe('footer');
+      expect(prompt?.selectedOption).toBe(selected);
+    } finally { await renderer.dispose(); }
+  });
 });
 
 describe('clipped OpenCode question panels', () => {
