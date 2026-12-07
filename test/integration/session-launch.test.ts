@@ -1,9 +1,49 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { SessionOptions } from '../../src/core/types.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
+
+it('sets the mailbox switch only for an effective interactive channel launch', async () => {
+  const home = makeTempHome();
+  const channel = { name: 'channel', command: process.execPath, agent: 'claude', mailboxChannel: 'development',
+    args: ['--', '-p'], cwd: home, shell: false };
+  const { config, problems } = parseDaemonConfig({ launcher: { sessionLaunch: ['desk'], profiles: [
+    channel, { name: 'plain', command: process.execPath, args: ['--print'], cwd: home, shell: false },
+  ] } });
+  expect(problems).toEqual([]);
+  const launcher = config.launcher!;
+  const base = launcher.profiles[0]!;
+  // Embedded daemons can supply prepared profiles directly.
+  launcher.profiles.push({ ...base, name: 'late', args: ['--', ...base.args] },
+    { ...base, name: 'print', args: [...base.args.slice(0, 2), '--print'] });
+  const spawned: SessionOptions[] = [];
+  const td: TestDaemon = await startTestDaemon({ home, launchProfiles: launcher, messaging: { enabled: true, allow: [] },
+    daemonEnv: { SHELLPUPPET_MAILBOX_CHANNEL: '1' }, dashboardSessionFactory(options) {
+      spawned.push(options);
+      return td.daemon['manager'].create({ ...options, command: process.execPath, args: ['-e', '0'] });
+    } });
+  try {
+    const grant = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
+    expect(grant.status).toBe(201);
+    const headers = { 'x-shellpuppet-claim': String(grant.body.claimId), 'x-shellpuppet-claim-secret': String(grant.body.secret) };
+    const launch = (profile: string) => api(td.port, td.token, '/launcher/launch', { headers, body: { profile } });
+    const late = await launch('late');
+    expect(late.status).toBe(400);
+    expect(late.body.error).toContain('terminator');
+    const print = await launch('print');
+    expect(print.status).toBe(400);
+    expect(print.body.error).toContain('interactive');
+    expect(spawned).toHaveLength(0);
+    expect((await launch('channel')).status).toBe(200);
+    expect((await launch('plain')).status).toBe(200);
+    expect(spawned[0]).toMatchObject({ args: ['--dangerously-load-development-channels', 'server:shellpuppet', '--', '-p'],
+      env: { SHELLPUPPET_MAILBOX_CHANNEL: '1' } });
+    expect(spawned[1]?.env?.['SHELLPUPPET_MAILBOX_CHANNEL']).toBeUndefined();
+  } finally { await td.stop(); }
+});
 
 describe('session launch grants', () => {
   const home = makeTempHome();

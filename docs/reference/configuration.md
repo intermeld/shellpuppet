@@ -717,7 +717,11 @@ is open, including when channel notifications are off. Disconnect starts a full
 idle period. Explicit release frees the name immediately.
 
 For a launcher profile with `"agent": "claude"`, `mailboxChannel` accepts
-`"development"` or `"plugin"`. It adds the corresponding channel flags and sets
+`"development"` or `"plugin"`. The launcher puts the channel flags before the
+profile arguments. A `--` terminator leaves the remaining arguments literal.
+Channel profiles require an interactive launch, including on resume. Print
+mode (including `-p`, `--print` and `-cp`), help, version and `--init-only`
+are config errors. The launcher sets
 `SHELLPUPPET_MAILBOX_CHANNEL=1` for that launch. Omit it for ordinary typed
 delivery. See the [mailbox channel launch instructions](mcp.md#mailbox-channels).
 

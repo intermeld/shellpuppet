@@ -1,10 +1,12 @@
+import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { z } from 'zod';
 import { expect, it, onTestFinished } from 'vitest';
 import { WebSocket } from 'ws';
-import { api, eventually, repoRoot, startTestDaemon } from './helpers.js';
+import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
 async function mcp(home: string, env: Record<string, string> = {}, name = 'claude-code') {
@@ -17,6 +19,24 @@ async function mcp(home: string, env: Record<string, string> = {}, name = 'claud
     args: [join(repoRoot, 'dist/mcp/index.js')], env: { SHELLPUPPET_HOME: home, ...env }, stderr: 'pipe' }));
   onTestFinished(() => client.close());
   return { client, events, call: (name: string, args = {}) => client.callTool({ name, arguments: args }) };
+}
+
+const readyFrame = z.object({ type: z.literal('mailbox-ready'), ticket: z.string().optional() });
+const nudgeFrame = z.object({ type: z.literal('mailbox-nudge'), content: z.string(), delivery: z.string() });
+
+async function nextFrame<T>(socket: WebSocket, schema: z.ZodType<T>) {
+  const [data] = await once(socket, 'message', { signal: AbortSignal.timeout(10_000) }) as [Buffer];
+  return schema.parse(JSON.parse(data.toString()));
+}
+
+async function openFeed(td: TestDaemon, mode: 'hold' | 'channel', headers?: Record<string, string>) {
+  const url = new URL('/events', `ws://127.0.0.1:${td.port}`);
+  url.searchParams.set('token', td.token);
+  url.searchParams.set('mailbox', mode);
+  const socket = new WebSocket(url, { headers });
+  onTestFinished(() => socket.terminate());
+  const ready = await nextFrame(socket, readyFrame);
+  return { socket, ticket: ready.ticket };
 }
 
 it('delivers the same nudge to stdio, then resumes typing after disconnect', async () => {
@@ -47,14 +67,7 @@ it('delivers the same nudge to stdio, then resumes typing after disconnect', asy
 
 it('types a waiting batch if its feed drops before confirming the stdio write', async () => {
   const f = await mailFixture();
-  const url = new URL('/events', `ws://127.0.0.1:${f.td.port}`);
-  url.searchParams.set('token', f.td.token);
-  url.searchParams.set('mailbox', 'channel');
-  const socket = new WebSocket(url, { headers: f.recipient });
-  onTestFinished(() => socket.terminate());
-  await new Promise<void>((resolve, reject) => {
-    socket.once('message', () => resolve()); socket.once('error', reject);
-  });
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
   const mail = await f.send();
   socket.once('message', () => socket.terminate());
   await f.tick();
@@ -63,6 +76,86 @@ it('types a waiting batch if its feed drops before confirming the stdio write', 
   echoBeforeSubmit(f.session);
   await f.confirmed(mail.id);
   expect(f.input()).toContain(mail.line);
+});
+
+it('binds a ticket to exactly one concurrent creation and refuses later replay', async () => {
+  const td = await startTestDaemon({ messaging: { enabled: true, allow: [] } });
+  onTestFinished(() => td.stop());
+  const { socket, ticket } = await openFeed(td, 'hold');
+  expect(typeof ticket).toBe('string');
+  const claim = (name: string) => api(td.port, td.token, '/messages/claims', { body: { name, mailboxTicket: ticket } });
+  const attempts = await Promise.all([claim('reader-one'), claim('reader-two')]);
+  expect(attempts.map(attempt => attempt.status).sort()).toEqual([201, 409]);
+  const id = String(attempts.find(attempt => attempt.status === 201)!.body.claimId);
+  expect(td.daemon['mailboxFeeds'].holds(id)).toBe(true);
+  expect((await claim('reader-three')).status).toBe(409);
+  socket.terminate();
+  await eventually(() => !td.daemon['mailboxFeeds'].holds(id));
+  expect((await claim('reader-four')).status).toBe(409);
+});
+
+it('delivers only to the newest channel client for one session', async () => {
+  const f = await mailFixture();
+  const { socket: first } = await openFeed(f.td, 'channel', f.recipient);
+  const retired = once(first, 'close');
+  let oldWrites = 0;
+  first.on('message', () => oldWrites++);
+  const { events } = await mcp(f.home, { SHELLPUPPET_MAILBOX_CHANNEL: '1', SHELLPUPPET_SESSION: f.session.id,
+    SHELLPUPPET_SESSION_TOKEN: f.recipient['x-shellpuppet-session-token'],
+    SHELLPUPPET_DAEMON_INSTANCE: f.td.daemon['instanceId'] });
+  await retired;
+  const mail = await f.send();
+  await f.confirmed(mail.id);
+  expect(events).toEqual([{ content: mail.line }]);
+  expect(oldWrites).toBe(0);
+  expect(f.input()).toBe('');
+});
+
+it('requires a fresh receipt when a connection is replaced during a write', async () => {
+  const f = await mailFixture();
+  const first = await openFeed(f.td, 'channel', f.recipient);
+  const mail = await f.send();
+  const offered = nextFrame(first.socket, nudgeFrame);
+  const originalWrite = f.tick();
+  const oldFrame = await offered;
+  expect(oldFrame.content).toBe(mail.line);
+  const next = await openFeed(f.td, 'channel', f.recipient);
+  await originalWrite;
+  const state = () => f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })[0]?.state;
+  expect(state()).toBe('waiting');
+  const retry = nextFrame(next.socket, nudgeFrame);
+  const nextWrite = f.tick();
+  const frame = await retry;
+  expect(frame.content).toBe(mail.line);
+  expect(frame.delivery).not.toBe(oldFrame.delivery);
+  next.socket.send(oldFrame.delivery);
+  const processed = once(next.socket, 'pong');
+  next.socket.ping();
+  await processed;
+  expect(state()).toBe('waiting');
+  next.socket.send(frame.delivery);
+  await nextWrite;
+  expect(state()).toBe('nudged');
+  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[mail.id]]);
+  expect(f.input()).toBe('');
+});
+
+it('ends pending channel delivery when the recipient exits during a write', async () => {
+  const f = await mailFixture();
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const mail = await f.send();
+  const offered = nextFrame(socket, nudgeFrame);
+  const writing = f.tick();
+  expect((await offered).content).toBe(mail.line);
+  const closed = once(socket, 'close');
+  writeFileSync(join(f.home, 'nudge-fixture-finished'), '');
+  await closed;
+  await writing;
+  await f.tick();
+  expect(f.td.daemon['mailbox'].log().find(entry => entry.id === mail.id)?.state).toBe('not-delivered');
+  expect(f.td.daemon['mailboxFeeds'].channel(f.session.id)).toBe(false);
+  expect(f.audit('nudge')).toEqual([]);
+  expect(f.input()).toBe('');
 });
 
 it.each([false, true])('keeps only the creating connection’s claim live, channel enabled=%s', async enabled => {
