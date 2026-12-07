@@ -32,7 +32,7 @@ import { ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
 import { decisionForReport, REPORT_REPAINT_GRACE_MS, type PromptCellRow } from './promptText.js';
-import { detectPrompt, createPromptReader, StalePromptGuard } from './promptDetector.js';
+import { detectPrompt, createPromptReader, hasNudgePrompt, StalePromptGuard } from './promptDetector.js';
 import { waitFor } from './waiter.js';
 import { readinessFor, trackReadiness, waitUntilReady } from './readiness.js';
 import type { Readiness } from './readiness.js';
@@ -1703,8 +1703,8 @@ export class Session implements WaitTarget {
       const after = this.mailComposer(attempt);
       if (this.cancelStaleMail(attempt, after)) return 'wait';
       if (this.mailDraftCleared(attempt, after)) return 'sent';
-      if (this.outputVersion !== output && after.safe && !after.ownDraft &&
-        ((!before.queued && after.busy) || (attempt.queued && !before.acknowledged && after.acknowledged))) return 'sent';
+      if (attempt.lastKey.receiptBefore === undefined && this.outputVersion !== output && after.safe && !after.ownDraft &&
+        (after.turnStarted || (attempt.queued && !before.acknowledged && after.acknowledged))) return 'sent';
       exact = after.exact;
       observed = this.outputVersion;
       const remaining = confirmUntil - performance.now();
@@ -1716,20 +1716,28 @@ export class Session implements WaitTarget {
   }
 
   private mailComposer(attempt: MailAttempt) {
-    const view = this.nudgeView();
+    const view = { ...this.nudgeView(), mailbox: true };
     const module = this.agentModule!.nudge!;
-    const reading = module.readiness(view);
-    const busy = reading === 'busy' || reading === 'queue';
-    const queued = reading === 'unknown' ? attempt.queued : busy;
-    const safe = !this.getStalled() && !detectPrompt(view.rows.join('\n'), this.agent, view.viewportRows, view.styled);
+    const safe = !hasNudgePrompt(view.rows, this.agentModule!, view.viewportRows, view.styled) && !this.getStalled();
+    const reading = safe ? module.readiness(view) : 'unknown';
+    const needsQueue = reading === 'busy' || reading === 'queue';
+    // A distinct queue key with a line-specific receipt commits this attempt
+    // to the queue, even if the idle composer reappears on a later scan.
+    const keepQueue = attempt.queued && module.queueKey !== undefined && module.queuedLine !== undefined;
+    const queued = keepQueue || (reading === 'unknown' ? attempt.queued : needsQueue);
     const exact = safe && module.readiness({ ...view, expectedDraft: attempt.line,
       queueDraft: queued && module.queueKey !== undefined }) === 'ready';
     const ownDraft = exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore));
     const acknowledged = safe && module.confirmQueued?.(view) === true;
-    const empty = safe && (reading === 'ready' || reading === 'queue' || acknowledged);
-    const receipt = module.queuedLine?.(view, attempt.line);
-    return { busy, queued, safe, exact, ownDraft, empty, acknowledged, receipt };
+    const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
+    // After an idle Enter, the original composer can visibly clear or start a
+    // turn. A missing idle trailer alone supplies neither observation.
+    const observed = needsQueue && attempt.lastKey && !attempt.queued
+      ? module.readiness({ ...view, mailbox: false }) : reading;
+    const empty = safe && (observed === 'ready' || observed === 'queue' || acknowledged);
+    const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
+    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt };
   }
 
   private mailDraftCleared(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
@@ -1828,7 +1836,7 @@ export class Session implements WaitTarget {
     }
     const verdict = nudgeVerdict(this.agentModule, {
       ...view,
-      whenBusy,
+      whenBusy, mailbox,
       stall: this.getStalled(),
       unchangedMs: now - (pane === undefined ? this.lastChangeAt() : this.nudgeComposerSince),
       composerUnchangedMs: now - this.nudgeComposerSince,

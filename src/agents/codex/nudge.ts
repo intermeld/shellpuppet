@@ -16,6 +16,10 @@ const SHORTCUTS = /^\s*(?:← for agents\s+·\s+)?\? for shortcuts\s*$/u;
 const BUSY_SHORTCUTS = /^ {2}(?:← for agents · )?\? for shortcuts(?: +⚠ \d+ warnings? · f2 to view)?$/u;
 const TAB_HINT = '  tab to queue message';
 const WORKING = /^• Working \([^)]*esc to interrupt\)/u;
+const COMPLETED = /^ {2}Worked for \d+[a-z]+(?: \d+[a-z]+)* • \d{2}:\d{2}$/u;
+const QUOTA = /^ +⚠ weekly limit: \d+% left · \/status$/u;
+const WELCOME = /^ {2}>_ OpenAI Codex \(v[\d.]+\)$/u;
+const QUOTA_NOTICE = /^⚠ Heads up, you have less than \d+% of your weekly limit left\. Run \/status for a breakdown\.$/u;
 
 export function composerBlock(rows: readonly string[]): string {
   const at = lastMatchingRow(rows, /^› /u);
@@ -29,7 +33,7 @@ export function idlePane(view: NudgeView, mailbox?: boolean): string | undefined
   const at = view.cursor.y;
   const row = view.styled?.[at];
   const below = view.rows.slice(at + 3).filter(text => text.trim() !== '');
-  if (row?.text !== '› ' + PLACEHOLDER || !placeholderInk(row) || view.rows[at + 1] !== '' ||
+  if (row?.text !== '› ' + PLACEHOLDER || !dimInk(row) || view.rows[at + 1] !== '' ||
     !MODEL_STATUS.test(view.rows[at + 2] ?? '') ||
     !(below.length === 0 || (below.length === 1 && BUSY_SHORTCUTS.test(below[0]!)))) return undefined;
   return composerBlock(view.rows);
@@ -53,23 +57,41 @@ function isFooter(line: StyledLine, below: readonly StyledLine[]): boolean {
   return below.every((row) => row.text.trim() === '' || SHORTCUTS.test(row.text) || BUSY_SHORTCUTS.test(row.text));
 }
 
-function placeholderInk(line: StyledLine): boolean {
+function dimInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
 }
 
+/** The latest turn must have ended, or the initial welcome must still be on screen. */
+function idleTurn(view: NudgeView, composer: number): boolean {
+  let end = composer - 1;
+  while (end >= 0 && (!view.rows[end]!.trim() || QUOTA.test(view.rows[end]!))) end--;
+  if (end < 0) return false;
+  const trailer = view.styled?.[end];
+  if (trailer && COMPLETED.test(trailer.text) && dimInk(trailer)) return true;
+  const history = view.rows.slice(0, end + 1);
+  const help = history.indexOf('  /review - review any changes and find issues');
+  if (help < 0 || !history.slice(0, help).some(row => WELCOME.test(row)) || history.some(row => row.startsWith('› '))) return false;
+  return history.slice(help + 1).every(row => !row.trim() || row === '• Daybreak is on for new turns.' || QUOTA_NOTICE.test(row));
+}
+
 export function readiness(view: NudgeView): NudgeReadiness {
   const at = lastMatchingRow(view.rows, /^› /u);
+  if (at < 0) return 'unknown';
   const status = view.rows.findIndex((row, i) => i > at && MODEL_STATUS.test(row));
   const hints = view.rows.slice(status + 1).filter(row => row.trim() !== '');
   const busyFooter = status > at && hints.length <= 1 &&
     (hints.length === 0 || hints[0] === TAB_HINT || BUSY_SHORTCUTS.test(hints[0]!));
   const tab = hints[0] === TAB_HINT;
-  const active = at >= 0 && busyFooter && (tab || view.rows.slice(0, at).some(row => WORKING.test(row)));
+  const active = busyFooter && (tab || view.rows.slice(0, at).some(row => WORKING.test(row)));
   const editor = view.cursor;
   const queue = active && editor !== undefined && (view.expectedDraft === undefined
     ? editor.y === at && editor.x === 2 && hints[0] !== TAB_HINT
     : hints[0] === TAB_HINT && editor.y >= at && editor.y < status);
+  if (view.mailbox && (view.queueDraft || !idleTurn(view, at))) {
+    if (view.expectedDraft === undefined) return idlePane(view, true) !== undefined ? 'queue' : 'busy';
+    if (!view.queueDraft || !queue || !tab) return 'busy';
+  }
   // The hint stays up while the work line repaints between steps. Enter at
   // this point would steer the current turn.
   if (active && tab && (!view.queueDraft || !queue || view.whenBusy === 'skip')) return 'busy';
@@ -81,7 +103,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
       return at !== undefined && lines[at]?.wrapped !== true && composer.test(lines[at]?.text ?? '') ? at : undefined;
     },
     placeholder: PLACEHOLDER,
-    placeholderInk,
+    continuations: true,
+    placeholderInk: dimInk,
     matchesDraft,
     queueWhileBusy: queue,
     composerFramed: queue,

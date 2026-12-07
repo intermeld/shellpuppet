@@ -4,7 +4,7 @@
  * already settled each have to agree. This module types nothing.
  */
 import type { AgentModule, NudgeView } from '../agents/types.js';
-import { detectPrompt } from './promptDetector.js';
+import { hasNudgePrompt } from './promptDetector.js';
 import type { StyledLine } from './renderer.js';
 import type { StallState } from './types.js';
 
@@ -53,13 +53,12 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (module?.nudge === undefined) return { ready: false, reason: 'unknown' };
   const screen = viewport(observation);
   if (screen === null) return { ready: false, reason: 'unknown' };
-  const prompt = detectPrompt(screen.rows.join('\n'), module.name, observation.viewportRows, screen.styled);
-  if (prompt !== null) return { ready: false, reason: 'prompt' };
+  if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
   const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled,
     cursor: observation.cursor, untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
     expectedDraft: observation.expectedDraft, exactEmpty: observation.exactEmpty,
-    whenBusy: observation.whenBusy, queueDraft: observation.queueDraft });
+    whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };
     if (observation.expectedDraft !== undefined) return { ready: false, reason: 'busy' };

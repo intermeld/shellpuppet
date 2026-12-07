@@ -1,4 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { stringWidth } from '../../core/stringWidth.js';
 import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
@@ -40,10 +41,12 @@ export function readiness(view: NudgeView): NudgeReadiness {
       s.from === 0 && s.to === upper.length && s.fg === '#959490'));
     if (!ruled || view.whenBusy === 'skip') return 'busy';
     const row = view.styled?.[at];
-    if (!row || row.text !== rows[at]) return 'busy';
-    if (view.expectedDraft !== undefined) return row.text === ' > ' + view.expectedDraft ? 'ready' : 'busy';
+    const cursor = view.cursor;
+    if (!row || row.text !== rows[at] || cursor?.y !== at) return 'busy';
+    if (view.expectedDraft !== undefined) return row.text === ' > ' + view.expectedDraft &&
+      cursor.x === stringWidth(row.text) ? 'ready' : 'busy';
     // Ordinary input removes the grey hint and its painted insertion cell.
-    if (row.text === ' >   ' + PLACEHOLDER && placeholderInk(row) &&
+    if (cursor.x === 3 && row.text === ' >   ' + PLACEHOLDER && placeholderInk(row) &&
       row.spans.some(s => s.from === 3 && s.to === 4 && s.bg === '#95958f')) return 'queue';
     return view.whenBusy === undefined ? 'busy' : 'draft';
   }

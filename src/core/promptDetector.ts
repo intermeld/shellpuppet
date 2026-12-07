@@ -40,7 +40,7 @@ import type { StyledLine } from './renderer.js';
 import { dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
-import type { PromptRows } from '../agents/types.js';
+import type { AgentModule, PromptRows } from '../agents/types.js';
 import { identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
@@ -203,8 +203,7 @@ function isYesNo(text: string): boolean {
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
   const original = screen.split('\n');
-  const plain = original.map((line) => line.replace(/^⟦SP:selected⟧ /, ''));
-  const prompt = detectPlainPrompt(plain.join('\n'), agent, viewportRows, styled, observe);
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = readCells?.();
@@ -220,8 +219,15 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   return selected.length === 1 ? { ...prompt, selectedOption: selected[0] } : prompt;
 }
 
-function detectPlainPrompt(screen: string, agent: string, viewportRows: number | undefined, styled: readonly StyledLine[] | undefined, observe: boolean): DetectedPrompt | null {
-  const raw = screen.split('\n');
+/** A marked chooser above a running composer can still own the next input. */
+export function hasNudgePrompt(rows: readonly string[], module: AgentModule, viewportRows: number,
+  styled?: readonly StyledLine[]): boolean {
+  return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined) !== null;
+}
+
+function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
+  styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false): DetectedPrompt | null {
+  const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
   const tail = lines.slice(-TAIL_WINDOW);
@@ -263,7 +269,7 @@ function detectPlainPrompt(screen: string, agent: string, viewportRows: number |
   for (const block of blocks) {
     if (block === null) continue;
     if (block.rows.some(({ line }) => inComposer(line.index))) continue;
-    const prompt = livePrompt(block, tail, raw, rows, busy);
+    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu);
     if (prompt !== null) return prompt;
   }
 
@@ -516,7 +522,8 @@ function pointerBlock(tail: Line[], raw: string[], shapes: PromptRows[]): Block 
  * Whether a block is a prompt the program is WAITING on, and if so the
  * prompt as the consumer should see it.
  */
-function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean): DetectedPrompt | null {
+function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean,
+  guardBusyMenu: boolean): DetectedPrompt | null {
   const { rows, kind } = block;
   const blockStart = rows[0]!.line.index;
   const blockEnd = rows[rows.length - 1]!.line.index;
@@ -524,11 +531,14 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   // the block is history. (The `Press enter…` footer below the block is
   // the opposite: it confirms the prompt is live.)
   const below = tail.filter((line) => line.index > blockEnd);
-  if (below.some((line) => busy(line.text))) return null;
-
   const hasMarker = tail.some(
     (line) => line.index >= blockStart && line.index <= blockEnd && shapes.some(shape => shape.marker?.test(line.text)),
   );
+  // Input delivery must also hold for a focused numbered menu drawn directly
+  // above the spinner. Reporting a prompt keeps its usual transcript boundary.
+  const menuAboveSpinner = guardBusyMenu && kind === 'numbered' && hasMarker &&
+    below[0] !== undefined && busy(below[0].text);
+  if (!menuAboveSpinner && below.some(line => busy(line.text))) return null;
   const hasPressEnter = below.some((line) => shapes.some(shape => shape.footer?.test(line.text)));
   const nothingBelow = below.every((line) => RULE_LINE.test(line.text));
   // A question mark above the bare bar that closes an older Grok command is

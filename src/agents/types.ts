@@ -123,6 +123,8 @@ export interface NudgeView {
   whenBusy?: 'skip' | 'queue';
   /** Prove a draft for the distinct key that queues it during a running turn. */
   queueDraft?: boolean;
+  /** A mailbox submit may need a stronger turn boundary than a composer read. */
+  mailbox?: boolean;
   /** Require a blank composer or the module's exact known placeholder. */
   exactEmpty?: boolean;
 }
