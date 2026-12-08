@@ -43,11 +43,23 @@ it.each(['What changed in this repo recently?', 'Type / to browse commands, or C
   },
 );
 
-it('keeps every non-reasoning row on the cold welcome screen', async () => {
+it('keeps the exact welcome and composer while hiding the known tip', async () => {
   const view = await paint('cold-welcome');
   const filtered = hideReasoning(view.styled, signature)!;
-  expect(filtered.hiddenLines).toBe(0);
-  expect(filtered.lines).toEqual(view.rows);
+  expect(filtered.lines).toContain(view.rows[18]);
+  expect(filtered.lines).not.toContain(view.rows[19]);
+  for (const row of [21, 22, 23, 24]) expect(filtered.lines).toContain(view.rows[row]);
+});
+
+it('hides unknown reasoning text painted as a tip', async () => {
+  const view = await paint('cold-welcome');
+  const text = '✦ Tip: private reasoning about a key';
+  const styled = view.styled.map((line, index) => index === 19 ? {
+    ...line, text, spans: line.spans.map(span => ({ ...span, to: text.length })),
+  } : line);
+  const filtered = hideReasoning(styled, signature)!;
+  expect(filtered.lines).not.toContain(text);
+  expect(filtered.lines).toContain(view.rows[18]);
 });
 
 it('still hides a reasoning block above the cold welcome banner', async () => {
