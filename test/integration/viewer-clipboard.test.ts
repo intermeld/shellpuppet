@@ -70,7 +70,7 @@ it('copies OSC 52 output only after interacting with the focused viewer or dashb
         await emit('a');
         await expect.poll(read).toBe('pane copy ✓');
         expect(await evaluate("document.querySelector('#copy-notice:not([hidden])')?.textContent")).toContain('Copied');
-        await new Promise(resolve => setTimeout(resolve, 2100));
+        await new Promise(resolve => setTimeout(resolve, 3100));
         await emit('c');
         expect(await read()).toBe('pane copy ✓');
 
@@ -86,7 +86,7 @@ it('copies OSC 52 output only after interacting with the focused viewer or dashb
         }
         expect(await evaluate('window.fixtureReads')).toBe(0);
         expect(await evaluate('window.fixtureSends')).toEqual([]);
-        expect(await evaluate("document.querySelector('#banner').hidden")).toBe(true);
+        expect(await evaluate("document.querySelector('#banner').hidden")).toBe(false);
 
         // A keyboard gesture also authorises the empty target on a read-only link.
         await evaluate("navigator.clipboard.writeText('before key')");

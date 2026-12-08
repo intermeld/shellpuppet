@@ -37,7 +37,7 @@ window.ShellPuppetPane = (() => {
   const DEFAULT_FONT_PX = 13;
   const MAX_CLIPBOARD_BYTES = 1024 * 1024;
   const MAX_CLIPBOARD_DISPATCH_MS = 1000;
-  const CLIPBOARD_GESTURE_MS = 2000;
+  const CLIPBOARD_GESTURE_MS = 3000;
   const CLIPBOARD_KEYS = new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'ArrowUp', 'ArrowDown',
     'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
   // A printable base (including space or a supplementary character) can carry combining marks.
@@ -475,10 +475,17 @@ window.ShellPuppetPane = (() => {
     // Match the browser platform list in xterm's common/Platform.ts for selection.
     const macShiftSelection = ['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K'].includes(navigator.platform);
     let lastGesture = null;
+    let pressedInPane = false;
+    let pressedPointerId = null;
     let copyFailureShown = false;
     let copyNoticeTimer;
-    const forgetGesture = () => { lastGesture = null; };
+    const forgetGesture = () => { lastGesture = null; pressedInPane = false; pressedPointerId = null; };
     const terminalFocused = () => document.hasFocus() && document.activeElement === term.textarea;
+    const showCopyFailure = () => {
+      if (destroyed || copyFailureShown) return;
+      copyFailureShown = true;
+      showBanner('Could not copy selected text to the clipboard.');
+    };
     const recordGesture = (event) => {
       if (!event.isTrusted || !terminalFocused()) return;
       if (event.type === 'keydown') {
@@ -500,10 +507,15 @@ window.ShellPuppetPane = (() => {
       if (!lastGesture) return false;
       if (recentClipboardAge(window.performance.now() - lastGesture.eventTime) &&
           recentClipboardAge(Date.now() - lastGesture.wallTime)) return true;
-      forgetGesture();
+      lastGesture = null;
       return false;
     };
-    const canWriteClipboard = () => !destroyed && terminalFocused() && hasRecentGesture();
+    const canWriteClipboard = () => {
+      if (destroyed || !terminalFocused()) return false;
+      if (hasRecentGesture()) return true;
+      showCopyFailure();
+      return false;
+    };
     const startShiftSelection = (event) => {
       if (!event.isTrusted || event.button !== 0 || !event.shiftKey || term.modes.mouseTrackingMode === 'none') return;
       // xterm chooses the drag mode on mousedown. Let its macOS handlers see
@@ -527,10 +539,7 @@ window.ShellPuppetPane = (() => {
       try {
         await navigator.clipboard.writeText(text);
       } catch {
-        if (!destroyed && !copyFailureShown) {
-          copyFailureShown = true;
-          showBanner('Could not copy selected text to the clipboard.');
-        }
+        showCopyFailure();
         return;
       }
       if (destroyed || !elements.copyNotice) return;
@@ -538,11 +547,31 @@ window.ShellPuppetPane = (() => {
       clearTimeout(copyNoticeTimer);
       copyNoticeTimer = setTimeout(() => { elements.copyNotice.hidden = true; }, 1500);
     };
-    // Use just one press event. A compatibility mousedown after a touch can
-    // arrive on release, well after the original pointerdown.
-    const gestureEvents = [window.PointerEvent ? 'pointerdown' : 'mousedown', 'keydown'];
+    // Count the release of a primary press that began in this pane, including
+    // a drag released outside its element. Do not treat a compatibility mouse
+    // event after touch as a new press.
+    const pointerEvents = window.PointerEvent ? ['pointerdown', 'pointerup'] : ['mousedown', 'mouseup'];
+    const startPress = (event) => {
+      if (!event.isTrusted || event.button !== 0) return;
+      pressedInPane = true;
+      pressedPointerId = window.PointerEvent ? event.pointerId : null;
+      recordGesture(event);
+    };
+    const endPress = (event) => {
+      if (!pressedInPane || !event.isTrusted || event.button !== 0 ||
+          (window.PointerEvent && event.pointerId !== pressedPointerId)) return;
+      pressedInPane = false;
+      pressedPointerId = null;
+      recordGesture(event);
+    };
+    const cancelPress = (event) => {
+      if (event.pointerId === pressedPointerId) forgetGesture();
+    };
     if (!captureMode && term.textarea) {
-      for (const type of gestureEvents) term.element.addEventListener(type, recordGesture, true);
+      term.element.addEventListener(pointerEvents[0], startPress, true);
+      window.addEventListener(pointerEvents[1], endPress, true);
+      if (window.PointerEvent) window.addEventListener('pointercancel', cancelPress, true);
+      term.element.addEventListener('keydown', recordGesture, true);
       term.element.addEventListener('paste', forgetGesture, true);
       if (macShiftSelection) term.element.addEventListener('mousedown', startShiftSelection, true);
       term.textarea.addEventListener('blur', forgetGesture);
@@ -1129,7 +1158,10 @@ window.ShellPuppetPane = (() => {
         if (destroyed) return;
         destroyed = true;
         if (!captureMode && term.textarea) {
-          for (const type of gestureEvents) term.element.removeEventListener(type, recordGesture, true);
+          term.element.removeEventListener(pointerEvents[0], startPress, true);
+          window.removeEventListener(pointerEvents[1], endPress, true);
+          if (window.PointerEvent) window.removeEventListener('pointercancel', cancelPress, true);
+          term.element.removeEventListener('keydown', recordGesture, true);
           term.element.removeEventListener('paste', forgetGesture, true);
           if (macShiftSelection) term.element.removeEventListener('mousedown', startShiftSelection, true);
           term.textarea.removeEventListener('blur', forgetGesture);
