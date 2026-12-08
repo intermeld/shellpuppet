@@ -94,7 +94,9 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
     'setInterval(() => {}, 1000);',
   ].join('\n');
   const sender = await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
-    args: [...nudgeExitArgs, '-e', parent, '--', ...nudgeExitArgs, receiver, input, state], label: 'sender', shell: false, openViewer: false } });
+    args: [...nudgeExitArgs, '-e', parent, '--', ...nudgeExitArgs, receiver, input, state,
+      ...(scenario === 'deferred finishing' ? ['--slow-finishing-paint'] : [])],
+    label: 'sender', shell: false, openViewer: false } });
   expect(sender.status).toBe(200);
   const manager = td.daemon['manager'];
   await eventually(() => manager.list().some(s => s.label === 'recipient'), 10_000);
@@ -113,10 +115,14 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
       if (!pending?.lastKey) return;
       const line = pending.line;
       expect(session.nudgeReadyWithLine(line)).toBe(false);
-      // Inspect the pre-Tab frame once more while the real repaints are buffered.
-      await tick();
+      // Release the deferred repaint before scanning again. A silent Tab is
+      // eligible for another delivery after its grace period expires.
       expect(writes.mock.calls.map(([data]) => data)).toEqual([line, '\t']);
       pty.resume();
+      await eventually(async () => {
+        await session.snapshot();
+        return session.nudgeReadyWithLine(line);
+      }, 10_000, 10, 'deferred Hermes repaint');
       scan = tick;
     };
   }
