@@ -3364,7 +3364,7 @@ export class Daemon {
       }
       if (session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
       if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
-      if (phase === 'before' ? !current?.ready || current.queued !== queued :
+      if (phase === 'before' ? !current?.ready || current.queued !== queued || current.suggestion !== state.suggestion :
         !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {
         failedCheck = 'line-not-seen'; return false;
       }
@@ -3372,7 +3372,7 @@ export class Daemon {
     };
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
-        () => failedCheck, schedule, queued, state.suggestion);
+        () => failedCheck, schedule, queued, state.suggestion !== undefined);
       if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
       if (result.startsWith('aborted-')) {
         const reason = result.slice('aborted-'.length);

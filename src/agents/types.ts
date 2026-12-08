@@ -103,7 +103,7 @@ export interface StallSignature {
  * that takes a submitted line while it works (queued or handed to the turn).
  */
 /** A suggestion is replaceable text in a positively identified idle composer. */
-export type NudgeReadiness = 'ready' | 'suggestion' | 'busy' | 'queue' | 'draft' | 'unknown';
+export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
 
 /**
  * One visible viewport. Plain rows are enough for a recorded transcript.
@@ -123,8 +123,8 @@ export interface NudgeView {
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */
   expectedDraft?: string;
-  /** Read the editor after the PTY has accepted a nudge body. */
-  afterNudgePaste?: boolean;
+  /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
+  suggestionBeforePaste?: string | null;
   /** Keep the busy editor's exact cursor check when its draft reaches an idle turn. */
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */

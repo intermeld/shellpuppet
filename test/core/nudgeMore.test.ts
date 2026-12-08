@@ -59,7 +59,7 @@ function livePlaceholder(name: 'opencode-empty' | 'mimo-empty'): NudgeObservatio
   return { ...screen, rows, styled };
 }
 
-function judgement(module: AgentModule, view: NudgeView): string {
+function judgement(module: AgentModule, view: NudgeView) {
   if (module.nudge === undefined) throw new Error(`Missing nudge judgement: ${module.name}`);
   return module.nudge.readiness(view);
 }
