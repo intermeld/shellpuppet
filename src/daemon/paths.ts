@@ -352,15 +352,24 @@ export function isDaemonInstanceId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
 }
 
-export function restartSourceId(value: unknown): string | null {
-  return typeof value === 'object' && value !== null && 'restartFrom' in value &&
-    isDaemonInstanceId(value.restartFrom) ? value.restartFrom : null;
+/** Daemon restart writers use crypto.randomUUID(), a canonical lower-case v4 ID. */
+export function isRestartInstanceId(value: unknown): value is string {
+  return typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
-/** A null restartFrom without candidates is an explicit absence, not a source. */
+export function hasValidRestartCandidates(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isRestartInstanceId);
+}
+
+export function restartSourceId(value: unknown): string | null {
+  return typeof value === 'object' && value !== null && 'restartFrom' in value &&
+    isRestartInstanceId(value.restartFrom) ? value.restartFrom : null;
+}
+
+/** Only a real writer ID or a non-empty list of writer IDs preserves a dead record. */
 export function hasRestartEvidence(record: RestartHandoff): boolean {
-  return (record.restartFrom !== undefined && record.restartFrom !== null) ||
-    record.restartCandidates !== undefined || record.restartSourcePending === true;
+  return restartSourceId(record) !== null || hasValidRestartCandidates(record.restartCandidates);
 }
 
 function parseDaemonState(raw: string): DaemonStateFile {
@@ -377,7 +386,7 @@ function parseDaemonState(raw: string): DaemonStateFile {
     }
     const handoff = parsed as RestartHandoff | null;
     if (handoff && (restartSourceId(handoff) !== null || (handoff.restartFrom === null &&
-        Array.isArray(handoff.restartCandidates) && handoff.restartCandidates.every(isDaemonInstanceId)))) {
+        hasValidRestartCandidates(handoff.restartCandidates)))) {
       return { kind: 'restart-handoff', handoff };
     }
   } catch { /* Incomplete or hand-edited discovery record. */ }

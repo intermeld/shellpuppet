@@ -1,14 +1,15 @@
 import path from 'node:path';
 import type { Logger } from '../core/types.js';
 import {
-  HomeIdentityError, isDaemonInstanceId, readHomeRecord, restartSourceId, writePrivateRecord, type VerifiedHome,
+  HomeIdentityError, hasValidRestartCandidates, isRestartInstanceId, readHomeRecord, restartSourceId,
+  writePrivateRecord, type VerifiedHome,
   type DaemonStateFile, type RestartHandoff,
 } from './paths.js';
 
 export function snapshotSourceId(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || !('version' in value) || value.version !== 1 ||
       !('sessions' in value) || !Array.isArray(value.sessions) || !('outgoingInstanceId' in value)) return null;
-  return isDaemonInstanceId(value.outgoingInstanceId) ? value.outgoingInstanceId : null;
+  return isRestartInstanceId(value.outgoingInstanceId) ? value.outgoingInstanceId : null;
 }
 
 // null means absent, undefined means the evidence could not be inspected.
@@ -54,10 +55,11 @@ function resolve(handoff: RestartHandoff, saved: string | null | undefined, snap
 /** Recover from a credential-free handoff or from a crashed owner's live record. */
 export function restoreRestartSource(home: VerifiedHome, file: DaemonStateFile, logger: Logger): RestartHandoff {
   const prior = file.kind === 'record' ? file.state : file.kind === 'restart-handoff' ? file.handoff : undefined;
-  const owners = Array.isArray(prior?.restartCandidates) ? prior.restartCandidates.filter(isDaemonInstanceId) : [];
-  if (file.kind === 'record' && isDaemonInstanceId(file.state.instanceId)) owners.push(file.state.instanceId);
+  const owners = hasValidRestartCandidates(prior?.restartCandidates) ? [...prior.restartCandidates] : [];
+  if (file.kind === 'record' && isRestartInstanceId(file.state.instanceId)) owners.push(file.state.instanceId);
   const handoff: RestartHandoff = { restartFrom: restartSourceId(prior), restartCandidates: owners };
-  if (prior?.restartSourcePending === true || (file.kind === 'restart-handoff' && !prior?.restartCandidates)) {
+  if (prior?.restartSourcePending === true || (file.kind === 'restart-handoff' &&
+      !hasValidRestartCandidates(prior?.restartCandidates))) {
     handoff.restartSourcePending = true;
   }
   const saved = readId(home, 'restart-source.json', restartSourceId, logger);
