@@ -67,7 +67,7 @@ function onlyComposerFocus(view: NudgeView, at: number, caret: { row: number; fr
   return found || view.cursorHidden === false;
 }
 
-function matchesReplacement(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
+function matchesPastedDraft(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
   if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
   const pieces: string[] = [];
   for (const [i, row] of rows.entries()) {
@@ -77,12 +77,13 @@ function matchesReplacement(rows: readonly StyledLine[], at: number, view: Nudge
   }
   const last = at + rows.length - 1;
   const tail = rows[rows.length - 1]!.text;
-  if (!view.cursorHidden && (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail))) return false;
-  // When the terminal cursor is hidden, the black-on-cream space proves the draft's end.
-  if (!onlyComposerFocus(view, at, { row: last, from: tail.length, to: tail.length + 1, bg: TYPED })) return false;
+  if (view.cursorHidden) {
+    // In this layout the painted space gives the end even with the cursor parked off the draft.
+    if (!view.untrimmedRow?.(last)?.spans.some(s => s.from === tail.length && s.to === tail.length + 1 &&
+      s.fg === '#000000' && s.bg === TYPED)) return false;
+  } else if (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail)) return false;
   // Qoder lays out wrapped input with three cells of padding on either side.
-  return pieces.length === 1 ? pieces[0] === expected :
-    matchesWrappedDraft(pieces, expected, (view.viewportCols ?? 0) - 6);
+  return pieces.length === 1 ? pieces[0] === expected : matchesWrappedDraft(pieces, expected, (view.viewportCols ?? 0) - 6);
 }
 
 function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeView): boolean | 'unknown' {
@@ -98,15 +99,14 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
   const firstCell = graphemes.segment(first.text).containing(start);
   const painted = first.spans.find(s => s.from === start && s.fg === '#000000' && s.bg === GREY &&
     firstCell?.index === start && s.to === start + firstCell.segment.length);
-  // After Enter the placeholder can wrap too. Its complete repaint confirms
-  // that the submitted draft has cleared without changing initial readiness.
-  if (view.replacingSuggestion && painted && first.text.startsWith(' >   ')) {
+  // The placeholder can also wrap when the editor clears after a paste.
+  if (view.afterNudgePaste && painted && first.text.startsWith(' >   ')) {
     return rows.every((row, i) => (i === 0 || row.text.startsWith('   ')) &&
       inComposerInk(row, i === 0 ? start : 0, GREY, i === 0 ? painted.to : undefined)) &&
       rows.map(row => row.text.slice(start)).join(' ').trim().replace(/ +/gu, ' ') === PLACEHOLDER;
   }
   if (/\s/u.test(first.text[start]!)) return false;
-  if (painted && !onlyComposerFocus(view, at, { row: at, from: start, to: painted.to, bg: GREY })) return 'unknown';
+  if (!view.afterNudgePaste && painted && !onlyComposerFocus(view, at, { row: at, from: start, to: painted.to, bg: GREY })) return 'unknown';
   const grey = rows.every((row, i) => {
     if (i && !row.text.startsWith('   ')) return false;
     const cells = view.untrimmedRow?.(at + i) ?? row;
@@ -114,6 +114,9 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
     return inComposerInk(cells, i === 0 ? start : 0, GREY, i === 0 ? painted?.to : undefined);
   });
   if (!grey) return false;
+  // The PTY has accepted the replacement. A lingering hint is the same
+  // empty-editor observation as a lingering placeholder in the submit loop.
+  if (view.afterNudgePaste) return true;
   const cursor = view.cursor;
   if (!view.cursorHidden || !cursor || !painted || !view.viewportCols || !view.viewportRows) return 'unknown';
   const right = cursor.x === view.viewportCols - 1;
@@ -157,6 +160,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
       line.spans.every(span => span.fg === '#959490'),
     placeholderInk,
     suggestedPrompt,
-    matchesReplacement,
+    matchesPastedDraft,
   });
 }

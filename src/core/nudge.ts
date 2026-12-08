@@ -58,7 +58,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
-    expectedDraft: observation.expectedDraft, replacingSuggestion: observation.replacingSuggestion, exactEmpty: observation.exactEmpty,
+    expectedDraft: observation.expectedDraft, afterNudgePaste: observation.afterNudgePaste, exactEmpty: observation.exactEmpty,
     whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };

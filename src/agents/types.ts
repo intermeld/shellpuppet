@@ -102,7 +102,7 @@ export interface StallSignature {
  * `queue` is a running turn whose composer is visible and empty, for a program
  * that takes a submitted line while it works (queued or handed to the turn).
  */
-/** A suggestion can receive text, but must be replaced before a submit key. */
+/** A suggestion is replaceable text in a positively identified idle composer. */
 export type NudgeReadiness = 'ready' | 'suggestion' | 'busy' | 'queue' | 'draft' | 'unknown';
 
 /**
@@ -123,8 +123,8 @@ export interface NudgeView {
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */
   expectedDraft?: string;
-  /** The pending body was typed over a suggestion and must now be visible as a draft. */
-  replacingSuggestion?: boolean;
+  /** Read the editor after the PTY has accepted a nudge body. */
+  afterNudgePaste?: boolean;
   /** Keep the busy editor's exact cursor check when its draft reaches an idle turn. */
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */

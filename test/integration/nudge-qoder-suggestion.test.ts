@@ -84,20 +84,56 @@ it.each([['suggestion', suggestion(hint)], ['placeholder', placeholder]])(
   },
 );
 
-it('withholds Enter until the nudge appears in typed ink, even when the suggestion spells the nudge', async () => {
+it.each([
+  ['placeholder', false], ['placeholder', true], ['suggestion', false], ['suggestion', true],
+  ['suggestion spelling the body', true], ['scheduled suggestion', true],
+] as const)('separates viewer input without a repaint over a %s (viewer Enter: %s)', async (kind, viewerEnter) => {
   const f = recordedSession('qoder', size);
-  f.bytes(idleSuggestion(batch.line));
+  const mail = recordedMailbox(f.session);
+  const scheduled = kind === 'scheduled suggestion';
+  const body = scheduled ? 'scheduled reminder' : batch.line;
+  const id = scheduled ? undefined : mail.send();
+  f.bytes(kind === 'placeholder' ? frame(placeholder) : idleSuggestion(kind === 'suggestion spelling the body' ? body : hint));
   await f.session.snapshot();
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line]);
-  f.bytes(frame(placeholder));
+  const keys = viewerEnter ? ['m', '\r'] : ['m'];
+  const people: Promise<string>[] = [];
+  const submitted: string[] = [];
+  let editor = '';
+  // The PTY accepts every byte into the editor but emits no output, even after Enter.
+  f.observed.write = data => {
+    if (data === '\r') {
+      submitted.push(editor);
+      editor = '';
+    } else {
+      editor += data;
+      if (data === body) {
+        for (const key of keys) people.push(f.session.write(key, { humanInput: true }));
+      }
+    }
+  };
+  const delivery = scheduled ? await mail.due() : await mail.tick();
+  await Promise.all(people);
+  expect(f.writes).toEqual([body, '\r', ...keys]);
+  expect(submitted).toEqual(viewerEnter ? [body, 'm'] : [body]);
+  expect(editor).toBe(viewerEnter ? '' : 'm');
+  if (scheduled) expect(delivery).toMatchObject({ outcome: 'sent' });
+  else expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  expect(mail.audits).toEqual([]);
+});
+
+it.each(['placeholder', 'suggestion'])('records an unconfirmed nudge when the typed draft persists over a %s', async kind => {
+  const f = recordedSession('qoder', size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  f.bytes(kind === 'placeholder' ? frame(placeholder) : idleSuggestion(hint));
   await f.session.snapshot();
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line]);
-  f.bytes(frame(normal + batch.line + reset, batch.line.length + 4));
-  f.observed.write = () => f.bytes(frame(placeholder));
-  await f.expectSent();
-  expect(f.writes).toEqual([batch.line, '\r']);
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(frame(normal + batch.line + reset, batch.line.length + 4));
+  };
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  expect(mail.audits).toEqual([{ action: 'nudge-unconfirmed', meta: { messageIds: [id], count: 1 } }]);
 });
 
 const narrow = { cols: 44, rows: 16 };
@@ -218,7 +254,7 @@ it.each([
   const state = f.session.nudgeState(now, undefined, true);
   expect(state.ready).toBe(ready);
   await mail.tick();
-  expect(f.writes).toEqual(ready ? [batch.line] : []);
+  expect(f.writes).toEqual(ready ? [batch.line, '\r'] : []);
   if (_name === 'numbered menu') {
     expect(state.reason).toBe('prompt');
   } else if (!ready) {
@@ -230,14 +266,15 @@ it.each([
   }
 });
 
-it('withholds Enter if a second field takes focus after the paste', async () => {
+it.each(['placeholder', 'suggestion'])('uses the ordinary submit decision after pasting over a %s', async kind => {
   const f = recordedSession('qoder', size);
-  f.bytes(idleSuggestion(hint));
+  f.bytes(kind === 'placeholder' ? frame(placeholder) : idleSuggestion(hint));
   await f.session.snapshot();
-  f.observed.write = () => f.bytes(frame(normal + batch.line + draftCaret + reset, size.cols, { hidden: true })
-    .replace(' ▪ Example reply.', ' Session name: ' + fieldCaret + 'A' + reset + 'da'));
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line]);
+  f.observed.write = data => f.bytes(data === '\r' ? frame(placeholder) :
+    frame(normal + batch.line + reset, batch.line.length + 4)
+      .replace(' ▪ Example reply.', ' Session name: ' + fieldCaret + 'A' + reset + 'da'));
+  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(f.writes).toEqual([batch.line, '\r']);
 });
 
 it.each([

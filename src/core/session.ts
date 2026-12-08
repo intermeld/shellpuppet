@@ -81,8 +81,6 @@ interface MailAttempt extends MailNudge {
   editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
-  /** A suggestion must visibly give way to the exact body before Enter. */
-  suggestion?: true;
   /** The retained editor has been cleared after Tab. Only its queue receipt still matters. */
   receiptOnly?: boolean;
   /** The bounded wait for a readable editor expired before a submit key was sent. */
@@ -1565,14 +1563,9 @@ export class Session implements WaitTarget {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
     }
-    // A delayed repaint can confirm a submission on a later scan. Keep the
-    // same IDs pending without retyping or pressing Enter over a new suggestion.
-    if (previous?.lastKey && (previous.suggestion ||
-      (previous.lastKey.receiptBefore !== undefined && (previous.receiptOnly || !composer?.exact)))) {
-      if (previous.suggestion && composer?.exact && batch && !previous.audited) {
-        previous.audited = true;
-        return { outcome: 'unconfirmed', ids: previous.ids, queued: false };
-      }
+    // A delayed queue repaint can arrive on a later scan. Keep the same IDs
+    // pending without retyping the body into the newly cleared editor.
+    if (previous?.lastKey?.receiptBefore !== undefined && (previous.receiptOnly || !composer?.exact)) {
       const pendingIds = previous.ids;
       if (batch === null || batch.ids.some(id => pendingIds.includes(id))) return { outcome: 'wait' };
       // All those IDs have left the waiting batch (for example, the agent
@@ -1617,7 +1610,7 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
-        placeholdersBefore, needsDraft, suggestion: state.suggestion, audited: false };
+        placeholdersBefore, needsDraft, audited: false };
       let typedChars = 0;
       try {
         await this.writeData(batch.line, chunk => {
@@ -1644,7 +1637,7 @@ export class Session implements WaitTarget {
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
       result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, resume ? onWrite : undefined);
-      if (result === 'exact' && firstKey && !attempt.suggestion) {
+      if (result === 'exact' && firstKey) {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
       }
     } finally {
@@ -1755,7 +1748,6 @@ export class Session implements WaitTarget {
       if (this.cancelStaleMail(attempt, before)) return 'wait';
       if (this.mailDraftCleared(attempt, before)) return 'sent';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
-      if (attempt.suggestion && before.queued) return 'wait';
       if ((before.queued && !mayQueue()) || (staged && !before.exact && performance.now() >= deadline)) {
         return 'wait';
       }
@@ -1766,7 +1758,7 @@ export class Session implements WaitTarget {
         if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
         break;
       }
-      const requiresEcho = attempt.suggestion || ((before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined);
+      const requiresEcho = (before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined;
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
@@ -1805,11 +1797,10 @@ export class Session implements WaitTarget {
   }
 
   private mailComposer(attempt: MailAttempt) {
-    const view = { ...this.nudgeView(), mailbox: true };
+    const view = { ...this.nudgeView(), mailbox: true, afterNudgePaste: true };
     const module = this.agentModule!.nudge!;
     const safe = !hasNudgePrompt(view.rows, this.agentModule!, view.viewportRows, view.styled) && !this.getStalled();
-    const reading = safe ? module.readiness({ ...view,
-      replacingSuggestion: attempt.suggestion !== undefined && attempt.lastKey !== undefined }) : 'unknown';
+    const reading = safe ? module.readiness(view) : 'unknown';
     const needsQueue = reading === 'busy' || reading === 'queue';
     const inspectDraft = attempt.startedQueued ? module.stagedDraft : undefined;
     const stagedDraft = safe ? inspectDraft?.(view, attempt.line) : undefined;
@@ -1818,8 +1809,7 @@ export class Session implements WaitTarget {
     const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
       : (reading === 'unknown' ? attempt.queued : needsQueue);
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
-      safe && module.readiness({ ...view, expectedDraft: attempt.line, replacingSuggestion: attempt.suggestion !== undefined,
-        queueDraft: queued && module.queueKey !== undefined,
+      safe && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
         requireDraftEnd: attempt.startedQueued && module.queuedLine !== undefined }) === 'ready';
     const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore));
@@ -1829,8 +1819,7 @@ export class Session implements WaitTarget {
     // turn. A missing idle trailer alone supplies neither observation.
     const observed = needsQueue && attempt.lastKey && !attempt.queued
       ? module.readiness({ ...view, mailbox: false }) : reading;
-    const empty = safe && (observed === 'ready' || observed === 'queue' || acknowledged ||
-      (attempt.lastKey !== undefined && observed === 'suggestion'));
+    const empty = safe && (observed === 'ready' || observed === 'suggestion' || observed === 'queue' || acknowledged);
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
     return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft };
   }
@@ -1845,7 +1834,7 @@ export class Session implements WaitTarget {
       before.draftSeen = true;
       return false;
     }
-    return before.draftSeen && (composer.empty || (attempt.suggestion !== undefined && composer.safe && composer.turnStarted));
+    return before.draftSeen && composer.empty;
   }
 
   /** Queue a nudge and retain the original result expected by direct callers. */
@@ -1981,12 +1970,14 @@ export class Session implements WaitTarget {
   nudgeQueuedInputVersion(): number { return this.inputQueueVersion; }
   nudgeScreenRevision(): number { return this.screenRevision; }
 
-  nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', replacingSuggestion = false): boolean {
-    return nudgeVerdict(this.agentModule, {
-      ...this.nudgeView(),
-      stall: this.getStalled(), unchangedMs: 0, expectedDraft: line, whenBusy, replacingSuggestion,
-      queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined,
-    }).ready;
+  nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', allowIdleAfterPaste = false): boolean {
+    const view = { ...this.nudgeView(), stall: this.getStalled(), afterNudgePaste: allowIdleAfterPaste };
+    if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
+      queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
+    // As for an idle mailbox paste, the editor can still show its empty state
+    // when the submit delay expires. The pre-paste check already established quiet.
+    return allowIdleAfterPaste && nudgeVerdict(this.agentModule, { ...view,
+      whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS }).ready;
   }
 
   /** Paste placeholders on the viewport before this body is written. */
