@@ -23,8 +23,8 @@ it('records the queued audit flag when Grok paints the occupied busy composer', 
   f.observed.write = data => paint(data === '\r' ? '' : data);
   await eventually(async () => {
     await mail.tick();
-    return mail.audits.length > 0;
+    return mail.deliveryOutcomes.length > 0;
   });
   expect(f.writes).toEqual([batch.line, '\r']);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: batch.ids, count: 1, queued: true } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: batch.ids, count: 1, queued: true } }]);
 });

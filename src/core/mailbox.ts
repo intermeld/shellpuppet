@@ -208,7 +208,7 @@ interface ParticipantRecord {
 interface StoredMessage {
   withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
-  unknownHoldReported?: true;
+  lastNudgeHold?: string;
   id: string;
   /** Send order, monotonic for the life of the module. */
   seq: number;
@@ -688,19 +688,17 @@ export class Mailbox extends EventEmitter {
     }
   }
 
-  /** Report each waiting ID once after consecutive scans find an unknown composer. */
-  observeNudgeHold(readerId: string, unknownComposer: boolean): string[] {
+  /** Report a hold once per waiting message and reason, including later arrivals. */
+  observeNudgeHold(readerId: string, reason: string): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
-    if (!unknownComposer) {
-      delete recipient.unknownComposerSince;
-      return [];
-    }
-    const now = this.now();
-    recipient.unknownComposerSince ??= now;
-    if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
-    const newlyHeld = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' && !m.unknownHoldReported);
-    for (const message of newlyHeld) message.unknownHoldReported = true;
+    if (reason === 'unknown-composer') {
+      const now = this.now();
+      recipient.unknownComposerSince ??= now;
+      if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
+    } else delete recipient.unknownComposerSince;
+    const newlyHeld = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' && m.lastNudgeHold !== reason);
+    for (const message of newlyHeld) message.lastNudgeHold = reason;
     return newlyHeld.map(m => m.id);
   }
 
@@ -723,6 +721,12 @@ export class Mailbox extends EventEmitter {
   noticeNudgeGuard(readerId: string): () => boolean {
     const notices = this.messages.filter(m => m.notice && m.toId === readerId && m.state === 'waiting');
     return () => notices.every(m => m.state === 'waiting');
+  }
+
+  /** The last typed line may reappear after its listed messages have left the inbox. */
+  nudgeBatchFinished(ids: readonly string[]): () => boolean {
+    const listed = this.messages.filter(m => ids.includes(m.id));
+    return () => listed.length > 0 && listed.every(m => !unread(m.state));
   }
 
   private static entry(message: StoredMessage): MailboxEntry {

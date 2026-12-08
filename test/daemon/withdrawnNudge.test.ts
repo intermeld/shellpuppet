@@ -70,5 +70,5 @@ it.each([false, true])('retains a cancelled partial echo across scans, with a su
   }
   expect(f.session.hasUnconfirmedMail).toBe(false);
   expect(retainedAfterPartial).toBe(true);
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
 });

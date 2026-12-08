@@ -76,10 +76,10 @@ it.each([
     await settle(mail.tick());
     await settle(mail.tick());
     expect(f.writes.slice(before)).toEqual([full, '\r']);
-    expect(mail.audits.at(-1)).toEqual({ action: 'nudge', meta: { messageIds: ids, count } });
+    expect(mail.deliveryOutcomes.at(-1)).toEqual({ action: 'nudge', meta: { messageIds: ids, count } });
     expect(mail.mailbox.inbox(f.session.id, { markRead: false }).every(m => m.state === 'nudged')).toBe(true);
   }
-  expect(mail.audits.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
+  expect(mail.deliveryOutcomes.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
 });
 
 it.each([128, 126])('delivers notice ids in a mixed batch at %i columns', async cols => {
@@ -182,7 +182,7 @@ it('waits for a recognisable composer in a 30-column pane and delivers the full 
   await settle(mail.tick());
   await settle(mail.tick());
   expect(f.writes).toEqual([full, '\r']);
-  expect(mail.audits).toEqual([...held, { action: 'nudge', meta: { messageIds: ids, count: 2 } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: ids, count: 2 } }]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged']);
 });
 
@@ -207,7 +207,7 @@ it.each([
   f.observed.write = data => f.bytes(paint(editor, true, data === '\r' ? '' : data, hardRows));
   for (let i = 0; i < 4; i++) await settle(mail.tick());
   expect(f.writes).toEqual([full, '\r']);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: ids, count } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: ids, count } }]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(ids.map(() => 'nudged'));
 });
 
@@ -224,6 +224,6 @@ it('uses the live width when a smaller viewport still shows the old rule', async
   await settle(scan);
   await settle(mail.tick());
   expect(f.writes).toEqual([full, '\r']);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
 });

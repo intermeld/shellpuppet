@@ -66,7 +66,10 @@ it.each([
     await mail.tick();
     return mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state === 'nudged';
   });
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  const meta = { messageIds: [id], count: 1 };
+  expect(mail.audits).toContainEqual({ action: 'nudge-typed', meta });
+  expect(mail.audits).toContainEqual({ action: 'nudge-submitted', meta });
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta }]);
 });
 
 it.each([
@@ -157,9 +160,14 @@ it.each([
   expect(f.writes).toEqual([body, '\r', ...keys]);
   expect(submitted).toEqual(viewerEnter ? [body, 'm'] : [body]);
   expect(editor).toBe(viewerEnter ? '' : 'm');
-  if (scheduled) expect(delivery).toMatchObject({ outcome: 'sent' });
-  else expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
-  expect(mail.audits).toEqual([]);
+  if (scheduled) {
+    expect(delivery).toMatchObject({ outcome: 'sent' });
+    expect(mail.audits).toEqual([]);
+  } else {
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+    expect(mail.audits).toContainEqual({ action: 'nudge-expired', meta: { messageIds: [id], count: 1, reason: 'other-input-arrived' } });
+    expect(mail.deliveryOutcomes).toEqual([]);
+  }
 });
 
 it.each(['placeholder', 'suggestion'])('records an unconfirmed nudge when the typed draft persists over a %s', async kind => {
@@ -178,7 +186,9 @@ it.each(['placeholder', 'suggestion'])('records an unconfirmed nudge when the ty
   });
   expect(f.writes).toEqual([batch.line, '\r', '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
-  expect(mail.audits).toEqual([{ action: 'nudge-unconfirmed', meta: { messageIds: [id], count: 1 } }]);
+  const meta = { messageIds: [id], count: 1 };
+  expect(mail.audits).toContainEqual({ action: 'nudge-retried', meta });
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge-unconfirmed', meta }]);
 });
 
 const narrow = { cols: 44, rows: 16 };

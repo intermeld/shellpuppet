@@ -455,6 +455,17 @@ message whom, and a clock.
   daemon keeps checking a partial echo on later scans. It clears its exact
   line and waits for the empty composer to repaint. Intervening input gives
   control of the draft to the person typing.
+  The first accepted body write records `nudge-typed` with the batch IDs.
+  Submit keys and retries are recorded separately. If a busy paste disappears
+  at a settled idle composer, the next eligible scan expires the old attempt
+  and selects from the current inbox. An ambiguous paste or missing queue
+  receipt has a 30-second deadline, checked on delivery scans. If the agent
+  accepted a queued nudge but its receipt never arrived, a fresh nudge at a
+  settled idle empty composer can repeat an ID that is still waiting. Each waiting
+  ID gets a `nudge-held` record when the reason changes, including when a
+  previous attempt or a rate limit defers the next batch. A withdrawn notice
+  can be cleared if the program restores the exact last line and no other
+  input has intervened. The stale decision records `nudge-pending-stale`.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private

@@ -1,7 +1,7 @@
 /** Keep delivery checks at the daemon's scan cadence and enforce both rate limits. */
 export class NudgeScheduler {
   /** A fresh token keeps a request made during delivery pending. */
-  private readonly pending = new Map<string, symbol>();
+  private readonly pending = new Map<string, { held?: string }>();
   private readonly lastSent = new Map<string, number>();
   private readonly sentTimes: number[] = [];
   private running: Promise<void> | null = null;
@@ -10,6 +10,7 @@ export class NudgeScheduler {
     now(): number;
     intervalMs: number;
     perMinute: number;
+    held?(id: string, reason: string): void;
     /** Call onWrite on the first accepted body byte or a later scan's retry key. */
     deliver(id: string, onWrite: () => void): Promise<'sent' | 'wait' | 'done'>;
   }) {}
@@ -20,7 +21,7 @@ export class NudgeScheduler {
   }
 
   queue(id: string): void {
-    this.pending.set(id, Symbol());
+    this.pending.set(id, {});
   }
   remove(id: string): void { this.pending.delete(id); this.lastSent.delete(id); }
 
@@ -37,8 +38,14 @@ export class NudgeScheduler {
     for (const [id, requested] of this.pending) {
       const now = this.options.now();
       while (this.sentTimes.length > 0 && this.sentTimes[0]! <= now - 60_000) this.sentTimes.shift();
-      if (now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ||
-        this.sentTimes.length >= this.options.perMinute) continue;
+      const limit = now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ? 'nudge-interval'
+        : this.sentTimes.length >= this.options.perMinute ? 'rate-limit' : undefined;
+      if (limit) {
+        if (requested.held !== limit) this.options.held?.(id, limit);
+        requested.held = limit;
+        continue;
+      }
+      requested.held = undefined;
       // One recipient failing (for example a program that ended mid-delivery) must not
       // hold up the others in this scan: it stays pending, and the first failure is still
       // reported once the scan has visited every recipient.
