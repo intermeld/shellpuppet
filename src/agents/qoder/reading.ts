@@ -1,6 +1,6 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 
-const RULE_INDENTED = '^\\s*[─━]{10,}';
+export const RULE_INDENTED = '^\\s*[─━]{10,}';
 
 export const reading: AgentSignature = {
   // Qoder CLI 1.1.80, default thinking: a "Thinking" heading in

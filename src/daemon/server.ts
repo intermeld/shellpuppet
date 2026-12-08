@@ -3363,14 +3363,15 @@ export class Daemon {
       }
       if (session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
       if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
-      if (phase === 'before' ? !current?.ready || current.queued !== queued : !session.nudgeReadyWithLine(line, queued, whenBusy)) {
+      if (phase === 'before' ? !current?.ready || current.queued !== queued :
+        !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {
         failedCheck = 'line-not-seen'; return false;
       }
       return true;
     };
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
-        () => failedCheck, schedule, queued);
+        () => failedCheck, schedule, queued, state.suggestion);
       if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
       if (result.startsWith('aborted-')) {
         const reason = result.slice('aborted-'.length);

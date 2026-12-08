@@ -14,6 +14,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Hermes welcome screens with an unpopulated context readout now show their welcome text when reasoning is hidden and accept mailbox nudges at an empty suggested prompt.
+- Mailbox nudges now reach idle Qoder sessions that are showing a suggested next prompt.
 - Dashboard panes assigned while Messages is open now appear when you return to the terminals.
 - A dashboard reloads once when its pane script fails to load. If loading still fails, it shows a reload control instead of leaving an empty pane.
 - Linux session kills recognise an exited root awaiting reaping instead of reporting it as a survivor.

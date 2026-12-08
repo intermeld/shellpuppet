@@ -13,7 +13,7 @@ export const NUDGE_QUIET_MS = 1_500;
 
 export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'prompt' | 'stalled' | 'quiet' | 'recent-input';
 
-export type NudgeVerdict = { ready: true; queued?: true } | { ready: false; reason: NudgeBlock };
+export type NudgeVerdict = { ready: true; queued?: true; suggestion?: true } | { ready: false; reason: NudgeBlock };
 
 export interface NudgeObservation extends NudgeView {
   /** Terminal height. Clipped prompt detection needs it, so a verdict always has it. */
@@ -56,8 +56,9 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
   const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled,
-    cursor: observation.cursor, untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
-    expectedDraft: observation.expectedDraft, exactEmpty: observation.exactEmpty,
+    cursor: observation.cursor, cursorHidden: observation.cursorHidden,
+    untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
+    expectedDraft: observation.expectedDraft, replacingSuggestion: observation.replacingSuggestion, exactEmpty: observation.exactEmpty,
     whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };
@@ -66,10 +67,10 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     if (quiet === undefined || !Number.isFinite(quiet) || quiet < NUDGE_QUIET_MS) return { ready: false, reason: 'quiet' };
     return { ready: true, queued: true };
   }
-  if (reading !== 'ready') return { ready: false, reason: reading };
+  if (reading !== 'ready' && reading !== 'suggestion') return { ready: false, reason: reading };
   if (observation.expectedDraft !== undefined) return { ready: true };
   if (!Number.isFinite(observation.unchangedMs) || observation.unchangedMs < NUDGE_QUIET_MS) {
     return { ready: false, reason: 'quiet' };
   }
-  return { ready: true };
+  return reading === 'suggestion' ? { ready: true, suggestion: true } : { ready: true };
 }
