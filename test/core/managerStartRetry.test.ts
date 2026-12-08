@@ -183,16 +183,16 @@ describe('ConPTY start failure advice', () => {
       await queue.whenSettled();
     }
   }, 25_000);
+});
 
-  it('reads cancellation evidence only after verifying the node-pty version', async () => {
-    vi.resetModules();
-    const native = await import('../../src/core/windowsPtyStart.js');
-    const terminal = { _agent: cancelledAgent };
-    expect(native.wrapIfKnownVersion('1.2.0', () => { throw new Error('unexpected agent load'); })).toBe(false);
-    expect(native.conptyConnectionCancelled(terminal)).toBe(false);
-    expect(native.releaseFailedStarts()).toBe(true);
-    expect(native.conptyConnectionCancelled(terminal)).toBe(true);
-  });
+it('reads cancellation evidence only after verifying the node-pty version', async () => {
+  vi.resetModules();
+  const native = await import('../../src/core/windowsPtyStart.js');
+  const terminal = { _agent: cancelledAgent };
+  expect(native.wrapIfKnownVersion('1.2.0', () => { throw new Error('unexpected agent load'); })).toBe(false);
+  expect(native.conptyConnectionCancelled(terminal)).toBe(false);
+  expect(native.releaseFailedStarts()).toBe(true);
+  expect(native.conptyConnectionCancelled(terminal)).toBe(true);
 });
 
 describe('ConPTY start retry', () => {
