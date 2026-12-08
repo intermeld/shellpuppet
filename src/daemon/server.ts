@@ -278,21 +278,13 @@ const STATIC_ASSETS: Readonly<
   },
   '/vendor/addon-fit.js': { file: nodeRequire.resolve('@xterm/addon-fit'), type: 'text/javascript' },
 };
-// Immutable assets are read once, before the daemon accepts requests. A busy
-// Windows file read can no longer interrupt a response after its 200 headers.
-const STATIC_ASSET_BODIES = new Map(Object.entries(STATIC_ASSETS).map(([url, asset]) => [url, fs.readFileSync(asset.file)]));
 const viewerHtmlPath = path.join(viewerDir, 'index.html');
 const dashboardHtmlPath = path.join(viewerDir, 'dashboard.html');
-const DASHBOARD_HTML = fs.readFileSync(dashboardHtmlPath, 'utf8');
 /**
  * Shared by the viewer page and the dashboard page. Inline styles are what
  * xterm uses to size itself. The dashboard adds a hash for its asset guard.
  */
 const PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
-const assetGuard = /<script id="dashboard-asset-guard">([\s\S]*?)<\/script>/.exec(DASHBOARD_HTML)?.[1];
-if (assetGuard === undefined) throw new Error('Dashboard asset guard is missing.');
-const DASHBOARD_CSP = `${PAGE_CSP}; script-src 'self' 'sha256-${createHash('sha256')
-  .update(assetGuard).digest('base64')}'`;
 const SOCKET_HEARTBEAT_INTERVAL_MS = 15_000;
 const SOCKET_HEARTBEAT_TIMEOUT_MS = 10_000;
 const DASHBOARD_PROOF_META = '<meta name="sp-csrf" content="">';
@@ -1758,9 +1750,9 @@ export class Daemon {
     return 'fetch-site';
   }
 
-  private dashboardDocument(proof: string | null): string {
-    const withProof = proof === null ? DASHBOARD_HTML.replace(DASHBOARD_PROOF_META, '')
-      : DASHBOARD_HTML.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}"><meta name="sp-instance" content="${this.instanceId}">`);
+  private dashboardDocument(html: string, proof: string | null): string {
+    const withProof = proof === null ? html.replace(DASHBOARD_PROOF_META, '')
+      : html.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}"><meta name="sp-instance" content="${this.instanceId}">`);
     const size = proof === null ? undefined : this.reload?.state.config.dashboard?.fontSize;
     return withProof.replace(DASHBOARD_FONT_META,
       size === undefined ? '' : `<meta name="sp-dashboard-font-size" content="${String(size)}">`);
@@ -1771,13 +1763,21 @@ export class Daemon {
     proof: string | null,
     head: boolean,
   ): void {
+    // Read and validate the requested document before sending success headers.
+    // An unreadable dashboard file affects this request, not daemon startup.
+    const html = fs.readFileSync(dashboardHtmlPath, 'utf8');
+    const assetGuard = /<script id="dashboard-asset-guard">([\s\S]*?)<\/script>/.exec(html)?.[1];
+    if (assetGuard === undefined) throw new Error('Dashboard asset guard is missing.');
+    const csp = `${PAGE_CSP}; script-src 'self' 'sha256-${createHash('sha256')
+      .update(assetGuard).digest('base64')}'`;
+    const document = head ? '' : this.dashboardDocument(html, proof);
     const headers: Record<string, string> = {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': DASHBOARD_CSP,
+      'content-security-policy': csp,
     };
     res.writeHead(200, headers);
-    res.end(head ? '' : this.dashboardDocument(proof));
+    res.end(document);
   }
 
   /**
@@ -2921,8 +2921,9 @@ export class Daemon {
           return;
         }
       }
+      const html = fs.readFileSync(viewerHtmlPath);
       res.writeHead(200, headers);
-      res.end(fs.readFileSync(viewerHtmlPath));
+      res.end(html);
       return;
     }
 
@@ -2931,13 +2932,15 @@ export class Daemon {
     // button. Serving the real mark here is what stops that button falling
     // back to the generic globe.
     if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+      const body = fs.readFileSync(STATIC_ASSETS['/viewer/icon-32.png']!.file);
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
-      res.end(STATIC_ASSET_BODIES.get('/viewer/icon-32.png')!);
+      res.end(body);
       return;
     }
     if (req.method === 'GET') {
       const asset = STATIC_ASSETS[url.pathname];
       if (asset !== undefined) {
+        const body = fs.readFileSync(asset.file);
         res.writeHead(200, {
           // charset belongs on text only: `image/png; charset=utf-8` is
           // meaningless, and stating an encoding for binary invites a proxy or
@@ -2945,7 +2948,7 @@ export class Daemon {
           'content-type': asset.binary === true ? asset.type : `${asset.type}; charset=utf-8`,
           'cache-control': 'no-store',
         });
-        res.end(STATIC_ASSET_BODIES.get(url.pathname)!);
+        res.end(body);
         return;
       }
     }

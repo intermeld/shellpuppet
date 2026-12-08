@@ -20,7 +20,7 @@ async function openWithAssetFailure(path: string, failures: number) {
   let requests = 0;
   server.removeListener('request', original);
   server.on('request', (req, res) => {
-    if (req.url === path && ++requests <= failures) {
+    if (new URL(req.url!, `http://127.0.0.1:${String(daemon!.port)}`).pathname === path && ++requests <= failures) {
       res.writeHead(503, { 'cache-control': 'no-store' });
       res.end();
       return;
@@ -112,22 +112,28 @@ it('stops after one automatic reload and shows a reload control', async context 
   });
 }, 120_000);
 
-it('reports a failed asset path, status and timing without a dashboard grant', async context => {
+it('reports a failed asset path, status and timing without query credentials', async context => {
   if (!browser) { context.skip(); return; }
-  const page = await openWithAssetFailure('/viewer/dashboard-layout.js', 1);
+  const page = await openWithAssetFailure('/viewer/icon-180.png', 1);
+  expect(page.viewerUrl).toContain('dt=');
   let message = '';
   try {
     await captureDashboard({ browser, viewerUrl: page.viewerUrl, width: 1600, height: 1000,
       drive: true, probeOnly: true, timeoutMs: 15_000, probe: 'false',
+      beforeNavigateScript: `window.addEventListener('DOMContentLoaded', () => {
+        const image = new Image(); image.src = '/viewer/icon-180.png?dt=r2-secret&token=r2-secret&grant=r2-secret';
+        window.__redactionImage = image;
+      });`,
     });
   } catch (error) { message = String(error); }
   expect(message).toContain('Browser capture failed; ');
   const details = JSON.parse(message.slice(message.indexOf('{'))) as {
     assetFailures: { url: string; status?: number; startedMs: number; durationMs: number }[];
   };
-  const failure = details.assetFailures.find(item => item.url === '/viewer/dashboard-layout.js');
+  const failure = details.assetFailures.find(item => item.url === '/viewer/icon-180.png');
+  expect(failure?.url).toBe('/viewer/icon-180.png');
   expect(failure?.status).toBe(503);
   expect(failure?.startedMs).toBeGreaterThanOrEqual(0);
   expect(failure?.durationMs).toBeGreaterThanOrEqual(0);
-  expect(message).not.toContain('grant=');
+  for (const credential of ['dt=', 'token=', 'grant=', 'r2-secret']) expect(message).not.toContain(credential);
 }, 120_000);
