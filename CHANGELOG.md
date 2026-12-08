@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-08
+
+Mailbox nudges now reach agents during a turn through the agent's own queue and can reach an opted-in Claude Code session through a channel. Wrapped drafts and more question menus are recognised, and `daemon stop` reports success only once the daemon's discovery record is cleared.
+
 ### Added
 
 - Mailbox nudges can reach an opted-in Claude Code session through a channel, including an outside chair. Managed sessions fall back to typed nudges when the connection drops.
