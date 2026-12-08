@@ -44,18 +44,13 @@ export function hiddenRanges(lines: readonly StyledLine[], limit: number): [numb
   const kept = new Set<number>();
   const frame = composer(lines);
   const modal = activePrompt(lines.map(line => line.text), lines);
-  // On an unpopulated-context welcome screen these two banner rows sit above
-  // the composer. Keep the measured banner, without treating other unframed
-  // text above it as safe to show.
+  // Keep only the exact welcome line. Hermes has hundreds of translated tips,
+  // so their shared prefix and ink cannot identify safe text.
   if (frame?.initial && lines[frame.top - 3]?.text ===
       'Welcome to Hermes Agent! Type your message or /help for commands.' &&
       colour(lines[frame.top - 3]!, CREAM) &&
-      /^✦ Tip: .+$/u.test(lines[frame.top - 2]?.text ?? '') &&
-      ink(lines[frame.top - 2]!, 0, lines[frame.top - 2]!.text.length,
-        style => style.fg === '#b8860b' && !style.bold && !style.italic && !style.inverse) &&
       lines[frame.top - 1]?.text === '') {
     kept.add(frame.top - 3);
-    kept.add(frame.top - 2);
   }
   for (let i = 0; i < limit; i++) {
     const line = lines[i]!;
