@@ -9,7 +9,7 @@
 import { hasAgentShellNoColor, moduleFor } from '../agents/index.js';
 import * as fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as http from 'node:http';
 import { createRequire } from 'node:module';
@@ -278,13 +278,21 @@ const STATIC_ASSETS: Readonly<
   },
   '/vendor/addon-fit.js': { file: nodeRequire.resolve('@xterm/addon-fit'), type: 'text/javascript' },
 };
+// Immutable assets are read once, before the daemon accepts requests. A busy
+// Windows file read can no longer interrupt a response after its 200 headers.
+const STATIC_ASSET_BODIES = new Map(Object.entries(STATIC_ASSETS).map(([url, asset]) => [url, fs.readFileSync(asset.file)]));
 const viewerHtmlPath = path.join(viewerDir, 'index.html');
 const dashboardHtmlPath = path.join(viewerDir, 'dashboard.html');
+const DASHBOARD_HTML = fs.readFileSync(dashboardHtmlPath, 'utf8');
 /**
  * Shared by the viewer page and the dashboard page. Inline styles are what
- * xterm uses to size itself. Scripts stay under `default-src 'self'`.
+ * xterm uses to size itself. The dashboard adds a hash for its asset guard.
  */
 const PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
+const assetGuard = /<script id="dashboard-asset-guard">([\s\S]*?)<\/script>/.exec(DASHBOARD_HTML)?.[1];
+if (assetGuard === undefined) throw new Error('Dashboard asset guard is missing.');
+const DASHBOARD_CSP = `${PAGE_CSP}; script-src 'self' 'sha256-${createHash('sha256')
+  .update(assetGuard).digest('base64')}'`;
 const SOCKET_HEARTBEAT_INTERVAL_MS = 15_000;
 const SOCKET_HEARTBEAT_TIMEOUT_MS = 10_000;
 const DASHBOARD_PROOF_META = '<meta name="sp-csrf" content="">';
@@ -1751,9 +1759,8 @@ export class Daemon {
   }
 
   private dashboardDocument(proof: string | null): string {
-    const html = fs.readFileSync(dashboardHtmlPath, 'utf8');
-    const withProof = proof === null ? html.replace(DASHBOARD_PROOF_META, '')
-      : html.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}"><meta name="sp-instance" content="${this.instanceId}">`);
+    const withProof = proof === null ? DASHBOARD_HTML.replace(DASHBOARD_PROOF_META, '')
+      : DASHBOARD_HTML.replace(DASHBOARD_PROOF_META, `<meta name="sp-csrf" content="${proof}"><meta name="sp-instance" content="${this.instanceId}">`);
     const size = proof === null ? undefined : this.reload?.state.config.dashboard?.fontSize;
     return withProof.replace(DASHBOARD_FONT_META,
       size === undefined ? '' : `<meta name="sp-dashboard-font-size" content="${String(size)}">`);
@@ -1767,7 +1774,7 @@ export class Daemon {
     const headers: Record<string, string> = {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': PAGE_CSP,
+      'content-security-policy': DASHBOARD_CSP,
     };
     res.writeHead(200, headers);
     res.end(head ? '' : this.dashboardDocument(proof));
@@ -2925,7 +2932,7 @@ export class Daemon {
     // back to the generic globe.
     if (req.method === 'GET' && url.pathname === '/favicon.ico') {
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
-      res.end(fs.readFileSync(path.join(viewerDir, 'icon-32.png')));
+      res.end(STATIC_ASSET_BODIES.get('/viewer/icon-32.png')!);
       return;
     }
     if (req.method === 'GET') {
@@ -2938,7 +2945,7 @@ export class Daemon {
           'content-type': asset.binary === true ? asset.type : `${asset.type}; charset=utf-8`,
           'cache-control': 'no-store',
         });
-        res.end(fs.readFileSync(asset.file));
+        res.end(STATIC_ASSET_BODIES.get(url.pathname)!);
         return;
       }
     }

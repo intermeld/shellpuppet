@@ -32,6 +32,10 @@ interface PageSetup {
   url: string;
   viewport?: { width: number; height: number };
   beforeNavigateScript?: string;
+  beforeNavigate?: (page: {
+    send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    onEvent: (method: string, listener: (params: Record<string, unknown>) => void) => () => void;
+  }) => Promise<void>;
   cpuThrottlingRate?: number;
   newWindow?: boolean;
 }
@@ -71,6 +75,8 @@ export interface CaptureOptions {
   probe?: string;
   /** Script installed before navigation, for browser integration probes. */
   beforeNavigateScript?: string;
+  /** Test-only DevTools setup before navigation, for network diagnostics. */
+  beforeNavigate?: PageSetup['beforeNavigate'];
   /** Browser integration tests may slow the renderer to match CI runners. */
   cpuThrottlingRate?: number;
   /** A test-only expression read after a capture times out. */
@@ -434,6 +440,10 @@ async function openCapturePage(cdp: DevTools, deadline: number,
       { targetId, flatten: true }, undefined, until);
     const send = (method: string, params = {}) => cdp.send(method, params, sessionId, until);
     await send('Page.enable');
+    if (options.beforeNavigate) await options.beforeNavigate({
+      send,
+      onEvent: (method, listener) => cdp.onEvent(sessionId, method, listener),
+    });
     if (options.launchPage) await send('Page.bringToFront');
     if (options.cpuThrottlingRate !== undefined) await send('Emulation.setCPUThrottlingRate', { rate: options.cpuThrottlingRate });
     if (options.beforeNavigateScript !== undefined) {
@@ -530,6 +540,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
     const page = await openCapturePage(cdp, deadline, {
       url, launchPage: true, replayableFile: options.replayableFile, viewport: { width: options.width, height: options.height },
       beforeNavigateScript: options.beforeNavigateScript, cpuThrottlingRate: options.cpuThrottlingRate,
+      beforeNavigate: options.beforeNavigate,
     });
     sessionId = page.sessionId;
     timings['navigationMs'] = Date.now() - started;

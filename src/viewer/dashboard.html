@@ -50,6 +50,55 @@
 <script src="/viewer/pane.js"></script>
 <script src="/viewer/dashboard-layout.js"></script>
 <script src="/viewer/dashboard-folders.js"></script>
+<script id="dashboard-asset-guard">
+(() => {
+  'use strict';
+  const key = 'shellpuppet.dashboard.asset-retry';
+  let recovering = false;
+  const stylesheetLoaded = (href) => {
+    try { return document.querySelector(`link[href="${href}"]`)?.sheet?.cssRules.length > 0; }
+    catch { return false; }
+  };
+  const recover = () => {
+    if (recovering) return;
+    recovering = true;
+    window.__shellpuppetAssetsReady = false;
+    let retry = false;
+    try {
+      if (window.sessionStorage.getItem(key) !== '1') {
+        window.sessionStorage.setItem(key, '1');
+        retry = true;
+      }
+    } catch { /* Storage may be unavailable. Keep the recovery control visible. */ }
+    if (retry) { window.location.reload(); return; }
+    document.getElementById('connection').textContent = 'Could not load';
+    document.getElementById('error-message').textContent = 'The dashboard could not load a required asset.';
+    const button = document.getElementById('error-close');
+    button.textContent = 'Reload dashboard';
+    button.setAttribute('aria-label', 'Reload dashboard');
+    button.addEventListener('click', () => window.location.reload());
+    document.getElementById('error').hidden = false;
+  };
+  if (typeof window.Terminal !== 'function' ||
+      typeof window.ShellPuppetPane?.create !== 'function' ||
+      typeof window.ShellPuppetDashboardLayout?.MIN_PANE_WIDTH !== 'number' ||
+      typeof window.ShellPuppetDashboardFolders?.order !== 'function' ||
+      !stylesheetLoaded('/vendor/xterm.css') ||
+      !stylesheetLoaded('/viewer/dashboard.css')) {
+    recover();
+    return;
+  }
+  window.__shellpuppetAssetsReady = true;
+  window.addEventListener('error', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLScriptElement && new URL(target.src, location.href).pathname === '/viewer/dashboard.js') recover();
+  }, true);
+  window.addEventListener('DOMContentLoaded', () => {
+    if (!window.__shellpuppetDashboardStarted) { recover(); return; }
+    try { window.sessionStorage.removeItem(key); } catch { /* Storage may be unavailable. */ }
+  }, { once: true });
+})();
+</script>
 <script src="/viewer/dashboard.js"></script>
 </body>
 </html>
