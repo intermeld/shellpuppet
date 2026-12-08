@@ -8,6 +8,7 @@ const browserTest = it.skipIf(!browser);
 const repeat: Record<string, unknown> = {};
 const pasteGrants: string[] = [];
 let afterRelease: unknown;
+let afterEnter: unknown;
 let delivered: unknown;
 const selection: Record<string, unknown> = {};
 const namedKeys: Record<string, unknown> = {};
@@ -74,9 +75,9 @@ beforeAll(async () => {
         const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
         await key('keyDown', 'x', 'KeyX', 0, { text: 'x' });
         expect(await gate()).toBe(true);
-        await wait(1100);
+        await wait(1600);
         await key('keyDown', 'x', 'KeyX', 0, { text: 'x', autoRepeat: true });
-        await wait(1100);
+        await wait(1600);
         repeat.extended = await gate();
         await evaluate('resetFocus()');
         await key('keyDown', 'x', 'KeyX', 0, { text: 'x', autoRepeat: true });
@@ -132,12 +133,25 @@ beforeAll(async () => {
           send('Input.dispatchMouseEvent', { type, x: grid.left + (col + 0.2) * grid.width,
             y: grid.top + (row + 0.5) * grid.height, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
             modifiers, clickCount: 1 });
+        await evaluate("navigator.clipboard.writeText('before drag')");
+        await evaluate("document.querySelector('#zoom-in').focus()");
         await mouse('mousePressed', 1, 0);
-        expect(await gate()).toBe(true);
-        await wait(2100);
         expect(await gate()).toBe(false);
-        await mouse('mouseReleased', 1, 0);
-        afterRelease = await gate();
+        await wait(3100);
+        expect(await gate()).toBe(false);
+        await mouse('mouseMoved', 4, 0);
+        await mouse('mouseReleased', 4, 0);
+        afterRelease = { gate: await gate(), focused: await evaluate('document.activeElement === term.textarea && document.hasFocus()'),
+          selected: await evaluate('term.hasSelection()') };
+        await evaluate("writeBytes('\\x1b]52;c;cmVhZHk=\\x07')");
+        (afterRelease as Record<string, unknown>).copied = await evaluate('navigator.clipboard.readText()');
+        await evaluate('resetFocus()');
+        await evaluate("navigator.clipboard.writeText('before Enter')");
+        await key('keyDown', 'Enter', 'Enter', 0, { windowsVirtualKeyCode: 13 });
+        await key('keyUp', 'Enter', 'Enter');
+        await wait(860);
+        await evaluate("writeBytes('\\x1b]52;c;cmVhZHk=\\x07')");
+        afterEnter = await evaluate('navigator.clipboard.readText()');
         await evaluate('resetFocus()');
         const middle = { x: grid.left + grid.width, y: grid.top + grid.height / 2, button: 'middle', clickCount: 1 };
         await send('Input.dispatchMouseEvent', { ...middle, type: 'mousePressed', buttons: 4 });
@@ -180,6 +194,7 @@ beforeAll(async () => {
         await mouse('mouseMoved', 4, 2, 1);
         await mouse('mouseReleased', 4, 2, 1);
         selection.optionDrag = await evaluate('input.slice()');
+        selection.focusedAfterTrackedDrag = await evaluate('document.activeElement === term.textarea && document.hasFocus()');
         selection.trackedText = await evaluate('term.getSelection()');
 
         await key('keyDown', 'Shift', 'ShiftLeft', 8);
@@ -189,6 +204,7 @@ beforeAll(async () => {
         selection.afterShift = await evaluate('term.options.macOptionClickForcesSelection');
         await mouse('mouseReleased', 4, 0);
         selection.shiftText = await evaluate('term.getSelection()');
+        selection.focusedAfterShift = await evaluate('document.activeElement === term.textarea && document.hasFocus()');
         selection.afterDrag = await evaluate('term.options.macOptionClickForcesSelection');
 
         await evaluate("writeBytes('\\x1b[?1002l\\x1b[?1006l')");
@@ -226,15 +242,17 @@ browserTest('paste shortcuts and their modifiers grant nothing and a paste clear
   expect(pasteGrants).toEqual([]);
 });
 
-browserTest('releasing a held mouse button does not renew clipboard access', () => {
-  expect(afterRelease).toBe(false);
+browserTest('Claude Code OSC 52 follows a long drag and /copy Enter in the focused pane', () => {
+  expect(afterRelease).toEqual({ gate: true, focused: true, selected: true, copied: 'ready' });
+  expect(afterEnter).toBe('ready');
 });
 
 browserTest('macOS Shift selects locally and Option retains the active terminal mode', () => {
   expect(selection).toEqual({
     optionClick: ['\x1b[<8;2;1M', '\x1b[<8;2;1m'],
     optionDrag: ['\x1b[<8;2;1M', '\x1b[<40;5;3M', '\x1b[<8;5;3m'],
-    trackedText: '', afterShift: false, shiftText: '123', afterDrag: false, rectangle: ['123', 'bcd', 'BCD'],
+    focusedAfterTrackedDrag: true, trackedText: '', afterShift: false, shiftText: '123', focusedAfterShift: true, afterDrag: false,
+    rectangle: ['123', 'bcd', 'BCD'],
   });
 });
 

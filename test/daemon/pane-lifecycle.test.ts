@@ -17,6 +17,8 @@ function fixture(captureMode = false, withScreen = false) {
   const textarea = new EventTarget();
   const element = new EventTarget();
   const clipboard = { writeText: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined) };
+  const banner = { hidden: true, textContent: '', querySelector: () => null };
+  const showBanner = vi.spyOn(banner, 'querySelector');
   const document = Object.assign(new EventTarget(), { fonts, activeElement: textarea, hasFocus: (): boolean => true });
   let osc!: (data: string) => boolean;
   class Terminal {
@@ -76,9 +78,9 @@ function fixture(captureMode = false, withScreen = false) {
     setFontOverride(value: number): void; setReadOnly(value: boolean): void;
   } }).create({ container: { parentElement: withScreen ? screen : null, dataset: {} },
     sessionId: 'fixture',
-    captureMode, initialFontOverride: 13 });
+    captureMode, initialFontOverride: 13, elements: { banner } });
   return {
-    pane, calls, window, clipboard, document, textarea, sent,
+    pane, calls, window, clipboard, document, textarea, sent, banner, showBanner,
     input: (data: string) => input(data), binaryInput: (data: string) => binaryInput(data),
     osc: (data: string) => osc(data),
     gesture(type = 'keydown', trusted = true, values: Record<string, unknown> = {}) {
@@ -86,7 +88,7 @@ function fixture(captureMode = false, withScreen = false) {
       for (const [name, value] of Object.entries({
         key: 'x', repeat: false, button: 0, isTrusted: trusted, timeStamp: Date.now(), ...values,
       })) Object.defineProperty(event, name, { value });
-      element.dispatchEvent(event);
+      (type === 'mouseup' || type === 'pointerup' ? window : element).dispatchEvent(event);
     },
     loadFont(width: number) { glyphWidth = width; fonts.dispatchEvent(new Event('loadingdone')); },
     frame: () => { for (const callback of frames.splice(0)) callback(); },
@@ -169,15 +171,15 @@ describe('OSC 52 clipboard writes', () => {
     } finally { f.pane.destroy(); }
   });
 
-  it('requires both clocks to show a recent press, including time spent waiting for dispatch', () => {
+  it('requires both clocks to show a recent gesture, including time spent waiting for dispatch', () => {
     vi.useFakeTimers();
     const f = fixture();
     let eventNow = 8000;
     f.window.performance.now = () => eventNow;
     try {
       for (const [dispatchDelay, elapsedEvent, elapsedWall, accepted] of [
-        [0, 2000, 2000, true], [0, 2001, 0, false], [0, 0, 2001, false],
-        [1000, 0, 0, true], [1001, 0, 0, false], [1000, 0, 1001, false],
+        [0, 3000, 3000, true], [0, 3001, 0, false], [0, 0, 3001, false],
+        [1000, 0, 0, true], [1001, 0, 0, false], [1000, 0, 1001, true], [1000, 0, 2001, false],
         [2001, 0, 0, false], [-1, 0, 0, false],
         [0, -1, 0, false], [0, 0, -1, false], [NaN, 0, 0, false], [0, Infinity, 0, false],
       ] as const) {
@@ -206,11 +208,11 @@ describe('OSC 52 clipboard writes', () => {
       let eventNow = 10_000;
       f.window.performance.now = () => eventNow;
       f.gesture();
-      eventNow += 1999;
-      vi.setSystemTime(11_999);
+      eventNow += 2999;
+      vi.setSystemTime(12_999);
       f.window.atob = vi.fn((encoded: string) => {
         if (change === 'event clock') eventNow += 2;
-        if (change === 'wall clock') vi.setSystemTime(12_001);
+        if (change === 'wall clock') vi.setSystemTime(13_001);
         if (change === 'focus') f.document.activeElement = new EventTarget();
         return atob(encoded);
       });
@@ -220,7 +222,7 @@ describe('OSC 52 clipboard writes', () => {
     } finally { f.pane.destroy(); vi.useRealTimers(); }
   });
 
-  it('requires a trusted press in the focused pane within two seconds and forgets it on blur', () => {
+  it('requires a trusted action in the focused pane within three seconds and forgets it on blur', () => {
     vi.useFakeTimers();
     try {
       const f = fixture();
@@ -232,7 +234,7 @@ describe('OSC 52 clipboard writes', () => {
         copy();
         expect(f.clipboard.writeText).not.toHaveBeenCalled();
         f.gesture('mousedown');
-        vi.advanceTimersByTime(2000);
+        vi.advanceTimersByTime(3000);
         copy();
         expect(f.clipboard.writeText).toHaveBeenCalledTimes(1);
         vi.advanceTimersByTime(1);
@@ -257,6 +259,37 @@ describe('OSC 52 clipboard writes', () => {
       copy();
       expect(f.clipboard.writeText).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('accepts Claude Code OSC 52 after a long drag ends in the focused pane', () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.gesture('mousedown');
+      vi.advanceTimersByTime(2500);
+      f.gesture('mouseup');
+      vi.advanceTimersByTime(2600);
+      f.osc('c;cmVhZHk=');
+      expect(f.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('ready');
+    } finally { f.pane.destroy(); vi.useRealTimers(); }
+  });
+
+  it('copies after /copy Enter and shows the failure banner once for later unprompted writes', () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.gesture('keydown', true, { key: 'Enter' });
+      vi.advanceTimersByTime(860);
+      f.osc('c;cmVhZHk=');
+      expect(f.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('ready');
+      vi.advanceTimersByTime(3001);
+      f.osc('c;cmVhZHk=');
+      f.osc('c;cmVhZHk=');
+      expect(f.clipboard.writeText).toHaveBeenCalledTimes(1);
+      expect(f.banner.hidden).toBe(false);
+      expect(f.banner.textContent).toContain('Could not copy');
+      expect(f.showBanner).toHaveBeenCalledTimes(1);
+    } finally { f.pane.destroy(); vi.useRealTimers(); }
   });
 });
 

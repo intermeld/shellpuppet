@@ -12,6 +12,7 @@ version may change behaviour, and every such change is listed here.
 - The dashboard now recovers the same way when another required script or stylesheet fails to load, rather than leaving its panes empty.
 - A dashboard or viewer file that cannot be read now gets an error response instead of an incomplete one, and other requests are unaffected.
 - Browser detection now falls back at the lookup deadline even when starting or stopping its helper is slow.
+- Copying Claude Code text after a drag or `/copy` now reaches the clipboard reliably, and a missed copy shows a failure notice.
 
 ## [0.5.13] - 2026-12-08
 
