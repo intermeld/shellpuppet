@@ -22,7 +22,7 @@ export interface ReadingNudgeRule {
   placeholderInk: (line: StyledLine) => boolean;
   /** An idle editor displaying a replaceable suggestion across its input rows. */
   suggestedPrompt?: (rows: readonly StyledLine[], at: number, view: NudgeView) => boolean | 'unknown';
-  /** Additional measured draft layouts after the PTY accepts a nudge. */
+  /** Match an owned typed echo in the measured layout of a suggestion replacement. */
   matchesPastedDraft?: (rows: readonly StyledLine[], at: number, view: NudgeView, expected: string) => boolean;
   /**
    * The program rotates its hint text, so any composer text drawn wholly in
@@ -380,22 +380,24 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
       !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';
   }
   if (view.expectedDraft !== undefined) {
-    if (!busy && rule.suggestedPrompt?.(region.rows, at, view)) return 'draft';
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
     // A later copy may look like a fresh composer row. Do not select its
     // prompt glyph and forget the earlier copy still waiting above it.
     if (lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
     if (promptDraft(region.rows, view.expectedDraft, view, at)) return 'ready';
-    return !busy && view.afterNudgePaste &&
+    return !busy && view.suggestionBeforePaste != null &&
       rule.matchesPastedDraft?.(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
   }
   const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
     region.rows.slice(1).every(line => line.text.trim() === '');
-  if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt) {
+  if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt && view.suggestionBeforePaste !== null) {
     const suggestion = rule.suggestedPrompt(region.rows, at, view);
-    if (suggestion === 'unknown') return 'unknown';
-    if (suggestion) return 'suggestion';
+    if (suggestion === 'unknown' && view.suggestionBeforePaste === undefined) return 'unknown';
+    if (suggestion === true) {
+      const text = region.rows.map(row => row.text).join('\n');
+      if (view.suggestionBeforePaste === undefined || view.suggestionBeforePaste === text) return { suggestion: text };
+    }
   }
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';

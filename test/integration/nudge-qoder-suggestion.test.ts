@@ -28,6 +28,47 @@ function idleSuggestion(text: string) {
   return frame(suggestion(text), size.cols, { hidden: true });
 }
 
+const unpainted = grey + '  Type your message or @path/to/file' + reset;
+const defaultCaret = '\x1b[39;48;2;149;149;143m';
+const placeholderFrames = [
+  ['black caret, hidden cursor', placeholder, true],
+  ['default-foreground caret, hidden cursor', placeholder.replace(caret, defaultCaret), true],
+  ['unpainted caret, hidden cursor', unpainted, true],
+  ['unpainted caret, visible cursor', unpainted, false],
+  ['black caret, visible cursor', placeholder, false],
+] as const;
+function cursorFrame(editor: string, hidden: boolean, column = 4) {
+  return frame(editor, column, { hidden }) + (hidden ? '\x1b[12;120H' : '');
+}
+
+it.each(placeholderFrames)('sends Enter when the ordinary placeholder lingers with a %s', async (_label, editor, hidden) => {
+  const f = recordedSession('qoder', size);
+  f.bytes(cursorFrame(editor, hidden));
+  await f.session.snapshot();
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it.each([
+  ...placeholderFrames.map(([name, editor, hidden]) => ({ name, initial: cursorFrame(editor, hidden), editor, hidden })),
+  { name: 'suggestion clearing to an unpainted caret', initial: idleSuggestion(hint), editor: unpainted, hidden: false },
+])('confirms and audits an ordinary placeholder after Enter for $name', async ({ initial, editor, hidden }) => {
+  const f = recordedSession('qoder', size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  f.bytes(initial);
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(data === '\r' ? cursorFrame(editor, hidden) :
+    cursorFrame(normal + batch.line + (hidden ? draftCaret : '') + reset, hidden, batch.line.length + 4));
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await eventually(async () => {
+    await mail.tick();
+    return mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state === 'nudged';
+  });
+  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+});
+
 it.each([
   ['suggestion with its painted caret and the hidden terminal cursor parked', idleSuggestion(hint), true],
   ['suggestion under the visible terminal cursor', frame(grey + hint + reset), false],
@@ -148,6 +189,25 @@ function wrappedFrame(first: string, rest: string[]) {
     extra: rest.map(line => '   ' + line).join('\r\n') });
 }
 
+it.each([
+  ['ordinary placeholder to a focused suggestion', frame(placeholder), idleSuggestion(hint)],
+  ['suggestion to a different focused suggestion', idleSuggestion(hint), idleSuggestion(hint + ' now')],
+  ['wrapped suggestion to a changed continuation', wrappedFrame(suggestion(head), [hintRow(middle)]),
+    wrappedFrame(suggestion(head), [hintRow(tail)])],
+  ['ordinary placeholder to a wrapped placeholder', frame(placeholder),
+    wrappedFrame(caret + ' ' + reset + hintRow(' Type your message'), [hintRow(' or @path/to/file')])],
+  ['suggestion to a wrapped placeholder', idleSuggestion(hint),
+    wrappedFrame(caret + ' ' + reset + hintRow(' Type your message'), [hintRow(' or @path/to/file')])],
+])('holds Enter through a repaint from %s', async (_name, initial, next) => {
+  const f = recordedSession('qoder', size);
+  const parked = '\x1b[12;120H\x1b[?25l';
+  f.bytes(initial + parked);
+  await f.session.snapshot();
+  f.observed.write = data => { if (data === batch.line) f.bytes(next + parked); };
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line]);
+});
+
 it.each([{ count: 2, rest: [hintRow(middle)] }, { count: 3, rest: [hintRow(middle), hintRow(tail)] }])(
   'replaces all $count rows of a suggestion and submits the complete nudge', async ({ rest }) => {
     const f = recordedSession('qoder', narrow);
@@ -175,7 +235,11 @@ it.each([{ count: 2, rest: [hintRow(middle)] }, { count: 3, rest: [hintRow(middl
       }
     };
     await mail.tick();
-    expect(f.writes[0]).toBe(batch.line);
+    expect(f.writes).toEqual([batch.line, '\r']);
+    // Main waits on the wrapped placeholder. Its next single-row repaint confirms the submit.
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+    f.bytes(frame(placeholder, 4, { cols: narrow.cols }));
+    await f.session.snapshot();
     await eventually(async () => {
       await mail.tick();
       return mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state === 'nudged';
@@ -239,12 +303,13 @@ it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a s
 const fieldCaret = '\x1b[38;2;0;0;0;48;2;238;238;235m';
 
 it.each([
-  ['placeholder', 'suggestion', suggestion(hint), ''],
-  ['suggestion', 'suggestion', suggestion(hint), ''],
-  ['suggestion', 'placeholder', placeholder, ''],
-  ['suggestion', 'wrapped suggestion', suggestion(head), '   ' + hintRow(middle)],
-  ['suggestion', 'wrapped placeholder', caret + ' ' + reset + hintRow(' Type your message'), '    ' + hintRow('or @path/to/file')],
-])('withholds Enter after a %s paste when a %s lingers beside a focused field', async (initial, _hint, editor, extra) => {
+  ['placeholder', 'suggestion', suggestion(hint), '', false],
+  ['suggestion', 'suggestion', suggestion(hint), '', false],
+  ['placeholder', 'placeholder', placeholder, '', true],
+  ['suggestion', 'placeholder', placeholder, '', true],
+  ['suggestion', 'wrapped suggestion', suggestion(head), '   ' + hintRow(middle), false],
+  ['suggestion', 'wrapped placeholder', caret + ' ' + reset + hintRow(' Type your message'), '    ' + hintRow('or @path/to/file'), false],
+] as const)('rechecks a %s paste when a %s lingers beside a focused field', async (initial, _hint, editor, extra, enter) => {
   const f = recordedSession('qoder', size);
   f.bytes(initial === 'placeholder' ? frame(placeholder) : idleSuggestion(hint));
   await f.session.snapshot();
@@ -254,7 +319,7 @@ it.each([
       .replace(' ▪ Example reply.', nameField + ' ▪ Example reply.') + '\x1b[12;120H');
   };
   await f.deliver();
-  expect(f.writes).toEqual([batch.line]);
+  expect(f.writes).toEqual(enter ? [batch.line, '\r'] : [batch.line]);
 });
 
 it.each([

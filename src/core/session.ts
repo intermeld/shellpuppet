@@ -80,6 +80,7 @@ interface MailAttempt extends MailNudge {
   queued: boolean;
   editRevision: number;
   placeholdersBefore?: ReadonlySet<string>;
+  suggestionBeforePaste?: string;
   needsDraft: boolean;
   /** The retained editor has been cleared after Tab. Only its queue receipt still matters. */
   receiptOnly?: boolean;
@@ -1610,7 +1611,7 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
-        placeholdersBefore, needsDraft, audited: false };
+        placeholdersBefore, needsDraft, suggestionBeforePaste: state.suggestion, audited: false };
       let typedChars = 0;
       try {
         await this.writeData(batch.line, chunk => {
@@ -1797,7 +1798,7 @@ export class Session implements WaitTarget {
   }
 
   private mailComposer(attempt: MailAttempt) {
-    const view = { ...this.nudgeView(), mailbox: true, afterNudgePaste: true };
+    const view = { ...this.nudgeView(), mailbox: true, suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
     const safe = !hasNudgePrompt(view.rows, this.agentModule!, view.viewportRows, view.styled) && !this.getStalled();
     const reading = safe ? module.readiness(view) : 'unknown';
@@ -1809,7 +1810,7 @@ export class Session implements WaitTarget {
     const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
       : (reading === 'unknown' ? attempt.queued : needsQueue);
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
-      safe && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
+      safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
         requireDraftEnd: attempt.startedQueued && module.queuedLine !== undefined }) === 'ready';
     const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore));
@@ -1819,7 +1820,7 @@ export class Session implements WaitTarget {
     // turn. A missing idle trailer alone supplies neither observation.
     const observed = needsQueue && attempt.lastKey && !attempt.queued
       ? module.readiness({ ...view, mailbox: false }) : reading;
-    const empty = safe && (observed === 'ready' || observed === 'suggestion' || observed === 'queue' || acknowledged);
+    const empty = safe && (observed === 'ready' || typeof observed === 'object' || observed === 'queue' || acknowledged);
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
     return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft };
   }
@@ -1903,7 +1904,7 @@ export class Session implements WaitTarget {
    * last rows on screen) has stayed the same, which a queued nudge waits on.
    */
   nudgeState(now: number, whenBusy?: 'skip' | 'queue', mailbox = false):
-    { ready: boolean; reason?: NudgeBlock; queued: boolean; suggestion?: true; paneQuiet: boolean; regionKey: string } {
+    { ready: boolean; reason?: NudgeBlock; queued: boolean; suggestion?: string; paneQuiet: boolean; regionKey: string } {
     const view = this.nudgeView();
     const nudge = this.agentModule?.nudge;
     const pane = nudge?.idlePane?.({ ...view, whenBusy }, mailbox);
@@ -1970,14 +1971,15 @@ export class Session implements WaitTarget {
   nudgeQueuedInputVersion(): number { return this.inputQueueVersion; }
   nudgeScreenRevision(): number { return this.screenRevision; }
 
-  nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', allowIdleAfterPaste = false): boolean {
-    const view = { ...this.nudgeView(), stall: this.getStalled(), afterNudgePaste: allowIdleAfterPaste };
+  nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', suggestionBeforePaste?: string): boolean {
+    const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
     if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
     // As for an idle mailbox paste, the editor can still show its empty state
     // when the submit delay expires. The pre-paste check already established quiet.
-    return allowIdleAfterPaste && nudgeVerdict(this.agentModule, { ...view,
-      whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS }).ready;
+    if (suggestionBeforePaste === undefined) return false;
+    const idle = nudgeVerdict(this.agentModule, { ...view, whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS });
+    return idle.ready && idle.suggestion === suggestionBeforePaste;
   }
 
   /** Paste placeholders on the viewport before this body is written. */

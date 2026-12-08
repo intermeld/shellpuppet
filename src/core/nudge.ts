@@ -13,7 +13,7 @@ export const NUDGE_QUIET_MS = 1_500;
 
 export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'prompt' | 'stalled' | 'quiet' | 'recent-input';
 
-export type NudgeVerdict = { ready: true; queued?: true; suggestion?: true } | { ready: false; reason: NudgeBlock };
+export type NudgeVerdict = { ready: true; queued?: true; suggestion?: string } | { ready: false; reason: NudgeBlock };
 
 export interface NudgeObservation extends NudgeView {
   /** Terminal height. Clipped prompt detection needs it, so a verdict always has it. */
@@ -58,7 +58,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
-    expectedDraft: observation.expectedDraft, afterNudgePaste: observation.afterNudgePaste, exactEmpty: observation.exactEmpty,
+    expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,
     whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };
@@ -67,10 +67,10 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     if (quiet === undefined || !Number.isFinite(quiet) || quiet < NUDGE_QUIET_MS) return { ready: false, reason: 'quiet' };
     return { ready: true, queued: true };
   }
-  if (reading !== 'ready' && reading !== 'suggestion') return { ready: false, reason: reading };
+  if (reading !== 'ready' && typeof reading !== 'object') return { ready: false, reason: reading };
   if (observation.expectedDraft !== undefined) return { ready: true };
   if (!Number.isFinite(observation.unchangedMs) || observation.unchangedMs < NUDGE_QUIET_MS) {
     return { ready: false, reason: 'quiet' };
   }
-  return reading === 'suggestion' ? { ready: true, suggestion: true } : { ready: true };
+  return typeof reading === 'object' ? { ready: true, suggestion: reading.suggestion } : { ready: true };
 }
