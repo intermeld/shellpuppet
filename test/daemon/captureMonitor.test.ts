@@ -10,8 +10,11 @@ vi.mock('../../src/daemon/screenshot.js', () => ({ captureViewer: vi.fn() }));
 
 it('keeps capture timing and page counts without exposing exception text, URLs or nested causes', async () => {
   const secret = 'private-capture-marker';
-  const page = { paneCount: 2, streamCount: 3, openPaneStreams: ['ws://localhost/stream?grant=' + secret],
-    errors: [secret], step: secret, pageMs: 1200 };
+  const page = { paneCount: 3, streamCount: 3, openPaneStreams: ['ws://localhost/stream?grant=' + secret],
+    connected: true, panes: [
+      { id: 's1', size: '100×30 (following)', textarea: true, other: secret },
+      { id: 's2', size: '', textarea: false }, { id: secret, size: secret },
+    ], errors: [secret], step: secret, pageMs: 1200 };
   vi.mocked(capture).mockRejectedValueOnce(new Error(
     `ENOENT /home/${secret}; capture stage=readiness probe, elapsedMs=1201, remainingMs=0, ` +
     `timings={"browserReadyMs":150}; dashboard diagnostics: ${JSON.stringify(page)}`, { cause: new Error(secret) }));
@@ -19,9 +22,13 @@ it('keeps capture timing and page counts without exposing exception text, URLs o
     .catch((failure: unknown) => failure);
   if (!(error instanceof Error)) throw new Error('Expected a capture failure.');
   expect(error.cause === undefined && !error.message.includes(secret)).toBe(true);
-  expect(error.message).toContain('"browserReadyMs":150');
-  expect(error.message).toContain('"paneCount":2');
-  expect(error.message).toContain('"openPaneStreams":1');
+  expect(JSON.parse(error.message.slice(error.message.indexOf('{')))).toMatchObject({
+    browserReadyMs: 150,
+    page: { paneCount: 3, openPaneStreams: 1, connected: true, panes: [
+      { id: 's1', size: '100×30 (following)', textarea: true },
+      { id: 's2', size: '', textarea: false }, { id: null, size: null, textarea: false },
+    ] },
+  });
 });
 
 it('distinguishes an unanswered page from an unanswered readiness poll on a responsive page', () => {
