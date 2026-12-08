@@ -679,10 +679,10 @@ function spawnDetached(
     const settle = (outcome: SpawnOutcome): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(launchTimer);
+      clearTimeout(timer);
       resolve(outcome);
     };
-    const launchTimer = setTimeout(() => settle({ spawned: false, error: 'browser spawn timed out' }), BROWSER_SPAWN_TIMEOUT_MS);
+    let timer = setTimeout(() => settle({ spawned: false, error: 'browser spawn timed out' }), BROWSER_SPAWN_TIMEOUT_MS);
     let child: ChildProcess;
     try {
       child = spawn(command, args, {
@@ -702,11 +702,9 @@ function spawnDetached(
         settle({ spawned: true });
         return;
       }
-      const timer = setTimeout(() => settle({ spawned: true }), settleMs);
-      child.once('exit', (code) => {
-        clearTimeout(timer);
-        settle({ spawned: true, exitCode: code });
-      });
+      clearTimeout(timer);
+      timer = setTimeout(() => settle({ spawned: true }), settleMs);
+      child.once('exit', (code) => settle({ spawned: true, exitCode: code }));
     });
     child.unref();
   });

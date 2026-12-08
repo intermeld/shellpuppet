@@ -6,11 +6,11 @@
  * opening anything unless it opts in.
  */
 
-import { spawnSync } from 'node:child_process';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   defaultBrowserCommand,
   findBrowser,
@@ -20,6 +20,11 @@ import {
 } from '../../src/daemon/viewerLauncher.js';
 import type { DefaultBrowserCommand } from '../../src/daemon/viewerLauncher.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellpuppet-launcher-'));
 afterAll(() => {
@@ -110,18 +115,20 @@ describe('launchViewer', () => {
   });
 
   // The daemon tells the caller the human needs no link when a window opened,
-  // so "opened" has to be the truth. Node stands in for a browser or an opener
-  // here, so nothing real opens on the machine running the suite. The opener's
-  // settle time is lengthened: a loaded runner can take longer than the product
-  // default to start Node, and the test is about the exit code, not the clock.
+  // so "opened" has to be the truth. Deliver the opener's two OS events in
+  // order. Other cases below exercise real executable and spawn failures.
   const url = 'http://127.0.0.1:1/view?s=s1&vt=0123abcd';
-  const exitWith =
-    (code: number) =>
-    (): DefaultBrowserCommand => ({
-      command: process.execPath,
-      args: ['-e', `process.exit(${String(code)})`],
-      windowsVerbatimArguments: false,
+  const exitWith = (code: number, delays?: { spawnMs: number; runMs: number }) => (): DefaultBrowserCommand => {
+    const child = new ChildProcess();
+    vi.mocked(spawn).mockReturnValueOnce(child);
+    queueMicrotask(() => {
+      if (delays) vi.advanceTimersByTime(delays.spawnMs);
+      child.emit('spawn');
+      if (delays) vi.advanceTimersByTime(delays.runMs);
+      child.emit('exit', code, null);
     });
+    return { command: 'fixture-opener', args: [], windowsVerbatimArguments: false };
+  };
 
   it('reports nothing opened when neither the named browser nor the opener can be executed', async () => {
     // `spawn` reports ENOENT, EACCES and a directory asynchronously, after it
@@ -162,7 +169,7 @@ describe('launchViewer', () => {
       tempDir,
       { launchMode: 'default-browser' },
       NULL_LOGGER,
-      { opener: exitWith(3), openerSettleMs: 20_000 },
+      { opener: exitWith(3) },
     );
     expect(result.launched).toBe(false);
     expect(result.reason).toContain('exited with code 3');
@@ -174,7 +181,7 @@ describe('launchViewer', () => {
       tempDir,
       { launchMode: 'default-browser' },
       NULL_LOGGER,
-      { opener: exitWith(0), openerSettleMs: 20_000 },
+      { opener: exitWith(0) },
     );
     expect(result).toEqual({ launched: true, mode: 'default-browser' });
   });
@@ -185,24 +192,28 @@ describe('launchViewer', () => {
       tempDir,
       { launchMode: 'isolated-app', browserPath: path.join(tempDir, 'absent.exe') },
       NULL_LOGGER,
-      { opener: exitWith(0), openerSettleMs: 20_000 },
+      { opener: exitWith(0) },
     );
     expect(result.launched).toBe(true);
     expect(result.reason).toBe('fell back: no Chromium-family browser found');
   });
 
   it('keeps the fallback reason when the opener fails too', async () => {
-    const result = await launchViewer(
-      url,
-      tempDir,
-      { launchMode: 'isolated-app', browserPath: path.join(tempDir, 'absent.exe') },
-      NULL_LOGGER,
-      { opener: exitWith(4), openerSettleMs: 20_000 },
-    );
-    expect(result.launched).toBe(false);
-    expect(result.reason).toBe(
-      `${path.basename(process.execPath)} exited with code 4; fell back: no Chromium-family browser found`,
-    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const result = await launchViewer(
+        url,
+        tempDir,
+        { launchMode: 'isolated-app', browserPath: path.join(tempDir, 'absent.exe') },
+        NULL_LOGGER,
+        // Spawn inside three seconds and exit inside the opener's next 1.5 seconds.
+        { opener: exitWith(4, { spawnMs: 2_500, runMs: 1_000 }) },
+      );
+      expect(result.launched).toBe(false);
+      expect(result.reason).toBe('fixture-opener exited with code 4; fell back: no Chromium-family browser found');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
