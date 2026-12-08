@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
 /** Linux start tick is field 22; state is field 3 after the final command bracket. */
 export function linuxProcessIdentity(stat: string): { state: string; startTick: string } | null {
@@ -17,34 +17,15 @@ export function readLinuxProcessIdentity(pid: number): { state: string; startTic
   catch { return null; }
 }
 
-/** True for a live worker, false when all workers have ended, null when unreadable. */
-export function readLinuxWorkerLiveness(pid: number, reader: {
-  list(path: string): string[];
-  read(path: string): string;
-} = {
-  list: path => readdirSync(path),
-  read: path => readFileSync(path, 'utf8'),
-}): boolean | null {
+/** Read the kernel's thread count without enumerating tasks. */
+export function readLinuxThreadCount(pid: number,
+  readStatus: (path: string) => string = path => readFileSync(path, 'utf8')): number | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  const directory = `/proc/${String(pid)}/task`;
-  let tasks: string[];
-  try { tasks = reader.list(directory); }
+  let status: string;
+  try { status = readStatus(`/proc/${String(pid)}/status`); }
   catch { return null; }
-
-  let unreadable = false;
-  for (const task of tasks) {
-    if (task === String(pid)) continue;
-    if (!/^\d+$/.test(task)) { unreadable = true; continue; }
-    let stat: string;
-    try { stat = reader.read(`${directory}/${task}/stat`); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      unreadable = true;
-      continue;
-    }
-    const identity = linuxProcessIdentity(stat);
-    if (identity === null) { unreadable = true; continue; }
-    if (identity.state !== 'Z' && identity.state !== 'X') return true;
-  }
-  return unreadable ? null : false;
+  const match = /^Threads:[ \t]*([0-9]+)[ \t]*\r?$/m.exec(status);
+  if (match === null) return null;
+  const count = Number(match[1]);
+  return Number.isSafeInteger(count) ? count : null;
 }
