@@ -37,13 +37,14 @@
  * the system's opener (`start`, `open`, `xdg-open`) on its exit code.
  */
 
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { envValue } from '../core/environment.js';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
 
 /** A stalled filesystem check cannot hold browser detection indefinitely. */
@@ -156,7 +157,7 @@ export interface BrowserDetection {
    * the lookup.
    */
   lookupModule: string;
-  /** How long the child process may take before it is ended and counts as finding nothing. */
+  /** Budget for the child lookup, including process creation. On expiry detection moves on. */
   lookupTimeoutMs: number;
   /** Checked last, by file access alone. */
   extra: string[];
@@ -277,61 +278,44 @@ async function firstExisting(candidates: string[]): Promise<string | null> {
   return null;
 }
 
-/**
- * What the child process runs: import the module named by its one argument,
- * an absolute file URL, so nothing depends on the child's working directory,
- * and print what `getInstallations()` returns as JSON. A lookup that throws
- * (chrome-launcher's does on Linux when it finds nothing) prints an empty list.
- */
-const LOOKUP_SCRIPT = [
-  'let found = [];',
-  'try {',
-  '  const { Launcher } = await import(process.argv[1]);',
-  '  found = Launcher.getInstallations();',
-  '} catch {',
-  '  found = [];',
-  '}',
-  'process.stdout.write(JSON.stringify(found));',
-].join('\n');
-
-function lookUpInChild(
+async function lookUpInChild(
   moduleUrl: string,
   timeoutMs: number,
   logger: Logger,
 ): Promise<string | null> {
-  const fail = (reason: string, resolve: (value: string | null) => void): void => {
-    logger.warn('browser lookup failed', { reason });
-    resolve(null);
-  };
-  return new Promise((resolve) => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    // execFile creates its process synchronously, and its timeout only asks
+    // the process to exit. Keep both startup and teardown off the daemon.
+    const stdout = await new Promise<string>((resolve, reject) => {
+      if (timeoutMs !== 0) {
+        timer = setTimeout(() => {
+          worker.postMessage('cancel');
+          reject(new Error('lookup timed out'));
+        }, timeoutMs);
+      }
+      const worker = new Worker(new URL('./browserLookup.mjs', import.meta.url), {
+        workerData: moduleUrl, execArgv: [],
+      });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', (code) => reject(new Error(`lookup worker exited with code ${String(code)}`)));
+    });
+    let parsed: unknown;
     try {
-      execFile(
-        process.execPath,
-        ['--input-type=module', '-e', LOOKUP_SCRIPT, moduleUrl],
-        { timeout: timeoutMs, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024 },
-        (error, stdout) => {
-          if (error !== null) {
-            fail(error.message, resolve);
-            return;
-          }
-          try {
-            const parsed: unknown = JSON.parse(stdout);
-            if (!Array.isArray(parsed)) {
-              fail('unreadable output', resolve);
-              return;
-            }
-            const first: unknown = parsed[0];
-            // An empty list is a lookup that found nothing, not a failure.
-            resolve(typeof first === 'string' && first !== '' ? first : null);
-          } catch {
-            fail('unreadable output', resolve);
-          }
-        },
-      );
-    } catch (error) {
-      fail(error instanceof Error ? error.message : 'lookup failed', resolve);
+      parsed = JSON.parse(stdout);
+    } catch {
+      throw new Error('unreadable output');
     }
-  });
+    if (!Array.isArray(parsed)) throw new Error('unreadable output');
+    const first: unknown = parsed[0];
+    return typeof first === 'string' && first !== '' ? first : null;
+  } catch (error) {
+    logger.warn('browser lookup failed', { reason: error instanceof Error ? error.message : 'lookup failed' });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

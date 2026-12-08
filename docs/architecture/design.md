@@ -1980,7 +1980,9 @@ setting, never their values. Free-form client starts retain their usual environm
   loop: the paths chrome-launcher checks first are tried by file access alone. On Windows
   that list is chrome-launcher's whole search, so no further lookup runs. On macOS and
   Linux the rest of the lookup, which shells out (a LaunchServices query that takes
-  seconds, or a scan of `.desktop` files), runs in a child process. A lookup that times
+  seconds, or a scan of `.desktop` files), runs in a child process. A worker starts and
+  stops that process so detection can continue at its deadline even during startup or
+  teardown. A lookup that times
   out, crashes or prints something other than a JSON list is logged once. The daemon
   answers `/health` and every request while detection runs.
 - **The browsers ShellPuppet starts are asked to stay quiet.** The isolated viewer window

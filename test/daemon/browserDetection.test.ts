@@ -15,11 +15,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from 'chrome-launcher';
 import { defaultBrowserDetection, detectBrowser, wellKnownChromePaths } from '../../src/daemon/viewerLauncher.js';
 import type { BrowserDetection } from '../../src/daemon/viewerLauncher.js';
-import type { Logger } from '../../src/core/types.js';
+import { NULL_LOGGER } from '../../src/core/types.js';
 
 const fixture = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -57,12 +57,11 @@ function detection(overrides: Partial<BrowserDetection>): BrowserDetection {
 
 describe('detectBrowser', () => {
   it(
-    'runs a slow lookup without holding the event loop',
+    'prefers a slow lookup to supplementary paths while the event loop keeps running',
     async () => {
       // The stand-in holds its thread for three seconds, as `lsregister -dump`
       // does. Run in this process, it would stop the timer below for all
-      // three; in a child process the timer keeps its beat, give or take the
-      // spawn itself, which a loaded machine can stretch past a second.
+      // three. The daemon should keep serving through startup and lookup.
       const browser = installed('slow/browser.exe');
       let last = Date.now();
       let longestGap = 0;
@@ -74,7 +73,11 @@ describe('detectBrowser', () => {
       const started = Date.now();
       try {
         const found = await detectBrowser(
-          detection({ wellKnown: [missing], lookupModule: lookup('slow', browser) }),
+          detection({
+            wellKnown: [missing],
+            lookupModule: lookup('slow', browser),
+            extra: [installed('extra/msedge.exe')],
+          }),
         );
         expect(found).toBe(browser);
       } finally {
@@ -101,18 +104,6 @@ describe('detectBrowser', () => {
     expect(found).toBe(browser);
   });
 
-  it('prefers what the lookup reports to the supplementary list', async () => {
-    const fromLookup = installed('lookup-wins/chrome.exe');
-    const found = await detectBrowser(
-      detection({
-        wellKnown: [missing],
-        lookupModule: lookup('found', fromLookup),
-        extra: [installed('lookup-wins/msedge.exe')],
-      }),
-    );
-    expect(found).toBe(fromLookup);
-  });
-
   it('falls back to the supplementary list when the lookup finds nothing, fails or overruns', async () => {
     const edge = installed('fallback/msedge.exe');
     for (const [mode, timeoutMs] of [
@@ -120,6 +111,7 @@ describe('detectBrowser', () => {
       ['throw', 30_000],
       ['hang', 1_000],
     ] as const) {
+      const warn = vi.fn();
       const found = await detectBrowser(
         detection({
           wellKnown: [missing],
@@ -127,48 +119,39 @@ describe('detectBrowser', () => {
           lookupTimeoutMs: timeoutMs,
           extra: [missing, edge],
         }),
+        { ...NULL_LOGGER, warn },
       );
       expect(found, mode).toBe(edge);
+      if (mode === 'hang') {
+        expect(warn).toHaveBeenCalledExactlyOnceWith('browser lookup failed', expect.anything());
+      } else {
+        expect(warn).not.toHaveBeenCalled();
+      }
     }
   }, 30_000);
 
   it('answers null when nothing is installed anywhere', async () => {
-    expect(
-      await detectBrowser(
-        detection({ wellKnown: [missing], lookupModule: lookup('empty'), extra: [missing] }),
-      ),
-    ).toBeNull();
+    expect(await detectBrowser(detection({ wellKnown: [missing], extra: [missing] }))).toBeNull();
   });
 
-  it('logs a failed lookup once, and does not log a lookup that finds nothing', async () => {
-    const warnings: string[] = [];
-    const logger: Logger = {
-      debug: () => undefined,
-      info: () => undefined,
-      warn: (message) => {
-        warnings.push(message);
-      },
-      error: () => undefined,
-    };
-    const failed = await detectBrowser(
-      detection({
-        wellKnown: [missing],
-        lookupModule: lookup('hang'),
-        lookupTimeoutMs: 400,
-        extra: [],
-      }),
-      logger,
-    );
-    expect(failed).toBeNull();
-    expect(warnings).toEqual(['browser lookup failed']);
-
-    warnings.length = 0;
-    const empty = await detectBrowser(
-      detection({ wellKnown: [missing], lookupModule: lookup('empty'), extra: [] }),
-      logger,
-    );
-    expect(empty).toBeNull();
-    expect(warnings).toEqual([]);
+  it('settles and warns at the lookup deadline while the child is outstanding', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const warn = vi.fn();
+      const settled = vi.fn();
+      // The slow fixture eventually exits even if the deadline is broken.
+      void detectBrowser(
+        detection({ lookupModule: lookup('slow'), lookupTimeoutMs: 400 }),
+        { ...NULL_LOGGER, warn },
+      ).then(settled);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(null);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('browser lookup failed', { reason: 'lookup timed out' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.runIf(process.platform === 'win32')(
