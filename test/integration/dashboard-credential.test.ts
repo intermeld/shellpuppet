@@ -8,6 +8,7 @@
  */
 
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import { once } from 'node:events';
 import type { Socket } from 'node:net';
@@ -330,7 +331,10 @@ describe('an unauthenticated caller learns nothing and starts nothing', () => {
     expect(page.body).not.toContain('sp-csrf');
     expect(page.body).not.toContain('sp-dashboard-font-size');
     expect(page.body).not.toContain(process.execPath);
-    expect(page.headers['content-security-policy']).toBe(PAGE_CSP);
+    const guard = /<script id="dashboard-asset-guard">([\s\S]*?)<\/script>/.exec(page.body)?.[1];
+    expect(guard).toBeDefined();
+    const hash = createHash('sha256').update(guard!).digest('base64');
+    expect(page.headers['content-security-policy']).toBe(`${PAGE_CSP}; script-src 'self' 'sha256-${hash}'`);
     expect(page.headers['cache-control']).toBe('no-store');
     expect(page.headers['access-control-allow-origin']).toBeUndefined();
     expect(setCookie(page.headers)).toBe('');

@@ -5,8 +5,14 @@ export const dashboardDiagnosticsScript = `(() => {
   const state = window.__dashboardDiagnostics = {
     arrangements: 0, visibilityPasses: 0, pendingFrames: 0,
     pendingAnimationFrames: 0, arrangeTriggers: [], longTasks: 0, longestTaskMs: 0,
-    streams: [], paneCounts: [], scriptErrors: 0, resourceErrors: 0, unhandledRejections: 0
+    streams: [], paneCounts: [], scriptErrors: 0, resourceErrors: 0, unhandledRejections: 0,
+    cspViolations: 0, inlineCspViolations: 0, cspLines: []
   };
+  window.addEventListener('securitypolicyviolation', event => {
+    state.cspViolations++;
+    if (event.blockedURI === 'inline') state.inlineCspViolations++;
+    if (Number.isInteger(event.lineNumber)) state.cspLines.push(event.lineNumber);
+  });
   window.addEventListener('error', event => {
     if (event instanceof ErrorEvent) state.scriptErrors++;
     else state.resourceErrors++;
@@ -93,6 +99,10 @@ export const dashboardDiagnosticsScript = `(() => {
 export const dashboardTimeoutProbe = `(() => {
   const d = window.__dashboardDiagnostics;
   if (!d) return { loaded: false };
+  const sheetLoaded = href => {
+    try { return document.querySelector('link[href="' + href + '"]')?.sheet?.cssRules.length > 0; }
+    catch { return false; }
+  };
   const cards = [...document.querySelectorAll('#panes .pane')];
   return {
     connected: document.getElementById('connection')?.textContent === 'Connected',
@@ -101,6 +111,19 @@ export const dashboardTimeoutProbe = `(() => {
     share: document.getElementById('share-count')?.textContent,
     documentVisibility: document.visibilityState,
     readyState: document.readyState, scriptErrors: d.scriptErrors, resourceErrors: d.resourceErrors,
+    cspViolations: d.cspViolations, inlineCspViolations: d.inlineCspViolations,
+    cspLines: d.cspLines,
+    missingAssets: [
+      [typeof window.Terminal !== 'function', '/vendor/xterm.js'],
+      [typeof window.ShellPuppetPane?.create !== 'function', '/viewer/pane.js'],
+      [typeof window.ShellPuppetDashboardLayout?.MIN_PANE_WIDTH !== 'number', '/viewer/dashboard-layout.js'],
+      [typeof window.ShellPuppetDashboardFolders?.order !== 'function', '/viewer/dashboard-folders.js'],
+      [!sheetLoaded('/vendor/xterm.css'), '/vendor/xterm.css'],
+      [!sheetLoaded('/viewer/dashboard.css'), '/viewer/dashboard.css']
+    ].filter(([missing]) => missing).map(([, path]) => path),
+    assetsReady: window.__shellpuppetAssetsReady === true,
+    dashboardStarted: window.__shellpuppetDashboardStarted === true,
+    assetErrorVisible: document.getElementById('error')?.hidden === false,
     unhandledRejections: d.unhandledRejections, paneScript: typeof window.ShellPuppetPane,
     terminalScript: typeof window.Terminal, fonts: document.fonts.status,
     panes: cards.map(card => ({ id: card.dataset.session, size: card.querySelector('.pane-size')?.textContent,
@@ -134,6 +157,7 @@ export function captureDashboard(options: TestCaptureOptions): ReturnType<typeof
   const rate = Number(process.env['SP_DASHBOARD_CPU_RATE'] || '1');
   return captureViewer({
     ...options,
+    captureNetwork: true,
     beforeNavigateScript: `${dashboardDiagnosticsScript};\n${options.beforeNavigateScript || ''}`,
     timeoutProbe: dashboardTimeoutProbe,
     ...(rate > 1 ? { cpuThrottlingRate: rate } : {}),

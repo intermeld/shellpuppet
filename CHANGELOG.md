@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard now recovers the same way when another required script or stylesheet fails to load, rather than leaving its panes empty.
+
 ## [0.5.13] - 2026-12-08
 
 Mailbox nudges now reach idle Qoder sessions showing a suggested next prompt, and Hermes cold welcome screens are recognised. A plain agent resize no longer changes a pane a person is watching, dashboards recover from a failed pane script, and Linux kills verify ended sessions reliably.
