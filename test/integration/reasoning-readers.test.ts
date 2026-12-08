@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import type { ScreenRenderer } from '../../src/core/renderer.js';
-import { api, eventually, startTestDaemon } from './helpers.js';
+import { api, eventually, removeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 const FIXTURES = path.join(__dirname, '..', 'fixtures', 'reasoning');
@@ -21,16 +21,39 @@ beforeAll(async () => {
   td = await startTestDaemon({ policy: { mode: 'allow-all' } });
 });
 afterAll(async () => {
-  await td.stop();
+  // These replays stay live. Daemon shutdown kills their trees in one Windows taskkill.
+  try {
+    await td.daemon.stop();
+  } finally {
+    removeTempHome(td.home);
+  }
 }, 120_000);
 
+// Each capture's last visible text is painted after its transcript and controls.
+const captures = {
+  '../hermes/answered': { agent: 'hermes', footer: '✓ 0s' },
+  '../hermes/approval': { agent: 'hermes', footer: '⏱ 35s' },
+  'grok-permission-edit-pattern': { agent: 'grok', footer: 'Esc:scrollback' },
+  'qoder-answered-after-reasoning': { agent: 'qoder', footer: '2% · C:\\work' },
+  'codex-working': { agent: 'codex', footer: '? for shortcuts' },
+};
+
+async function waitForFooter(id: string, footer: string, timeout = 30_000, phase = ''): Promise<void> {
+  let screen = '';
+  await eventually(async () => {
+    const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+    screen = String(snap.body['screen']);
+    return screen.includes(phase) && screen.trimEnd().endsWith(footer);
+  }, timeout, 100, `replay footer "${footer}"`, () => screen.slice(-500));
+}
+
 /** Start a session that draws a captured screen and then sits still. */
-async function replay(name: string, agent?: string, ready = /Type your message|\? for shortcuts|Ask Codex/): Promise<string> {
+async function replay(name: keyof typeof captures, file = path.join(FIXTURES, `${name}.ansi`)): Promise<string> {
   const meta = JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8')) as {
     cols: number;
     rows: number;
   };
-  const file = path.join(FIXTURES, `${name}.ansi`);
+  const { agent, footer } = captures[name];
   const started = await api(td.port, td.token, '/sessions', {
     body: {
       command: process.execPath,
@@ -42,17 +65,12 @@ async function replay(name: string, agent?: string, ready = /Type your message|\
       cols: meta.cols,
       rows: meta.rows,
       hold: true,
-      ...(agent !== undefined ? { agent } : {}),
+      agent,
     },
   });
   expect(started.status).toBe(200);
   const id = String(started.body['id']);
-  let screen = '';
-  await eventually(async () => {
-    const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
-    screen = String(snap.body['screen']);
-    return ready.test(screen);
-  }, 30_000, 100, 'the replay controls', () => screen.slice(-500));
+  await waitForFooter(id, footer);
   return id;
 }
 
@@ -68,16 +86,11 @@ async function longWrappedLine(name: string, line: string): Promise<string> {
   });
   expect(started.status).toBe(200);
   const id = String(started.body['id']);
-  let visibleScreen = '';
-  await eventually(async () => {
-    visibleScreen = String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']);
-    return visibleScreen.includes(line[3]!.repeat(4));
-  }, 30_000, 100, 'the wrapped line in the snapshot', () => visibleScreen.slice(-500));
   return id;
 }
 
 it('reads a wrapped Hermes reply through a labelled launcher session', async () => {
-  const id = await replay('../hermes/answered', 'hermes', /☤ Hermes/u);
+  const id = await replay('../hermes/answered');
   const result = await api(td.port, td.token, `/sessions/${id}/result`);
   expect(result.status).toBe(200);
   expect(result.body['answer']).toEqual([
@@ -90,7 +103,7 @@ it('reads a wrapped Hermes reply through a labelled launcher session', async () 
 });
 
 it('returns the selected Hermes approval after hiding the spinner and reasoning', async () => {
-  const id = await replay('../hermes/approval', 'hermes', /Dangerous Command/u);
+  const id = await replay('../hermes/approval');
   for (const hide of [0, 1]) {
     const wait = await api(td.port, td.token, `/sessions/${id}/wait?prompt=1&hideReasoning=${hide}&timeout=3000`);
     expect(wait.body).toMatchObject({ reason: 'prompt', prompt: {
@@ -103,7 +116,7 @@ it('returns the selected Hermes approval after hiding the spinner and reasoning'
 describe('Grok permission box with an edit pattern action', () => {
   let id: string;
   beforeAll(async () => {
-    id = await replay('grok-permission-edit-pattern', 'grok', /1\/5:select/);
+    id = await replay('grok-permission-edit-pattern');
   });
 
   it('keeps the selected option in the filtered snapshot and at its original find row', async () => {
@@ -211,6 +224,7 @@ describe('Grok permission box with an edit pattern action', () => {
 describe('wrapped lines longer than the reasoning context', () => {
   it('keeps a visible answer in snapshot, lastLines, find and result', async () => {
     const id = await longWrappedLine('long-answer', ` ▪ ${'M'.repeat(30 * 410)}`);
+    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('MMMM'), 30_000);
     const plain = await api(td.port, td.token, `/sessions/${id}/snapshot`);
     expect(String(plain.body['screen'])).toContain('MMMM');
     const hidden = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=1&lastLines=3`);
@@ -221,11 +235,7 @@ describe('wrapped lines longer than the reasoning context', () => {
     expect((found.body['matches'] as unknown[]).length).toBeGreaterThan(0);
     // The answer can span many PTY writes. Its first visible row does not mean
     // the trailing composer has arrived, and the prompt echo is still on screen.
-    let trailingScreen = '';
-    await eventually(async () => {
-      trailingScreen = String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']);
-      return trailingScreen.includes('>  Type');
-    }, 30_000, 100, 'the trailing composer', () => trailingScreen.slice(-500));
+    await waitForFooter(id, '>  Type');
     const result = await api(td.port, td.token, `/sessions/${id}/result`);
     expect(result.body['found'], `result after trailing composer: ${String(result.body['reason'])}`).toBe(true);
     expect((result.body['answer'] as string[]).join('')).toContain('MMMM');
@@ -233,6 +243,7 @@ describe('wrapped lines longer than the reasoning context', () => {
 
   it('hides visible reasoning whose parent lies beyond the context', async () => {
     const id = await longWrappedLine('long-reasoning', ` │ ${'S'.repeat(30 * 410)}`);
+    await waitForFooter(id, '>  Type');
     const plain = await api(td.port, td.token, `/sessions/${id}/snapshot`);
     expect(String(plain.body['screen'])).toContain('SSSS');
     const hidden = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=1&lastLines=2`);
@@ -262,7 +273,7 @@ describe('starting a session as an agent', () => {
   });
 
   it('shows the agent in the session list', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     const list = await api(td.port, td.token, '/sessions');
     const sessions = list.body['sessions'] as { id: string; agent: string | null }[];
     expect(sessions.find((s) => s.id === id)?.agent).toBe('qoder');
@@ -279,12 +290,12 @@ describe('Muse captured turn replay', () => {
     });
     expect(started.status).toBe(200);
     const id = String(started.body['id']);
-    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('Voice input'), 5000);
+    await waitForFooter(id, 'Launch overrides', 5000, 'Voice input');
     const result = await api(td.port, td.token, `/sessions/${id}/result`);
     expect(result.body).toMatchObject({ found: false, reason: 'prompt-typed' });
     const pending = await api(td.port, td.token, `/sessions/${id}/wait?prompt=1&timeout=5000`);
     expect(pending.body).toMatchObject({ matched: false, reason: 'prompt-typed' });
-    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('Stage 1/3'), 12000);
+    await waitForFooter(id, 'Launch overrides', 12000, 'Stage 1/3');
     const waits = await Promise.all([
       api(td.port, td.token, `/sessions/${id}/wait?regex=Stage%201%2F3&timeout=5000&matchAfterInput=1`),
       api(td.port, td.token, `/sessions/${id}/wait?regex=Stage%201%2F3&timeout=5000&matchAfterInput=1&hideReasoning=1`),
@@ -320,7 +331,7 @@ describe('fail closed', () => {
 describe('reading a Qoder screen', () => {
   let id: string;
   beforeAll(async () => {
-    id = await replay('qoder-answered-after-reasoning', 'qoder');
+    id = await replay('qoder-answered-after-reasoning');
   }, 60_000);
 
   it('hides its Thinking blocks from the snapshot and keeps the rest', async () => {
@@ -367,7 +378,7 @@ describe('reading a Qoder screen', () => {
 
 describe('the hideReasoning flag', () => {
   it('refuses any value but true, false, 1 or 0, on every route that takes it', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     for (const value of ['yes', 'True', 'TRUE', 'on', '', '2']) {
       const flag = `hideReasoning=${encodeURIComponent(value)}`;
       for (const route of [
@@ -412,7 +423,10 @@ describe('waiting without the reasoning', () => {
     });
     expect(started.status).toBe(200);
     const id = String(started.body['id']);
-    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('Stage 1/3'), 30_000);
+    await eventually(async () => {
+      const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+      return /Stage 1\/3\n◇ Calling tools \(\d+s\)$/u.test(String(snap.body['screen']).trimEnd());
+    }, 30_000);
 
     const waited = await api(td.port, td.token, `/sessions/${id}/wait?regex=Stage%201%2F3&debounce=1500&timeout=2600&hideReasoning=1`);
     expect(waited.status).toBe(200);
@@ -424,7 +438,7 @@ describe('waiting without the reasoning', () => {
   }, 60_000);
 
   it('matches text and regex only on the filtered screen', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     const raw = await api(td.port, td.token, `/sessions/${id}/wait?text=Thinking&timeout=0`);
     expect(raw.body).toMatchObject({ matched: true, reason: 'text' });
     for (const condition of ['text=Thinking', 'regex=%5E%20Thinking']) {
@@ -440,6 +454,7 @@ describe('waiting without the reasoning', () => {
 
   it('does not match a wrapped reasoning continuation', async () => {
     const id = await longWrappedLine('wait-wrapped-reasoning', ` │ ${'S'.repeat(30 * 410)}`);
+    await waitForFooter(id, '>  Type');
     const raw = await api(td.port, td.token, `/sessions/${id}/wait?text=SSSS&timeout=0`);
     expect(raw.body['matched']).toBe(true);
     const hidden = await api(td.port, td.token, `/sessions/${id}/wait?regex=SSSS&timeout=250&hideReasoning=1`);
@@ -448,7 +463,7 @@ describe('waiting without the reasoning', () => {
   }, 60_000);
 
   it('refuses text and regex conditions on a multi-session wait', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     for (const condition of ['text=Thinking', 'regex=MANGO']) {
       const response = await api(td.port, td.token, `/sessions/wait?session=${id}&${condition}&timeout=0&hideReasoning=1`);
       expect(response.status).toBe(400);
@@ -458,7 +473,7 @@ describe('waiting without the reasoning', () => {
   });
 
   it('returns the screen it waited for with the reasoning left out', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     const waited = await api(td.port, td.token, `/sessions/${id}/wait?quiet=300&timeout=20000&hideReasoning=1`);
     expect(waited.status).toBe(200);
     expect(waited.body['matched']).toBe(true);
@@ -472,15 +487,9 @@ describe('waiting without the reasoning', () => {
     const original = fs.readFileSync(path.join(FIXTURES, 'qoder-answered-after-reasoning.ansi'), 'utf8');
     const fixture = path.join(td.home, 'hidden-question.ansi');
     fs.writeFileSync(fixture, original.replace('The xxxx xxxxx xx to reason', question));
-    const started = await api(td.port, td.token, '/sessions', {
-      body: {
-        command: process.execPath,
-        args: ['-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(fixture)}, 'utf8')); setInterval(() => {}, 500)`],
-        shell: false, agent: 'qoder', cols: 194, rows: 101, hold: true,
-      },
-    });
-    const id = String(started.body['id']);
-    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes(question), 30_000);
+    const id = await replay('qoder-answered-after-reasoning', fixture);
+    const plain = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+    expect(String(plain.body['screen'])).toContain(question);
     const hidden = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=1`);
     expect(String(hidden.body['screen'])).not.toContain(question);
 
@@ -537,7 +546,7 @@ describe('waiting without the reasoning', () => {
 
 describe('a filtered screen stays self-consistent', () => {
   it('puts the cursor on a row of the screen it returns', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     const hidden = await api(td.port, td.token, `/sessions/${id}/snapshot?hideReasoning=1`);
     const rows = String(hidden.body['screen']).split('\n').length;
     const cursor = hidden.body['cursor'] as { x: number; y: number };
@@ -545,7 +554,7 @@ describe('a filtered screen stays self-consistent', () => {
   });
 
   it('never reports a hidden row from find, whatever the pattern matches', async () => {
-    const id = await replay('qoder-answered-after-reasoning', 'qoder');
+    const id = await replay('qoder-answered-after-reasoning');
     const bars = await api(td.port, td.token, `/sessions/${id}/find?pattern=${encodeURIComponent('^ │ ')}`);
     const hiddenRows = new Set((bars.body['matches'] as { line: number }[]).map((m) => m.line));
     expect(hiddenRows.size).toBeGreaterThan(0);
@@ -558,7 +567,7 @@ describe('a filtered screen stays self-consistent', () => {
 
 describe('reading a busy screen', () => {
   it('says the agent is still working and returns no answer', async () => {
-    const id = await replay('codex-working', 'codex');
+    const id = await replay('codex-working');
     const result = await api(td.port, td.token, `/sessions/${id}/result`);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ found: false, reason: 'busy' });
