@@ -5,11 +5,13 @@
  */
 
 import type { ExecFileException } from 'node:child_process';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { endConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
+import { createInterface } from 'node:readline';
+import { describe, expect, it, vi } from 'vitest';
+import { CONSOLE_HOST_QUERY_TIMEOUT_MS, endConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
 
 const captured = vi.hoisted(() => ({
   scripts: [] as string[],
+  endTimeout: 0,
   execFile: null as null | typeof import('node:child_process').execFile,
 }));
 
@@ -36,6 +38,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       const script = scriptFrom(args);
       if (file === 'powershell.exe' && script.includes('$proc.Kill()') && !script.includes('ShellPuppetStandIn')) {
         captured.scripts.push(script);
+        captured.endTimeout = (opts as { timeout: number }).timeout;
         const pid = /\$targetId = (\d+)/.exec(script)?.[1] ?? '0';
         cb?.(null, `${pid} 3\n`, '');
         return { unref(): void {} };
@@ -62,32 +65,6 @@ interface StandIn {
   handleZero?: boolean;
 }
 
-interface StandInReport {
-  killed: boolean;
-  status: number;
-}
-
-function powershell(script: string): Promise<string> {
-  const run = captured.execFile;
-  if (run === null) throw new Error('the real execFile was not captured');
-  return new Promise((resolve, reject) => {
-    run(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: 20_000 },
-      (error, stdout) => {
-        const text = typeof stdout === 'string' ? stdout : String(stdout);
-        if (error) {
-          const detail = error instanceof Error ? error.message : 'PowerShell failed';
-          reject(new Error(`${detail}\n${text}`));
-          return;
-        }
-        resolve(text);
-      },
-    );
-  });
-}
-
 /** The production end script, captured without running it. */
 async function captureScript(creationTime?: number): Promise<string | undefined> {
   captured.scripts = [];
@@ -102,7 +79,7 @@ async function captureScript(creationTime?: number): Promise<string | undefined>
  * Run the captured end against a Get-Process that returns this stand-in.
  * Kill records a flag and ends no process.
  */
-async function runStandIn(script: string, standIn: StandIn): Promise<StandInReport> {
+function standInScript(script: string, standIn: StandIn, index: number): string {
   if (!/^[A-Za-z0-9]+$/.test(standIn.name)) throw new Error('stand-in name is not a token');
   // A ScriptProperty that throws is swallowed and the read yields null.
   // A null handle is the open failing. A real process throws instead, which
@@ -124,87 +101,70 @@ async function runStandIn(script: string, standIn: StandIn): Promise<StandInRepo
     '  return $p',
     '}',
   ].join('\n');
-  const body = script.replace(
-    /\nexit 0\s*$/,
-    '\nWrite-Output "KILLED $global:ShellPuppetStandInKilled"\nexit 0',
-  );
-  const stdout = await powershell(`${prelude}\n${body}`);
-  const status = /^(\d+) (\d+)\b/m.exec(stdout);
-  const killed = /^KILLED (True|False)$/m.exec(stdout);
-  if (status === null || killed === null) throw new Error(`stand-in report was incomplete:\n${stdout}`);
-  return { killed: killed[1] === 'True', status: Number(status[2]) };
+  // Scope each case as a separate invocation. Only the final process exit is
+  // replaced so the next case can use the same Windows PowerShell engine.
+  const body = script.replace(/\nexit 0\s*$/, '\nWrite-Output "KILLED $global:ShellPuppetStandInKilled"');
+  return `Write-Output "CASE ${String(index)}"\n& {\n${prelude}\n${body}\n}`;
 }
 
-afterEach(() => {
-  captured.scripts = [];
-});
+const listedStart = 1_700_000_000_000;
+const host = { name: 'conhost', startMs: listedStart };
+const cases = [
+  ['matching host', listedStart, host, true, 0],
+  ['different name', listedStart, { ...host, name: 'node' }, false, 3],
+  ['different start time', 1, host, false, 3],
+  ['old skip sentinel', -1, host, false, 3],
+  ['handle open failed', listedStart, { ...host, handleThrows: true }, false, 2],
+  ['zero handle', listedStart, { ...host, handleZero: true }, false, 2],
+] as const;
 
 describe.skipIf(process.platform !== 'win32')('console host identity gates', () => {
-  const listedStart = 1_700_000_000_000;
-
-  it('ends a stand-in that is still the listed host', async () => {
-    const script = await captureScript(listedStart);
-    if (script === undefined) throw new Error('the end did not build a script');
-    const report = await runStandIn(script, { name: 'conhost', startMs: listedStart });
-    expect(report.killed).toBe(true);
-    expect(report.status).toBe(0);
-  }, 40_000);
-
-  it('does not kill a process that is not a console host, even at the listed start time', async () => {
-    const script = await captureScript(listedStart);
-    if (script === undefined) throw new Error('the end did not build a script');
-    // The time matches. Only the name check can refuse this process.
-    const report = await runStandIn(script, { name: 'node', startMs: listedStart });
-    expect(report.killed).toBe(false);
-    expect(report.status).toBe(3);
-  }, 40_000);
-
-  it('does not kill a console host whose start time is not the listed one', async () => {
-    const script = await captureScript(1);
-    if (script === undefined) throw new Error('the end did not build a script');
-    // The name matches. Only the start-time check can refuse this host.
-    const report = await runStandIn(script, { name: 'conhost', startMs: listedStart });
-    expect(report.killed).toBe(false);
-    expect(report.status).toBe(3);
-  }, 40_000);
-
-  it('does not kill by name when the caller gives no creation time', async () => {
-    captured.scripts = [];
-    const outcome = await endConsoleHostProcess(STAND_IN_PID).then(
-      () => 'ended',
-      (error: unknown) => error,
-    );
-    const script = captured.scripts[0];
-    // A script that still ran would kill any console host it was handed.
-    if (script !== undefined) {
-      const report = await runStandIn(script, { name: 'conhost', startMs: listedStart });
-      expect(report.killed).toBe(false);
+  it('checks each identity and handle against the captured end script', async () => {
+    const scripts = ['Write-Output "READY"'];
+    for (const [, expected, standIn] of cases) {
+      const script = await captureScript(expected);
+      if (!script) throw new Error('the end did not build a script');
+      scripts.push(standInScript(script, standIn, scripts.length - 1));
     }
-    expect(script).toBeUndefined();
-    expect(outcome).toMatchObject({ code: 'ESRCH' });
-  }, 40_000);
+    const run = captured.execFile;
+    if (!run) throw new Error('the real execFile was not captured');
+    const began = performance.now();
+    const elapsed = () => Math.round(performance.now() - began);
+    const reports = await new Promise<string>((resolve, reject) => {
+      let spawned: number | undefined;
+      let ready: number | undefined;
+      let current = 'engine start';
+      let timer: ReturnType<typeof setTimeout>;
+      const child = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', scripts.join('\n')],
+        { windowsHide: true }, (error, stdout, stderr) => {
+          clearTimeout(timer);
+          if (!error) { resolve(stdout); return; }
+          reject(new Error(`PowerShell stand-in failed during ${current}. Spawn ${String(spawned ?? 'pending')} ms, ` +
+            `engine ready ${String(ready ?? 'pending')} ms, total ${String(elapsed())} ms. ${stderr.trim()}`));
+        });
+      timer = setTimeout(() => child.kill(), CONSOLE_HOST_QUERY_TIMEOUT_MS);
+      child.once('spawn', () => { spawned = elapsed(); });
+      createInterface({ input: child.stdout! }).on('line', line => {
+        if (line === 'READY') {
+          ready = elapsed();
+          current = 'identity checks';
+          clearTimeout(timer);
+          timer = setTimeout(() => child.kill(), captured.endTimeout);
+        } else if (line.startsWith('CASE ')) current = line;
+      });
+    });
+    const results = reports.trim().split(/^CASE \d+\r?\n/m).slice(1);
+    expect(results).toHaveLength(cases.length);
+    for (const [index, [name, , , killed, status]] of cases.entries()) {
+      expect.soft(results[index]?.trim().split(/\r?\n/), name).toEqual([
+        `${String(STAND_IN_PID)} ${String(status)}`, `KILLED ${killed ? 'True' : 'False'}`,
+      ]);
+    }
+  }, CONSOLE_HOST_QUERY_TIMEOUT_MS * 2);
 
-  it('does not kill by name when the creation time is the old skip sentinel', async () => {
-    const script = await captureScript(-1);
-    if (script === undefined) throw new Error('the end did not build a script');
-    const report = await runStandIn(script, { name: 'conhost', startMs: listedStart });
-    expect(report.killed).toBe(false);
-    expect(report.status).toBe(3);
-  }, 40_000);
-
-  it('treats a failure to open the handle as the host gone, and does not kill', async () => {
-    const script = await captureScript(listedStart);
-    if (script === undefined) throw new Error('the end did not build a script');
-    const report = await runStandIn(script, { name: 'conhost', startMs: listedStart, handleThrows: true });
-    expect(report.killed).toBe(false);
-    expect(report.status).toBe(2);
-  }, 40_000);
-
-  it('treats a zero handle as a failure to open, and does not kill', async () => {
-    const script = await captureScript(listedStart);
-    if (script === undefined) throw new Error('the end did not build a script');
-    const report = await runStandIn(script, { name: 'conhost', startMs: listedStart, handleZero: true });
-    expect(report.killed).toBe(false);
-    expect(report.status).toBe(2);
-  }, 40_000);
+  it('refuses a missing creation time before building an end script', async () => {
+    captured.scripts = [];
+    await expect(endConsoleHostProcess(STAND_IN_PID)).rejects.toMatchObject({ code: 'ESRCH' });
+    expect(captured.scripts).toEqual([]);
+  });
 });
