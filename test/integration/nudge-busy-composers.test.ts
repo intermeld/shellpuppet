@@ -322,9 +322,9 @@ it.each(agents)('%s delivers the staged mail once when the turn finishes just be
   f.session.nudgeState(0, undefined, true);
   f.observed.write = data => {
     if (data === '\r') { submitted.push(editor); editor = ''; }
+    else if (data === '\x15') editor = '';
     else editor += data;
     if (data === batch.line) {
-      f.bytes(frame(agent, editor).replace('  tab to queue message', '  ? for shortcuts'));
       f.bytes(finished(agent, editor));
       person = f.session.write(reply, { humanInput: true });
     } else f.bytes(finished(agent, editor));

@@ -14,6 +14,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Dashboard panes assigned while Messages is open now appear when you return to the terminals.
+- Linux session kills recognise an exited root awaiting reaping instead of reporting it as a survivor.
 
 ## [0.5.12] - 2026-12-08
 
