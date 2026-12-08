@@ -1,17 +1,18 @@
 /**
  * CLI integration tests: every invocation is the real compiled one-shot
- * binary against a real (auto-started) daemon: the full production path,
- * including the §2.2 promptness guarantee.
+ * binary against a real standalone daemon, including auto-start and the
+ * §2.2 promptness guarantee.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
+import { DAEMON_STOP_TIMEOUT_MS } from '../../src/daemon/liveness.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, distDaemonEntry, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
@@ -24,18 +25,17 @@ interface CliResult {
   stdout: string;
   stderr: string;
   elapsedMs: number;
+  processFailure?: string;
 }
 
 /**
- * Every CLI invocation gets a minute. That is far more than any verb needs
- * warm, and it is a promptness bound rather than a performance measurement:
- * the tests that care about how fast a call returns assert it themselves.
- * On a heavily loaded machine a `kill` can take longer than thirty seconds.
+ * Allow a minute for the CLI process and its request. A standalone stop
+ * also gets the product's full exit-observation interval.
  */
 const CLI_BUDGET_MS = 60_000;
 
 async function cli(...args: string[]): Promise<CliResult> {
-  return cliWithin(CLI_BUDGET_MS, ...args);
+  return cliFromHome(home, ...args);
 }
 
 /** The same invocation from another daemon home, for tests about what a
@@ -51,45 +51,33 @@ async function cliFromHomeWithEnv(
   env: NodeJS.ProcessEnv,
   ...args: string[]
 ): Promise<CliResult> {
-  const startedAt = Date.now();
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cliEntry, ...args], {
-      env: { ...process.env, SHELLPUPPET_HOME: homeDir, ...env },
-      timeout: CLI_BUDGET_MS,
-    });
-    return { code: 0, stdout, stderr, elapsedMs: Date.now() - startedAt };
-  } catch (error) {
-    const failure = error as { code?: number; stdout?: string; stderr?: string };
-    return {
-      code: failure.code ?? -1,
-      stdout: failure.stdout ?? '',
-      stderr: failure.stderr ?? '',
-      elapsedMs: Date.now() - startedAt,
-    };
-  }
+  const timeout = args[0] === 'daemon' && args[1] === 'stop' ? CLI_BUDGET_MS + DAEMON_STOP_TIMEOUT_MS : CLI_BUDGET_MS;
+  return runCli(homeDir, env, timeout, args);
 }
 
-/**
- * The same invocation with a stated budget, for the one verb that waits on a
- * browser. The minute above is a promptness bound on verbs that answer from
- * the daemon; a screenshot starts Chromium, and detection alone was measured
- * at nearly 10 s on a macOS runner.
- */
+/** A screenshot includes its own browser and capture deadlines. */
 async function cliWithin(timeout: number, ...args: string[]): Promise<CliResult> {
-  const startedAt = Date.now();
+  return runCli(home, {}, timeout, args);
+}
+
+async function runCli(homeDir: string, env: NodeJS.ProcessEnv, timeout: number, args: string[],
+  nodeArgs: string[] = []): Promise<CliResult> {
+  const startedAt = performance.now();
+  const elapsed = () => Math.round(performance.now() - startedAt);
+  const invocation = execFileAsync(process.execPath, [...nodeArgs, cliEntry, ...args], {
+    env: { ...process.env, SHELLPUPPET_HOME: homeDir, ...env }, timeout,
+  });
+  let spawned: number | undefined;
+  invocation.child.once('spawn', () => { spawned = elapsed(); });
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cliEntry, ...args], {
-      env: { ...process.env, SHELLPUPPET_HOME: home },
-      timeout,
-    });
-    return { code: 0, stdout, stderr, elapsedMs: Date.now() - startedAt };
+    const { stdout, stderr } = await invocation;
+    return { code: 0, stdout, stderr, elapsedMs: elapsed() };
   } catch (error) {
-    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    const failure = error as { code?: number; stdout?: string; stderr?: string; killed?: boolean; signal?: string };
     return {
-      code: failure.code ?? -1,
-      stdout: failure.stdout ?? '',
-      stderr: failure.stderr ?? '',
-      elapsedMs: Date.now() - startedAt,
+      code: failure.code ?? -1, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '', elapsedMs: elapsed(),
+      processFailure: `CLI spawn ${String(spawned ?? 'unobserved')} ms, ` +
+        `watchdog ${String(timeout)} ms, killed ${String(failure.killed)}, signal ${String(failure.signal ?? 'none')}`,
     };
   }
 }
@@ -114,10 +102,63 @@ function whatHappened(result: CliResult, homeDir: string = home): string {
   }
   return [
     `exit ${String(result.code)} after ${String(result.elapsedMs)} ms`,
+    ...(result.processFailure ? [result.processFailure] : []),
     `stderr: ${result.stderr.trim() || '(empty)'}`,
     `stdout: ${result.stdout.trim().slice(-500) || '(empty)'}`,
     `daemon warnings and errors: ${logged.length === 0 ? 'none' : `\n${logged.join('\n')}`}`,
   ].join('\n');
+}
+
+const timingProbe = path.join(repoRoot, 'test', 'fixtures', 'cli-start-timings.cjs');
+
+/** Supply a real standalone daemon for verbs whose precondition is a running daemon. */
+async function withRunningDaemon(homeDir: string, env: NodeJS.ProcessEnv, run: () => Promise<void>): Promise<void> {
+  const began = performance.now();
+  const child = spawn(process.execPath, ['--require', timingProbe, distDaemonEntry], {
+    env: { ...process.env, ...env, SHELLPUPPET_HOME: homeDir }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stages = '';
+  let spawned: number | undefined;
+  child.once('spawn', () => { spawned = Math.round(performance.now() - began); });
+  child.stderr.setEncoding('utf8').on('data', (text: string) => { stages = (stages + text).slice(-2000); });
+  let spawnError: Error | undefined;
+  child.once('error', error => { spawnError = error; });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  let discovered: number | undefined;
+  let healthy: number | undefined;
+  const timings = () => ({ spawnMs: spawned, discoveryMs: discovered, healthMs: healthy,
+    totalMs: Math.round(performance.now() - began), stages });
+  try {
+    await eventually(async () => {
+      if (spawnError || child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`Fixture daemon ended before health. ${JSON.stringify(timings())}`, { cause: spawnError });
+      }
+      const state = readDaemonState(homeDir);
+      if (!state || state.pid !== child.pid) return false;
+      discovered ??= Math.round(performance.now() - began);
+      try {
+        const response = await fetch(`http://127.0.0.1:${String(state.port)}/health`, { signal: AbortSignal.timeout(1500) });
+        await response.arrayBuffer();
+        return response.ok;
+      } catch { return false; }
+    }, CLI_BUDGET_MS, 100, 'the fixture daemon to answer /health', timings);
+    healthy = Math.round(performance.now() - began);
+    try { await run(); }
+    catch (error) {
+      throw new Error(`${String(error)}\nStandalone fixture timings ${JSON.stringify(timings())}`, { cause: error });
+    }
+  } finally {
+    try {
+      if (readDaemonState(homeDir)) {
+        const stopped = await cliFromHome(homeDir, 'daemon', 'stop', '--force');
+        expect.soft(stopped.code, whatHappened(stopped, homeDir)).toBe(0);
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await closed;
+      removeTempHome(homeDir);
+    }
+  }
 }
 
 afterAll(async () => {
@@ -441,23 +482,28 @@ describe('shellpuppet CLI', () => {
   });
 
   it('daemon status / stop / start round-trip', async () => {
-    const status = await cli('daemon', 'status');
-    expect(status.code, whatHappened(status)).toBe(0);
-    expect(status.stdout).toContain('running on port');
-    // No sessionEnv in the config: sessions get the clean baseline (ADR-008).
-    expect(status.stdout).toContain('session environment clean');
+    const roundTripHome = makeTempHome('shellpuppet-cli-round-trip-');
+    const call = (verb: string) => runCli(roundTripHome, {},
+      CLI_BUDGET_MS + (verb === 'stop' ? DAEMON_STOP_TIMEOUT_MS : 0), ['daemon', verb],
+      ['--require', timingProbe]);
+    await withRunningDaemon(roundTripHome, {}, async () => {
+      const status = await call('status');
+      expect(status.code, whatHappened(status, roundTripHome)).toBe(0);
+      expect(status.stdout).toContain('running on port');
+      expect(status.stdout).toContain('session environment clean');
 
-    const stopped = await cli('daemon', 'stop');
-    expect(stopped.code, whatHappened(stopped)).toBe(0);
-    expect(stopped.stdout).toContain('stopped');
+      const stopped = await call('stop');
+      expect(stopped.code, whatHappened(stopped, roundTripHome)).toBe(0);
+      expect(stopped.stdout).toContain('stopped');
+      const statusDown = await call('status');
+      expect(statusDown.code, whatHappened(statusDown, roundTripHome)).toBe(0);
+      expect(statusDown.stdout).toContain('not running');
 
-    const statusDown = await cli('daemon', 'status');
-    expect(statusDown.stdout).toContain('not running');
-
-    const startedAgain = await cli('daemon', 'start');
-    expect(startedAgain.code, whatHappened(startedAgain)).toBe(0);
-    expect(startedAgain.stdout).toContain('started on port');
-  });
+      const startedAgain = await call('start');
+      expect(startedAgain.code, whatHappened(startedAgain, roundTripHome)).toBe(0);
+      expect(startedAgain.stdout).toContain('started on port');
+    });
+  }, 6 * CLI_BUDGET_MS + 2 * DAEMON_STOP_TIMEOUT_MS);
 
   it('daemon stop refuses politely while a session is live', async () => {
     const started = await cli('start', '--no-shell', process.execPath, '-e', 'setInterval(() => {}, 200)');
@@ -627,7 +673,7 @@ describe('shellpuppet CLI', () => {
       }),
     );
     const env = { COMSPEC: path.join(windowHome, 'no-such-command.exe') };
-    try {
+    await withRunningDaemon(windowHome, env, async () => {
       const opened = await cliFromHomeWithEnv(windowHome, env, 'dashboard');
       expect(opened.code, whatHappened(opened, windowHome)).toBe(0);
       expect(opened.stdout.trim()).toBe('dashboard: window opened');
@@ -646,13 +692,12 @@ describe('shellpuppet CLI', () => {
       const log = fs.existsSync(daemonLogPath(windowHome))
         ? fs.readFileSync(daemonLogPath(windowHome), 'utf8')
         : '';
+      expect(audit).toContain('"action":"grant-mint"');
+      expect(log).toContain('dashboard window opened');
       expect(`${audit}\n${log}`).not.toContain('dt=');
       expect(`${audit}\n${log}`).not.toContain('/dashboard?');
-    } finally {
-      await cliFromHome(windowHome, 'daemon', 'stop', '--force');
-      removeTempHome(windowHome);
-    }
-  }, 120_000);
+    });
+  }, 4 * CLI_BUDGET_MS + DAEMON_STOP_TIMEOUT_MS);
 
   it('dashboard fails with a clear message and no link when no isolated window can open', async () => {
     const noWindowHome = makeTempHome('shellpuppet-cli-dashboard-none-');

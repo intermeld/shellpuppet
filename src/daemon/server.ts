@@ -112,7 +112,7 @@ import {
   removeDaemonStateIfNotARecord,
 } from './paths.js';
 import { acquireHomeOwner, AlreadyRunningError, type HomeOwner } from './homeOwner.js';
-import { daemonRunning } from './liveness.js';
+import { DAEMON_STOP_TIMEOUT_MS, daemonRunning } from './liveness.js';
 import type { DaemonState, DaemonStateFile } from './paths.js';
 import { restoreRestartSource, retryRestartSource, snapshotSourceId } from './restartSource.js';
 import { packageVersion } from './meta.js';
@@ -3632,7 +3632,7 @@ export class Daemon {
         const deadline = Number(req.headers['x-shellpuppet-stop-deadline']);
         const remaining = deadline - Date.now();
         if (process.platform === 'win32' && this.options.exitProcessOnStop && Number.isSafeInteger(deadline) &&
-            remaining > 0 && remaining <= 65_000) {
+            remaining > 0 && remaining <= DAEMON_STOP_TIMEOUT_MS) {
           // Announce this caller before it opens its Windows process handle.
           // Its connection owns the reservation until disconnect or expiry.
           const hostDeadline = deadline - 2_000;
