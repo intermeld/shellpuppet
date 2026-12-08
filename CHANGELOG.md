@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.13] - 2026-12-08
+
+Mailbox nudges now reach idle Qoder sessions showing a suggested next prompt, and Hermes cold welcome screens are recognised. A plain agent resize no longer changes a pane a person is watching, dashboards recover from a failed pane script, and Linux kills verify ended sessions reliably.
+
 ### Changed
 
 - A plain agent resize is refused while a dashboard or viewer fits the terminal to a person's window. Use a wider snapshot to read more, or pass `hold: true` to keep a fixed grid.

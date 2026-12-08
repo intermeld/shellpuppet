@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.13** (2026-12-08). Qoder suggested-prompt nudges, Hermes cold welcome screens, a resize guard for watched panes and dashboard pane-script recovery.
 - **0.5.12** (2026-12-08). Busy-turn nudges, Claude Code channels, wrapped drafts and question menus, and a reliable daemon stop.
 - **0.5.11** (2026-12-07). Parent notices withdraw themselves when resolved, one live notice per child, peer messages first, and one notice per held approval.
 - **0.5.10** (2026-12-07). Adopt and reassign sessions between parents; parent notices worded as notices in nudges; Antigravity scheduled-task rows no longer stop nudges.
