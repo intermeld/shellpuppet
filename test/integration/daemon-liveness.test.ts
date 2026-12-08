@@ -9,9 +9,12 @@
  * that has gone.
  */
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverDaemon, ensureDaemon, request, type DaemonConnection } from '../../src/client/http.js';
 import {
@@ -22,12 +25,25 @@ import {
   removeDaemonStateIfNotARecord,
 } from '../../src/daemon/paths.js';
 import { AlreadyRunningError, Daemon } from '../../src/daemon/server.js';
+import { acquireHomeOwner } from '../../src/daemon/homeOwner.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
 const fixtures = path.join(repoRoot, 'test', 'integration', 'fixtures');
 const STAND_IN = path.join(fixtures, 'slow-health.mjs');
 const RECORD_SPAWN = path.join(fixtures, 'record-spawn.mjs');
+const publishDuringStop = pathToFileURL(path.join(fixtures, 'publish-during-stop.mjs')).href;
+const discoverProbe = `import { discoverDaemon } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, 'dist', 'client', 'http.js')).href)}; await discoverDaemon({home: process.env.SHELLPUPPET_HOME});`;
+
+function probeDiscovery(home: string, killAfterCheck = false): number | null {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', discoverProbe], {
+    env: { ...process.env, SHELLPUPPET_HOME: home, NODE_OPTIONS: '--import=' + publishDuringStop,
+      ...(killAfterCheck ? { SP_TEST_KILL_AFTER_CHECK: '1' } : {}) },
+    encoding: 'utf8', timeout: 20_000,
+  });
+  if (result.error) throw result.error;
+  return result.status;
+}
 
 const children: ChildProcess[] = [];
 const daemons: Daemon[] = [];
@@ -181,6 +197,39 @@ describe('a client meeting a daemon that is slow to answer', () => {
     expect(await discoverDaemon({ home })).toBeNull();
     expect(fs.existsSync(daemonStatePath(home))).toBe(false);
   }, 30_000);
+
+  it('serialises stale client cleanup with a handoff publisher', () => {
+    const home = tempHome();
+    writeState(home, 1, 2_147_483_647);
+    const target = daemonStatePath(home);
+    const handoff = { restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' };
+    fs.writeFileSync(target + '.replacement', JSON.stringify(handoff));
+
+    expect(probeDiscovery(home)).toBe(0);
+    expect(fs.existsSync(target + '.replacement')).toBe(true);
+    fs.renameSync(target + '.replacement', target);
+    expect(inspectDaemonState(home)).toEqual({ kind: 'restart-handoff', handoff });
+  }, 30_000);
+
+  it('discovers the successor and its restart source after cleanup dies at unlink', async () => {
+    const home = tempHome();
+    writeState(home, 1, 2_147_483_647);
+    const target = daemonStatePath(home);
+    const successor = await standIn(0, 'answer');
+    const restartFrom = '4b69cd42-a7d5-4032-a9b8-7b42533f627f';
+    const replacement = { port: successor.port, pid: successor.pid, token: 'incumbent-token',
+      version: '0.0.0-stand-in', startedAt: new Date().toISOString(), restartFrom };
+    fs.writeFileSync(target + '.replacement', JSON.stringify(replacement));
+
+    expect(probeDiscovery(home, true)).toBe(77);
+    expect(fs.existsSync(target)).toBe(true);
+    const publisher = await acquireHomeOwner({ homePath: home, verifiedHome: () => home },
+      successor.port, randomUUID());
+    try { fs.renameSync(target + '.replacement', target); }
+    finally { publisher.release(); }
+    expect((await discoverDaemon({ home }))?.port).toBe(successor.port);
+    expect(readDaemonState(home)?.restartFrom).toBe(restartFrom);
+  }, 30_000);
 });
 
 describe('clearing a stale record', () => {
@@ -194,6 +243,24 @@ describe('clearing a stale record', () => {
 
     removeDaemonStateIf(home, { pid: 4_242, port: 4_242 });
     expect(fs.existsSync(daemonStatePath(home))).toBe(false);
+  });
+
+  it('does not unlink a restartFrom record even when its daemon identity matches', () => {
+    const home = tempHome();
+    const record = { port: 4_242, pid: 4_242, token: 'source-token', version: '0.0.0',
+      startedAt: new Date().toISOString(), restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' };
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify(record));
+    removeDaemonStateIf(home, record);
+    expect(readDaemonState(home)).toEqual(record);
+  });
+
+  it('removes a normal stopped record whose restartFrom is null', () => {
+    const home = tempHome();
+    const record = { port: 4_242, pid: 4_242, token: 'source-token', version: '0.0.0',
+      startedAt: new Date().toISOString(), restartFrom: null };
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify(record));
+    removeDaemonStateIf(home, record);
+    expect(readDaemonState(home)).toBeNull();
   });
 
   it('tells a record, a file that holds none, a missing file and a failed read apart', () => {
@@ -259,6 +326,61 @@ describe('a daemon starting beside a file that holds no record', () => {
   }, 30_000);
 });
 
+describe('a daemon starting during discovery cleanup', () => {
+  it('holds a publisher until the removal marker is released', async () => {
+    const home = tempHome();
+    const cleanupPort = createServer(socket => socket.destroy());
+    const daemonPort = createServer(socket => socket.destroy());
+    await Promise.all([cleanupPort, daemonPort].map(server =>
+      new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+    const cleanupAddress = cleanupPort.address();
+    const daemonAddress = daemonPort.address();
+    if (cleanupAddress === null || typeof cleanupAddress === 'string' ||
+        daemonAddress === null || typeof daemonAddress === 'string') throw new Error('No owner port.');
+    const verified = { homePath: home, verifiedHome: () => home };
+    const removal = await acquireHomeOwner(verified, cleanupAddress.port, randomUUID(), 'removal');
+    let contender: Awaited<ReturnType<typeof acquireHomeOwner>> | undefined;
+    try {
+      let settled = false;
+      const pending = acquireHomeOwner(verified, daemonAddress.port, randomUUID())
+        .then(value => { settled = true; return value; }, error => { settled = true; throw error; });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(settled).toBe(false);
+      removal.release();
+      contender = await pending;
+      expect(contender.held()).toBe(true);
+    } finally {
+      contender?.release();
+      if (removal.held()) removal.release();
+      await Promise.all([cleanupPort, daemonPort].map(server =>
+        new Promise<void>(resolve => server.close(() => resolve()))));
+    }
+  }, 30_000);
+
+  it('waits briefly for the removal owner and starts normally', async () => {
+    const home = tempHome();
+    const listener = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (address === null || typeof address === 'string') throw new Error('No cleanup port.');
+    const owner = await acquireHomeOwner({ homePath: home, verifiedHome: () => home },
+      address.port, randomUUID(), 'removal');
+    const daemon = new Daemon({ home, logger: NULL_LOGGER });
+    daemons.push(daemon);
+    let released = false;
+    const release = setTimeout(() => { owner.release(); released = true; }, 200);
+    try {
+      await daemon.start();
+      expect(released).toBe(true);
+      expect(readDaemonState(home)?.pid).toBe(process.pid);
+    } finally {
+      clearTimeout(release);
+      if (owner.held()) owner.release();
+      await new Promise<void>(resolve => listener.close(() => resolve()));
+    }
+  }, 30_000);
+});
+
 describe('a client holding a connection to a live daemon', () => {
   it('does not move to the daemon the state file names when a request fails', async () => {
     const home = tempHome();
@@ -281,6 +403,17 @@ describe('a client holding a connection to a live daemon', () => {
 });
 
 describe('a running daemon and its state file', () => {
+  it('keeps a stale discovery record while its owner can still republish', async () => {
+    const home = tempHome();
+    const daemon = new Daemon({ home, logger: NULL_LOGGER, statePublishCheckMs: 60_000 });
+    daemons.push(daemon);
+    await daemon.start();
+    writeState(home, 1, 2_147_483_647);
+
+    expect(await discoverDaemon({ home })).toBeNull();
+    expect(fs.existsSync(daemonStatePath(home))).toBe(true);
+  }, 30_000);
+
   it('publishes the file again when it goes missing', async () => {
     const home = tempHome();
     const daemon = new Daemon({ home, logger: NULL_LOGGER, statePublishCheckMs: 100 });
@@ -332,6 +465,20 @@ describe('a running daemon and its state file', () => {
     writeState(home, gone.port, gone.pid);
 
     await eventually(() => readDaemonState(home)?.pid === process.pid, 10_000);
+  }, 30_000);
+
+  it('preserves a dead record carrying restart evidence during republication', async () => {
+    const home = tempHome();
+    const daemon = new Daemon({ home, logger: NULL_LOGGER, statePublishCheckMs: 100 });
+    daemons.push(daemon);
+    await daemon.start();
+    const evidence = { port: 1, pid: 2_147_483_647, token: 'source-token',
+      version: '0.0.0', startedAt: new Date().toISOString(),
+      restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' };
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify(evidence));
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(readDaemonState(home)).toEqual(evidence);
   }, 30_000);
 
   it('leaves the file alone while it names another daemon that is alive, and says so once', async () => {

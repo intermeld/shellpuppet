@@ -133,8 +133,7 @@ foreach ($root in $roots) {
 }
 `;
 
-function windowsHomeEnv(home: string) {
-  const files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'config.json', 'daemon.log', 'audit.log'];
+function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'config.json', 'daemon.log', 'audit.log']) {
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
@@ -144,7 +143,8 @@ function windowsHomeIdentity(home: string, identity: string): WindowsHome & { la
   return { path: path.resolve(home), sid, setFileOwner: owner !== sid, ...(launcher ? { launcher } : {}) };
 }
 
-function secureWindowsHome(home: string, deadline = Infinity, launchHome?: string): WindowsHome & { launcher?: string } {
+function secureWindowsHome(home: string, deadline = Infinity, launchHome?: string,
+  files?: string[]): WindowsHome & { launcher?: string } {
   const powershell = systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe');
   try {
     const timeout = Math.min(15_000, deadline - Date.now());
@@ -154,7 +154,7 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
     const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
       Buffer.from(script, 'utf16le').toString('base64')], {
       windowsHide: true, stdio: 'pipe', timeout, encoding: 'utf8',
-      env: { ...windowsHomeEnv(home), ...(launchHome === undefined ? {} : {
+      env: { ...windowsHomeEnv(home, files), ...(launchHome === undefined ? {} : {
           SP_LAUNCH_HOME: launchHome, SP_SCRIPT_NAME: 'daemon-start-' + randomUUID() + '.mjs',
         }) },
     });
@@ -290,6 +290,12 @@ export function ensureHome(home: string, deadline?: number, reserveLauncher = fa
   return undefined;
 }
 
+/** Verify cleanup's existing discovery record without creating daemon log files. */
+export function ensureRemovalHome(home: string): void {
+  const { directory } = prepareHomeDirectory(home);
+  if (process.platform === 'win32') privateWindowsHome = secureWindowsHome(directory, Infinity, undefined, ['daemon.json']);
+}
+
 /**
  * The state file can hold a live discovery record, a credential-free restart
  * handoff for the next owner, or content that is neither (an
@@ -351,6 +357,12 @@ export function restartSourceId(value: unknown): string | null {
     isDaemonInstanceId(value.restartFrom) ? value.restartFrom : null;
 }
 
+/** A null restartFrom without candidates is an explicit absence, not a source. */
+export function hasRestartEvidence(record: RestartHandoff): boolean {
+  return (record.restartFrom !== undefined && record.restartFrom !== null) ||
+    record.restartCandidates !== undefined || record.restartSourcePending === true;
+}
+
 function parseDaemonState(raw: string): DaemonStateFile {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -377,7 +389,7 @@ export function readDaemonState(home: string | VerifiedHome): DaemonState | null
   return file.kind === 'record' ? file.state : null;
 }
 
-export function removeDaemonState(home: string): void {
+function removeDaemonState(home: string): void {
   try {
     fs.unlinkSync(daemonStatePath(home));
   } catch (error) {
@@ -388,11 +400,13 @@ export function removeDaemonState(home: string): void {
 /**
  * Remove the state file only while it still names `record`'s daemon, so that
  * clearing a stale record cannot delete one that another daemon has just
- * claimed in its place.
+ * claimed in its place. The caller must hold daemon-owner across this entire
+ * synchronous check and unlink.
  */
-export function removeDaemonStateIf(home: string | VerifiedHome, record: { pid: number; port: number; instanceId?: string }): void {
+export function removeDaemonStateIf(home: string | VerifiedHome, record: { pid: number; port: number; token?: string; instanceId?: string }): void {
   const current = readDaemonState(home);
-  if (current !== null && current.pid === record.pid && current.port === record.port &&
+  if (current !== null && !hasRestartEvidence(current) && current.pid === record.pid && current.port === record.port &&
+      (record.token === undefined || current.token === record.token) &&
       (record.instanceId === undefined || current.instanceId === record.instanceId)) {
     removeDaemonState(directoryOf(home));
   }
@@ -402,7 +416,8 @@ export function removeDaemonStateIf(home: string | VerifiedHome, record: { pid: 
  * Remove a state file that holds no daemon record, only while it still holds
  * exactly the content `raw` that was judged. A claim links a complete file
  * into place, so a record claimed in the meantime stays; a writer outside
- * ShellPuppet that rewrites the file in place can still lose its write.
+ * ShellPuppet that rewrites the file in place can still lose its write. The
+ * caller must hold daemon-owner across this entire synchronous operation.
  */
 export function removeDaemonStateIfNotARecord(home: string | VerifiedHome, raw: string): void {
   const current = inspectDaemonState(home);

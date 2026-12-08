@@ -100,6 +100,7 @@ import type { ViewerLaunchConfig } from './viewerLauncher.js';
 import type { Auditor } from './audit.js';
 import {
   claimDaemonState,
+  hasRestartEvidence,
   HomeIdentityError,
   readHomeRecord,
   daemonStatePath,
@@ -1429,6 +1430,8 @@ export class Daemon {
           }
           return;
         }
+        // A successor may still need this record as its only restart source.
+        if (hasRestartEvidence(current)) return;
         if (this.stopping || !this.homeOwner?.held()) return;
         removeDaemonStateIf(this.configPermissions!, current);
       } else if (file.kind === 'not-a-record') {
