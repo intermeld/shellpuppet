@@ -35,7 +35,8 @@ it.each(['claude-answered', 'claude-thinking'])('protects recent input across an
     await session.snapshot();
     now += 9_000;
     expect(session.nudgeState(now, 'queue')).toMatchObject({ ready: false, reason: 'recent-input' });
-    expect(await session.deliverMailNudge({ line: 'notice', ids: ['m1'] }, () => now)).toEqual({ outcome: 'wait' });
+    expect(await session.deliverMailNudge({ line: 'notice', ids: ['m1'] }, () => now))
+      .toEqual({ outcome: 'wait', reason: 'recent-input' });
     await session.write('second'); // Ordinary CLI input also starts a fresh quiet period.
     now += 9_999;
     await session.write('\x1b[I', { terminalReport: true });
@@ -82,7 +83,7 @@ it.each(['draft', 'prompt', 'repaint'])('rechecks the recipient after %s arrives
     });
     if (change === 'repaint') paint('claude-answered');
     release();
-    expect(await delivery).toEqual({ outcome: 'wait' });
+    expect(await delivery).toEqual({ outcome: 'wait', reason: change === 'repaint' ? 'quiet' : change });
     expect(writes).toEqual([]);
   } finally { await session.kill(); }
 });
