@@ -1797,22 +1797,28 @@ setting, never their values. Free-form client starts retain their usual environm
 ## 5. Viewer
 
 - **Clipboard.** The viewer and dashboard share a pane-local xterm OSC 52
-  handler. Only a trusted press in the focused terminal opens its two-second
-  clipboard window. The press must use the primary pointer button or be an
-  initial keydown for a printable character, Enter, Tab, Backspace, Delete,
-  Escape, an arrow key, Home, End, PageUp or PageDown. Paste shortcuts are
-  excluded. Other buttons and keys, repeats and releases cannot extend the
-  window. Pasting or leaving the terminal or window clears it. At the write,
-  the terminal must still have focus and the press must be at most two seconds
-  old on both the event clock and the wall clock.
-  A press may queue for at most one second before dispatch, and that delay
-  counts only awake time if the press was queued just before sleep on a
+  handler. A trusted primary-button press in the focused terminal opens its
+  three-second clipboard window. A trusted primary release of a press that
+  began in that pane also opens or renews it when the terminal is focused,
+  including a drag released outside the pane. Pointer releases must match the
+  press's pointer id. A trusted initial keydown for a printable character,
+  Enter, Tab, Backspace, Delete, Escape, an arrow key, Home, End, PageUp or
+  PageDown also opens or renews it. Paste shortcuts are excluded. Other
+  buttons and keys, repeats and unrelated releases cannot
+  extend the window. Pasting, leaving the terminal or window, or a matching
+  pointercancel clears it. At the write, the terminal must still have focus
+  and the latest qualifying action must be at most three seconds old on both
+  the event clock and the wall clock.
+  A qualifying event may queue for at most one second before dispatch, and
+  that delay counts only awake time if it was queued just before sleep on a
   platform whose event clock pauses during sleep. The handler
   validates the payload delivered by xterm, whose parser discards some C0
   controls, including line feed, inside an OSC string. Read-only viewers can
-  copy. A successful write shows a brief notice and the first refused write shows the
-  copy-failure banner. Shift+drag selects terminal text locally even in mouse
-  tracking mode. On macOS, Option-drag retains xterm's usual mouse reporting
+  copy. A successful write shows a brief notice. The first write dropped for
+  lack of a recent gesture in a focused pane shows the copy-failure banner;
+  an unfocused pane stays silent. A browser clipboard write failure uses the
+  same banner, once per pane. Shift+drag selects terminal text locally even in
+  mouse tracking mode. On macOS, Option-drag retains xterm's usual mouse reporting
   or rectangular selection according to the program's mouse tracking mode.
   The Shift override uses xterm's macOS platform check. An iPad reporting
   its mobile platform keeps xterm's continuous Shift selection across rows.
