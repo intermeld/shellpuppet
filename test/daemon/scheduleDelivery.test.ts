@@ -115,7 +115,7 @@ it('passes the schedule busy policy to the submit-phase check', async () => {
     Object.assign(daemon, { mailbox, pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000,
       audit: { record: vi.fn() } });
     const result = await daemon['deliverScheduled'](schedule, () => true);
-    expect(submitCheck).toHaveBeenCalledWith(schedule.message, false, 'skip');
+    expect(submitCheck).toHaveBeenCalledWith(schedule.message, false, 'skip', undefined);
     expect(result).not.toMatchObject({ outcome: 'sent' });
   } finally { await renderer.dispose(); }
 });
