@@ -15,6 +15,16 @@ type Page = { evaluate: (expression: string) => Promise<unknown>;
 type Target = { targetId: string; url: string; type: string };
 type Child = Page & { id: string };
 type Primary = Parameters<NonNullable<Parameters<typeof captureDashboard>[0]['interact']>>[0];
+type WindowFacts = { visibility: string; windowCount: number | null; paneCount: number; connected: boolean };
+
+const windowFacts = (evaluate: Page['evaluate']): Promise<WindowFacts> =>
+  evaluate(`(() => {
+    const share = document.getElementById('share-count')?.textContent ?? '';
+    const count = /(\\d+) windows?/.exec(share)?.[1];
+    return { visibility: document.visibilityState, windowCount: count ? Number(count) : null,
+      paneCount: document.querySelectorAll('#panes .pane').length,
+      connected: document.getElementById('connection')?.textContent === 'Connected' };
+  })()`) as Promise<WindowFacts>;
 
 async function until<T>(read: () => T | null | Promise<T | null>, limitMs = 30_000): Promise<T> {
   const deadline = Date.now() + limitMs;
@@ -31,6 +41,10 @@ const ids = (evaluate: Page['evaluate']): Promise<unknown> =>
 
 async function exercise(count: number, action: (primary: Primary, openChild: (useButton?: boolean) => Promise<Child>,
   start: () => Promise<string>, daemon: TestDaemon) => Promise<unknown>, open: LaunchOpen = 'grid'): Promise<unknown> {
+  const started = Date.now();
+  let phase = 'daemon start';
+  let primaryFacts: WindowFacts | null = null;
+  let childFacts: WindowFacts | null = null;
   const urls: string[] = [];
   const profiles = parseDaemonConfig({ launcher: { profiles: [{ name: 'lead', command: process.execPath,
     args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, open }] } }).config.launcher;
@@ -38,6 +52,7 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
     launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app' as const, browser: 'mock' }); },
     idleCheckIntervalMs: 600_000 });
   const start = async (): Promise<string> => {
+    phase = 'session start';
     const result = await api(daemon.port, daemon.token, '/sessions', { body: { command: process.execPath,
       args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, openViewer: false } });
     expect(result.status).toBe(200);
@@ -45,52 +60,70 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
   };
   try {
     for (let index = 0; index < count; index++) await start();
+    phase = 'dashboard open';
     expect((await api(daemon.port, daemon.token, '/dashboard/open', { method: 'POST', body: {} })).status).toBe(200);
+    phase = 'browser readiness';
     const result = await captureDashboard({ browser: browser!, viewerUrl: urls.at(-1)!, width: 1280, height: 720,
       drive: true, probeOnly: true, timeoutMs: 180_000,
+      failureFacts: () => ({ phase, elapsedMs: Date.now() - started, primary: primaryFacts, child: childFacts }),
       probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
         document.querySelectorAll('#panes .pane').length === ${count})()`,
       interact: async (primary) => {
-        expect(await primary.evaluate('document.visibilityState'), 'dashboard capture must start visible').toBe('visible');
-        await until(async () => await primary.evaluate(`document.getElementById('share-count')?.textContent?.includes('1 window')`) ? true : null);
+        phase = 'primary registration';
+        primaryFacts = await windowFacts(primary.evaluate);
+        expect(primaryFacts.visibility, 'dashboard capture must start visible').toBe('visible');
+        await until(async () => {
+          primaryFacts = await windowFacts(primary.evaluate);
+          return primaryFacts.windowCount === 1 ? true : null;
+        });
         const targets = async (): Promise<Target[]> => ((await primary.send('Target.getTargets', {}, true)) as
           { targetInfos: Target[] }).targetInfos.filter((target) => target.type === 'page');
         const existing = new Set((await targets()).map((target) => target.targetId));
         const connectedChild = async (targetId: string, sessionId: string, windowCount: number): Promise<Child> => {
+          phase = 'child registration';
           existing.add(targetId);
           const evaluate = async (expression: string): Promise<unknown> => ((await primary.send('Runtime.evaluate',
             { expression, returnByValue: true, awaitPromise: true }, sessionId)) as { result: { value?: unknown } }).result.value;
           await until(async () => {
             try {
-              return await evaluate(`document.getElementById('connection')?.textContent === 'Connected' &&
-                document.getElementById('share-count')?.textContent?.includes('${windowCount} windows')`) ? true : null;
+              childFacts = await windowFacts(evaluate);
+              return childFacts.connected && childFacts.windowCount === windowCount ? true : null;
             } catch (error) {
               if (/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(String(error))) return null;
               throw error;
             }
           });
-          await until(async () => await primary.evaluate(`document.getElementById('share-count').textContent
-            .includes('${windowCount} windows')`) ? true : null);
+          phase = 'primary window count';
+          await until(async () => {
+            primaryFacts = await windowFacts(primary.evaluate);
+            return primaryFacts.windowCount === windowCount ? true : null;
+          });
+          phase = 'action after child registration';
           return { id: targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
         };
         const openChild = async (useButton = false): Promise<Child> => {
+          phase = 'read window count';
           const current = String(await primary.evaluate(`document.getElementById('share-count').textContent`));
           const windowCount = Number(/(\d+) windows?/.exec(current)?.[1] ?? 1) + 1;
           if (!useButton) {
+            phase = 'create child target';
             const { targetId, sessionId } = await primary.openPage({
               url: `http://127.0.0.1:${String(daemon.port)}/dashboard#screen=test-${Date.now().toString(36)}`,
             });
             return connectedChild(targetId, sessionId, windowCount);
           }
+          phase = 'new window button';
           expect(await primary.evaluate(`!!document.getElementById('new-window')`)).toBe(true);
           await primary.send('Runtime.evaluate', { expression: "document.getElementById('new-window').click()",
             userGesture: true, returnByValue: true });
+          phase = 'new window target';
           const target = await until(async () => (await targets()).find((entry) =>
             !existing.has(entry.targetId) && entry.url.includes('/dashboard#screen=')) ?? null);
           const { sessionId } = await primary.send('Target.attachToTarget',
             { targetId: target.targetId, flatten: true }, true) as { sessionId: string };
           return connectedChild(target.targetId, sessionId, windowCount);
         };
+        phase = 'action';
         return action(primary, openChild, start, daemon);
       },
     });
@@ -100,13 +133,18 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
 
 it('opens a New window empty with the same controls', async (context) => {
   if (!browser) { context.skip(); return; }
+  const started = Date.now();
   const result = await exercise(1, async (primary, openChild) => {
     const child = await openChild(true);
     return { primary: await ids(primary.evaluate), child: await ids(child.evaluate),
       controls: await child.evaluate(`['new-window','designated-window','launcher'].every(id => !!document.getElementById(id))`),
-      screens: await child.evaluate(`document.querySelectorAll('#screens button').length`) };
+      screens: await child.evaluate(`document.querySelectorAll('#screens button').length`),
+      diagnostics: { phase: 'final assertion', elapsedMs: Date.now() - started,
+        primary: await windowFacts(primary.evaluate), child: await windowFacts(child.evaluate) } };
   });
-  expect(result).toMatchObject({ primary: [expect.any(String)], child: [], controls: true, screens: 0 });
+  const diagnostics = (result as { diagnostics: unknown }).diagnostics;
+  expect(result, `New window state: ${JSON.stringify(diagnostics)}`)
+    .toMatchObject({ primary: [expect.any(String)], child: [], controls: true, screens: 0 });
 }, 240_000);
 
 it('designates one window and hands it to the survivor on close', async (context) => {
