@@ -15,6 +15,7 @@ async function finishRecordings(td: TestDaemon): Promise<void> {
 }
 
 describe.each([
+  ['cold-welcome', 129, 47],
   ['welcome-long', 129, 47],
   ['initial-top-112', 112, 25],
   ['initial-transcript-112', 112, 25],

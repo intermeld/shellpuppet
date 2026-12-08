@@ -5,10 +5,16 @@ export const CREAM = '#fff8dc';
 const GREY = '#8b8682';
 const hints = new Set([
   'Set a reminder or schedule a recurring task',
+  "Summarize what's in this folder",
   'Draft a reply to the last email in my inbox',
   'Plan a feature, then build it step by step',
   'Explain this error and how to fix it',
   'Ask anything, or type / for commands…',
+  'Find and fix a failing test',
+  'Research this topic and write me a brief',
+  'What changed in this repo recently?',
+  'Turn these notes into a to-do list',
+  'Type / to browse commands, or Ctrl+P for the palette',
 ]);
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
 const legacyActivity = String.raw`(?:updated \d+ memor(?:y|ies)|ran \d+ commands?|called \d+ tools?|(?:edited|read) \d+ files?|searched \d+ paths?)`;
@@ -49,7 +55,7 @@ const gauge = /\[[█░]{10}\]/u;
 const duration = String.raw`(?:\d+h(?: \d+m)?|\d+m(?: \d+s)?|\d+(?:\.\d+)?s)`;
 const compactDuration = String.raw`(?:${duration}|\d+\.\dd)`;
 const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`;
-const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · ${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
+const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · (?:○ cold · )?${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
 const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · )?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
 const idleTime = new RegExp(`^${compactDuration} · ⏲ ${frozenDuration} · ✓ ${compactDuration}$`, 'u');
 const clippedIdleTime = new RegExp(String.raw`^${compactDuration} · ⏲ (?:${frozenDuration} ·|\d+m [0-5]?\d)\.\.\.$`, 'u');
@@ -119,7 +125,7 @@ export function spinning(line: StyledLine | undefined): boolean {
     ink(line, 3, 4, s => s.fg === GOLD && s.bold);
 }
 
-export interface Composer { top: number; first: number; bottom: number; busy: boolean; idle: boolean }
+export interface Composer { top: number; first: number; bottom: number; busy: boolean; idle: boolean; initial: boolean }
 
 export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<typeof footerKind> {
   if (!plainRule.test(edge.text) || !colour(edge, GREY)) return;
@@ -155,10 +161,10 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   const head = lines[first];
   if (!rule || !head) return;
   if (kind === 'busy' && spinning(rule) && /^☤ ❯(?: |$)/u.test(head.text) && ink(head, 0, 3, s => s.fg === '#b8860b' && s.italic)) {
-    return { top, first, bottom: foot - 1, busy: true, idle: false };
+    return { top, first, bottom: foot - 1, busy: true, idle: false, initial: false };
   }
   if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
   const idle = kind === 'initial' || completed(lines[top - 1]);
-  return { top, first, bottom: foot - 1, busy: false, idle };
+  return { top, first, bottom: foot - 1, busy: false, idle, initial: kind === 'initial' };
 }
