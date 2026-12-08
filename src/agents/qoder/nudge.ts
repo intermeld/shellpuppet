@@ -30,13 +30,18 @@ const TYPED = '#eeeeeb';
 const FRAME = new RegExp(RULE_INDENTED, 'u');
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
+// The placeholder caret covers a space, which Qoder can paint in the default foreground.
+function caretInk(line: StyledLine, span: StyledLine['spans'][number]): boolean {
+  return span.fg === '#000000' || (span.fg === null && line.text[span.from] === ' ');
+}
+
 /** ConPTY can leave spaces between coloured words in the default colours. */
 function inComposerInk(line: StyledLine, start: number, colour: string, caretEnd?: number): boolean {
   let end = start;
   for (const s of line.spans) {
     if (s.to <= end) continue;
     if (s.from > end || s.bold || s.dim || s.italic || s.inverse) return false;
-    const caret = s.from === start && s.to === caretEnd && s.fg === '#000000' && s.bg === colour;
+    const caret = s.from === start && s.to === caretEnd && caretInk(line, s) && s.bg === colour;
     const blank = s.fg === null && s.bg === null && !/[^ ]/u.test(line.text.slice(end, s.to));
     if (!caret && !blank && (s.fg !== colour || s.bg !== null)) return false;
     end = s.to;
@@ -60,11 +65,11 @@ function onlyComposerFocus(view: NudgeView, at: number, caret: { row: number; fr
     for (const s of row.spans) {
       if (s.inverse || s.underline) return false;
       if (s.bg === null || transcript) continue;
-      if (found || y !== caret.row || s.from !== caret.from || s.to !== caret.to || s.fg !== '#000000' || s.bg !== caret.bg) return false;
+      if (found || y !== caret.row || s.from !== caret.from || s.to !== caret.to || !caretInk(row, s) || s.bg !== caret.bg) return false;
       found = true;
     }
   }
-  return found || view.cursorHidden === false;
+  return found;
 }
 
 function matchesPastedDraft(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
@@ -97,16 +102,16 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
   }
   if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
   const firstCell = graphemes.segment(first.text).containing(start);
-  const painted = first.spans.find(s => s.from === start && s.fg === '#000000' && s.bg === GREY &&
+  const painted = first.spans.find(s => s.from === start && caretInk(first, s) && s.bg === GREY &&
     firstCell?.index === start && s.to === start + firstCell.segment.length);
-  // The placeholder can also wrap when the editor clears after a paste.
-  if (view.afterNudgePaste && painted && first.text.startsWith(' >   ')) {
+  const placeholder = view.afterNudgePaste && painted && first.text.startsWith(' >   ');
+  if (!placeholder && /\s/u.test(first.text[start]!)) return false;
+  if (painted && !onlyComposerFocus(view, at, { row: at, from: start, to: painted.to, bg: GREY })) return 'unknown';
+  if (placeholder) {
     return rows.every((row, i) => (i === 0 || row.text.startsWith('   ')) &&
       inComposerInk(row, i === 0 ? start : 0, GREY, i === 0 ? painted.to : undefined)) &&
       rows.map(row => row.text.slice(start)).join(' ').trim().replace(/ +/gu, ' ') === PLACEHOLDER;
   }
-  if (/\s/u.test(first.text[start]!)) return false;
-  if (!view.afterNudgePaste && painted && !onlyComposerFocus(view, at, { row: at, from: start, to: painted.to, bg: GREY })) return 'unknown';
   const grey = rows.every((row, i) => {
     if (i && !row.text.startsWith('   ')) return false;
     const cells = view.untrimmedRow?.(at + i) ?? row;
@@ -114,9 +119,6 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
     return inComposerInk(cells, i === 0 ? start : 0, GREY, i === 0 ? painted?.to : undefined);
   });
   if (!grey) return false;
-  // The PTY has accepted the replacement. A lingering hint is the same
-  // empty-editor observation as a lingering placeholder in the submit loop.
-  if (view.afterNudgePaste) return true;
   const cursor = view.cursor;
   if (!view.cursorHidden || !cursor || !painted || !view.viewportCols || !view.viewportRows) return 'unknown';
   const right = cursor.x === view.viewportCols - 1;
@@ -158,7 +160,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
     ruleRows: [/^\s*[─━]{10,}$/u],
     ruleInk: line => line.spans.length > 0 &&
       line.spans.every(span => span.fg === '#959490'),
-    placeholderInk,
+    // After a paste, even the ordinary placeholder needs the focus check in suggestedPrompt.
+    placeholderInk: line => !view.afterNudgePaste && placeholderInk(line),
     suggestedPrompt,
     matchesPastedDraft,
   });

@@ -239,6 +239,25 @@ it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a s
 const fieldCaret = '\x1b[38;2;0;0;0;48;2;238;238;235m';
 
 it.each([
+  ['placeholder', 'suggestion', suggestion(hint), ''],
+  ['suggestion', 'suggestion', suggestion(hint), ''],
+  ['suggestion', 'placeholder', placeholder, ''],
+  ['suggestion', 'wrapped suggestion', suggestion(head), '   ' + hintRow(middle)],
+  ['suggestion', 'wrapped placeholder', caret + ' ' + reset + hintRow(' Type your message'), '    ' + hintRow('or @path/to/file')],
+])('withholds Enter after a %s paste when a %s lingers beside a focused field', async (initial, _hint, editor, extra) => {
+  const f = recordedSession('qoder', size);
+  f.bytes(initial === 'placeholder' ? frame(placeholder) : idleSuggestion(hint));
+  await f.session.snapshot();
+  const nameField = ' Session name: ' + fieldCaret + 'A' + reset + 'da\r\n';
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(frame(editor, size.cols, { hidden: true, extra })
+      .replace(' ▪ Example reply.', nameField + ' ▪ Example reply.') + '\x1b[12;120H');
+  };
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line]);
+});
+
+it.each([
   ['single caret', '', true],
   ['second caret in the name field', ' Session name: ' + fieldCaret + 'A' + reset + 'da\r\n', false],
   ['underlined name field', ' Session name: \x1b[4mAda' + reset + '\r\n', false],
