@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A system browser opener that starts slowly now gets its full interval to report whether it opened the viewer.
+
 ## [0.5.14] - 2026-12-09
 
 Mailbox nudges recover after an unconfirmed attempt and record why later mail waits, and long prompts that wrap are submitted while the screen repaints. Daemon record cleanup no longer races a starting daemon, Claude Code copy reaches the clipboard reliably, and dashboards recover from failed asset loads.
