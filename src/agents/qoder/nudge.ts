@@ -1,8 +1,8 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, matchesWrappedDraft, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { reading } from './reading.js';
+import { reading, RULE_INDENTED } from './reading.js';
 
 /** Grey placeholder on an idle Qoder composer. `? for shortcuts` is status above the frame. */
 const PLACEHOLDER = 'Type your message or @path/to/file';
@@ -22,6 +22,86 @@ export function queuedLine(view: NudgeView, line: string): boolean {
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.fg === '#95958f');
+}
+
+const GREY = '#95958f';
+const TYPED = '#eeeeeb';
+const FRAME = new RegExp(RULE_INDENTED, 'u');
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** ConPTY can leave spaces between coloured words in the default colours. */
+function inComposerInk(line: StyledLine, start: number, colour: string, caretEnd?: number): boolean {
+  let end = start;
+  for (const s of line.spans) {
+    if (s.to <= end) continue;
+    if (s.from > end || s.bold || s.dim || s.italic || s.inverse) return false;
+    const caret = s.from === start && s.to === caretEnd && s.fg === '#000000' && s.bg === colour;
+    const blank = s.fg === null && s.bg === null && !/[^ ]/u.test(line.text.slice(end, s.to));
+    if (!caret && !blank && (s.fg !== colour || s.bg !== null)) return false;
+    end = s.to;
+  }
+  return end === line.text.length;
+}
+
+function matchesReplacement(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
+  if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
+  const pieces: string[] = [];
+  for (const [i, row] of rows.entries()) {
+    if (!row.text.startsWith(i === 0 ? ' > ' : '   ')) return false;
+    if (!inComposerInk(row, 3, TYPED)) return false;
+    pieces.push(row.text.slice(3));
+  }
+  const last = at + rows.length - 1;
+  const tail = rows[rows.length - 1]!.text;
+  if (view.cursorHidden) {
+    // The black-on-cream space is the painted end caret, including after a wrap.
+    const cells = view.untrimmedRow?.(last);
+    if (cells?.text.trimEnd() !== tail || !cells.spans.some(s => s.from === tail.length &&
+      s.to === s.from + 1 && s.fg === '#000000' && s.bg === TYPED)) return false;
+  } else if (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail)) return false;
+  // Qoder lays out wrapped input with three cells of padding on either side.
+  return pieces.length === 1 ? pieces[0] === expected :
+    matchesWrappedDraft(pieces, expected, (view.viewportCols ?? 0) - 6);
+}
+
+function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeView): boolean {
+  const first = rows[0]!;
+  const start = 3; // The first editable cell after " > ".
+  if (!first.text.startsWith(' > ') || !first.text.slice(start).trim()) return false;
+  // Expected text alone cannot prove a paste if any of its letters still have hint ink.
+  if (view.expectedDraft !== undefined) {
+    return rows.some((row, i) => row.spans.some(s => (s.fg === GREY || s.bg === GREY) &&
+      row.text.slice(Math.max(s.from, i === 0 ? start : 0), s.to).trim() !== ''));
+  }
+  if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
+  const firstCell = graphemes.segment(first.text).containing(start);
+  const painted = first.spans.find(s => s.from === start && s.fg === '#000000' && s.bg === GREY &&
+    firstCell?.index === start && s.to === start + firstCell.segment.length);
+  // After Enter the placeholder can wrap too. Its complete repaint confirms
+  // that the submitted draft has cleared without changing initial readiness.
+  if (view.replacingSuggestion && painted && first.text.startsWith(' >   ')) {
+    return rows.every((row, i) => (i === 0 || row.text.startsWith('   ')) &&
+      inComposerInk(row, i === 0 ? start : 0, GREY, i === 0 ? painted.to : undefined)) &&
+      rows.map(row => row.text.slice(start)).join(' ').trim().replace(/ +/gu, ' ') === PLACEHOLDER;
+  }
+  if (/\s/u.test(first.text[start]!)) return false;
+  const cursor = view.cursor;
+  if (!cursor) return false;
+  const atStart = cursor.x === start && cursor.y === at;
+  if (view.cursorHidden) {
+    // ConPTY can park its hidden cursor after the text or at the right margin.
+    const onText = cursor.y >= at && cursor.y < at + rows.length;
+    const parked = (onText && cursor.x === stringWidth(view.rows[cursor.y]!)) ||
+      (cursor.x === (view.viewportCols ?? 0) - 1 && (onText || !view.rows[cursor.y]?.trim()));
+    if (!painted || (!atStart && !parked)) return false;
+  } else if (!atStart) return false;
+
+  return rows.every((row, i) => {
+    if (i && !row.text.startsWith('   ')) return false;
+    const cells = view.untrimmedRow?.(at + i) ?? row;
+    if (cells.text.trimEnd() !== row.text) return false;
+    return inComposerInk(cells, i === 0 ? start : 0, GREY, i === 0 ? painted?.to : undefined);
+  });
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
@@ -58,5 +138,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     ruleInk: line => line.spans.length > 0 &&
       line.spans.every(span => span.fg === '#959490'),
     placeholderInk,
+    suggestedPrompt,
+    matchesReplacement,
   });
 }

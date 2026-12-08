@@ -20,6 +20,10 @@ export interface ReadingNudgeRule {
    * are required. A row with no spans does not match.
    */
   placeholderInk: (line: StyledLine) => boolean;
+  /** An idle editor displaying a replaceable suggestion across its input rows. */
+  suggestedPrompt?: (rows: readonly StyledLine[], at: number, view: NudgeView) => boolean;
+  /** Prove the exact typed body after it replaced a suggestion in this editor. */
+  matchesReplacement?: (rows: readonly StyledLine[], at: number, view: NudgeView, expected: string) => boolean;
   /**
    * The program rotates its hint text, so any composer text drawn wholly in
    * the placeholder's ink counts as empty. Only for a program whose typed
@@ -376,15 +380,20 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
       !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';
   }
   if (view.expectedDraft !== undefined) {
+    if (!busy && rule.suggestedPrompt?.(region.rows, at, view)) return 'draft';
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
     // A later copy may look like a fresh composer row. Do not select its
     // prompt glyph and forget the earlier copy still waiting above it.
     if (lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
+    if (!busy && view.replacingSuggestion && rule.matchesReplacement) {
+      return rule.matchesReplacement(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
+    }
     return promptDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
   }
   const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
     region.rows.slice(1).every(line => line.text.trim() === '');
+  if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt?.(region.rows, at, view)) return 'suggestion';
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';
   return clear ? 'ready' : 'draft';
