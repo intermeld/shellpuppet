@@ -31,6 +31,18 @@ afterAll(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
+/** Chromium can hand the URL to another instance and exit immediately. */
+function browserStarts(): void {
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    const child = new ChildProcess();
+    queueMicrotask(() => {
+      child.emit('spawn');
+      child.emit('exit', 0, null);
+    });
+    return child;
+  });
+}
+
 describe('findBrowser', () => {
   it('accepts an explicit browser path that exists', async () => {
     const fake = path.join(tempDir, 'my-browser.exe');
@@ -150,9 +162,7 @@ describe('launchViewer', () => {
   });
 
   it('counts a directly spawned browser as opened once its process started', async () => {
-    // Node exits at once over the unknown --app= option, as a Chromium that
-    // handed its URL to a running instance of the profile exits at once with
-    // 0. A direct spawn's exit is not judged; its start is.
+    browserStarts();
     const result = await launchViewer(
       url,
       tempDir,
@@ -224,6 +234,7 @@ describe('launchDashboard', () => {
     // `shellpuppet dashboard` exists to open a window. A launch mode meant for
     // automatic viewer windows must not turn it into a hand-off to the
     // person's browser, whose extensions would then hold the grant.
+    browserStarts();
     let openerCalls = 0;
     const result = await launchDashboard(
       dashboardUrl,
