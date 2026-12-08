@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 const [input, state, paintMode] = process.argv.slice(2);
 const busy = state === 'busy' || state === 'finishing' || state === 'busy-resized';
 const frames = {
+  'cold-welcome': ['cold-welcome.ansi', 23],
   'welcome-long': ['welcome-long-129.ansi', 23],
   'post-turn-clipped': ['post-turn-clipped-99.ansi', 33],
   'initial-top-112': ['initial-top-112.ansi', 3],
