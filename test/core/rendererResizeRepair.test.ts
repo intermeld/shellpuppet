@@ -1,5 +1,4 @@
 import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
 import type { Terminal } from '@xterm/headless';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,33 +6,45 @@ import { ScreenRenderer } from '../../src/core/renderer.js';
 import { Session } from '../../src/core/session.js';
 
 const require = createRequire(import.meta.url);
-type Internals = Terminal & { _core: { buffer: { lines: { length: number } } } };
+type Internals = Terminal & { _core: { buffer: {
+  ybase: number;
+  lines: { length: number; maxLength: number; push(line: unknown): void };
+} } };
 const terminal = (renderer: ScreenRenderer): Internals =>
   (renderer as unknown as { term: Internals }).term;
 afterEach(() => { vi.useRealTimers(); });
 
-it('stops a saturated circular list repair in a timed child process', () => {
-  const child = spawnSync(process.execPath, ['test/core/fixtures/viewport-resize-child.mjs', 'forced'],
-    { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  expect(child.error).toBeUndefined();
-  expect(child.status).toBe(1);
-  expect(child.stderr).toContain('xterm viewport repair failed');
-});
-
-it('takes a fixed repair budget even if the target moves', () => {
-  const child = spawnSync(process.execPath, ['test/core/fixtures/viewport-resize-child.mjs', 'moving'],
-    { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  expect(child.error).toBeUndefined();
-  expect(child.status).toBe(0);
-  expect(JSON.parse(child.stdout) as { pushes: number }).toEqual({ scenario: 'moving', pushes: 26 });
-});
-
-it('stops after one circular push that cannot grow the list', () => {
-  const child = spawnSync(process.execPath, ['test/core/fixtures/viewport-resize-child.mjs', 'saturated'],
-    { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  expect(child.error).toBeUndefined();
-  expect(child.status).toBe(0);
-  expect(JSON.parse(child.stdout) as { pushes: number }).toEqual({ scenario: 'saturated', pushes: 1 });
+it.each([
+  ['a saturated xterm circular list', 1],
+  ['a moving target', 26],
+  ['a list that cannot grow', 1],
+] as const)('bounds the viewport repair for %s', async (scenario, budget) => {
+  const renderer = new ScreenRenderer({ cols: 80, rows: 24, scrollback: 5000 });
+  const buffer = terminal(renderer)._core.buffer;
+  const lines = buffer.lines;
+  const push = lines.push.bind(lines);
+  let pushes = 0;
+  try {
+    if (scenario === 'a saturated xterm circular list') {
+      lines.length = lines.maxLength;
+      buffer.ybase = lines.maxLength + 1;
+    } else if (scenario === 'a moving target') {
+      let base = 25;
+      Object.defineProperty(buffer, 'ybase', { configurable: true, get: () => base++ });
+    } else {
+      buffer.ybase = 5000;
+    }
+    // Every turn of the repair loop pushes once. Interrupt the first excess
+    // push even on a broken renderer, before it can hang the worker.
+    vi.spyOn(lines, 'push').mockImplementation(line => {
+      if (++pushes > budget) throw new Error(`viewport repair exceeded ${String(budget)} pushes`);
+      if (scenario !== 'a list that cannot grow') push(line);
+    });
+    expect(() => renderer['repairViewport']()).toThrow(/^xterm viewport repair failed$/);
+    expect(pushes).toBe(budget);
+  } finally {
+    await renderer.dispose();
+  }
 });
 
 it('reports a queued resize repair fault without losing the parser queue', async () => {

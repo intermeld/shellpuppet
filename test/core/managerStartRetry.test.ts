@@ -1,15 +1,16 @@
+import type { ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
+import { basename } from 'node:path';
+
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import type { IPty } from 'node-pty';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as consoleHosts from '../../src/core/windowsConsoleHost.js';
 import { releaseFailedStarts } from '../../src/core/windowsPtyStart.js';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
-import { Daemon } from '../../src/daemon/server.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
-import { api, makeTempHome, startTestDaemon } from '../integration/helpers.js';
-import { NULL_LOGGER } from '../../src/core/types.js';
+import { api, makeTempHome, removeTempHome, startTestDaemon, type TestDaemon } from '../integration/helpers.js';
 import type { Logger } from '../../src/core/types.js';
 
 type Exit = (event: { exitCode: number }) => void;
@@ -98,7 +99,43 @@ const cancelledAgent = {
 const workerFailure = 'the ConPTY output worker never connected, so node-pty never created the program';
 const timedOutList = Object.assign(new Error('private query details'), { killed: true });
 
+/** Observe the private daemon's first Windows ACL reader without recording its reply. */
+async function startRetryDaemon(): Promise<TestDaemon> {
+  const home = makeTempHome('shellpuppet-retry-');
+  const began = performance.now();
+  const elapsed = () => Math.round(performance.now() - began);
+  let requested: number | undefined;
+  let spawned: number | undefined;
+  let firstReply: number | undefined;
+  const children = channel('child_process');
+  const observe = (message: unknown) => {
+    const child = (message as { process: ChildProcess }).process;
+    const at = elapsed();
+    child.once('spawn', () => {
+      if (requested !== undefined || basename(child.spawnfile).toLowerCase() !== 'powershell.exe') return;
+      requested = at;
+      spawned = elapsed();
+      child.stdout?.once('data', () => { firstReply = elapsed(); });
+    });
+  };
+  children.subscribe(observe);
+  try {
+    return await startTestDaemon({ home, audit: createAuditor(home, { captureContent: true }) });
+  } catch (error) {
+    removeTempHome(home);
+    const mark = (ms?: number) => ms === undefined ? 'unobserved' : `${String(ms)} ms`;
+    throw new Error(`Daemon setup failed after ${mark(elapsed())}. From setup entry, ACL reader requested ${mark(requested)}, ` +
+      `spawned ${mark(spawned)}, first permission reply ${mark(firstReply)}. ConPTY start was not reached. ${String(error)}`, { cause: error });
+  } finally {
+    children.unsubscribe(observe);
+  }
+}
+
 describe('ConPTY start failure advice', () => {
+  let daemon: TestDaemon;
+  beforeAll(async () => { daemon = await startRetryDaemon(); }, 60_000);
+  afterAll(async () => { await daemon?.stop(); }, 60_000);
+
   it.each([
     ['timed out', cancelledAgent, 'console host query timed out'],
     ['still pending', cancelledAgent, 'console host query still pending'],
@@ -120,8 +157,8 @@ describe('ConPTY start failure advice', () => {
     });
     const queue = consoleHosts.createConsoleHostQueue({ parentPid: 4000, coalesceMs: 1, list, endProcess: vi.fn() });
     const { manager, ptys } = harness([timeout], { hostQueue: queue, agent });
-    const home = makeTempHome();
-    const daemon = await startTestDaemon({ home, audit: createAuditor(home, { captureContent: true }) });
+    const file = auditLogPath(daemon.home);
+    const offset = fs.existsSync(file) ? fs.statSync(file).size : 0;
     (daemon.daemon as unknown as { manager: SessionManager }).manager = manager;
     try {
       const response = await api(daemon.port, daemon.token, '/sessions', {
@@ -135,8 +172,7 @@ describe('ConPTY start failure advice', () => {
       await queue.whenSettled();
       expect.soft(ptys.map(pty => pty.kills)).toEqual([1]);
       expect.soft(manager.size()).toBe(0);
-      const file = auditLogPath(home);
-      const entries = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+      const entries = fs.existsSync(file) ? fs.readFileSync(file).subarray(offset).toString('utf8').trim().split('\n').filter(Boolean)
         .map(line => JSON.parse(line) as { session?: string }) : [];
       expect(entries.filter(entry => entry.session === 's1')).toEqual(reason === null ? [] : [{
         time: expect.any(String) as string, actor: 'daemon', action: 'conpty-start-retryable', session: 's1', meta: { reason },
@@ -145,7 +181,6 @@ describe('ConPTY start failure advice', () => {
       clearTimeout(guard);
       finishList();
       await queue.whenSettled();
-      await daemon.stop();
     }
   }, 25_000);
 
@@ -226,9 +261,8 @@ describe('ConPTY start retry', () => {
     const { manager, ptys } = harness([timeout, undefined], {
       secondPidDelayMs: 300, onSecondSpawn: secondSpawned,
     });
-    const home = fs.mkdtempSync(path.join(process.env['TMP'] ?? process.cwd(), 'retry-stop-'));
-    const daemon = new Daemon({ home, logger: NULL_LOGGER });
-    await daemon.start();
+    const fixture = await startRetryDaemon();
+    const { daemon } = fixture;
     (daemon as unknown as { manager: SessionManager }).manager = manager;
     try {
       const first = manager.create({ command: 'cmd.exe', shell: true });
@@ -241,9 +275,9 @@ describe('ConPTY start retry', () => {
       expect(ptys[1]?.kills).toBe(1);
       expect(ptys[1]?.pid).toBe(0);
     } finally {
-      await daemon.stop();
+      await fixture.stop();
     }
-  }, 25_000);
+  }, 60_000);
 
   it.each(['kill', 'killAll', 'reapExited'] as const)('releases the retry reservation as soon as %s begins', async action => {
     let settleHost: (ended: boolean) => void = () => undefined;
