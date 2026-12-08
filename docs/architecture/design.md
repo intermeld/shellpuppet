@@ -135,6 +135,13 @@ or it can bind the recorded port itself. The owner holds this directory until
 it finishes publishing records. An absent discovery file cannot transfer
 those rights. Discovery itself is published by exclusive link into an empty
 slot or by atomic replacement of the observed stale record or restart handoff.
+Client discovery and stop cleanup also take this ownership before checking and
+unlinking a stale record. Their short-lived marker uses a separate bound loopback
+port, so a starter cannot retire it while cleanup is in progress. A starter
+waits briefly for that marker to be released. The daemon keeps its HTTP port
+bound until its final discovery write and ownership release; normal start,
+republication, restart evidence updates and shutdown handoffs all publish while
+holding the owner marker. Cleanup never renames the live discovery name aside.
 
 ### 2.3 Daemon lifecycle and discovery
 

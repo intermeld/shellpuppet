@@ -22,6 +22,7 @@ import { lockRecord } from './record-lock.js';
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
 const STAND_IN = path.join(repoRoot, 'test', 'integration', 'fixtures', 'slow-health.mjs');
+const publishDuringStop = new URL('./fixtures/publish-during-stop.mjs', import.meta.url).href;
 
 const children: ChildProcess[] = [];
 const homes: string[] = [];
@@ -116,6 +117,36 @@ describe('daemon verbs on a daemon that goes as it is asked', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ stopped: true, warnings: ['snapshot warning'] });
     expect(readDaemonState(home)).toBeNull();
   }, 20_000);
+
+  it.each(['replacement', 'handoff', 'restartFrom'] as const)(
+    'serialises stop cleanup with a %s publisher', async kind => {
+      const { home } = await homeWithVanishingDaemon('standalone-exit');
+      const target = daemonStatePath(home);
+      const original = readDaemonState(home)!;
+      const successor = kind === 'replacement' ? { ...original, token: 'successor-token' } :
+        kind === 'restartFrom' ? { ...original, restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' } :
+          { restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' };
+      fs.writeFileSync(target + '.replacement', JSON.stringify(successor));
+      const result = await cliWithEnv(home, { NODE_OPTIONS: '--import=' + publishDuringStop }, 'daemon', 'stop', '--json');
+      expect(result.code, result.stderr).toBe(0);
+      expect(fs.existsSync(target + '.replacement')).toBe(true);
+      fs.renameSync(target + '.replacement', target);
+      expect(fs.readFileSync(target, 'utf8')).toBe(JSON.stringify(successor));
+    });
+
+  it('leaves discovery at its live name if cleanup dies after checking it', async () => {
+    const { home } = await homeWithVanishingDaemon('standalone-exit');
+    const target = daemonStatePath(home);
+    const successor = { restartFrom: '4b69cd42-a7d5-4032-a9b8-7b42533f627f' };
+    fs.writeFileSync(target + '.replacement', JSON.stringify(successor));
+    const result = await cliWithEnv(home, {
+      NODE_OPTIONS: '--import=' + publishDuringStop, SP_TEST_KILL_AFTER_CHECK: '1',
+    }, 'daemon', 'stop', '--json');
+    expect(result.code).toBe(77);
+    expect(fs.existsSync(target)).toBe(true);
+    fs.renameSync(target + '.replacement', target);
+    expect(fs.readFileSync(target, 'utf8')).toBe(JSON.stringify(successor));
+  });
 
   it.runIf(process.platform === 'win32')('reports failure when Windows refuses to remove the stopped daemon record', async () => {
     const { home, pid } = await homeWithVanishingDaemon('standalone-preflight-exit');

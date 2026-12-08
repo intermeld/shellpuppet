@@ -27,7 +27,8 @@ import { NO_MATCHES } from '../core/find.js';
 import { claimRecoveryCommand } from '../core/mailbox.js';
 import { visibleMessageText } from '../core/messageText.js';
 import { resultRefusal } from '../core/reasoning.js';
-import { inspectDaemonState, readDaemonState, removeDaemonState, shellpuppetHome } from '../daemon/paths.js';
+import { inspectDaemonState, readDaemonState, removeDaemonStateIf, shellpuppetHome } from '../daemon/paths.js';
+import { withRemovalOwner } from '../daemon/homeOwner.js';
 import { clearRestartHold, readRestartHold, writeRestartHold } from '../daemon/restartHold.js';
 import { observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
 import { planPassedEnv } from '../mcp/config.js';
@@ -947,18 +948,20 @@ async function main(): Promise<void> {
 type StopInfo = { version: 1; role: 'standalone' | 'embedded'; pid: number; instanceId: string };
 
 /** An exited daemon may have left its discovery record behind. */
-function clearExitedDaemon(connection: DaemonConnection): void {
+async function clearExitedDaemon(connection: DaemonConnection): Promise<void> {
   const home = shellpuppetHome();
-  const file = inspectDaemonState(home);
-  if (file.kind === 'unreadable') throw new Error('Could not read daemon.json to verify stop completion.');
-  if (file.kind !== 'record') return;
-  const state = file.state;
-  if (state.pid !== connection.pid || state.port !== connection.port || state.token !== connection.token ||
-      (state.instanceId !== undefined && state.instanceId !== connection.instanceId)) {
-    throw new Error('The daemon changed before stop completed. Check daemon status.');
-  }
-  // Discovery can be the only remaining evidence for a restart snapshot.
-  if (state.restartFrom === undefined) removeDaemonState(home);
+  await withRemovalOwner(home, ownedHome => {
+    const file = inspectDaemonState(ownedHome);
+    if (file.kind === 'unreadable') throw new Error('Could not read daemon.json to verify stop completion.');
+    if (file.kind !== 'record') return;
+    const state = file.state;
+    if (state.pid !== connection.pid || state.port !== connection.port || state.token !== connection.token ||
+        (state.instanceId !== undefined && state.instanceId !== connection.instanceId)) {
+      throw new Error('The daemon changed before stop completed. Check daemon status.');
+    }
+    // Discovery can be the only remaining evidence for a restart snapshot.
+    if (state.restartFrom === undefined) removeDaemonStateIf(ownedHome, state);
+  });
 }
 
 class DaemonHandleMissingError extends Error {}
@@ -1073,7 +1076,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         });
       } catch (error) {
         if (error instanceof DaemonGoneError) {
-          if (observedProcessExit(connection.pid, null)) clearExitedDaemon(connection);
+          if (observedProcessExit(connection.pid, null)) await clearExitedDaemon(connection);
           return false;
         }
         throw error;
@@ -1119,7 +1122,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           });
         } catch (probeError) {
           if (probeError instanceof DaemonGoneError) {
-            clearExitedDaemon(connection);
+            await clearExitedDaemon(connection);
             return false;
           }
           throw probeError;
@@ -1152,7 +1155,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           if (!await waitForStandaloneExit(connection, watcher, originalTick, stopDeadline)) {
             unproved(`Daemon teardown is still in progress (pid ${String(connection.pid)}, instance ${String(stopInfo?.instanceId)}). Check daemon.log.`);
           }
-          clearExitedDaemon(connection);
+          await clearExitedDaemon(connection);
           if (holdSeconds !== undefined) writeRestartHold(shellpuppetHome(), holdSeconds);
           return true;
         } finally { watcher?.close(); }
@@ -1201,7 +1204,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         if (!await waitForStandaloneExit(connection, watcher, originalTick, stopDeadline)) {
           unproved(`Daemon teardown is still in progress (pid ${String(connection.pid)}, instance ${String(stopInfo?.instanceId)}). Check daemon.log.`);
         }
-        clearExitedDaemon(connection);
+        await clearExitedDaemon(connection);
         return true;
       } finally { watcher?.close(); }
     }

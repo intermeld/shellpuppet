@@ -38,6 +38,7 @@ import {
   shellpuppetHome,
 } from '../daemon/paths.js';
 import { daemonRunning } from '../daemon/liveness.js';
+import { withRemovalOwner } from '../daemon/homeOwner.js';
 import { packageVersion } from '../daemon/meta.js';
 import { readRestartHold, restartHoldError } from '../daemon/restartHold.js';
 import { openWrappedStart, WRAPPED_START_ID } from '../daemon/wrappedStart.js';
@@ -558,7 +559,7 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
     // dead daemon's record can be the only durable evidence for a snapshot.
     if (state.restartFrom === undefined) {
       (options.logger ?? NULL_LOGGER).info('clearing stale daemon.json', { pid: state.pid });
-      removeDaemonStateIf(home, state);
+      await withRemovalOwner(home, ownedHome => removeDaemonStateIf(ownedHome, state));
     }
     return true;
   };

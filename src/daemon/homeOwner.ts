@@ -3,10 +3,11 @@
  * keeps this non-empty directory until its last record write. A contender
  * can therefore distinguish a missing discovery file from an unowned home.
  */
-import { existsSync, mkdirSync, opendirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, opendirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { VerifiedHome } from './paths.js';
+import { ensureRemovalHome, type VerifiedHome } from './paths.js';
 import { processExists } from './liveness.js';
 
 export class AlreadyRunningError extends Error {
@@ -50,11 +51,13 @@ export interface HomeOwner {
   release: () => void;
 }
 
-export async function acquireHomeOwner(home: VerifiedHome, port: number, instanceId: string): Promise<HomeOwner> {
+export async function acquireHomeOwner(home: VerifiedHome, port: number, instanceId: string,
+  purpose: 'daemon' | 'removal' = 'daemon'): Promise<HomeOwner> {
   const base = home.homePath;
   const directory = join(base, 'daemon-owner');
   const staging = join(base, 'daemon-owner.' + instanceId);
-  const marker = [process.pid, port, instanceId].join('.');
+  const marker = [process.pid, port, instanceId, ...(purpose === 'removal' ? ['removal'] : [])].join('.');
+  const waitUntil = Date.now() + 1_000;
   mkdirSync(staging, { mode: 0o700 });
   try {
     writeFileSync(join(staging, marker), '', { flag: 'wx', mode: 0o600 });
@@ -99,13 +102,19 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
           removeEmpty(directory);
           continue;
         }
-        const fields = /^(\d+)\.(\d+)\.([a-f0-9-]{36})$/.exec(incumbent);
+        const fields = /^(\d+)\.(\d+)\.([a-f0-9-]{36})(\.removal)?$/.exec(incumbent);
         if (markers.length !== 1 || !fields) throw new Error('Unrecognised daemon-owner record.', { cause: error });
         const oldPort = Number(fields[2]);
         // Our own successful bind may already prove this old port was free.
         const live = port !== oldPort && processExists(Number(fields[1])) && !(await portIsFree(oldPort));
         home.verifiedHome();
         if (live) {
+          // A removal owns the marker only for a synchronous check and unlink.
+          // A starter waits for that short critical section instead of failing.
+          if (fields[4] && purpose === 'daemon' && Date.now() < waitUntil) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            continue;
+          }
           throw new AlreadyRunningError({ pid: Number(fields[1]), port: oldPort });
         }
         retire(directory, incumbent);
@@ -115,5 +124,40 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
     // On success the staging directory was renamed.
     home.verifiedHome();
     retire(staging, marker);
+  }
+}
+
+/** A short-lived owner uses a bound port: a starter cannot retire its marker
+ * while check and unlink are in progress, even though this process is a CLI. */
+export async function withRemovalOwner(homePath: string, remove: (home: VerifiedHome) => void): Promise<boolean> {
+  ensureRemovalHome(homePath);
+  const canonical = realpathSync.native(homePath);
+  const original = lstatSync(canonical, { bigint: true });
+  const home: VerifiedHome = {
+    homePath: canonical,
+    verifiedHome: () => {
+      const current = lstatSync(canonical, { bigint: true });
+      if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino) {
+        throw new Error('The ShellPuppet home changed during discovery cleanup.');
+      }
+      return canonical;
+    },
+  };
+  const listener = createServer(socket => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', () => { listener.off('error', reject); resolve(); });
+  });
+  let owner: HomeOwner | undefined;
+  try {
+    const address = listener.address();
+    if (address === null || typeof address === 'string') throw new Error('Could not bind discovery cleanup owner.');
+    try { owner = await acquireHomeOwner(home, address.port, randomUUID(), 'removal'); }
+    catch (error) { if (error instanceof AlreadyRunningError) return false; throw error; }
+    remove(home);
+    return true;
+  } finally {
+    try { owner?.release(); }
+    finally { await new Promise<void>(resolve => listener.close(() => resolve())); }
   }
 }
