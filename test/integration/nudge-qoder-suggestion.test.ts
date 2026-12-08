@@ -171,7 +171,11 @@ it.each(['placeholder', 'suggestion'])('records an unconfirmed nudge when the ty
   f.observed.write = data => {
     if (data === batch.line) f.bytes(frame(normal + batch.line + reset, batch.line.length + 4));
   };
-  await mail.tick();
+  // A slow confirmation drain can defer the retry or its audit to the next scan.
+  await eventually(async () => {
+    await mail.tick();
+    return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
+  });
   expect(f.writes).toEqual([batch.line, '\r', '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
   expect(mail.audits).toEqual([{ action: 'nudge-unconfirmed', meta: { messageIds: [id], count: 1 } }]);
