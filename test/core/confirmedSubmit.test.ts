@@ -72,6 +72,9 @@ async function tickingStyledMuse(marked: boolean) {
     }
   });
   await f.paint(styledMuseFrame('', 0));
+  // A delayed real interval can leave the 150 ms quiet period that permits Enter.
+  // Advance the footer, parser and submit polls on the same clock.
+  vi.useFakeTimers().setTimerTickMode('nextTimerAsync');
   const timer = setInterval(() => {
     if (typed) void f.paint(styledMuseFrame(line, ++task));
   }, 100);
@@ -82,6 +85,7 @@ async function tickingStyledMuse(marked: boolean) {
     return { writes: f.writes, elapsedMs: performance.now() - started, result, task, recognised };
   } finally {
     clearInterval(timer);
+    vi.useRealTimers();
   }
 }
 
