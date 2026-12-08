@@ -68,6 +68,65 @@ it.each([1_000, 30_000])('reselects an unfinished busy paste at an idle prompt w
   expect(s.writes.slice(1)).toEqual([expect.stringContaining(later), '\r']);
 });
 
+it('accounts for two arrivals within ten seconds of an unconfirmed submit without client input', async () => {
+  const s = station();
+  await s.settle(false);
+  const first = s.send();
+  const firstSentAt = Date.now();
+  s.observed.write = data => { if (data !== '\r') s.paint(false, data); };
+  await s.tick();
+  expect(s.audits).toContainEqual({ action: 'nudge-unconfirmed', meta: { messageIds: [first], count: 1 } });
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  const writes = [...s.writes];
+
+  // The terminal redisplays only part of the unconfirmed body. No client sends a key.
+  await s.settle(false, writes[0]!.slice(0, 14));
+  const second = s.send();
+  await s.tick();
+  const third = s.send();
+  expect(Date.now() - firstSentAt).toBeLessThan(10_000);
+  await s.tick();
+  for (const id of [second, third]) {
+    expect(s.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'draft' } });
+  }
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  expect(s.writes).toEqual(writes);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await s.tick();
+  expect(s.audits).toContainEqual({ action: 'nudge-expired', meta: { messageIds: [first], count: 1, reason: 'confirmation-timeout' } });
+  expect(s.session.hasUnconfirmedMail).toBe(false);
+  expect(s.writes).toEqual(writes);
+
+  await s.settle(false);
+  s.accepts(false);
+  await s.tick();
+  expect([first, second, third].map(s.state)).toEqual(['nudged', 'nudged', 'nudged']);
+});
+
+it('releases an unconfirmed notice after it and two replacements are withdrawn', async () => {
+  const s = station({ nudgeIntervalMs: 30_000 });
+  await s.settle(false);
+  const first = s.notice('alpha');
+  s.observed.write = data => { if (data !== '\r') s.paint(false, data); };
+  await s.tick();
+  expect(s.audits).toContainEqual({ action: 'nudge-unconfirmed', meta: { messageIds: [first], count: 1 } });
+  s.mailbox.end('alpha');
+  for (const child of ['beta', 'gamma']) {
+    const id = s.notice(child);
+    await s.tick();
+    expect(s.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'nudge-interval' } });
+    s.mailbox.end(child);
+    expect(s.state(id)).toBe('withdrawn');
+  }
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(30_000);
+  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  await s.tick();
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-pending-stale')?.meta).toMatchObject({ messageIds: [first] });
+  expect(s.state(later)).toBe('nudged');
+});
+
 it.each([false, true])('releases a withdrawn combined notice after the turn, exact echo %s', async exact => {
   const s = station();
   await s.settle(true);
