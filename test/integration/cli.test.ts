@@ -7,6 +7,7 @@
 import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
@@ -109,12 +110,12 @@ function whatHappened(result: CliResult, homeDir: string = home): string {
   ].join('\n');
 }
 
-const timingProbe = path.join(repoRoot, 'test', 'fixtures', 'cli-start-timings.cjs');
+const timingProbe = pathToFileURL(path.join(repoRoot, 'test', 'fixtures', 'cli-start-timings.mjs')).href;
 
 /** Supply a real standalone daemon for verbs whose precondition is a running daemon. */
 async function withRunningDaemon(homeDir: string, env: NodeJS.ProcessEnv, run: () => Promise<void>): Promise<void> {
   const began = performance.now();
-  const child = spawn(process.execPath, ['--require', timingProbe, distDaemonEntry], {
+  const child = spawn(process.execPath, ['--import', timingProbe, distDaemonEntry], {
     env: { ...process.env, ...env, SHELLPUPPET_HOME: homeDir }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stages = '';
@@ -485,7 +486,7 @@ describe('shellpuppet CLI', () => {
     const roundTripHome = makeTempHome('shellpuppet-cli-round-trip-');
     const call = (verb: string) => runCli(roundTripHome, {},
       CLI_BUDGET_MS + (verb === 'stop' ? DAEMON_STOP_TIMEOUT_MS : 0), ['daemon', verb],
-      ['--require', timingProbe]);
+      ['--import', timingProbe]);
     await withRunningDaemon(roundTripHome, {}, async () => {
       const status = await call('status');
       expect(status.code, whatHappened(status, roundTripHome)).toBe(0);
@@ -499,8 +500,24 @@ describe('shellpuppet CLI', () => {
       expect(statusDown.code, whatHappened(statusDown, roundTripHome)).toBe(0);
       expect(statusDown.stdout).toContain('not running');
 
-      const startedAgain = await call('start');
-      expect(startedAgain.code, whatHappened(startedAgain, roundTripHome)).toBe(0);
+      const trace = path.join(roundTripHome, 'restart-timings.log');
+      // The replacement ignores stdio. Inherit the probe into both processes
+      // and keep its output in this test's private home until the assertion.
+      const startedAgain = await runCli(roundTripHome, {
+        NODE_OPTIONS: [process.env['NODE_OPTIONS'], `--import=${timingProbe}`].filter(Boolean).join(' '),
+        SP_TEST_START_TIMINGS: trace, SP_TEST_START_ORIGIN_NS: String(process.hrtime.bigint()),
+      }, CLI_BUDGET_MS, ['daemon', 'start']);
+      const stages = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '';
+      const missing = [
+        ['client home check', /\[cli \+\d+ ms\] home permission check started/],
+        ['replacement spawn', /\] daemon spawned/],
+        ['daemon home check', /\[daemon \+\d+ ms\] home permission check started/],
+        ['daemon home verified', /\[daemon \+\d+ ms\] home permission check passed/],
+        ['health reply', /\] health HTTP/],
+      ] as const;
+      const unseen = missing.filter(([, event]) => !event.test(stages)).map(([name]) => name);
+      expect(startedAgain.code, `${whatHappened(startedAgain, roundTripHome)}\nReplacement stages:\n${stages}` +
+        `Unobserved: ${unseen.join(', ') || 'none'}`).toBe(0);
       expect(startedAgain.stdout).toContain('started on port');
     });
   }, 6 * CLI_BUDGET_MS + 2 * DAEMON_STOP_TIMEOUT_MS);
