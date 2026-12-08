@@ -3357,7 +3357,8 @@ export class Daemon {
           : session.lastChangeAt() !== outputAt || screen !== snapshot.screen))) {
         failedCheck = 'screen-changed'; return false;
       }
-      if (session.nudgeQueuedInputVersion() !== queuedInputVersion ||
+      // A viewer write queued behind a suggestion paste runs after its exact body and Enter.
+      if (((phase === 'before' || !state.suggestion) && session.nudgeQueuedInputVersion() !== queuedInputVersion) ||
         session.nudgeInputVersion() !== inputVersion + (phase === 'submit' ? 1 : 0)) {
         failedCheck = 'other-input-arrived'; return false;
       }

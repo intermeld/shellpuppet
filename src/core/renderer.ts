@@ -50,6 +50,8 @@ export interface SerializeOptions {
  * default, `p<n>` for palette entry n, or `#rrggbb` for a true colour.
  */
 export interface CellStyle {
+  /** Retained on physical rows for input-focus checks. */
+  underline?: true;
   bold: boolean;
   dim: boolean;
   italic: boolean;
@@ -636,14 +638,14 @@ export class ScreenRenderer {
   }
 
   /** Read one physical input row, including the ink of spaces beyond its last visible glyph. */
-  untrimmedRow(y: number): StyledLine | undefined {
+  untrimmedRow(y: number, includeUnderline = false): StyledLine | undefined {
     if (this.closed || y < 0 || y >= this.rows) return undefined;
     const buffer = this.term.buffer.active;
     const line = buffer.getLine(buffer.baseY + y);
-    return line && this.styledRow(line, buffer.getNullCell(), false, undefined);
+    return line && this.styledRow(line, buffer.getNullCell(), false, undefined, includeUnderline);
   }
 
-  private styledRow(line: IBufferLine, cell: IBufferCell, trim: boolean, next: IBufferLine | undefined): StyledLine {
+  private styledRow(line: IBufferLine, cell: IBufferCell, trim: boolean, next: IBufferLine | undefined, includeUnderline = false): StyledLine {
     // Text readers discard right padding. Find that boundary before
     // extracting attributes, so a bounded context full of short rows does
     // not allocate styles for thousands of cells it immediately discards.
@@ -659,6 +661,7 @@ export class ScreenRenderer {
       if (cell.getWidth() === 0) continue;
       const chars = cell.getChars() || ' ';
       const style = styleOf(cell);
+      if (includeUnderline && cell.isUnderline()) style.underline = true;
       const last = spans[spans.length - 1];
       const to = Math.min(offset + chars.length, trimmed.length);
       if (last !== undefined && sameStyle(last, style)) last.to = to;
@@ -724,6 +727,7 @@ function sameStyle(a: CellStyle, b: CellStyle): boolean {
     a.bold === b.bold &&
     a.dim === b.dim &&
     a.italic === b.italic &&
+    a.underline === b.underline &&
     a.inverse === b.inverse &&
     a.fg === b.fg &&
     a.bg === b.bg

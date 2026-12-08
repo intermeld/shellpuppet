@@ -21,7 +21,7 @@ export interface ReadingNudgeRule {
    */
   placeholderInk: (line: StyledLine) => boolean;
   /** An idle editor displaying a replaceable suggestion across its input rows. */
-  suggestedPrompt?: (rows: readonly StyledLine[], at: number, view: NudgeView) => boolean;
+  suggestedPrompt?: (rows: readonly StyledLine[], at: number, view: NudgeView) => boolean | 'unknown';
   /** Prove the exact typed body after it replaced a suggestion in this editor. */
   matchesReplacement?: (rows: readonly StyledLine[], at: number, view: NudgeView, expected: string) => boolean;
   /**
@@ -393,7 +393,11 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   }
   const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
     region.rows.slice(1).every(line => line.text.trim() === '');
-  if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt?.(region.rows, at, view)) return 'suggestion';
+  if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt) {
+    const suggestion = rule.suggestedPrompt(region.rows, at, view);
+    if (suggestion === 'unknown') return 'unknown';
+    if (suggestion) return 'suggestion';
+  }
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';
   return clear ? 'ready' : 'draft';
