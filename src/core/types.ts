@@ -163,6 +163,8 @@ export interface SessionSummary {
   ready: boolean;
   /** A settled provider error at the end of an idle turn. */
   stalled?: StallState;
+  /** A guarded delivery typed into the composer but could not send Enter. */
+  deliveryAbort?: { source: 'schedule' | 'nudge'; name?: string; reason: string };
   /**
    * Why `ready` holds the value it does. `ready: true` alone is ambiguous and
    * easily read as a green light to start typing: when the caller supplies no

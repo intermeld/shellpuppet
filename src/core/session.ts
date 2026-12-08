@@ -916,6 +916,7 @@ export class Session implements WaitTarget {
   /** A scheduled prompt whose guarded write has yet to clear. */
   private scheduleDraft: string | null = null;
   private scheduleName?: string;
+  private deliveryAbort?: { source: 'schedule' | 'nudge'; name?: string; reason: NudgeAbortReason };
   private writingSchedule = false;
   private pendingTurnSubmitted = false;
   private pendingTurnBusy = false;
@@ -926,6 +927,8 @@ export class Session implements WaitTarget {
   private nudgeComposerKey = '';
   private nudgeComposerSince = 0;
   private submissionsQueued = 0;
+  /** A complete agent body is waiting for its submit check; a person's key may pass it. */
+  private inputHoldForSubmit = false;
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
   private inputFailure: Error | null = null;
   private lastChange = Date.now();
@@ -1415,7 +1418,9 @@ export class Session implements WaitTarget {
    * hands us for a clipboard drop) could land *between* an earlier write's
    * chunks and interleave two inputs into gibberish. Making that ordering the
    * caller's problem would be a trap; the queue keeps writes in call order,
-   * as a synchronous write would.
+   * as a synchronous write would. Once a complete body is waiting for its
+   * submit check, viewer input passes immediately. A still-pending Enter is
+   * then withheld. No viewer key can land between body chunks.
    *
    * Resolves with the screen as it was rendered just before this input went
    * in, taken in the queue, so an earlier write still going in cannot be
@@ -1431,9 +1436,21 @@ export class Session implements WaitTarget {
   /** Queue raw terminal bytes without applying text paste or submit rules. */
   writeBinary(data: Buffer, options: { terminalReport?: boolean } = {}): Promise<void> {
     const terminalReport = options.terminalReport === true;
-    // Every frame keeps submit ordering; only non-report bytes count as typing.
+    // Every frame advances submit ordering; only non-report bytes count as typing.
     this.writeQueueVersion++;
     if (!terminalReport) this.inputQueueVersion++;
+    if (!terminalReport && this.inputHoldForSubmit && data.length > 0) {
+      try {
+        this.refuseIfInputFailed();
+        this.refuseIfEnded();
+        this.noteRawInput(data);
+        this.pty.write(data);
+        if (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length)) {
+          this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
+        }
+        return Promise.resolve();
+      } catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+    }
     return this.queueInput(() => {
       this.refuseIfInputFailed();
       this.refuseIfEnded();
@@ -1488,6 +1505,23 @@ export class Session implements WaitTarget {
     submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
     this.writeQueueVersion++;
     if (options.terminalReport !== true) this.inputQueueVersion++;
+    if (options.humanInput === true && options.submitMode !== 'on' && options.submitMode !== 'auto' &&
+      this.inputHoldForSubmit && data.length > 0 && data.length <= WRITE_CHUNK_CHARS) {
+      try {
+        this.refuseIfInputFailed();
+        this.refuseIfEnded();
+        const before = this.renderer.snapshot().screen;
+        this.lastInputData = data;
+        this.noteRawInput(data);
+        this.pty.write(data);
+        if (reportingChunks(data)(data.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
+        const submit = this.agentModule?.input?.submit;
+        if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
+          this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(data));
+        }
+        return Promise.resolve({ before, submitRetried: false, submitApplied: false, inputBytes: data.length });
+      } catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+    }
     const delayedSubmit = this.delayedSubmission(data) || options.submitMode === 'on' ||
       (options.submitMode === 'auto' && this.autoSubmitEligible());
     if (delayedSubmit) this.submissionsQueued++;
@@ -1960,10 +1994,20 @@ export class Session implements WaitTarget {
         this.writingSchedule = true;
         const result = await this.writeInput(data, false, ready, (reason) => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery),
           failedCheck, undefined, replacingSuggestion);
+        if (abortReason !== null && this.scheduleDraft !== null) {
+          this.deliveryAbort = { source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason: abortReason };
+        } else if (result !== null) {
+          this.deliveryAbort = undefined;
+        }
         return abortReason !== null ? `aborted-${abortReason}` as const
           : result === null ? 'wait' as const : 'sent' as const;
       } catch (error) {
-        if (abortReason !== null) return `aborted-${abortReason}` as const;
+        if (abortReason !== null) {
+          if (this.scheduleDraft !== null) this.deliveryAbort = {
+            source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason: abortReason,
+          };
+          return `aborted-${abortReason}` as const;
+        }
         throw error;
       } finally {
         this.writingSchedule = false;
@@ -1989,6 +2033,7 @@ export class Session implements WaitTarget {
     }
     if (!(this.pendingTurnBusy || this.pendingClock() - this.pendingQuietSince >= this.pendingNudgeSettleMs)) return false;
     this.scheduleDraft = null;
+    this.deliveryAbort = undefined;
     this.pendingTurnSubmitted = false;
     this.pendingTurnBusy = false;
     return true;
@@ -2119,6 +2164,7 @@ export class Session implements WaitTarget {
     const quietMs = submit?.quietMs ?? 150;
     const deadline = startedAt + minimumMs +
       (submit?.maxWaitMs ?? TYPED_SUBMIT_WAIT_MS);
+    let visibleSince: number | null = null;
     for (;;) {
       await this.renderer.flush();
       this.refuseIfInputFailed();
@@ -2126,7 +2172,10 @@ export class Session implements WaitTarget {
       if (this.inputVersion !== bodyInputVersion) return false;
       const visible = this.typedDraftVisible(body, placeholdersBefore);
       const now = Date.now();
-      if (visible && now - startedAt >= minimumMs && now - this.lastChangeAt() >= quietMs) return true;
+      // A status footer or transcript can repaint indefinitely while the exact
+      // composer draft stays put. Only loss of that draft restarts its settle time.
+      visibleSince = visible ? (visibleSince ?? now) : null;
+      if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) return true;
       if (now >= deadline) return false;
       await new Promise((resolve) => setTimeout(resolve, NUDGE_SUBMIT_POLL_MS));
     }
@@ -2224,6 +2273,7 @@ export class Session implements WaitTarget {
         this.pendingQuietSince = this.pendingClock();
       }
       await this.writeData(body, onAccepted);
+      this.inputHoldForSubmit = nudge || readableComposer;
       const bodyInputVersion = this.inputVersion;
       const bodyWrittenAt = Date.now();
       try {
@@ -2305,6 +2355,8 @@ export class Session implements WaitTarget {
       } catch (error) {
         onNudgeAbort?.(failedCheck());
         throw error;
+      } finally {
+        this.inputHoldForSubmit = false;
       }
       return screen;
     }
@@ -2989,6 +3041,7 @@ export class Session implements WaitTarget {
       rows: this.rows,
       ready: this.readyFlag,
       ...(this.stallState === undefined ? {} : { stalled: this.stallState }),
+      ...(this.deliveryAbort === undefined ? {} : { deliveryAbort: this.deliveryAbort }),
       readyReason: this.readyReasonValue,
       geometryHeld: this.geometryHeldFlag,
       exited: this.exitedFlag,

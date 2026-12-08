@@ -70,6 +70,10 @@ async function tickingStyledMuse(marked: boolean) {
         recognised = muse.nudge?.readiness({ ...f.session['nudgeView'](), expectedDraft: line }) === 'ready';
       });
     }
+    if (data === '\r') {
+      typed = false;
+      void f.paint(styledMuseFrame('', task));
+    }
   });
   await f.paint(styledMuseFrame('', 0));
   // A delayed real interval can leave the 150 ms quiet period that permits Enter.
@@ -89,12 +93,12 @@ async function tickingStyledMuse(marked: boolean) {
   }
 }
 
-it('keeps the legacy styled Muse editor waiting while a task footer repaints', async () => {
+it('submits a styled Muse editor while a task footer repaints', async () => {
   const legacy = await tickingStyledMuse(false);
   expect(legacy.recognised).toBe(true);
-  expect(legacy.task).toBeGreaterThan(10);
-  expect(legacy.writes).toEqual([line]);
-  expect(legacy.elapsedMs).toBeGreaterThanOrEqual(2_200);
+  expect(legacy.task).toBeGreaterThan(1);
+  expect(legacy.writes).toEqual([line, '\r']);
+  expect(legacy.elapsedMs).toBeLessThan(2_200);
 }, 8_000);
 
 it('matches main PTY writes and timing for marked Muse submit with a ticking footer', async () => {
@@ -102,10 +106,10 @@ it('matches main PTY writes and timing for marked Muse submit with a ticking foo
   const marked = await tickingStyledMuse(true);
   expect(legacy.recognised).toBe(true);
   expect(marked.recognised).toBe(true);
-  expect(marked.task).toBeGreaterThan(10);
+  expect(marked.task).toBeGreaterThan(1);
   expect(marked.writes).toEqual(legacy.writes);
-  expect(marked.writes).toEqual([line]);
-  expect(marked.elapsedMs).toBeGreaterThanOrEqual(2_200);
+  expect(marked.writes).toEqual([line, '\r']);
+  expect(marked.elapsedMs).toBeLessThan(2_200);
   expect(Math.abs(marked.elapsedMs - legacy.elapsedMs)).toBeLessThan(600);
 }, 12_000);
 

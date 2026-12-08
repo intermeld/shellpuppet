@@ -3328,6 +3328,7 @@ export class Daemon {
     const name = session.pendingSchedule();
     if (name === undefined || !await session.clearConsumedNudge()) return false;
     if (this.pendingSchedules.get(name) === session.id) this.pendingSchedules.delete(name);
+    if (this.sessionFeed) this.updateFeedSession(session.id);
     return true;
   }
 
@@ -3404,9 +3405,11 @@ export class Daemon {
       if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
       if (result.startsWith('aborted-')) {
         const reason = result.slice('aborted-'.length);
+        if (this.sessionFeed) this.updateFeedSession(session.id);
         return { outcome: 'aborted', reason };
       }
     } catch (error) {
+      if (this.sessionFeed && session.summary().deliveryAbort) this.updateFeedSession(session.id);
       if (error instanceof SessionInputFailedError) return { outcome: 'skipped', reason: 'input-failed' };
       if (error instanceof SessionProgramEndedError) return { outcome: 'skipped', reason: 'session-ended' };
       throw error;
@@ -6467,7 +6470,8 @@ export class Daemon {
       // write() is async, so a failure arrives as a rejection and never as a
       // synchronous throw: a try/catch here would be dead code. Not awaited:
       // this is the viewer's data handler and must stay responsive, and
-      // ordering is guaranteed inside write() by its queue rather than here.
+      // ordering is guaranteed by write(), which passes a viewer key through
+      // an agent's pending submit check once its complete body has been written.
       // (xterm hands us multi-character strings for pastes and escape
       // sequences, so this is not always one keystroke.) .catch keeps the exit
       // race, the session dying mid-write, from escaping as an unhandled
