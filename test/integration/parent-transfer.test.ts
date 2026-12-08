@@ -146,6 +146,10 @@ it('commits only the adoption when a reassignment races it at the same revision'
   expect([403, 409]).toContain(reassign.status);
   expect(await edge(child)).toMatchObject({ parent: actor, parentRevision: 2 });
   expect(edges(child)).toMatchObject([{ action: 'parent-adopted', meta: { requestId: 'race-adopt', afterRevision: 2 } }]);
+  // The handover can wait for the child's pending screen observation after the edge commits.
+  await eventually(() => td.daemon['mailbox'].inbox(actor, { markRead: false }).some(entry =>
+    entry.from.id === child && entry.notice?.phase === 'handover' && entry.notice.parentRevision === 2),
+  15000, 100, 'adoption handover');
   expect(mail(actor)).toMatchObject([{ from: { id: child }, notice: { phase: 'handover', parentRevision: 2 } }]);
   expect(mail(target)).toEqual([]);
 }, 90000);
