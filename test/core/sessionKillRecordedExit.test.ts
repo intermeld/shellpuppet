@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import type { IPty } from 'node-pty';
 import { describe, expect, it } from 'vitest';
 import type { Logger } from '../../src/core/types.js';
+import { readLinuxWorkerLiveness } from '../../src/core/linuxProcess.js';
 import { Session } from '../../src/core/session.js';
 import type { TreeKiller } from '../../src/core/session.js';
 import { releaseFailedStarts } from '../../src/core/windowsPtyStart.js';
@@ -76,6 +77,45 @@ const ignore = (): void => undefined;
 const quiet: Logger = { debug: ignore, info: ignore, warn: ignore, error: ignore };
 
 describe('a kill once node-pty has recorded the program end', () => {
+  it('reads worker states without real proc files', () => {
+    const stat = (task: number, state: string) =>
+      `${String(task)} (worker) ${[state, ...Array<string>(18).fill('0'), '123'].join(' ')}`;
+    const list = (): string[] => ['42', '43', '44'];
+    expect(readLinuxWorkerLiveness(42, {
+      list,
+      read: path => path.endsWith('/43/stat') ? stat(43, 'Z') : stat(44, 'S'),
+    })).toBe(true);
+    expect(readLinuxWorkerLiveness(42, { list, read: path =>
+      path.endsWith('/43/stat') ? stat(43, 'Z') : stat(44, 'X') })).toBe(false);
+    expect(readLinuxWorkerLiveness(42, { list: () => { throw new Error('unreadable'); }, read: () => '' }))
+      .toBeNull();
+    expect(readLinuxWorkerLiveness(42, { list, read: () => { throw new Error('unreadable'); } }))
+      .toBeNull();
+    expect(readLinuxWorkerLiveness(42, { list, read: () => {
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    } })).toBe(false);
+  });
+
+  it('keeps a zombie leader live while a worker runs and recognises ended tasks', async () => {
+    const pty = new FakePty(process.pid);
+    pty._agent = { exitCode: 0 };
+    const session = new Session('linux-workers', { command: process.execPath, shell: false },
+      { platform: 'linux', logger: quiet, spawn: () => pty });
+    try {
+      const internal = session as unknown as { processAlive: (pid: number, originalTick: string,
+        linuxIdentity: { state: string; startTick: string }, readWorkers: () => boolean | null) => boolean };
+      const probe = (state: string, workers: boolean | null) =>
+        internal.processAlive(process.pid, '123', { state, startTick: '123' }, () => workers);
+      expect(probe('Z', true)).toBe(true);
+      expect(probe('Z', false)).toBe(false);
+      expect(probe('Z', null)).toBe(true);
+      expect(probe('X', true)).toBe(true);
+      expect(probe('X', false)).toBe(false);
+    } finally {
+      await session.kill();
+    }
+  });
+
   it('does not call a Linux zombie or a recycled pid a surviving root', async () => {
     const pty = new FakePty(process.pid);
     pty._agent = { exitCode: 0 };
@@ -83,8 +123,9 @@ describe('a kill once node-pty has recorded the program end', () => {
       { platform: 'linux', logger: quiet, spawn: () => pty });
     try {
       const internal = session as unknown as { processAlive: (pid: number, originalTick: string,
-        linuxIdentity: { state: string; startTick: string }) => boolean };
-      const probe = (state: string, startTick: string) => internal.processAlive(process.pid, '123', { state, startTick });
+        linuxIdentity: { state: string; startTick: string }, readWorkers: () => boolean) => boolean };
+      const probe = (state: string, startTick: string) =>
+        internal.processAlive(process.pid, '123', { state, startTick }, () => false);
       expect(probe('Z', '123')).toBe(false);
       expect(probe('X', '123')).toBe(false);
       expect(probe('R', '456')).toBe(false);
