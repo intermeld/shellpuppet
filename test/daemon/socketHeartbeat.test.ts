@@ -12,30 +12,29 @@ afterEach(() => { vi.useRealTimers(); });
 function fixture() {
   const ping = vi.fn<(data: unknown, mask: boolean, written: (error?: Error) => void) => void>();
   const socket = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, ping });
-  const missed = vi.fn();
-  const heartbeat = startSocketHeartbeat(socket as unknown as WebSocket, interval, timeout, () => performance.now(), missed);
+  const heartbeat = startSocketHeartbeat(socket as unknown as WebSocket, interval, timeout, () => performance.now());
   vi.advanceTimersByTime(interval);
   const written = ping.mock.calls[0]![2];
-  return { socket, heartbeat, ping, written, missed };
+  return { socket, heartbeat, ping, written };
 }
 
 it('starts the pong deadline when the ping is written, even if the opening evidence has expired', () => {
-  const { socket, heartbeat, ping, written, missed } = fixture();
+  const { socket, heartbeat, ping, written } = fixture();
   vi.advanceTimersByTime(4 * interval);
   expect(heartbeat.isRecent()).toBe(false);
   expect(ping).toHaveBeenCalledTimes(1);
-  expect(missed).toHaveBeenCalledTimes(0);
+  expect(vi.getTimerCount()).toBe(1);
   written();
   vi.advanceTimersByTime(timeout - 1);
-  expect(missed).toHaveBeenCalledTimes(0);
+  expect(vi.getTimerCount()).toBe(2);
   vi.advanceTimersByTime(1);
-  expect(missed).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(1);
   socket.emit('pong');
   expect(heartbeat.isRecent()).toBe(true);
 });
 
 it.each(['close', 'error', 'stop'])('clears the interval and written ping deadline on %s', reason => {
-  const { socket, heartbeat, ping, written, missed } = fixture();
+  const { socket, heartbeat, ping, written } = fixture();
   written();
   expect(vi.getTimerCount()).toBe(2);
   if (reason === 'stop') heartbeat.stop();
@@ -44,7 +43,6 @@ it.each(['close', 'error', 'stop'])('clears the interval and written ping deadli
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(4 * interval);
   expect(ping).toHaveBeenCalledTimes(1);
-  expect(missed).toHaveBeenCalledTimes(0);
 });
 
 it('ignores a queued write callback after the heartbeat stops', () => {
