@@ -24,7 +24,7 @@ async function silentTab() {
   f.observed.write = data => { if (data === '\t') tabAt = performance.now(); };
   await advance(mail.tick(), 600);
   expect(f.writes).toEqual([batch.line, '\t']);
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
   return { f, mail, id, deadline: tabAt + NUDGE_QUIET_MS };
 }
 
@@ -44,7 +44,7 @@ it('reselects waiting mail at the silent Hermes Tab deadline', async () => {
   await advance(mail.tick(), 600);
   expect(f.writes).toEqual([batch.line, '\t', buildNudge(waiting), '\t']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false }).map(m => m.state)).toEqual(['nudged', 'nudged']);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id, later], count: 2, queued: true } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id, later], count: 2, queued: true } }]);
 });
 
 it('releases a silent Hermes Tab to a due schedule at its original deadline', async () => {
@@ -60,7 +60,7 @@ it('releases a silent Hermes Tab to a due schedule at its original deadline', as
   expect(f.writes).toEqual([batch.line, '\t', 'scheduled reminder', '\t']);
   expect(f.session.hasUnconfirmedMail).toBe(false);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
 });
 
 it('keeps one finishing Hermes body across a style reset, then sends only Enter', async () => {
@@ -83,7 +83,7 @@ it('keeps one finishing Hermes body across a style reset, then sends only Enter'
   await advance(mail.tick(), 1);
   expect(f.writes).toEqual([batch.line, '\t', '\r']);
   expect(enterAt).toBeLessThan(deadline);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
 });
 
@@ -97,7 +97,7 @@ it('confirms a visibly cleared Hermes draft once during the Tab grace', async ()
   await advance(mail.tick(), 10);
   expect(performance.now()).toBeLessThan(deadline);
   expect(f.writes).toEqual([batch.line, '\t']);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
   expect(f.session.hasUnconfirmedMail).toBe(false);
 });
 

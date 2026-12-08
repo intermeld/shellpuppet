@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Mailbox nudges recover when a turn ends with an empty composer, and the audit log shows typed lines, withdrawn notices and the reason later mail is held.
 - The dashboard now recovers the same way when another required script or stylesheet fails to load, rather than leaving its panes empty.
 - A dashboard or viewer file that cannot be read now gets an error response instead of an incomplete one, and other requests are unaffected.
 - Browser detection now falls back at the lookup deadline even when starting or stopping its helper is slow.

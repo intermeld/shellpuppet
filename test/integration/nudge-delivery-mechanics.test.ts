@@ -200,7 +200,8 @@ it('does not recreate scheduler state when the recipient exits during confirmati
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(f.session.exited).toBe(true);
   expect(mailbox.outbox(sender.claimId)[0]?.state).toBe('not-delivered');
-  expect({ actions, retained: scheduler['lastSent'].has(f.session.id) }).toEqual({ actions: [], retained: false });
+  expect(actions).toEqual(['nudge-typed', 'nudge-submitted', 'nudge-expired']);
+  expect(scheduler['lastSent'].has(f.session.id)).toBe(false);
 });
 
 it('recovers a buffered paste after a pre-key drain times out without repeating the body', async () => {
@@ -282,12 +283,12 @@ it('leaves mail waiting when an independent turn starts after an ignored submit'
   f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
   await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
   expect(f.writes).toEqual([batch.line, '\r']);
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
   f.paint('reasoning/claude-thinking');
   await f.session.snapshot();
   await mail.tick();
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
 });
 
 it.each(['while observing', 'when confirmation returns'])(
@@ -343,5 +344,5 @@ it('delivers a due schedule on an empty composer while mail has no confirmation'
   expect(await mail.due()).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r', 'scheduled reminder', '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
-  expect(mail.audits).toEqual([]);
+  expect(mail.deliveryOutcomes).toEqual([]);
 });

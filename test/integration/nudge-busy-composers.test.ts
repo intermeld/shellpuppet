@@ -139,7 +139,7 @@ it.each(agents)('%s cleans up a busy write after its renderer misses the submit 
     expect.soft(editor).toBe(reply);
     expect(f.writes).toEqual([batch.line, '\x15', reply]);
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
-    expect(mail.audits).toEqual([]);
+    expect(mail.deliveryOutcomes).toEqual([]);
   } finally { held = false; release(); drain.mockRestore(); vi.useRealTimers(); }
 });
 
@@ -168,7 +168,7 @@ it.each(agents)('%s releases person input and audits once when the editor stays 
     const delivery = mail.tick();
     await vi.advanceTimersByTimeAsync(6000);
     expect.soft(f.writes).toEqual([batch.line, 'x']);
-    expect(mail.audits).toEqual([{ action: 'nudge-aborted', meta: { reason: 'cleanup-timeout',
+    expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge-aborted', meta: { reason: 'cleanup-timeout',
       messageIds: [id], count: 1, pendingBody: true, submitSent: false, typedChars: batch.line.length } }]);
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
     await delivery;
@@ -259,7 +259,7 @@ it('clears the exact unsubmitted streaming draft before releasing input and retr
     f.bytes(stream('', batch.line));
     await mail.tick();
     expect(state()).toBe('nudged');
-    expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+    expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
   } finally { now.mockRestore(); }
 });
 
@@ -274,6 +274,36 @@ function finished(agent: Agent, draft: string) {
     case 'qoder': return body.replace(' ⠸ Generating... (esc to cancel, 4s)', '                                    ');
   }
 }
+
+it('reselects later mail at a settled idle composer after a missing queue receipt', async () => {
+  const f = recordedSession('codex', size);
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const mail = recordedMailbox(f.session, Date.now);
+    const first = mail.send();
+    f.bytes(frame('codex'));
+    await vi.advanceTimersByTimeAsync(5);
+    f.session.nudgeState(Date.now(), undefined, true);
+    await vi.advanceTimersByTimeAsync(2000);
+    f.observed.write = data => f.bytes(frame('codex', data === '\t' ? '' : data));
+    const posted = mail.tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    await posted;
+    expect(f.writes).toEqual([batch.line, '\t']);
+    expect(mail.mailbox.log()[0]?.state).toBe('waiting');
+    f.bytes(finished('codex', ''));
+    await vi.advanceTimersByTimeAsync(5);
+    f.session.nudgeState(Date.now(), undefined, true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const next = mail.send();
+    f.observed.write = data => f.bytes(finished('codex', data === '\r' ? '' : data));
+    const retry = mail.tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    await retry;
+    expect(f.writes.slice(2)).toEqual([expect.stringContaining(next), '\r']);
+    expect(mail.mailbox.log().map(m => [m.id, m.state])).toEqual([[first, 'nudged'], [next, 'nudged']]);
+  } finally { vi.useRealTimers(); }
+});
 
 it('clears a retained Codex draft after Tab and observes its late receipt across person input', async () => {
   const f = recordedSession('codex', size);
@@ -306,7 +336,7 @@ it('clears a retained Codex draft after Tab and observes its late receipt across
   await mail.tick();
   expect(state()).toBe('nudged');
   expect(f.writes).toEqual([batch.line, '\t', '\x15', reply]);
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
 });
 
 it.each(agents)('%s delivers the staged mail once when the turn finishes just before a person types', async agent => {
@@ -337,7 +367,7 @@ it.each(agents)('%s delivers the staged mail once when the turn finishes just be
   expect(submitted).toEqual([batch.line, reply]);
   expect(f.writes).toEqual([batch.line, '\r', reply, '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
-  expect(mail.audits).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
 });
 
 it.each([

@@ -69,13 +69,20 @@ interface PromptFrame {
   height: number;
 }
 
+type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pending' |
+  'nudge-expired' | 'nudge-pending-stale' | 'nudge-clear-sent';
+
 interface MailNudge {
   /** Recheck the selected parent notices before typing or submitting this line. */
   current?: () => boolean;
+  finished?: () => boolean;
+  report?: (event: MailEvent, queued: boolean, reason?: string) => void;
   line: string;
   ids: string[];
 }
 interface MailAttempt extends MailNudge {
+  expiresAt: number;
+  typedAtOutput: number;
   startedQueued: boolean;
   queued: boolean;
   editRevision: number;
@@ -88,9 +95,10 @@ interface MailAttempt extends MailNudge {
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
   cancelled?: { clearOutput?: number };
+  pendingReason?: string;
   audited: boolean;
 }
-type MailNudgeResult = { outcome: 'wait' | 'unknown' } | { outcome: 'done' } |
+type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string } | { outcome: 'done' } |
   { outcome: 'sent' | 'unconfirmed'; ids: string[]; queued: boolean };
 
 export class MailNudgeWriteError extends Error {
@@ -225,6 +233,8 @@ export const NUDGE_SUBMIT_DELAY_MS = 150;
 export const NUDGE_SUBMIT_WAIT_MS = 2000;
 const NUDGE_SUBMIT_POLL_MS = 50;
 const MAIL_CLEANUP_MS = 2000;
+/** Maximum time to wait for an ambiguous paste or queue receipt across scans. */
+const MAIL_PENDING_MS = 30_000;
 /** A signal can be pending until Linux next schedules its target. Observe exit, with a bound. */
 const ROOT_EXIT_VERIFY_MS = 1000;
 /** How long ordinary input may still be buffered behind an empty composer. */
@@ -888,6 +898,10 @@ export class Session implements WaitTarget {
   private outputVersion = 0;
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
+  /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
+  private mailSlotTimedOut = false;
+  /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
+  private lastMail?: MailAttempt;
   private confirmedMailVersion = 0;
   /** Non-empty input from a person or nudge, excluding terminal reports. */
   private promptInputRevision = 0;
@@ -1190,6 +1204,7 @@ export class Session implements WaitTarget {
       // reach it (`endProgram`).
       const exitCode = typeof reported === 'number' ? reported : null;
       this.exitedFlag = true;
+      this.expireMail('session-ended');
       this.clearStallTimer();
       this.publishStall(undefined);
       this.exitedAtValue = Date.now();
@@ -1319,6 +1334,7 @@ export class Session implements WaitTarget {
     if (this.exitedFlag || this.isKilled) return;
     this.rendererFault = 'terminal rendering failed';
     this.logger.error('session renderer failed', { id: this.id, error: String(error) });
+    this.expireMail('session-ended');
     this.exitedFlag = true;
     this.exitedAtValue = Date.now();
     this.exitCodeValue = null;
@@ -1436,6 +1452,8 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer): void {
+    this.lastMail = undefined;
+    if (!this.unconfirmedNudge?.receiptOnly) this.expireMail('other-input-arrived');
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
     const module = this.agentModule?.nudge;
@@ -1520,25 +1538,63 @@ export class Session implements WaitTarget {
     return attempt !== undefined && (attempt.receiptOnly === true || attempt.editRevision === this.promptInputRevision);
   }
 
+  get hasStaleMail(): boolean {
+    const last = this.lastMail;
+    return last !== undefined && last.editRevision === this.promptInputRevision && last.finished?.() === true;
+  }
+
+  get pendingMailReason(): string | undefined {
+    const attempt = this.unconfirmedNudge;
+    if (attempt?.cancelled) return 'stale-line';
+    return attempt?.pendingReason ?? (attempt?.audited ? 'pending-confirmation' : undefined);
+  }
+
+  private expireMail(reason: string): void {
+    const attempt = this.unconfirmedNudge;
+    this.unconfirmedNudge = undefined;
+    attempt?.report?.('nudge-expired', attempt.queued, reason);
+  }
+
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
   deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
     onConfirmed?: (ids: string[], queued: boolean) => void, mayQueue = () => true,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
-    if (!this.painted) return Promise.resolve({ outcome: 'wait' });
+    if (!this.painted) return Promise.resolve({ outcome: 'wait', reason: 'unpainted' });
     if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
       return Promise.resolve({ outcome: 'unknown' });
     }
-    if (batch && !this.hasUnconfirmedMail) {
+    if (batch && !this.hasUnconfirmedMail && !this.hasStaleMail) {
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait' });
+      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason });
     }
+    if (this.mailSlotTimedOut) return Promise.resolve({ outcome: 'wait', reason: 'input-queue' });
     const confirmed = this.confirmedMailVersion;
+    let abandoned = false;
+    let timer: NodeJS.Timeout;
+    const waitingForSlot = new Promise<MailNudgeResult>(resolve => {
+      timer = setTimeout(() => {
+        abandoned = this.mailSlotTimedOut = true;
+        resolve({ outcome: 'wait', reason: 'input-queue' });
+      }, NUDGE_QUIET_MS);
+    });
     this.submissionsQueued++;
     const run = this.writeChain.then(async (): Promise<MailNudgeResult> => {
+      clearTimeout(timer);
+      if (abandoned) {
+        this.mailSlotTimedOut = false;
+        return { outcome: 'wait', reason: 'input-queue' };
+      }
       // A schedule and a mail scan can both select the same waiting IDs. If an
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
-      const result = await this.deliverMailInQueue(batch, now, mayQueue, onWrite, onCleanupTimeout);
+      let result: MailNudgeResult;
+      try {
+        result = await this.deliverMailInQueue(batch, now, mayQueue, onWrite, onCleanupTimeout);
+      } catch (error) {
+        if (error instanceof SessionProgramEndedError) this.expireMail('session-ended');
+        if (error instanceof SessionInputFailedError) this.expireMail('input-failed');
+        throw error;
+      }
       if (result.outcome === 'sent') {
         try { onConfirmed?.(result.ids, result.queued); }
         finally { this.confirmedMailVersion++; }
@@ -1546,32 +1602,59 @@ export class Session implements WaitTarget {
       return result;
     });
     this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
-    return run;
+    return Promise.race([run, waitingForSlot]);
   }
 
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
     onWrite?: () => void, onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
-    if (!submit || !this.agentModule?.nudge || !this.painted || this.scheduleDraft !== null) return { outcome: 'wait' };
+    if (this.scheduleDraft !== null) return { outcome: 'wait', reason: 'pending-schedule' };
+    if (!submit || !this.agentModule?.nudge || !this.painted) return { outcome: 'unknown' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
-    if (await this.flushMailBefore(deadline) !== this.outputVersion) return { outcome: 'wait' };
-    if (!this.hasUnconfirmedMail) this.unconfirmedNudge = undefined;
+    if (await this.flushMailBefore(deadline) !== this.outputVersion) {
+      if (this.unconfirmedNudge && performance.now() >= this.unconfirmedNudge.expiresAt) this.expireMail('renderer-timeout');
+      return { outcome: 'wait', reason: 'renderer-timeout' };
+    }
+    if (!this.hasUnconfirmedMail) this.expireMail('other-input-arrived');
     let previous = this.unconfirmedNudge;
+    if (!previous && this.hasStaleMail && this.lastMail &&
+      this.lastMail.cancelled?.clearOutput !== this.outputVersion && this.mailComposer(this.lastMail).exact) {
+      previous = this.unconfirmedNudge = this.lastMail;
+      if (!previous.cancelled) previous.report?.('nudge-pending-stale', previous.queued, 'batch-finished');
+      previous.cancelled ??= {};
+      previous.expiresAt = performance.now() + MAIL_PENDING_MS;
+    }
     const composer = previous && this.mailComposer(previous);
-    if (previous && composer && this.cancelStaleMail(previous, composer)) return { outcome: 'wait' };
+    if (previous && composer && this.cancelStaleMail(previous, composer)) {
+      if (this.unconfirmedNudge) return { outcome: 'wait', reason: 'stale-line' };
+      previous = undefined;
+    }
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
+    }
+    // The first slot may have seen only part of the paste. An idle empty
+    // repaint cannot complete it. Let a fresh batch pass the normal input gates.
+    if (previous && (previous.receiptOnly || !composer?.exact)) {
+      const idle = composer?.empty && !composer.ownDraft && this.nudgeState(now(), 'skip', true).ready;
+      const lostPaste = !previous.lastKey && (previous.needsDraft || previous.startedQueued) && idle;
+      const missingReceipt = previous.lastKey?.receiptBefore !== undefined && idle;
+      if (lostPaste || missingReceipt || performance.now() >= previous.expiresAt) {
+        this.expireMail(idle ? 'empty-composer' : 'confirmation-timeout');
+        previous = undefined;
+      } else if (previous.needsDraft && !previous.lastKey && !composer?.ownDraft) {
+        return { outcome: 'wait', reason: 'pending-submit' };
+      }
     }
     // A delayed queue repaint can arrive on a later scan. Keep the same IDs
     // pending without retyping the body into the newly cleared editor.
     if (previous?.lastKey?.receiptBefore !== undefined && (previous.receiptOnly || !composer?.exact)) {
       const pendingIds = previous.ids;
-      if (batch === null || batch.ids.some(id => pendingIds.includes(id))) return { outcome: 'wait' };
+      if (batch === null || batch.ids.some(id => pendingIds.includes(id))) return { outcome: 'wait', reason: 'pending-queue-receipt' };
       // All those IDs have left the waiting batch (for example, the agent
       // read them). A new batch can now use the available composer.
-      this.unconfirmedNudge = undefined;
+      this.expireMail('batch-changed');
       previous = undefined;
     }
     // A finishing Hermes turn can move the pasted line into its idle composer
@@ -1581,9 +1664,10 @@ export class Session implements WaitTarget {
     if (batch === null) {
       // A submitted line with no signal can yield an empty composer to a due
       // schedule. Its IDs still wait for the next eligible mailbox scan.
-      if (previous?.lastKey && composer?.empty && !composer.ownDraft) this.unconfirmedNudge = undefined;
+      if (previous?.lastKey && composer?.empty && !composer.ownDraft) this.expireMail('empty-composer');
       return { outcome: 'wait' };
     }
+    if (!previous && batch.ids.length === 0) return { outcome: 'done' };
     // A slow drain can end the retry's confirmation window. Finish that
     // observation on the next scan before sending any further key.
     if (previous?.lastKey?.retried && !previous.audited && composer?.exact) {
@@ -1593,14 +1677,14 @@ export class Session implements WaitTarget {
     const resume = previous !== undefined && (!previous.lastKey || composer?.exact === true);
     let attempt = resume ? previous : undefined;
     if (!attempt) {
-      if (batch.current?.() === false) return { outcome: 'wait' };
+      if (batch.current?.() === false) return { outcome: 'wait', reason: 'notice-changed' };
       // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait' };
-      this.unconfirmedNudge = undefined;
+      if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason };
+      this.expireMail('empty-composer');
       if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines } = this.renderer.snapshot();
-      if (this.answerablePrompt(screen)) return { outcome: 'wait' };
+      if (this.answerablePrompt(screen)) return { outcome: 'wait', reason: 'prompt' };
       const placeholdersBefore = submit.pastePlaceholder &&
         Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS
         ? this.visiblePastePlaceholders() : undefined;
@@ -1611,6 +1695,7 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
+        typedAtOutput: this.outputVersion, expiresAt: performance.now() + MAIL_PENDING_MS,
         placeholdersBefore, needsDraft, suggestionBeforePaste: state.suggestion, audited: false };
       let typedChars = 0;
       try {
@@ -1618,7 +1703,11 @@ export class Session implements WaitTarget {
           if (chunk.length) this.reportInputRevision++;
           const first = typedChars === 0;
           typedChars += chunk.length;
-          if (first) onWrite?.();
+          if (first) {
+            this.lastMail = attempt;
+            batch.report?.('nudge-typed', state.queued);
+            onWrite?.();
+          }
         });
       } catch (error) {
         if (typedChars && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
@@ -1627,13 +1716,13 @@ export class Session implements WaitTarget {
         }
         throw new MailNudgeWriteError(typedChars, error);
       }
+      this.unconfirmedNudge = attempt;
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
       deadline += delay;
       await new Promise(resolve => setTimeout(resolve, delay));
     }
 
-    // A failed key write can also leave the complete body in the composer.
-    this.unconfirmedNudge = attempt;
+    this.refuseIfEnded();
     const firstKey = !attempt.lastKey;
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
@@ -1642,7 +1731,7 @@ export class Session implements WaitTarget {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
       }
     } finally {
-      if (result !== 'sent' && !attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
+      if (result !== 'sent' && !attempt.cancelled && !attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
         await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
       } else if (result !== 'sent' && attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
         await this.flushMailBefore(performance.now() + settleMs) === this.outputVersion &&
@@ -1660,22 +1749,33 @@ export class Session implements WaitTarget {
       attempt.audited = true;
       return { outcome: 'unconfirmed', ids: attempt.ids, queued: attempt.queued };
     }
+    if (this.unconfirmedNudge === attempt && !attempt.cancelled && !attempt.audited) {
+      const reason = attempt.lastKey?.receiptBefore !== undefined ? 'pending-queue-receipt'
+        : attempt.lastKey ? 'pending-confirmation' : 'pending-submit';
+      if (attempt.pendingReason !== reason) attempt.report?.('nudge-pending', attempt.queued, reason);
+      attempt.pendingReason = reason;
+    }
     return { outcome: 'wait' };
   }
 
   private cancelStaleMail(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
     if (!attempt.cancelled && attempt.current?.() !== false) return false;
+    if (!attempt.cancelled) attempt.report?.('nudge-pending-stale', attempt.queued, 'notice-no-longer-waiting');
     const cancelled = attempt.cancelled ??= {};
     const output = this.outputVersion;
     if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
-      (cancelled.clearOutput !== undefined && cancelled.clearOutput !== output && composer.empty && !composer.ownDraft)) {
-      this.unconfirmedNudge = undefined;
+      (output !== (cancelled.clearOutput ?? attempt.typedAtOutput) && composer.empty && !composer.ownDraft)) {
+      this.expireMail('stale-line-gone');
+    } else if (performance.now() >= attempt.expiresAt && (!composer.exact || cancelled.clearOutput !== undefined)) {
+      cancelled.clearOutput = output;
+      this.expireMail('stale-cleanup-timeout');
     } else if (composer.exact && cancelled.clearOutput !== output && !this.answerablePrompt(this.renderer.snapshot().screen)) {
       // A partial echo can finish on a later scan. Clear only the exact owned
       // line, then wait for a repaint to confirm that the composer is empty.
       this.pty.write('\x15');
       this.reportInputRevision++;
       cancelled.clearOutput = output;
+      attempt.report?.('nudge-clear-sent', attempt.queued, 'stale-line');
     }
     return true;
   }
@@ -1703,8 +1803,9 @@ export class Session implements WaitTarget {
   private clearStagedMail(attempt: MailAttempt): void {
     this.pty.write('\x15');
     this.reportInputRevision++;
+    attempt.report?.('nudge-clear-sent', attempt.queued, attempt.lastKey ? 'retained-draft' : 'unsubmitted-line');
     if (attempt.lastKey?.receiptBefore !== undefined) attempt.receiptOnly = true;
-    else this.unconfirmedNudge = undefined;
+    else this.expireMail('unsubmitted-line-cleared');
   }
 
   /** Keep the writer slot until a fresh frame proves the unsent text, or the grace period expires. */
@@ -1771,6 +1872,7 @@ export class Session implements WaitTarget {
     const output = this.outputVersion;
     this.pty.write(this.nudgeSubmit(attempt.queued));
     this.reportInputRevision++;
+    attempt.report?.(attempt.lastKey ? 'nudge-retried' : 'nudge-submitted', attempt.queued);
     const keyedAt = performance.now();
     const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
       ? keyedAt + NUDGE_QUIET_MS : undefined;
@@ -1877,7 +1979,7 @@ export class Session implements WaitTarget {
   async clearConsumedNudge(): Promise<boolean> {
     if (this.scheduleDraft === null || this.writingSchedule) return false;
     const line = this.scheduleDraft;
-    await this.renderer.flush();
+    if (await this.flushMailBefore(performance.now() + NUDGE_QUIET_MS) !== this.outputVersion) return false;
     if (this.scheduleDraft !== line || this.writingSchedule) return false;
     const verdict = this.pendingComposerVerdict();
     if (!verdict.ready && verdict.reason === 'busy' && this.pendingTurnSubmitted) this.pendingTurnBusy = true;
@@ -2058,10 +2160,10 @@ export class Session implements WaitTarget {
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
     if (ready !== undefined) await this.renderer.flush();
-    // An unreadable mailbox editor has already used its input hold. A person's
-    // next write must not wait on the same parser again for optional stall discovery.
+    // A pending mailbox body already had its bounded renderer drain. Let the
+    // person's next key through even if optional stall discovery cannot read yet.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
-      if (!this.unconfirmedNudge?.cleanupTimedOut) await this.renderer.flush();
+      if (!this.unconfirmedNudge) await this.renderer.flush();
       if (!this.renderer.hasPendingWrites && this.stallInk?.possible) this.refreshStall();
     }
     if (ready !== undefined) {
@@ -2945,6 +3047,7 @@ export class Session implements WaitTarget {
   }
 
   private async killOnce(): Promise<void> {
+    this.expireMail('session-ended');
     this.clearStallTimer();
     this.publishStall(undefined);
     // node-pty creates a Windows terminal's program only once its output

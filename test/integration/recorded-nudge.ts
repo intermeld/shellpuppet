@@ -53,16 +53,18 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
     bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
 }
 
-export function recordedMailbox(session: Session, now = () => session.lastChangeAt() + 2000) {
+export function recordedMailbox(session: Session, now = () => session.lastChangeAt() + 2000,
+  messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?: number } = {}) {
   const mailbox = new Mailbox({ enabled: true, policy: () => true, now });
   mailbox.register({ kind: 'session', id: session.id, name: 'recipient' });
   const sender = mailbox.claim('sender');
   const daemon = Object.create(Daemon.prototype) as Daemon;
-  const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: 1, perMinute: 20,
+  const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: messaging.nudgeIntervalMs ?? 1, perMinute: 20,
+    held: (id, reason) => daemon['recordNudgeHold'](id, reason),
     deliver: (id, wrote) => daemon['deliverNudge'](id, wrote) });
   const audits: { action: string; meta: unknown }[] = [];
   Object.assign(daemon, { mailbox, manager: { get: () => session }, nudges: scheduler,
-    now, pendingSchedules: new Map(),
+    now, pendingSchedules: new Map(), reload: { state: { messaging } },
     audit: { record(_actor: string, action: string, _id: string, meta: unknown) { audits.push({ action, meta }); } } });
   const send = (from = sender.claimId) => {
     const { id } = mailbox.send(from, 'recipient', 'mail');
@@ -71,5 +73,8 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   };
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
-  return { mailbox, audits, send, due, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick() };
+  return { mailbox, audits, send, due, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
+    get deliveryOutcomes() {
+      return audits.filter(a => a.action === 'nudge' || a.action === 'nudge-unconfirmed' || a.action === 'nudge-aborted');
+    } };
 }

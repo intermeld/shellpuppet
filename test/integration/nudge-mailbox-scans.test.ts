@@ -59,7 +59,11 @@ it.each(['generic', 'unpainted', 'draft'] as const)('continues the scan past a %
     visited = true;
     return 'done';
   } });
-  Object.assign(daemon, { manager: { get: () => session }, mailbox: box, now: Date.now, nudges: scheduler });
+  const held: string[] = [];
+  Object.assign(daemon, { manager: { get: () => session }, mailbox: box, now: Date.now, nudges: scheduler,
+    audit: { record(_actor: string, action: string, _id: string, meta: { reason: string }) {
+      if (action === 'nudge-held') held.push(meta.reason);
+    } } });
   Object.assign(session, { writeChain: new Promise<void>(resolve => { release = resolve; }) });
   try {
     if (kind === 'generic') paint('claude-answered');
@@ -71,6 +75,7 @@ it.each(['generic', 'unpainted', 'draft'] as const)('continues the scan past a %
     const scan = scheduler.tick();
     try { await expect.poll(() => visited, { timeout: 150, interval: 5 }).toBe(true); }
     finally { release(); await scan; }
+    if (kind !== 'generic') expect(held).toEqual([kind]);
   } finally { release(); await session.kill(); }
 });
 
