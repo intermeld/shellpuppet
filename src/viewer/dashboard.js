@@ -8,6 +8,29 @@
   const empty = document.getElementById('empty');
   const error = document.getElementById('error');
   const connection = document.getElementById('connection');
+  const paneScriptRetry = 'shellpuppet.dashboard.pane-script-retry';
+  if (typeof window.ShellPuppetPane?.create !== 'function') {
+    let retry = false;
+    try {
+      if (window.sessionStorage.getItem(paneScriptRetry) !== '1') {
+        window.sessionStorage.setItem(paneScriptRetry, '1');
+        retry = true;
+      }
+    } catch { /* Storage may be unavailable. Keep the recovery control visible. */ }
+    if (retry) {
+      window.location.reload();
+      return;
+    }
+    connection.textContent = 'Could not load';
+    document.getElementById('error-message').textContent = 'The dashboard could not load its pane script.';
+    const reload = document.getElementById('error-close');
+    reload.textContent = 'Reload dashboard';
+    reload.setAttribute('aria-label', 'Reload dashboard');
+    reload.addEventListener('click', () => window.location.reload());
+    error.hidden = false;
+    return;
+  }
+  try { window.sessionStorage.removeItem(paneScriptRetry); } catch { /* Storage may be unavailable. */ }
   const attentionCount = document.getElementById('attention-count');
   const messagesToggle = document.getElementById('messages-toggle');
   const messagesView = document.getElementById('messages-view');

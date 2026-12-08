@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -39,6 +40,33 @@ async function startSession(cols = 83, rows = 25, agent?: string) {
 const gridMode = `localStorage.setItem('shellpuppet.dashboard', JSON.stringify({ mode: 'grid' }))`;
 const stream = (id: string) => `window.__dashboardDiagnostics.streams.find(entry => entry.url.endsWith('/sessions/${id}/stream'))`;
 const badge = (id: string) => `document.querySelector('.pane[data-session="${id}"] .pane-size')?.textContent`;
+
+it('reloads a dashboard after its pane script fails to load once', async context => {
+  if (!browser) { context.skip(); return; }
+  const open = await setup();
+  const id = await startSession();
+  const server = daemon!.daemon['server'];
+  const original = server.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void;
+  let paneRequests = 0;
+  server.removeListener('request', original);
+  server.on('request', (req, res) => {
+    if (req.url === '/viewer/pane.js' && ++paneRequests === 1) {
+      res.writeHead(503, { 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    original(req, res);
+  });
+  await captureDashboard({ browser, viewerUrl: await open(), width: 1600, height: 1000,
+    drive: true, probeOnly: true, timeoutMs: 60_000,
+    probe: `typeof window.ShellPuppetPane?.create === 'function' &&
+      !!document.querySelector('.pane[data-session="${id}"] .xterm-helper-textarea')`,
+    interact: async ({ evaluate }) => {
+      expect(paneRequests).toBe(2);
+      expect(await evaluate("performance.getEntriesByType('navigation')[0]?.type")).toBe('reload');
+    },
+  });
+}, 120_000);
 
 it('fits a CLI session after its live controller leaves', async context => {
   if (!browser) { context.skip(); return; }
