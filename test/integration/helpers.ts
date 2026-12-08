@@ -81,35 +81,30 @@ export async function startTestDaemon(
     port,
     token,
     stop: async () => {
-      // Drain sessions in SMALL BATCHES before stopping the daemon. On
-      // Windows the DELETE of a session whose program runs is a `taskkill`
-      // run of its own: about six seconds with little else running, and up
-      // to its 30 s cap on a loaded machine. A file that leaves dozens of
-      // sessions would take minutes to drain one at a time, past the 60 s
-      // afterAll hook budget. Batches of four stay inside it. Test-harness
-      // plumbing only: killAll stays covered by the manager unit tests and
-      // the forced-shutdown lifecycle test.
       try {
-        const response = await fetch(`http://127.0.0.1:${String(port)}/sessions`, {
-          headers: { authorization: `Bearer ${token}` },
-        });
-        const body = (await response.json()) as { sessions?: { id: string }[] };
-        const ids = (body.sessions ?? []).map((s) => s.id);
-        for (let i = 0; i < ids.length; i += 4) {
-          await Promise.all(
-            ids.slice(i, i + 4).map((id) =>
+        // One small batch can finish promptly. More than four live sessions
+        // would need sequential DELETE batches on Windows, each with its own
+        // bounded taskkill run. For those, shutdown kills all trees in one run.
+        try {
+          const response = await fetch(`http://127.0.0.1:${String(port)}/sessions`, {
+            headers: { authorization: `Bearer ${token}` },
+          });
+          const body = (await response.json()) as { sessions?: { id: string }[] };
+          const ids = (body.sessions ?? []).map((session) => session.id);
+          if (ids.length <= 4) {
+            await Promise.all(ids.map((id) =>
               fetch(`http://127.0.0.1:${String(port)}/sessions/${id}`, {
-                method: 'DELETE',
-                headers: { authorization: `Bearer ${token}` },
-              }).then(response => response.arrayBuffer()),
-            ),
-          );
+                method: 'DELETE', headers: { authorization: `Bearer ${token}` },
+              }).then((deleted) => deleted.arrayBuffer()),
+            ));
+          }
+        } catch {
+          // An unreachable daemon still needs its bounded shutdown path.
         }
-      } catch {
-        // Daemon already stopped or unreachable: killAll below covers it.
+        await daemon.stop();
+      } finally {
+        removeTempHome(home);
       }
-      await daemon.stop();
-      removeTempHome(home);
     },
   };
 }
