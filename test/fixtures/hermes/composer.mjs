@@ -27,7 +27,9 @@ function receive(data) {
     // The old turn finished with the unsubmitted text still in the idle composer.
     screen = readFileSync(new URL('welcome.ansi', import.meta.url), 'utf8');
     column = 2;
-    process.stdout.write('\x1b[2J\x1b[H' + screen + '\x1b[35;3H\x1b[0m\x1b[K' + body);
+    const repaint = () => process.stdout.write('\x1b[2J\x1b[H' + screen + '\x1b[35;3H\x1b[0m\x1b[K' + body);
+    if (paintMode === '--slow-finishing-paint') setTimeout(repaint, 750);
+    else repaint();
     return;
   }
   if (data === '\t' || data === '\r') {
