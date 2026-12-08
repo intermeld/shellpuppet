@@ -198,6 +198,20 @@ describe('a client meeting a daemon that is slow to answer', () => {
     expect(fs.existsSync(daemonStatePath(home))).toBe(false);
   }, 30_000);
 
+  it.each([
+    ['invalid restart source', { restartFrom: 'invalid' }],
+    ['empty restart candidates', { restartFrom: null, restartCandidates: [] }],
+  ])('clears a dead client discovery record with %s', async (_label, fields) => {
+    const home = tempHome();
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify({
+      port: 1, pid: 2_147_483_647, token: 'source-token',
+      version: '0.0.0', startedAt: new Date().toISOString(), ...fields,
+    }));
+
+    expect(await discoverDaemon({ home })).toBeNull();
+    expect(fs.existsSync(daemonStatePath(home))).toBe(false);
+  }, 30_000);
+
   it('serialises stale client cleanup with a handoff publisher', () => {
     const home = tempHome();
     writeState(home, 1, 2_147_483_647);
@@ -479,6 +493,40 @@ describe('a running daemon and its state file', () => {
 
     await new Promise(resolve => setTimeout(resolve, 500));
     expect(readDaemonState(home)).toEqual(evidence);
+  }, 30_000);
+
+  it('preserves a dead record carrying valid restart candidates during republication', async () => {
+    const home = tempHome();
+    const daemon = new Daemon({ home, logger: NULL_LOGGER, statePublishCheckMs: 100 });
+    daemons.push(daemon);
+    await daemon.start();
+    const evidence = { port: 1, pid: 2_147_483_647, token: 'source-token',
+      version: '0.0.0', startedAt: new Date().toISOString(), restartFrom: null,
+      restartCandidates: ['4b69cd42-a7d5-4032-a9b8-7b42533f627f'] };
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify(evidence));
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(readDaemonState(home)).toEqual(evidence);
+  }, 30_000);
+
+  it.each([
+    ['invalid restart source', { restartFrom: 'invalid' }],
+    ['empty restart candidates', { restartFrom: null, restartCandidates: [] }],
+    ['malformed restart candidate', { restartFrom: null,
+      restartCandidates: ['4b69cd42-a7d5-4032-a9b8-7b42533f627f', 'invalid'] }],
+    ['non-canonical restart source', { restartFrom: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }],
+    ['pending source without an identity', { restartFrom: null, restartSourcePending: true }],
+  ])('republishes over a dead record with %s', async (_label, fields) => {
+    const home = tempHome();
+    const daemon = new Daemon({ home, logger: NULL_LOGGER, statePublishCheckMs: 100 });
+    daemons.push(daemon);
+    await daemon.start();
+    fs.writeFileSync(daemonStatePath(home), JSON.stringify({
+      port: 1, pid: 2_147_483_647, token: 'source-token',
+      version: '0.0.0', startedAt: new Date().toISOString(), ...fields,
+    }));
+
+    await eventually(() => readDaemonState(home)?.pid === process.pid, 10_000);
   }, 30_000);
 
   it('leaves the file alone while it names another daemon that is alive, and says so once', async () => {

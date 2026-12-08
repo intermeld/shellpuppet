@@ -33,6 +33,7 @@ import {
   daemonLogPath,
   daemonStatePath,
   ensureHome,
+  hasRestartEvidence,
   readDaemonState,
   removeDaemonStateIf,
   shellpuppetHome,
@@ -557,7 +558,7 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
     if (left <= 0 || await daemonRunning(state, Math.min(5_000, left))) return false;
     // The next owner transfers the predecessor along with discovery. Even a
     // dead daemon's record can be the only durable evidence for a snapshot.
-    if (state.restartFrom === undefined) {
+    if (!hasRestartEvidence(state)) {
       (options.logger ?? NULL_LOGGER).info('clearing stale daemon.json', { pid: state.pid });
       await withRemovalOwner(home, ownedHome => removeDaemonStateIf(ownedHome, state));
     }

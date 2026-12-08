@@ -27,7 +27,7 @@ import { NO_MATCHES } from '../core/find.js';
 import { claimRecoveryCommand } from '../core/mailbox.js';
 import { visibleMessageText } from '../core/messageText.js';
 import { resultRefusal } from '../core/reasoning.js';
-import { inspectDaemonState, readDaemonState, removeDaemonStateIf, shellpuppetHome } from '../daemon/paths.js';
+import { hasRestartEvidence, inspectDaemonState, readDaemonState, removeDaemonStateIf, shellpuppetHome } from '../daemon/paths.js';
 import { withRemovalOwner } from '../daemon/homeOwner.js';
 import { clearRestartHold, readRestartHold, writeRestartHold } from '../daemon/restartHold.js';
 import { observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
@@ -960,7 +960,7 @@ async function clearExitedDaemon(connection: DaemonConnection): Promise<void> {
       throw new Error('The daemon changed before stop completed. Check daemon status.');
     }
     // Discovery can be the only remaining evidence for a restart snapshot.
-    if (state.restartFrom === undefined) removeDaemonStateIf(ownedHome, state);
+    if (!hasRestartEvidence(state)) removeDaemonStateIf(ownedHome, state);
   });
 }
 
