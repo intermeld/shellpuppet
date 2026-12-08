@@ -1207,6 +1207,41 @@ describe('/dashboard/events', () => {
     } finally { ws.terminate(); }
   });
 
+  it('reopens the dashboard when an event feed ping is queued behind outbound data', async () => {
+    const interval = 1000;
+    const timeout = 500;
+    const daemon = await startDash({ dashboardHeartbeatIntervalMs: interval, dashboardHeartbeatTimeoutMs: timeout });
+    const page = await redeem(daemon, (await openDashboard(daemon)).grant);
+    const desktopOpen = () => api(daemon.port, daemon.token, '/desktop/open', { method: 'POST', body: {} });
+    const launches = daemon.urls.length;
+    const upgrade = once(daemon.daemon['server'], 'upgrade');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    let client: WebSocket | undefined;
+    let transport: Socket | undefined;
+    try {
+      client = await openSocket(daemon.port, '/dashboard/events', cookiePair(page.headers), csrfMeta(page.body)!);
+      transport = (await upgrade)[1] as Socket;
+      const feed = [...daemon.daemon['liveDashboardEventSockets']][0]!;
+      transport.cork();
+      feed.send(JSON.stringify({ type: 'snapshot', sessions: [] }));
+      const queued = feed.bufferedAmount;
+      expect(queued).toBeGreaterThan(0);
+      vi.advanceTimersByTime(interval);
+      expect(feed.bufferedAmount).toBeGreaterThan(queued);
+      vi.advanceTimersByTime(timeout - 1);
+      expect((await desktopOpen()).body).toEqual({ opened: false, alreadyOpen: true });
+      const closed = once(client, 'close');
+      vi.advanceTimersByTime(1);
+      expect((await desktopOpen()).body).toEqual({ opened: true, alreadyOpen: false });
+      await closed;
+      expect(daemon.urls).toHaveLength(launches + 1);
+    } finally {
+      transport?.uncork();
+      client?.terminate();
+      vi.useRealTimers();
+    }
+  });
+
   it('desktop reuses a connected dashboard without launching or minting a grant', async () => {
     const daemon = await startDash();
     const { grant } = await openDashboard(daemon);

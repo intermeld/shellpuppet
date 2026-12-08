@@ -2013,11 +2013,12 @@ setting, never their values. Free-form client starts retain their usual environm
   daemon: hello, a snapshot, then `session-added`, `session-updated` and `session-removed`.
   Registered windows send focus, designation and move requests on this feed.
   The daemon pings each dashboard event socket and session pane socket every 15 seconds.
-  The 10 second pong deadline starts when the ping has been written. For a pane,
+  For a pane, the 10 second pong deadline starts when the ping has been written, and
   a pong renews the evidence used by the plain resize guard. A silent pane stays
   connected and keeps its geometry control until an ordinary resize, takeover or
-  close changes it. The separate dashboard event feed still expires on a missed
-  pong so a later desktop open can launch a dashboard. `prompt-stall` stays on `/events`, which
+  close changes it. The dashboard event feed starts its 10 second deadline when it
+  queues the ping. If the pong is missing at expiry, the daemon terminates the feed
+  so a later desktop open can launch a dashboard. `prompt-stall` stays on `/events`, which
   remains client-token only.
 
 ---

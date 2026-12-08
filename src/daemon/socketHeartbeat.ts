@@ -5,18 +5,32 @@ export interface SocketHeartbeat {
   stop(): void;
 }
 
-/** Opening and receiving a pong are evidence that a peer is present.
- * Only callers that already expire silent sockets supply a timeout action. */
+/** Pane evidence ages from opening or a pong. The dashboard event feed also
+ * has an expiry action so a lost dashboard can be reopened. */
 export function startSocketHeartbeat(ws: WebSocket, intervalMs: number, timeoutMs: number,
-  now: () => number, onMissedPong?: () => void): SocketHeartbeat {
+  now: () => number, expireDashboardFeed?: () => void): SocketHeartbeat {
   let lastSeen = now();
   let pongs = 0;
   let writing = false;
   let stopped = false;
   let deadline: NodeJS.Timeout | undefined;
 
+  function startDeadline(): void {
+    deadline = setTimeout(() => {
+      deadline = undefined;
+      expireDashboardFeed?.();
+    }, timeoutMs);
+    deadline.unref();
+  }
+
   const interval = setInterval(() => {
     if (ws.readyState !== ws.OPEN || writing || deadline !== undefined) return;
+    if (expireDashboardFeed) {
+      // A blocked event feed must also expire if the ping never leaves the queue.
+      startDeadline();
+      ws.ping();
+      return;
+    }
     writing = true;
     const beforeWrite = pongs;
     ws.ping(undefined, false, error => {
@@ -24,11 +38,7 @@ export function startSocketHeartbeat(ws: WebSocket, intervalMs: number, timeoutM
       // A ping can wait behind replay bytes. Its callback may also arrive
       // after a pong or after the heartbeat has been stopped.
       if (error || stopped || ws.readyState !== ws.OPEN || pongs !== beforeWrite) return;
-      deadline = setTimeout(() => {
-        deadline = undefined;
-        onMissedPong?.();
-      }, timeoutMs);
-      deadline.unref();
+      startDeadline();
     });
   }, intervalMs);
   interval.unref();
