@@ -23,13 +23,15 @@ function withParent(previous: FeedSummary, { parent, parentKind, parentRevision,
 
 const trackedFields = [
   'cols', 'rows', 'geometryHeld', 'ready', 'readyReason', 'watchers',
-  'label', 'purpose', 'exited', 'exitCode', 'waitingOnPrompt', 'stalled',
+  'label', 'purpose', 'exited', 'exitCode', 'waitingOnPrompt', 'stalled', 'deliveryAbort',
   'name', ...parentFields,
 ] as const;
 
 export function changedFields(before: FeedSummary, after: FeedSummary): string[] {
   return trackedFields.filter((field) => {
     if (field === 'stalled') return before.stalled?.reason !== after.stalled?.reason || before.stalled?.since !== after.stalled?.since;
+    if (field === 'deliveryAbort') return before.deliveryAbort?.source !== after.deliveryAbort?.source ||
+      before.deliveryAbort?.name !== after.deliveryAbort?.name || before.deliveryAbort?.reason !== after.deliveryAbort?.reason;
     if (field !== 'waitingOnPrompt') return before[field] !== after[field];
     const left = before.waitingOnPrompt;
     const right = after.waitingOnPrompt;
@@ -135,6 +137,7 @@ export class SessionFeed {
       if (prior) frame = { ...frame, session: { ...frame.session,
         waitingOnPrompt: frame.changed.includes('waitingOnPrompt') ? frame.session.waitingOnPrompt : prior.waitingOnPrompt,
         stalled: frame.changed.includes('stalled') ? frame.session.stalled : prior.stalled,
+        deliveryAbort: frame.changed.includes('deliveryAbort') ? frame.session.deliveryAbort : prior.deliveryAbort,
       } };
     }
     if (frame.type === 'session-added' || frame.type === 'session-updated') subscriber.sessions.set(frame.session.id, frame.session);

@@ -25,6 +25,7 @@ Mailbox nudges now reach idle Qoder sessions showing a suggested next prompt, an
 
 ### Fixed
 
+- Long prompts that wrap in an agent's input box are now submitted even while status lines repaint, and stopped deliveries are shown on the dashboard.
 - Hermes welcome screens with an unpopulated context readout now show their welcome text when reasoning is hidden and accept mailbox nudges at an empty suggested prompt.
 - Mailbox nudges now reach idle Qoder sessions that are showing a suggested next prompt.
 - Dashboard panes assigned while Messages is open now appear when you return to the terminals.
