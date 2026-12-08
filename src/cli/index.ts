@@ -30,7 +30,7 @@ import { resultRefusal } from '../core/reasoning.js';
 import { hasRestartEvidence, inspectDaemonState, readDaemonState, removeDaemonStateIf, shellpuppetHome } from '../daemon/paths.js';
 import { withRemovalOwner } from '../daemon/homeOwner.js';
 import { clearRestartHold, readRestartHold, writeRestartHold } from '../daemon/restartHold.js';
-import { observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
+import { DAEMON_STOP_TIMEOUT_MS, observedProcessExit, readLinuxProcessIdentity } from '../daemon/liveness.js';
 import { planPassedEnv } from '../mcp/config.js';
 import type { ConfigReloadStatus } from '../daemon/configReload.js';
 import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
@@ -1066,7 +1066,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
   /** Stop the daemon, or say false when it had already gone. */
   const stopWithObserver = async (connection: DaemonConnection, observer: AbortController): Promise<boolean> => {
     let stopInfo: StopInfo | null = null;
-    const windowsDeadline = sub === 'stop' && process.platform === 'win32' ? Date.now() + 65_000 : undefined;
+    const windowsDeadline = sub === 'stop' && process.platform === 'win32' ? Date.now() + DAEMON_STOP_TIMEOUT_MS : undefined;
     if (sub === 'stop') {
       let preflight;
       try {
@@ -1102,7 +1102,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       }
     }
     const standalone = stopInfo?.role === 'standalone';
-    const stopDeadline = windowsDeadline ?? Date.now() + 65_000;
+    const stopDeadline = windowsDeadline ?? Date.now() + DAEMON_STOP_TIMEOUT_MS;
     const originalTick = standalone ? readLinuxProcessIdentity(connection.pid)?.startTick ?? null : null;
     let watcher: Awaited<ReturnType<typeof openDaemonExitWatcher>> | null = null;
     if (standalone && process.platform === 'win32') {

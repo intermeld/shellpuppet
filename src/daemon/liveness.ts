@@ -26,6 +26,8 @@ import * as net from 'node:net';
 import { readLinuxProcessIdentity } from '../core/linuxProcess.js';
 export { linuxProcessIdentity, readLinuxProcessIdentity } from '../core/linuxProcess.js';
 
+export const DAEMON_STOP_TIMEOUT_MS = 65_000;
+
 /** Only observations that prove the original PID has ended count as exit. */
 export function observedProcessExit(pid: number, originalTick: string | null): boolean {
   if (process.platform === 'linux') {
