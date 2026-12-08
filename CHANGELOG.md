@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Dashboard panes assigned while Messages is open now appear when you return to the terminals.
+
 ## [0.5.12] - 2026-12-08
 
 Mailbox nudges now reach agents during a turn through the agent's own queue and can reach an opted-in Claude Code session through a channel. Wrapped drafts and more question menus are recognised, and `daemon stop` reports success only once the daemon's discovery record is cleared.
