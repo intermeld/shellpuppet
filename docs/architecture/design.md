@@ -1873,14 +1873,15 @@ setting, never their values. Free-form client starts retain their usual environm
     output is compared against a known width, where a reflow invalidates the run and
     bars are the right answer. A held session refuses a viewport and answers with the
     real grid, so the page stops asking for one it will never be given. Session state
-    exposes the hold as `geometryHeld`. While a live viewport controls an
-    unheld grid, an HTTP, MCP or CLI resize needs `hold: true` to take it.
-    The daemon checks control when the resize reaches the session queue.
+    exposes the hold as `geometryHeld`. While an open viewport controls an
+    unheld grid and has opened or answered a ping within the last 25 seconds,
+    an HTTP, MCP or CLI resize needs `hold: true` to take it. The daemon checks
+    the controller and that evidence when the resize reaches the session queue.
     A plain request returns HTTP 409 with code `pane-watched` and leaves
     the grid and controller in place. Its refusal audit records the actor,
     verified caller session when available, target session, requested size
-    and reason. Passive sockets and a disconnected dashboard's reservation
-    still allow a plain resize.
+    and reason. A passive socket, a controller whose evidence has expired,
+    and a disconnected dashboard's reservation all allow a plain resize.
   - **A wider snapshot is temporary.** `terminal_snapshot` may request `wider:
     { cols, rows }` to reveal a dialog clipped by its normal grid. Each side
     may grow but never shrink. The request is refused outside the viewport grid
@@ -2012,9 +2013,11 @@ setting, never their values. Free-form client starts retain their usual environm
   daemon: hello, a snapshot, then `session-added`, `session-updated` and `session-removed`.
   Registered windows send focus, designation and move requests on this feed.
   The daemon pings each dashboard event socket and session pane socket every 15 seconds.
-  If a pong does not arrive within 10 seconds of the ping, the daemon terminates that socket.
-  Closing a silent pane releases its live geometry control. Closing a silent event socket
-  lets a later desktop open a dashboard. `prompt-stall` stays on `/events`, which
+  The 10 second pong deadline starts when the ping has been written. For a pane,
+  a pong renews the evidence used by the plain resize guard. A silent pane stays
+  connected and keeps its geometry control until an ordinary resize, takeover or
+  close changes it. The separate dashboard event feed still expires on a missed
+  pong so a later desktop open can launch a dashboard. `prompt-stall` stays on `/events`, which
   remains client-token only.
 
 ---

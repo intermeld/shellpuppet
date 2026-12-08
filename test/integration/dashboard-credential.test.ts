@@ -10,8 +10,9 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import { once } from 'node:events';
+import type { Socket } from 'node:net';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { DASHBOARD_PROOF_LIMIT, VIEWER_GRANT_TTL_MS } from '../../src/daemon/auth.js';
@@ -199,10 +200,11 @@ interface FeedClient {
 }
 
 async function openSocket(port: number, route: string, cookie: string, proof: string,
-  onFrame?: (frame: Record<string, unknown>) => void, autoPong = true): Promise<WebSocket> {
+  onFrame?: (frame: Record<string, unknown>) => void, onPing?: (this: WebSocket, data: Buffer) => void): Promise<WebSocket> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}${route}`, [`sp-csrf.${proof}`], {
-    headers: eventsHeaders(port, cookie), autoPong,
+    headers: eventsHeaders(port, cookie), autoPong: onPing === undefined,
   });
+  if (onPing) ws.on('ping', onPing);
   if (onFrame) ws.on('message', (data: Buffer | string, isBinary: boolean) => {
     if (!isBinary) onFrame(JSON.parse(String(data)) as Record<string, unknown>);
   });
@@ -1074,6 +1076,80 @@ describe('the cookie does not open the routes outside the dashboard', () => {
   });
 });
 
+describe('session pane heartbeat', () => {
+  const interval = 1000;
+  const timeout = 500;
+  let daemon: DashDaemon;
+  let id: string;
+  let client: WebSocket;
+  let peer: WebSocket;
+  let transport: Socket;
+  let answering: boolean;
+  const resize = () => api(daemon.port, daemon.token, `/sessions/${id}/resize`, { body: { cols: 182, rows: 90 } });
+
+  beforeEach(async () => {
+    daemon = await startDash({ dashboardHeartbeatIntervalMs: interval, dashboardHeartbeatTimeoutMs: timeout });
+    id = await startQuiet(daemon, 'pane-heartbeat');
+    const { grant } = await openDashboard(daemon);
+    const page = await redeem(daemon, grant);
+    const upgrade = once(daemon.daemon['server'], 'upgrade');
+    vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    answering = true;
+    client = await openSocket(daemon.port, `/sessions/${id}/stream`, cookiePair(page.headers), csrfMeta(page.body)!,
+      undefined, function (data) { if (answering) this.pong(data); });
+    transport = (await upgrade)[1] as Socket;
+    const controlled = new Promise<void>(resolve => {
+      client.on('message', (data: Buffer, binary: boolean) => {
+        if (!binary && (JSON.parse(data.toString()) as { control?: string }).control === 'yours') resolve();
+      });
+    });
+    client.send(JSON.stringify({ type: 'resize', cols: 100, rows: 32, take: true }));
+    await controlled;
+    peer = daemon.daemon['geometryController'].get(id)!;
+  });
+
+  afterEach(() => {
+    client?.terminate();
+    vi.useRealTimers();
+  });
+
+  it('allows a plain resize after pongs stop and leaves the pane connected', async () => {
+    expect(await resize()).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
+    for (let round = 0; round < 2; round++) {
+      const pong = once(peer, 'pong');
+      vi.advanceTimersByTime(interval);
+      await pong;
+    }
+    expect(await resize()).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
+    answering = false;
+    const unanswered = once(client, 'ping');
+    vi.advanceTimersByTime(interval);
+    await unanswered;
+    vi.advanceTimersByTime(timeout - 1);
+    expect(await resize()).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
+    vi.advanceTimersByTime(2);
+    expect(await resize()).toMatchObject({ status: 200, body: { cols: 182, rows: 90 } });
+    expect(peer.readyState).toBe(WebSocket.OPEN);
+    expect(client.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('keeps a controlling pane connected while an outbound ping is queued', async () => {
+    const ping = vi.spyOn(peer, 'ping');
+    let pong: Promise<unknown>;
+    transport.cork();
+    try {
+      vi.advanceTimersByTime(4 * interval);
+      expect(peer.readyState).toBe(WebSocket.OPEN);
+      expect(daemon.daemon['geometryController'].get(id)).toBe(peer);
+      expect(ping).toHaveBeenCalledTimes(1);
+      pong = once(peer, 'pong');
+    } finally { transport.uncork(); }
+    await pong;
+    expect(await resize()).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
+    expect(daemon.daemon['geometryController'].get(id)).toBe(peer);
+  });
+});
+
 describe('/dashboard/events', () => {
   it('reports the exact closed document instance and never broadcasts a live claim', async () => {
     const daemon = await startDash();
@@ -1128,34 +1204,6 @@ describe('/dashboard/events', () => {
       const reopened = await api(daemon.port, daemon.token, '/desktop/open', { method: 'POST', body: {} });
       expect(reopened.body).toEqual({ opened: true, alreadyOpen: false });
       expect(daemon.urls).toHaveLength(before + 1);
-    } finally { ws.terminate(); }
-  });
-
-  it('releases the grid when a controlling pane stops answering pings', async () => {
-    const interval = 450;
-    const timeout = 300;
-    const daemon = await startDash({ dashboardHeartbeatIntervalMs: interval, dashboardHeartbeatTimeoutMs: timeout });
-    const id = await startQuiet(daemon, 'pane-heartbeat');
-    const { grant } = await openDashboard(daemon);
-    const page = await redeem(daemon, grant);
-    const route = `/sessions/${id}`;
-    const resize = () => api(daemon.port, daemon.token, route + '/resize', { body: { cols: 182, rows: 90 } });
-    let ownsGrid = false;
-    const ws = await openSocket(daemon.port, route + '/stream', cookiePair(page.headers), csrfMeta(page.body)!,
-      frame => { if (frame.type === 'geometry') ownsGrid = frame.control === 'yours'; }, false);
-    let pongs = 0;
-    const reply = (data: Buffer) => { ws.pong(data); pongs++; };
-    ws.on('ping', reply);
-    try {
-      ws.send(JSON.stringify({ type: 'resize', cols: 100, rows: 32, take: true }));
-      await eventually(() => ownsGrid, 3000, 10, 'the pane to take the grid');
-      await eventually(() => pongs >= 2, 3000, 10, 'successive pane heartbeats');
-      expect(await resize()).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
-      expect(ws.readyState).toBe(WebSocket.OPEN);
-      ws.off('ping', reply);
-      // The peer stays connected but silent. Only the daemon can close this socket.
-      await once(ws, 'close', { signal: AbortSignal.timeout(interval + timeout + 500) });
-      expect(await resize()).toMatchObject({ status: 200, body: { cols: 182, rows: 90 } });
     } finally { ws.terminate(); }
   });
 
