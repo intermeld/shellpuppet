@@ -341,17 +341,19 @@ describe('shellpuppet CLI', () => {
   });
 
   it('type --verify confirms text landed in an echoing session', async () => {
-    const started = await cli('start', '--no-shell', '--label', 'repl', process.execPath);
+    const echo = 'process.stdin.setRawMode(true); process.stdin.setEncoding("utf8"); ' +
+      'process.stdin.on("data", chunk => process.stdout.write(chunk)); process.stdout.write("ready> ");';
+    const started = await cli('start', '--no-shell', '--label', 'echo', process.execPath, '-e', echo);
     expect(started.code, whatHappened(started)).toBe(0);
     const id = /^(s\d+)/m.exec(started.stdout)?.[1] ?? '';
     try {
-      // The first paint can be the REPL banner. Wait for its input prompt,
-      // then verify input against a process that is ready to echo it.
-      const ready = await cli('wait', id, '--text', '>', '--timeout', '15000');
+      // The ready prompt is printed only after the echo handler is installed.
+      const ready = await cli('wait', id, '--text', 'ready>', '--timeout', '15000');
       expect(ready.code, whatHappened(ready)).toBe(0);
 
       const typed = await cli('type', id, '1 + 1', '--verify');
-      expect(typed.code, whatHappened(typed)).toBe(0);
+      const screenOnFailure = typed.code === 0 ? '' : (await cli('snap', id)).stdout;
+      expect(typed.code, `${whatHappened(typed)}\nscreen after failed verification:\n${screenOnFailure}`).toBe(0);
       expect(typed.stdout).toContain('typed');
     } finally {
       if (id !== '') await cli('kill', id);

@@ -76,6 +76,24 @@ const ignore = (): void => undefined;
 const quiet: Logger = { debug: ignore, info: ignore, warn: ignore, error: ignore };
 
 describe('a kill once node-pty has recorded the program end', () => {
+  it('does not call a Linux zombie or a recycled pid a surviving root', async () => {
+    const pty = new FakePty(process.pid);
+    pty._agent = { exitCode: 0 };
+    const session = new Session('linux-probe', { command: process.execPath, shell: false },
+      { platform: 'linux', logger: quiet, spawn: () => pty });
+    try {
+      const internal = session as unknown as { processAlive: (pid: number, originalTick: string,
+        linuxIdentity: { state: string; startTick: string }) => boolean };
+      const probe = (state: string, startTick: string) => internal.processAlive(process.pid, '123', { state, startTick });
+      expect(probe('Z', '123')).toBe(false);
+      expect(probe('X', '123')).toBe(false);
+      expect(probe('R', '456')).toBe(false);
+      expect(probe('R', '123')).toBe(true);
+    } finally {
+      await session.kill();
+    }
+  });
+
   it('does not walk the pid, which is already free to be given out', async () => {
     expect(releaseFailedStarts()).toBe(true);
     const program = stayingProgram();

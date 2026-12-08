@@ -16,6 +16,7 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { reportingChunks } from './terminalReports.js';
+import { readLinuxProcessIdentity } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource } from '../agents/types.js';
@@ -223,6 +224,8 @@ export const NUDGE_SUBMIT_DELAY_MS = 150;
 export const NUDGE_SUBMIT_WAIT_MS = 2000;
 const NUDGE_SUBMIT_POLL_MS = 50;
 const MAIL_CLEANUP_MS = 2000;
+/** A signal can be pending until Linux next schedules its target. Observe exit, with a bound. */
+const ROOT_EXIT_VERIFY_MS = 1000;
 /** How long ordinary input may still be buffered behind an empty composer. */
 const RECENT_INPUT_MS = 10_000;
 /** Rows at the foot of the screen that hold a composer, its frame and its footer. */
@@ -2946,6 +2949,7 @@ export class Session implements WaitTarget {
     // skipping a program that is about to exist (`programPid`).
     const pid = await this.programPid();
     this.logger.info('session kill', { id: this.id, pid });
+    const rootBefore = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null;
     // Taken before the kill. The kill itself makes node-pty record the exit,
     // and that later record must not hide the result of a tree we did walk.
     const exitAlreadyRecorded = recordedExitCode(this.pty) !== undefined;
@@ -2977,12 +2981,27 @@ export class Session implements WaitTarget {
     // A pid of 0 means no program was ever created, and on Windows a liveness
     // probe of it answers as though something were there: nothing is probed
     // and no survivor is claimed for it.
-    if (pid > 0 && !this.processAlive(pid)) {
+    const originalTick = rootBefore?.startTick ?? null;
+    let rootAfter = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null;
+    let alive = pid > 0 && this.processAlive(pid, originalTick, rootAfter);
+    const verificationStarted = performance.now();
+    if (alive && this.platform === 'linux' && !exitAlreadyRecorded) {
+      const deadline = performance.now() + ROOT_EXIT_VERIFY_MS;
+      while (alive && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        rootAfter = readLinuxProcessIdentity(pid);
+        alive = this.processAlive(pid, originalTick, rootAfter);
+      }
+    }
+    if (pid > 0 && !alive) {
       this.logger.info('session tree killed', { id: this.id, pid });
     } else if (pid > 0 && !exitAlreadyRecorded) {
       this.logger.error('session root SURVIVED the kill and may still be running', {
         id: this.id,
         pid,
+        verificationMs: Math.round(performance.now() - verificationStarted),
+        ...(this.platform === 'linux' ? { stateBefore: rootBefore?.state, stateAfter: rootAfter?.state,
+          startTickBefore: rootBefore?.startTick, startTickAfter: rootAfter?.startTick } : {}),
       });
     }
 
@@ -3145,10 +3164,16 @@ export class Session implements WaitTarget {
   }
 
   /**
-   * Cheap liveness probe: signal 0 performs the permission and existence
-   * checks without delivering a signal, on Windows as well as POSIX.
+   * Check the original root, including Linux zombie and pid reuse evidence.
+   * Signal 0 is the fallback when no process identity can be read.
    */
-  private processAlive(pid: number): boolean {
+  private processAlive(pid: number, originalTick: string | null = null,
+    linuxIdentity = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null): boolean {
+    // A killed Linux child remains in /proc as a zombie until its parent
+    // reaps it. Signal 0 still succeeds then, although it cannot run. A
+    // different start tick means the original root has exited as well.
+    if (linuxIdentity !== null && (linuxIdentity.state === 'Z' || linuxIdentity.state === 'X' ||
+      (originalTick !== null && linuxIdentity.startTick !== originalTick))) return false;
     try {
       process.kill(pid, 0);
       return true;
