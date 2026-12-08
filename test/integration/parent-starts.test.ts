@@ -6,7 +6,6 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { registerTools } from '../../src/mcp/tools.js';
 import { request } from '../../src/client/http.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
-import { readingContext } from '../../src/core/readingContext.js';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,7 +16,9 @@ import { api, connectWs, repoRoot, eventually, makeTempHome, startTestDaemon, ty
 
 let td: TestDaemon;
 let chairId: string;
-let time = Date.now();
+// Skip reminder intervals while letting real renderer retries reach their deadlines.
+let clockOffsetMs = 0;
+const now = () => Date.now() + clockOffsetMs;
 const home = makeTempHome();
 const finished = join(home, 'finished');
 const chair = 'chair-' + randomUUID().slice(0, 8);
@@ -29,7 +30,7 @@ const profiles = [chair, delegate].map(name => ({ name, ...(name === chair ? { r
 beforeAll(async () => {
   const { config, problems } = parseDaemonConfig({ launcher: { profiles, sessionLaunch: [chair, adapter], launchesPerMinute: 40 } });
   expect(problems).toEqual([]);
-  td = await startTestDaemon({ home, audit: createAuditor(home), now: () => time, monotonicNow: () => time, launchProfiles: config.launcher,
+  td = await startTestDaemon({ home, audit: createAuditor(home), now, monotonicNow: () => performance.now() + clockOffsetMs, launchProfiles: config.launcher,
     promptScanIntervalMs: 300000, messaging: { enabled: true, allow: ['parent-child'] } });
 }, 120000);
 afterAll(async () => {
@@ -137,11 +138,13 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   const start = await api(td.port, td.token, '/sessions', { body, headers });
   expect(start.status).toBe(200);
   const child = String(start.body.id);
+  const waitForMail = () => api(td.port, td.token, '/messages/wait?from=' + child + '&timeoutMs=30000', { headers });
   await eventually(async () => {
     await td.daemon['scanForPromptStalls']();
     const listed = await api(td.port, td.token, '/sessions?waitingOnly=1');
     return (listed.body.sessions as { id: string }[]).some(s => s.id === child);
   }, 30000);
+  expect((await waitForMail()).body.message).toMatchObject({ from: { id: child }, notice: { phase: 'first' } });
   const first = await api(td.port, td.token, '/messages/inbox', { headers });
   expect(first.body.messages).toMatchObject([{ from: { id: child }, notice: { phase: 'first' } }]);
   const live = td.daemon['manager'].get(child)!;
@@ -149,8 +152,8 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   await live.resize(101, 25);
   await td.daemon['scanForPromptStalls']();
   expect(td.daemon['waitingReports'].get(child)?.serial).toBe(serial);
-  time += 900000; td.daemon['notices']?.tick();
-  const waited = await api(td.port, td.token, '/messages/wait?timeoutMs=0', { headers });
+  clockOffsetMs += 900000; td.daemon['notices']?.tick();
+  const waited = await waitForMail();
   expect(waited.body.message).toMatchObject({ notice: { phase: 'reminder' } });
   const recovery = () => api(td.port, td.token, '/messages/claims', { body: { name, replace: true } });
   const fault = vi.spyOn(td.daemon['audit'], 'recordRequired').mockImplementation(() => { throw Error('generated audit fault'); });
@@ -158,7 +161,7 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
     expect((await recovery()).status).toBe(503);
     expect(td.daemon['manager'].get(child)?.parent).toBe(claim.body.claimId);
   } finally { fault.mockRestore(); }
-  time += 900000;
+  clockOffsetMs += 900000;
   const replacement = await recovery();
   expect(replacement.status).toBe(201);
   const next = { 'x-shellpuppet-claim': String(replacement.body.claimId), 'x-shellpuppet-claim-secret': String(replacement.body.secret) };
@@ -167,7 +170,7 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   expect(td.daemon['mailbox'].outbox(child)).toContainEqual(expect.objectContaining({
     id: (waited.body.message as { id: string }).id, state: 'withdrawn', withdrawalReason: 'parent-ended',
   }));
-  time += 900000; td.daemon['notices']?.tick();
+  clockOffsetMs += 900000; td.daemon['notices']?.tick();
   expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages).toEqual([]);
   expect(td.daemon['manager'].get(child)?.parent).toBeUndefined();
 }, 90000);
@@ -265,7 +268,7 @@ it('checks the observed instance from the CLI and MCP on both start forms', asyn
 }, 180000);
 
 it('inserts or records the held pause before the first feed entry on either start handler', async () => {
-  time += 60000;
+  clockOffsetMs += 60000;
   const parent = await parentSession(), instance = td.daemon['instanceId'];
   const manager = td.daemon['manager'];
   const finish = manager.finishStart.bind(manager);
@@ -283,7 +286,7 @@ it('inserts or records the held pause before the first feed entry on either star
     const child = await finish(...args);
     if (expected === 'stalled') {
       vi.spyOn(child, 'stallAgeMs').mockReturnValue(1000);
-      child['publishStall']({ reason: 'server-lost', since: new Date(time - 1000).toISOString(), description: 'Generated stall' });
+      child['publishStall']({ reason: 'server-lost', since: new Date(now() - 1000).toISOString(), description: 'Generated stall' });
     } else {
       vi.spyOn(child, 'answerablePrompt').mockReturnValue(detectPrompt('Generated choice? [y/n]'));
     }
@@ -342,25 +345,31 @@ it('reconciles live permission and interval edits and reports the effective inte
   expect(child.status).toBe(200);
   const reload = td.daemon['reload']!;
   const id = String(child.body.id), session = td.daemon['manager'].get(id)!;
-  const original = { launcher: { profiles, sessionLaunch: [chair, adapter], launchesPerMinute: 40 },
-    messaging: { enabled: true, allow: ['parent-child'] } };
   const apply = async (allow: string[], minutes: number, dialogs: { name: string; title: string; choices: string }[] = []) => {
-    await readingContext.run(td.daemon['readings'], () => reload.reconcile({ text: JSON.stringify({ ...original,
-      messaging: { enabled: true, allow }, prompts: { dialogs }, supervision: { reminderMinutes: minutes } }),
-      current: () => true, recheckDirectory: () => Promise.resolve(true) }));
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ viewer: { launchMode: 'no-window' },
+      launcher: { profiles, sessionLaunch: [chair, adapter], launchesPerMinute: 40 },
+      messaging: { enabled: true, allow }, prompts: { dialogs }, supervision: { reminderMinutes: minutes } }));
+    await td.daemon['configWatcher']!.request();
     expect(reload.status.outcome).toBe('applied');
   };
   const inbox = () => td.daemon['mailbox'].inbox(parent, { markRead: true }).filter(m => m.from.id === id);
+  const readNotice = async () => {
+    const next = await td.daemon['mailbox'].waitForMessage(parent, { from: id, timeoutMs: 30_000 });
+    return inbox().find(m => m.id === next?.id)?.notice;
+  };
   const screen = vi.spyOn(session, 'getScreen').mockReturnValue('Generated choice? [y/n]');
+  const pending = vi.spyOn(session, 'noticeObservationPending', 'get');
   try {
     await apply([], 15);
+    await session.snapshot();
     td.daemon['updatePromptState'](session, session.answerablePrompt(session.getScreen()));
     expect(inbox()).toEqual([]);
-    await apply(['parent-child'], 15);
-    expect(inbox()[0]?.notice?.phase).toBe('first');
-    time += 60000;
-    await apply(['parent-child'], 1);
-    expect(inbox()[0]?.notice?.phase).toBe('reminder');
+    // A repaint can still be pending when either edit reschedules the notice.
+    await pending.withImplementation(() => true, () => apply(['parent-child'], 15));
+    expect((await readNotice())?.phase).toBe('first');
+    clockOffsetMs += 60000;
+    await pending.withImplementation(() => true, () => apply(['parent-child'], 1));
+    expect((await readNotice())?.phase).toBe('reminder');
     const report = await api(td.port, td.token, '/environment?include=config');
     expect(report.body.supervision).toEqual({ reminderMinutes: 1 });
 
@@ -371,7 +380,7 @@ it('reconciles live permission and interval edits and reports the effective inte
     await apply(['parent-child'], 1);
     expect(inbox()).toEqual([]);
     expect(td.daemon['waitingReports'].has(id)).toBe(false);
-  } finally { screen.mockRestore(); await apply(['parent-child'], 15); }
+  } finally { pending.mockRestore(); screen.mockRestore(); await apply(['parent-child'], 15); }
 }, 90000);
 
 it('rejects the original selection after a private restart reuses the same session number', async () => {
