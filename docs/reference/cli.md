@@ -226,12 +226,13 @@ warns on stderr when a later geometry act prevents restoration.
 On Windows, a wider read before the terminal's first output returns 409;
 retry after it prints. This avoids a native resize being queued beyond shutdown.
 
-`shellpuppet resize <id> <cols> <rows>` is refused while a dashboard or
+`shellpuppet resize <id> <cols> <rows>` is refused while a responsive dashboard or
 viewer fits the grid to a person's window. For a larger read, use
 `shellpuppet snap <id> --wider 182x90`. Use `shellpuppet find` to search
 the viewport or `shellpuppet result <id>` for the latest answer. Pass
 `--hold` to the resize command to keep a fixed grid deliberately. A plain
 resize works when nobody controls the grid and can release a held grid.
+It also works if the controlling pane goes 25 seconds without answering a ping.
 
 `shellpuppet list --json` includes a `cwd` field for each session, including
 when filtered with `--waiting`. It is the absolute folder where the session

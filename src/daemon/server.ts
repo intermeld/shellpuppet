@@ -117,6 +117,8 @@ import { restoreRestartSource, retryRestartSource, snapshotSourceId } from './re
 import { packageVersion } from './meta.js';
 import { terminalReportBatchKind } from './terminalReports.js';
 import { ViewerSync } from './viewerSync.js';
+import { startSocketHeartbeat } from './socketHeartbeat.js';
+import type { SocketHeartbeat } from './socketHeartbeat.js';
 import { SessionFeed } from './sessionFeed.js';
 import type { FeedFrame, FeedSummary } from './sessionFeed.js';
 import {
@@ -706,6 +708,7 @@ export class Daemon {
     handleProtocols: (_protocols, request) => this.dashboardUpgradeProtocols.get(request) ?? false,
   });
   private readonly sockets = new Set<WebSocket>();
+  private readonly socketHeartbeats = new WeakMap<WebSocket, SocketHeartbeat>();
   /** Every watcher of a session, with the gate that orders its stream across snapshots. */
   private readonly sessionSockets = new Map<string, Map<WebSocket, ViewerSync>>();
   /** Frozen replay bytes belong only to the screenshot's one-use viewer grant. */
@@ -1551,6 +1554,7 @@ export class Daemon {
   }
 
   private async doStop(clientHostDeadline?: number): Promise<void> {
+    for (const socket of this.sockets) this.socketHeartbeats.get(socket)?.stop();
     // The embedded listener closes before killAll. When shutdown ends live
     // sessions, allow their host lookup the same bounded time as standalone
     // teardown. An already idle embedded daemon can finish promptly.
@@ -4886,7 +4890,7 @@ export class Daemon {
     // A viewport can take or leave the grid while this resize waits behind a submit.
     await session.resize(cols, rows, {
       hold,
-      shouldApply: () => hold || session.geometryHeld || !this.hasGeometryController(id),
+      shouldApply: () => hold || session.geometryHeld || !this.isPaneWatched(id),
       onApplied: () => {
         applied = true;
         this.audit.record(actor, 'resize', id, { cols, rows, hold });
@@ -4909,6 +4913,13 @@ export class Daemon {
     if (controller.readyState === controller.OPEN) return true;
     this.geometryController.delete(sessionId);
     return false;
+  }
+
+  /** Only a plain client resize needs recent evidence from the controller. */
+  private isPaneWatched(sessionId: string): boolean {
+    const controller = this.geometryController.get(sessionId);
+    if (!controller || controller.readyState !== controller.OPEN) return false;
+    return this.socketHeartbeats.get(controller)?.isRecent() ?? false;
   }
 
   private nextGeometryOrder(id: string): number {
@@ -5752,25 +5763,11 @@ export class Daemon {
     return proof;
   }
 
-  private startSocketHeartbeat(ws: WebSocket): void {
+  private trackSocketHeartbeat(ws: WebSocket, onMissedPong?: () => void): void {
+    if (this.stopping) return;
     const intervalMs = this.options.dashboardHeartbeatIntervalMs ?? SOCKET_HEARTBEAT_INTERVAL_MS;
     const timeoutMs = this.options.dashboardHeartbeatTimeoutMs ?? SOCKET_HEARTBEAT_TIMEOUT_MS;
-    let deadline: NodeJS.Timeout | null = null;
-    const heartbeat = setInterval(() => {
-      if (ws.readyState !== ws.OPEN || deadline !== null) return;
-      deadline = setTimeout(() => ws.terminate(), timeoutMs);
-      deadline.unref();
-      ws.ping();
-    }, intervalMs);
-    heartbeat.unref();
-    ws.on('pong', () => {
-      if (deadline !== null) clearTimeout(deadline);
-      deadline = null;
-    });
-    ws.once('close', () => {
-      clearInterval(heartbeat);
-      if (deadline !== null) clearTimeout(deadline);
-    });
+    this.socketHeartbeats.set(ws, startSocketHeartbeat(ws, intervalMs, timeoutMs, () => this.monotonic(), onMissedPong));
   }
 
   private attachDashboardSocket(ws: WebSocket, credential: string): void {
@@ -5781,7 +5778,10 @@ export class Daemon {
     this.liveDashboardEventSockets.add(ws);
     this.dashboardWindowStartedAt = 0;
     this.lastActivity = Date.now();
-    this.startSocketHeartbeat(ws);
+    this.trackSocketHeartbeat(ws, () => {
+      this.liveDashboardEventSockets.delete(ws);
+      ws.terminate();
+    });
     const unsubscribe = this.subscribeDashboardFeed((frame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
       if ((frame.type === 'session-added' || frame.type === 'session-removed') &&
@@ -5994,7 +5994,7 @@ export class Daemon {
     if (credential.kind === 'dashboard' &&
         this.retainSocketProof(ws, credential.dashboardToken) === undefined) return;
     this.sockets.add(ws);
-    this.startSocketHeartbeat(ws);
+    this.trackSocketHeartbeat(ws);
     let watchers = this.sessionSockets.get(session.id);
     if (watchers === undefined) {
       watchers = new Map();
