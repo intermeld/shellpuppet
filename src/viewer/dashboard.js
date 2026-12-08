@@ -268,6 +268,8 @@
     messagesView.hidden = true;
     root.hidden = false;
     empty.hidden = shown().length > 0;
+    // Assignments received in Messages were laid out with a zero-sized root.
+    arrange('close messages');
     messagesToggle.setAttribute('aria-expanded', 'false');
     messagesToggle.classList.remove('active');
     messagesToggle.focus();

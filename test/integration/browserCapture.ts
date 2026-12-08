@@ -47,11 +47,21 @@ function captureFacts(message: string) {
     try {
       const data = JSON.parse(reply) as Record<string, unknown> | null;
       if (data && typeof data === 'object') {
-        for (const key of ['loaded', 'paneCount', 'streamCount', 'arrangements', 'pendingFrames', 'longTasks', 'longestTaskMs',
+        for (const key of ['loaded', 'connected', 'reloaded', 'paneCount', 'streamCount', 'arrangements', 'pendingFrames', 'longTasks', 'longestTaskMs',
           'scriptErrors', 'resourceErrors', 'unhandledRejections', 'pageMs', 'panes']) {
           if (typeof data[key] === 'boolean' || Number.isFinite(data[key])) page[key] = data[key];
         }
         if (Array.isArray(data['openPaneStreams'])) page['openPaneStreams'] = data['openPaneStreams'].length;
+        if (Array.isArray(data['panes'])) {
+          page['panes'] = data['panes'].map((pane: unknown) => {
+            const { id, size, textarea } = (pane ?? {}) as Record<string, unknown>;
+            return {
+              id: typeof id === 'string' && /^s\d+$/.test(id) ? id : null,
+              size: typeof size === 'string' && /^(?:\d+×\d+(?: \((?:fixed|following)\))?)?$/.test(size) ? size : null,
+              textarea: textarea === true,
+            };
+          });
+        }
         for (const key of ['mode', 'visibility', 'documentVisibility', 'readyState', 'fonts', 'paneScript', 'terminalScript']) {
           const value = data[key];
           if (typeof value === 'string' && ['viewer', 'dashboard', 'visible', 'hidden', 'loading', 'loaded', 'interactive', 'complete', 'object', 'function',

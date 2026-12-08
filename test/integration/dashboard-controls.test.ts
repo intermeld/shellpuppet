@@ -16,7 +16,7 @@ import { createFileLogger } from '../../src/daemon/logger.js';
 import type { LauncherConfig } from '../../src/daemon/launchProfiles.js';
 import { captureDashboard } from './dashboardCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, makeTempHome, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 interface RawResult {
@@ -393,6 +393,29 @@ describe('the cookie kills only with the proof and the right origin', () => {
 });
 
 describe('human controls in the browser', () => {
+  it('mounts a pane assigned while Messages was open when the user returns to the terminals', async (context) => {
+    if (!browser) { context.skip(); return; }
+    const daemon = await startPageDaemon();
+    const timeoutMs = 120_000;
+    await captureDashboard({
+      browser, viewerUrl: await freshDashboardUrl(daemon), width: 1920, height: 1080,
+      drive: true, probeOnly: true, timeoutMs,
+      probe: `document.getElementById('share-count')?.textContent === '0 of 0 here, 1 window'`,
+      interact: async ({ evaluate }) => {
+        await evaluate("document.getElementById('messages-toggle').click()");
+        const id = await startLive(daemon, 'arrived while reading messages');
+        const card = `document.querySelector('.pane[data-session="${id}"]')`;
+        await eventually(async () => await evaluate(`document.getElementById('panes').hidden && !!${card}`) === true, timeoutMs);
+        await evaluate("document.getElementById('messages-toggle').click()");
+        await eventually(async () => await evaluate(`(() => {
+          const card = ${card};
+          return card?.getBoundingClientRect().height > 0 && card.querySelector('.pane-size')?.textContent.includes('×') &&
+            !!card.querySelector('.xterm textarea');
+        })()`) === true, timeoutMs);
+      },
+    });
+  }, 180_000);
+
   it('keeps the prefix and an unbound follow-up out of the session, copies the id, and kills once', async (context) => {
     if (!browser) { context.skip(); return; }
     const daemon = await startPageDaemon();
@@ -402,23 +425,16 @@ describe('human controls in the browser', () => {
     const shot = await captureDashboard({
       browser, viewerUrl: url, width: 1920, height: 1080,
       drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
+      failureFacts: () => ({ expectedPanes: [first, second], inputPane: first }),
       probe: `(() => { try {
-        const state = (window.__controlsProbe ||= { started: Date.now(), acted: false });
+        const state = (window.__controlsProbe ||= { acted: false });
         const firstId = ${JSON.stringify(first)};
         const secondId = ${JSON.stringify(second)};
         const card = (id) => document.querySelector('[data-session="' + id + '"]');
-        const ready = document.getElementById('connection')?.textContent === 'Connected'
-          && card(firstId) && card(secondId)
-          && (card(firstId).querySelector('.pane-size')?.textContent || '').includes('\\u00d7')
-          && (card(secondId).querySelector('.pane-size')?.textContent || '').includes('\\u00d7')
-          && card(firstId).querySelector('textarea');
         if (!state.acted) {
-          if (!ready) {
-            if (Date.now() - state.started > 12000) return JSON.stringify({ ok: false, phase: 'ready',
-              connection: document.getElementById('connection')?.textContent,
-              panes: [...document.querySelectorAll('.pane')].map((pane) => pane.dataset.session) });
-            return null;
-          }
+          const area = card(firstId)?.querySelector('.xterm textarea');
+          if (document.getElementById('connection')?.textContent !== 'Connected' || !area ||
+              ![firstId, secondId].every(id => card(id)?.querySelector('.pane-size')?.textContent.includes('×'))) return null;
           const feed = window.__sockets.find((entry) => entry.url.endsWith('/dashboard/events'))?.socket;
           feed.onmessage({ data: JSON.stringify({ type: 'session-updated', session: {
             id: secondId, label: 'second', cols: 100, rows: 30,
@@ -428,7 +444,6 @@ describe('human controls in the browser', () => {
             return [box.x, box.y, box.width, box.height];
           });
           const before = boxes();
-          const area = card(firstId).querySelector('textarea');
           area.focus();
           const press = (init, keyCode) => {
             const event = new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init));
@@ -546,18 +561,16 @@ describe('human controls in the browser', () => {
     const beforeNames = fs.readdirSync(daemon.home).sort();
     const beforeConfig = fs.readFileSync(path.join(daemon.home, 'config.json'));
     const url = await freshDashboardUrl(daemon);
+    const timeoutMs = 120_000;
+    const deadline = Date.now() + timeoutMs;
     const shot = await captureDashboard({
       browser, viewerUrl: url, width: 1920, height: 1080,
-      drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
+      drive: true, timeoutMs, beforeNavigateScript: instrument,
+      failureFacts: () => ({ expectedPanes: [first, second] }),
       probe: `(() => { try {
-        const cards = () => [...document.querySelectorAll('.pane')];
-        const started = window.__layoutStarted || (window.__layoutStarted = Date.now());
-        const ready = document.getElementById('connection')?.textContent === 'Connected' && cards().length === 2
-          && cards().every((pane) => (pane.querySelector('.pane-size')?.textContent || '').includes('\\u00d7'));
-        if (!ready) {
-          if (Date.now() - started > 12000) return JSON.stringify({ ok: false, phase: 'ready', count: cards().length });
-          return null;
-        }
+        const cards = [...document.querySelectorAll('.pane')];
+        if (document.getElementById('connection')?.textContent !== 'Connected' || cards.length !== 2 ||
+            !cards.every(pane => pane.querySelector('.pane-size')?.textContent.includes('×'))) return null;
         const firstId = ${JSON.stringify(first)};
         const secondId = ${JSON.stringify(second)};
         document.getElementById('grid').click();
@@ -575,8 +588,7 @@ describe('human controls in the browser', () => {
         // Reload only after the first evaluation has replied. A timer inside
         // that evaluation can destroy its own context before DevTools replies.
         await send('Page.reload');
-        const deadline = Date.now() + 12_000;
-        for (;;) {
+        while (Date.now() < deadline) {
           try {
             const restored = await evaluate(`(() => {
               if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return null;
@@ -591,9 +603,9 @@ describe('human controls in the browser', () => {
           } catch (error) {
             if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(String(error))) throw error;
           }
-          if (Date.now() >= deadline) throw new Error('Dashboard did not reconnect after reload.');
           await new Promise(resolve => setTimeout(resolve, 50));
         }
+        throw new Error('Dashboard did not reconnect after reload within the capture budget.');
       },
     });
     const result = JSON.parse(String(shot.probe)) as {

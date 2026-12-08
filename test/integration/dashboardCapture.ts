@@ -95,6 +95,8 @@ export const dashboardTimeoutProbe = `(() => {
   if (!d) return { loaded: false };
   const cards = [...document.querySelectorAll('#panes .pane')];
   return {
+    connected: document.getElementById('connection')?.textContent === 'Connected',
+    reloaded: performance.getEntriesByType('navigation')[0]?.type === 'reload',
     layout: document.getElementById('panes')?.dataset.layout,
     share: document.getElementById('share-count')?.textContent,
     documentVisibility: document.visibilityState,
@@ -102,7 +104,7 @@ export const dashboardTimeoutProbe = `(() => {
     unhandledRejections: d.unhandledRejections, paneScript: typeof window.ShellPuppetPane,
     terminalScript: typeof window.Terminal, fonts: document.fonts.status,
     panes: cards.map(card => ({ id: card.dataset.session, size: card.querySelector('.pane-size')?.textContent,
-      box: card.getBoundingClientRect().toJSON() })),
+      textarea: !!card.querySelector('.xterm textarea'), box: card.getBoundingClientRect().toJSON() })),
     arrangements: d.arrangements, visibilityPasses: d.visibilityPasses,
     pendingFrames: d.pendingFrames, pendingAnimationFrames: d.pendingAnimationFrames,
     paneCount: cards.length,
