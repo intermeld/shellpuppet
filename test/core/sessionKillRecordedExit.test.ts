@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import type { IPty } from 'node-pty';
 import { describe, expect, it } from 'vitest';
 import type { Logger } from '../../src/core/types.js';
-import { readLinuxWorkerLiveness } from '../../src/core/linuxProcess.js';
+import { readLinuxThreadCount } from '../../src/core/linuxProcess.js';
 import { Session } from '../../src/core/session.js';
 import type { TreeKiller } from '../../src/core/session.js';
 import { releaseFailedStarts } from '../../src/core/windowsPtyStart.js';
@@ -77,40 +77,43 @@ const ignore = (): void => undefined;
 const quiet: Logger = { debug: ignore, info: ignore, warn: ignore, error: ignore };
 
 describe('a kill once node-pty has recorded the program end', () => {
-  it('reads worker states without real proc files', () => {
-    const stat = (task: number, state: string) =>
-      `${String(task)} (worker) ${[state, ...Array<string>(18).fill('0'), '123'].join(' ')}`;
-    const list = (): string[] => ['42', '43', '44'];
-    expect(readLinuxWorkerLiveness(42, {
-      list,
-      read: path => path.endsWith('/43/stat') ? stat(43, 'Z') : stat(44, 'S'),
-    })).toBe(true);
-    expect(readLinuxWorkerLiveness(42, { list, read: path =>
-      path.endsWith('/43/stat') ? stat(43, 'Z') : stat(44, 'X') })).toBe(false);
-    expect(readLinuxWorkerLiveness(42, { list: () => { throw new Error('unreadable'); }, read: () => '' }))
-      .toBeNull();
-    expect(readLinuxWorkerLiveness(42, { list, read: () => { throw new Error('unreadable'); } }))
-      .toBeNull();
-    expect(readLinuxWorkerLiveness(42, { list, read: () => {
-      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
-    } })).toBe(false);
+  it('reads the kernel thread count from injected status content', () => {
+    const count = (status: string) => readLinuxThreadCount(42, path => {
+      expect(path).toBe('/proc/42/status');
+      return status;
+    });
+    expect(count('Name:\ttest\nThreads:\t3\n')).toBe(3);
+    expect(count('Threads:\t1')).toBe(1);
+    expect(count('Threads:\t0')).toBe(0);
+    expect(count('Name:\ttest')).toBeNull();
+    expect(count('Threads:\tunknown')).toBeNull();
+    expect(count('Threads:\t1 extra')).toBeNull();
+    expect(count('Threads:\t9007199254740993')).toBeNull();
+    expect(readLinuxThreadCount(42, () => { throw new Error('unreadable'); })).toBeNull();
   });
 
-  it('keeps a zombie leader live while a worker runs and recognises ended tasks', async () => {
+  it('keeps a zombie leader live when status reports worker threads', async () => {
     const pty = new FakePty(process.pid);
     pty._agent = { exitCode: 0 };
     const session = new Session('linux-workers', { command: process.execPath, shell: false },
       { platform: 'linux', logger: quiet, spawn: () => pty });
     try {
       const internal = session as unknown as { processAlive: (pid: number, originalTick: string,
-        linuxIdentity: { state: string; startTick: string }, readWorkers: () => boolean | null) => boolean };
-      const probe = (state: string, workers: boolean | null) =>
-        internal.processAlive(process.pid, '123', { state, startTick: '123' }, () => workers);
-      expect(probe('Z', true)).toBe(true);
-      expect(probe('Z', false)).toBe(false);
+        linuxIdentity: { state: string; startTick: string }, readThreads: () => number | null) => boolean };
+      const probe = (state: string, status: string | null) =>
+        internal.processAlive(process.pid, '123', { state, startTick: '123' }, () => {
+          if (status === null) return null;
+          return readLinuxThreadCount(process.pid, () => status);
+        });
+      expect(probe('Z', 'Name:\ttest\nThreads:\t3\n')).toBe(true);
+      expect(probe('Z', 'Threads:\t1')).toBe(false);
+      expect(probe('Z', 'Name:\ttest')).toBe(true);
+      expect(probe('Z', 'Threads:\tunknown')).toBe(true);
       expect(probe('Z', null)).toBe(true);
-      expect(probe('X', true)).toBe(true);
-      expect(probe('X', false)).toBe(false);
+      expect(probe('X', 'Threads:\t3')).toBe(true);
+      expect(probe('X', 'Threads:\t1')).toBe(false);
+      expect(internal.processAlive(process.pid, '123', { state: 'Z', startTick: '456' }, () => 3))
+        .toBe(false);
     } finally {
       await session.kill();
     }
@@ -123,9 +126,9 @@ describe('a kill once node-pty has recorded the program end', () => {
       { platform: 'linux', logger: quiet, spawn: () => pty });
     try {
       const internal = session as unknown as { processAlive: (pid: number, originalTick: string,
-        linuxIdentity: { state: string; startTick: string }, readWorkers: () => boolean) => boolean };
+        linuxIdentity: { state: string; startTick: string }, readThreads: () => number) => boolean };
       const probe = (state: string, startTick: string) =>
-        internal.processAlive(process.pid, '123', { state, startTick }, () => false);
+        internal.processAlive(process.pid, '123', { state, startTick }, () => 1);
       expect(probe('Z', '123')).toBe(false);
       expect(probe('X', '123')).toBe(false);
       expect(probe('R', '456')).toBe(false);

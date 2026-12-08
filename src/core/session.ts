@@ -16,7 +16,7 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { reportingChunks } from './terminalReports.js';
-import { readLinuxProcessIdentity, readLinuxWorkerLiveness } from './linuxProcess.js';
+import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource } from '../agents/types.js';
@@ -3164,19 +3164,19 @@ export class Session implements WaitTarget {
   }
 
   /**
-   * Check the original root, including Linux worker and pid reuse evidence.
-   * Signal 0 is the fallback when process or task identity cannot be read.
+   * Check the original root, including Linux thread count and pid reuse evidence.
+   * Signal 0 is the fallback when process identity or thread count cannot be read.
    */
   private processAlive(pid: number, originalTick: string | null = null,
     linuxIdentity = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null,
-    readWorkers: (pid: number) => boolean | null = readLinuxWorkerLiveness): boolean {
+    readThreads: (pid: number) => number | null = readLinuxThreadCount): boolean {
     // A changed start tick means the original root exited. A zombie leader
     // alone is insufficient: another thread in its group may still run.
     if (linuxIdentity !== null) {
       if (originalTick !== null && linuxIdentity.startTick !== originalTick) return false;
       if (linuxIdentity.state === 'Z' || linuxIdentity.state === 'X') {
-        const workers = readWorkers(pid);
-        if (workers !== null) return workers;
+        const threads = readThreads(pid);
+        if (threads !== null) return threads > 1;
       }
     }
     try {
