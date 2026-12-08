@@ -22,8 +22,8 @@ export interface ReadingNudgeRule {
   placeholderInk: (line: StyledLine) => boolean;
   /** An idle editor displaying a replaceable suggestion across its input rows. */
   suggestedPrompt?: (rows: readonly StyledLine[], at: number, view: NudgeView) => boolean | 'unknown';
-  /** Prove the exact typed body after it replaced a suggestion in this editor. */
-  matchesReplacement?: (rows: readonly StyledLine[], at: number, view: NudgeView, expected: string) => boolean;
+  /** Additional measured draft layouts after the PTY accepts a nudge. */
+  matchesPastedDraft?: (rows: readonly StyledLine[], at: number, view: NudgeView, expected: string) => boolean;
   /**
    * The program rotates its hint text, so any composer text drawn wholly in
    * the placeholder's ink counts as empty. Only for a program whose typed
@@ -386,10 +386,9 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     // prompt glyph and forget the earlier copy still waiting above it.
     if (lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
-    if (!busy && view.replacingSuggestion && rule.matchesReplacement) {
-      return rule.matchesReplacement(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
-    }
-    return promptDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
+    if (promptDraft(region.rows, view.expectedDraft, view, at)) return 'ready';
+    return !busy && view.afterNudgePaste &&
+      rule.matchesPastedDraft?.(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
   }
   const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
     region.rows.slice(1).every(line => line.text.trim() === '');
