@@ -82,7 +82,7 @@ interface MailAttempt extends MailNudge {
   placeholdersBefore?: ReadonlySet<string>;
   needsDraft: boolean;
   /** A suggestion must visibly give way to the exact body before Enter. */
-  suggestion?: { submitAfter: number; inputVersion: number };
+  suggestion?: true;
   /** The retained editor has been cleared after Tab. Only its queue receipt still matters. */
   receiptOnly?: boolean;
   /** The bounded wait for a readable editor expired before a submit key was sent. */
@@ -1534,37 +1534,24 @@ export class Session implements WaitTarget {
       if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait' });
     }
     const confirmed = this.confirmedMailVersion;
-    const enqueue = (pending?: MailAttempt, observeOnly = false) => {
-      this.submissionsQueued++;
-      const run = this.writeChain.then(async (): Promise<MailNudgeResult & { pasted?: MailAttempt }> => {
-        // A schedule and a mail scan can both select the same waiting IDs. If an
-        // earlier slot confirmed mail, let the scheduler select a fresh batch.
-        if (confirmed !== this.confirmedMailVersion ||
-          (pending && (pending !== this.unconfirmedNudge || !this.hasUnconfirmedMail))) return { outcome: 'wait' };
-        const result = await this.deliverMailInQueue(observeOnly ? null : batch, now, mayQueue,
-          pending ? undefined : onWrite, onCleanupTimeout);
-        if (result.outcome === 'sent') {
-          try { onConfirmed?.(result.ids, result.queued); }
-          finally { this.confirmedMailVersion++; }
-        }
-        return result;
-      });
-      this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
-      return run;
-    };
-    return enqueue().then(async result => {
-      const pending = result.pasted;
-      if (!pending?.suggestion) return result;
-      // Between paste, submit and confirmation the viewer keeps its ordinary input queue.
-      const delay = Math.max(0, Math.ceil(pending.suggestion.submitAfter - performance.now()));
-      await new Promise(resolve => setTimeout(resolve, delay));
-      const submitted = await enqueue(pending);
-      return submitted.outcome === 'wait' && pending.lastKey ? enqueue(pending, true) : submitted;
+    this.submissionsQueued++;
+    const run = this.writeChain.then(async (): Promise<MailNudgeResult> => {
+      // A schedule and a mail scan can both select the same waiting IDs. If an
+      // earlier slot confirmed mail, let the scheduler select a fresh batch.
+      if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
+      const result = await this.deliverMailInQueue(batch, now, mayQueue, onWrite, onCleanupTimeout);
+      if (result.outcome === 'sent') {
+        try { onConfirmed?.(result.ids, result.queued); }
+        finally { this.confirmedMailVersion++; }
+      }
+      return result;
     });
+    this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
+    return run;
   }
 
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
-    onWrite?: () => void, onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult & { pasted?: MailAttempt }> {
+    onWrite?: () => void, onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
     if (!submit || !this.agentModule?.nudge || !this.painted || this.scheduleDraft !== null) return { outcome: 'wait' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
@@ -1630,9 +1617,8 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
-        placeholdersBefore, needsDraft, audited: false };
+        placeholdersBefore, needsDraft, suggestion: state.suggestion, audited: false };
       let typedChars = 0;
-      const inputBeforePaste = this.inputQueueVersion;
       try {
         await this.writeData(batch.line, chunk => {
           if (chunk.length) this.reportInputRevision++;
@@ -1648,12 +1634,6 @@ export class Session implements WaitTarget {
         throw new MailNudgeWriteError(typedChars, error);
       }
       const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
-      if (state.suggestion) {
-        // Release the input queue while Qoder replaces the suggestion.
-        attempt.suggestion = { submitAfter: performance.now() + delay, inputVersion: inputBeforePaste };
-        this.unconfirmedNudge = attempt;
-        return { outcome: 'wait', pasted: attempt };
-      }
       deadline += delay;
       await new Promise(resolve => setTimeout(resolve, delay));
     }
@@ -1664,7 +1644,7 @@ export class Session implements WaitTarget {
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
       result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, resume ? onWrite : undefined);
-      if (result === 'exact' && firstKey) {
+      if (result === 'exact' && firstKey && !attempt.suggestion) {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
       }
     } finally {
@@ -1775,8 +1755,7 @@ export class Session implements WaitTarget {
       if (this.cancelStaleMail(attempt, before)) return 'wait';
       if (this.mailDraftCleared(attempt, before)) return 'sent';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
-      if (attempt.suggestion && (!before.exact || before.queued || attempt.suggestion.inputVersion !== this.inputQueueVersion ||
-        performance.now() < attempt.suggestion.submitAfter)) return 'wait';
+      if (attempt.suggestion && before.queued) return 'wait';
       if ((before.queued && !mayQueue()) || (staged && !before.exact && performance.now() >= deadline)) {
         return 'wait';
       }
@@ -1787,7 +1766,7 @@ export class Session implements WaitTarget {
         if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
         break;
       }
-      const requiresEcho = (before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined;
+      const requiresEcho = attempt.suggestion || ((before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined);
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
@@ -1806,8 +1785,6 @@ export class Session implements WaitTarget {
       receiptBefore: attempt.queued ? before.receipt : undefined };
     const confirmUntil = keyedAt + settleMs;
     onWrite?.();
-    // A later scan can confirm this Enter. Keep the input queue available to the viewer.
-    if (attempt.suggestion) return 'wait';
     let exact = before.exact;
     let observed = output;
     while (performance.now() < confirmUntil) {
@@ -1884,15 +1861,13 @@ export class Session implements WaitTarget {
     schedule?: string, queuedDelivery = false, replacingSuggestion = false):
     Promise<'sent' | 'wait' | `aborted-${NudgeAbortReason}`> {
     let abortReason: NudgeAbortReason | null = null;
-    let releaseAfterPaste: (() => void) | undefined;
-    const pasted = replacingSuggestion ? new Promise<void>(resolve => { releaseAfterPaste = resolve; }) : undefined;
     const queued = this.writeChain.then(async () => {
       try {
         if (this.scheduleDraft !== null || this.hasUnconfirmedMail) return 'wait' as const;
         this.scheduleName = schedule;
         this.writingSchedule = true;
         const result = await this.writeInput(data, false, ready, (reason) => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery),
-          failedCheck, undefined, releaseAfterPaste);
+          failedCheck, undefined, replacingSuggestion);
         return abortReason !== null ? `aborted-${abortReason}` as const
           : result === null ? 'wait' as const : 'sent' as const;
       } catch (error) {
@@ -1902,9 +1877,7 @@ export class Session implements WaitTarget {
         this.writingSchedule = false;
       }
     });
-    const completed = queued.then(() => undefined, () => undefined);
-    // While a suggestion repaints, a viewer key can run and invalidate the scheduled submit.
-    this.writeChain = pasted ? Promise.race([completed, pasted]) : completed;
+    this.writeChain = queued.then(() => undefined, () => undefined);
     return queued;
   }
 
@@ -1971,7 +1944,7 @@ export class Session implements WaitTarget {
     const styled = this.renderer.styledLines().lines;
     return { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
-      untrimmedRow: (y: number) => this.renderer.untrimmedRow(y) };
+      untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
   }
 
   private pendingComposerVerdict(): ReturnType<typeof nudgeVerdict> {
@@ -2084,7 +2057,7 @@ export class Session implements WaitTarget {
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
     onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void,
-    onBodyPasted?: () => void): Promise<string | null> {
+    replacingSuggestion = false): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
       if (hasInput(chunk.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
@@ -2156,7 +2129,6 @@ export class Session implements WaitTarget {
         this.pendingQuietSince = this.pendingClock();
       }
       await this.writeData(body, onAccepted);
-      onBodyPasted?.();
       const bodyInputVersion = this.inputVersion;
       const bodyWrittenAt = Date.now();
       try {
@@ -2180,7 +2152,7 @@ export class Session implements WaitTarget {
           for (;;) {
             await this.renderer.flush();
             this.refuseIfEnded();
-            if (this.inputQueueVersion !== queuedInputVersion) {
+            if (!replacingSuggestion && this.inputQueueVersion !== queuedInputVersion) {
               onNudgeAbort?.('other-input-arrived');
               return null;
             }

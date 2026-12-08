@@ -2,6 +2,7 @@ import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import { bodyStyles, lastMatchingRow, matchesWrappedDraft, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
+import { selectedOption } from './prompts.js';
 import { reading, RULE_INDENTED } from './reading.js';
 
 /** Grey placeholder on an idle Qoder composer. `? for shortcuts` is status above the frame. */
@@ -43,6 +44,29 @@ function inComposerInk(line: StyledLine, start: number, colour: string, caretEnd
   return end === line.text.length;
 }
 
+/** A focused field can paint its caret on a space beyond the last visible text. */
+function onlyComposerFocus(view: NudgeView, at: number, caret: { row: number; from: number; to: number; bg: string }): boolean {
+  if (!view.viewportRows || !view.untrimmedRow) return false;
+  let found = false;
+  let transcript = false;
+  for (let y = 0; y < view.viewportRows; y++) {
+    const row = view.untrimmedRow(y, true);
+    if (!row || row.text.trimEnd() !== (view.rows[y] ?? '')) return false;
+    // Qoder paints previous user turns across the row in charcoal. The first
+    // visible row may be a continuation of a turn clipped above the viewport.
+    transcript = y < at && (row.text.startsWith(' > ') || ((y === 0 || transcript) && row.text.startsWith('   '))) &&
+      row.spans.every(s => s.bg === '#31312d' && (s.fg === null || s.fg === TYPED || s.fg === '#957cad'));
+    if (y !== caret.row && selectedOption.test(row.text)) return false;
+    for (const s of row.spans) {
+      if (s.inverse || s.underline) return false;
+      if (s.bg === null || transcript) continue;
+      if (found || y !== caret.row || s.from !== caret.from || s.to !== caret.to || s.fg !== '#000000' || s.bg !== caret.bg) return false;
+      found = true;
+    }
+  }
+  return found || view.cursorHidden === false;
+}
+
 function matchesReplacement(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
   if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
   const pieces: string[] = [];
@@ -53,18 +77,15 @@ function matchesReplacement(rows: readonly StyledLine[], at: number, view: Nudge
   }
   const last = at + rows.length - 1;
   const tail = rows[rows.length - 1]!.text;
-  if (view.cursorHidden) {
-    // The black-on-cream space is the painted end caret, including after a wrap.
-    const cells = view.untrimmedRow?.(last);
-    if (cells?.text.trimEnd() !== tail || !cells.spans.some(s => s.from === tail.length &&
-      s.to === s.from + 1 && s.fg === '#000000' && s.bg === TYPED)) return false;
-  } else if (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail)) return false;
+  if (!view.cursorHidden && (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail))) return false;
+  // When the terminal cursor is hidden, the black-on-cream space proves the draft's end.
+  if (!onlyComposerFocus(view, at, { row: last, from: tail.length, to: tail.length + 1, bg: TYPED })) return false;
   // Qoder lays out wrapped input with three cells of padding on either side.
   return pieces.length === 1 ? pieces[0] === expected :
     matchesWrappedDraft(pieces, expected, (view.viewportCols ?? 0) - 6);
 }
 
-function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeView): boolean {
+function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeView): boolean | 'unknown' {
   const first = rows[0]!;
   const start = 3; // The first editable cell after " > ".
   if (!first.text.startsWith(' > ') || !first.text.slice(start).trim()) return false;
@@ -85,23 +106,20 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
       rows.map(row => row.text.slice(start)).join(' ').trim().replace(/ +/gu, ' ') === PLACEHOLDER;
   }
   if (/\s/u.test(first.text[start]!)) return false;
-  const cursor = view.cursor;
-  if (!cursor) return false;
-  const atStart = cursor.x === start && cursor.y === at;
-  if (view.cursorHidden) {
-    // ConPTY can park its hidden cursor after the text or at the right margin.
-    const onText = cursor.y >= at && cursor.y < at + rows.length;
-    const parked = (onText && cursor.x === stringWidth(view.rows[cursor.y]!)) ||
-      (cursor.x === (view.viewportCols ?? 0) - 1 && (onText || !view.rows[cursor.y]?.trim()));
-    if (!painted || (!atStart && !parked)) return false;
-  } else if (!atStart) return false;
-
-  return rows.every((row, i) => {
+  if (painted && !onlyComposerFocus(view, at, { row: at, from: start, to: painted.to, bg: GREY })) return 'unknown';
+  const grey = rows.every((row, i) => {
     if (i && !row.text.startsWith('   ')) return false;
     const cells = view.untrimmedRow?.(at + i) ?? row;
     if (cells.text.trimEnd() !== row.text) return false;
     return inComposerInk(cells, i === 0 ? start : 0, GREY, i === 0 ? painted?.to : undefined);
   });
+  if (!grey) return false;
+  const cursor = view.cursor;
+  if (!view.cursorHidden || !cursor || !painted || !view.viewportCols || !view.viewportRows) return 'unknown';
+  const right = cursor.x === view.viewportCols - 1;
+  const onComposer = cursor.y === at && (right || (rows.length === 1 && cursor.x === stringWidth(first.text)));
+  const onBlankBottom = right && cursor.y === view.viewportRows - 1 && !view.rows[cursor.y]?.trim();
+  return onComposer || onBlankBottom ? true : 'unknown';
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {

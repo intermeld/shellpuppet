@@ -55,7 +55,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (screen === null) return { ready: false, reason: 'unknown' };
   if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
-  const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled,
+  const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
     expectedDraft: observation.expectedDraft, replacingSuggestion: observation.replacingSuggestion, exactEmpty: observation.exactEmpty,

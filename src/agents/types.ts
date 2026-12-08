@@ -111,12 +111,14 @@ export type NudgeReadiness = 'ready' | 'suggestion' | 'busy' | 'queue' | 'draft'
  * the recorded placeholder from a draft. A difference is not judged.
  */
 export interface NudgeView {
+  /** Physical viewport height, including blank rows after the footer. */
+  viewportRows?: number;
   /** Terminal width in cells, when known. */
   viewportCols?: number;
   /** Cursor and optional physical cells from the same viewport as the text. */
   cursor?: CursorPosition;
   cursorHidden?: boolean;
-  untrimmedRow?: (y: number) => StyledLine | undefined;
+  untrimmedRow?: (y: number, includeUnderline?: boolean) => StyledLine | undefined;
   rows: readonly string[];
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */

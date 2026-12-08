@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
+import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { eventually } from './helpers.js';
 
@@ -23,17 +24,21 @@ function frame(editor: string, column = 4, { hidden = false, busy = false, extra
   ].join('\r\n') + '\x1b[6;' + column + 'H' + (hidden ? '\x1b[?25l' : '\x1b[?25h');
 }
 
+function idleSuggestion(text: string) {
+  return frame(suggestion(text), size.cols, { hidden: true });
+}
+
 it.each([
-  ['suggestion with its painted caret and the hidden terminal cursor parked', frame(suggestion(hint), 120, { hidden: true }), true],
-  ['suggestion under the visible terminal cursor', frame(grey + hint + reset), true],
+  ['suggestion with its painted caret and the hidden terminal cursor parked', idleSuggestion(hint), true],
+  ['suggestion under the visible terminal cursor', frame(grey + hint + reset), false],
   ['placeholder', frame(placeholder), true],
   ['typed draft', frame(normal + hint + reset), false],
   ['typed prefix followed by a suggestion', frame(normal + 'My ' + reset + grey + hint + reset), false],
-  ['typed space within a suggestion', frame(suggestion('List') + normal + ' ' + reset + grey + 'colours' + reset), false],
+  ['typed space within a suggestion', frame(suggestion('List') + normal + ' ' + reset + grey + 'colours' + reset, size.cols, { hidden: true }), false],
   ['visible cursor elsewhere', frame(suggestion(hint), 12), false],
   ['hidden cursor without a painted caret', frame(grey + hint + reset, 120, { hidden: true }), false],
-  ['personal draft on the next row', frame(suggestion(hint), 4, { extra: normal + 'my line' + reset }), false],
-  ['running turn', frame(suggestion(hint), 4, { busy: true }), false],
+  ['personal draft on the next row', frame(suggestion(hint), size.cols, { hidden: true, extra: normal + 'my line' + reset }), false],
+  ['running turn', frame(suggestion(hint), size.cols, { hidden: true, busy: true }), false],
 ] as const)('%s preserves the intended mailbox disposition', async (_name, screen, ready) => {
   const f = recordedSession('qoder', size);
   f.bytes(screen);
@@ -54,7 +59,7 @@ it.each([['suggestion', suggestion(hint)], ['placeholder', placeholder]])(
     const id = mail.send();
     let draft = '';
     const submitted: string[] = [];
-    f.bytes(frame(initial));
+    f.bytes(_name === 'suggestion' ? idleSuggestion(hint) : frame(initial));
     await f.session.snapshot();
     f.observed.write = data => {
       if (data === '\r') {
@@ -81,7 +86,7 @@ it.each([['suggestion', suggestion(hint)], ['placeholder', placeholder]])(
 
 it('withholds Enter until the nudge appears in typed ink, even when the suggestion spells the nudge', async () => {
   const f = recordedSession('qoder', size);
-  f.bytes(frame(suggestion(batch.line)));
+  f.bytes(idleSuggestion(batch.line));
   await f.session.snapshot();
   await f.deliver();
   expect(f.writes).toEqual([batch.line]);
@@ -158,44 +163,98 @@ it.each([
   expect(f.writes).toEqual([]);
 });
 
-it.each(['m', '\x1b', '\x03'])('passes the viewer key %j through during the paste delay', async key => {
+it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a suggestion'])(
+  'keeps viewer keys after Enter for %s', async path => {
+    const f = recordedSession('qoder', size);
+    const mail = recordedMailbox(f.session);
+    const isPlaceholder = path === 'mail over a placeholder';
+    const scheduled = path === 'schedule over a suggestion';
+    const body = scheduled ? 'scheduled reminder' : batch.line;
+    f.bytes(isPlaceholder ? frame(placeholder) : idleSuggestion(hint));
+    await f.session.snapshot();
+    const keys = ['m', '\r', '\x1b', '\x03'];
+    const people: Promise<string>[] = [];
+    const submitted: string[] = [];
+    let editor = '';
+    f.observed.write = data => {
+      if (data === body) {
+        editor = body;
+        f.bytes(isPlaceholder ? frame(normal + body + reset, body.length + 4) :
+          frame(normal + body + draftCaret + reset, size.cols, { hidden: true }));
+        for (const key of keys) people.push(f.session.write(key, { humanInput: true }));
+      } else if (data === '\r') {
+        submitted.push(editor);
+        editor = '';
+        f.bytes(frame(placeholder));
+      } else {
+        editor += data;
+      }
+    };
+    // All four viewer writes were requested synchronously during the body's PTY write.
+    const delivery = scheduled ? await mail.due() : await f.deliver();
+    await Promise.all(people);
+    expect(people).toHaveLength(keys.length);
+    expect(f.writes).toEqual([body, '\r', ...keys]);
+    expect(submitted).toEqual([body, 'm']);
+    expect(delivery).toMatchObject({ outcome: 'sent' });
+  },
+);
+
+const fieldCaret = '\x1b[38;2;0;0;0;48;2;238;238;235m';
+
+it.each([
+  ['single caret', '', true],
+  ['second caret in the name field', ' Session name: ' + fieldCaret + 'A' + reset + 'da\r\n', false],
+  ['underlined name field', ' Session name: \x1b[4mAda' + reset + '\r\n', false],
+  ['highlighted choice', ' Select: \x1b[7mContinue' + reset + '\r\n', false],
+  ['numbered menu', ' ❯ 1. Continue\r\n   2. Cancel\r\n', false],
+] as const)('checks the entire viewport for focus: %s', async (_name, field, ready) => {
   const f = recordedSession('qoder', size);
-  f.bytes(frame(suggestion(hint)));
+  f.bytes(idleSuggestion(hint).replace(' ▪ Example reply.', field + ' ▪ Example reply.') + '\x1b[12;120H\x1b[?25l');
   await f.session.snapshot();
-  let person: Promise<string> | undefined;
-  f.observed.write = data => {
-    if (data === batch.line) person = f.session.write(key, { humanInput: true });
-  };
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-  try {
-    const delivery = f.deliver();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(f.writes).toEqual([batch.line, key]);
-    await person;
-    await vi.advanceTimersByTimeAsync(1000);
-    await delivery;
-  } finally { vi.useRealTimers(); }
-  f.bytes(frame(normal + batch.line + reset, batch.line.length + 4));
-  await f.session.snapshot();
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line, key]);
+  let now = f.session.lastChangeAt() + NUDGE_QUIET_MS;
+  const mail = recordedMailbox(f.session, () => now);
+  const id = mail.send();
+  const state = f.session.nudgeState(now, undefined, true);
+  expect(state.ready).toBe(ready);
+  await mail.tick();
+  expect(f.writes).toEqual(ready ? [batch.line] : []);
+  if (_name === 'numbered menu') {
+    expect(state.reason).toBe('prompt');
+  } else if (!ready) {
+    expect(state.reason).toBe('unknown');
+    now += NUDGE_QUIET_MS;
+    await mail.tick();
+    await mail.tick();
+    expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'unknown-composer', messageIds: [id], count: 1 } }]);
+  }
 });
 
-it('passes Escape through a scheduled paste and abandons its Enter', async () => {
+it('withholds Enter if a second field takes focus after the paste', async () => {
   const f = recordedSession('qoder', size);
-  const mail = recordedMailbox(f.session);
-  f.bytes(frame(suggestion(hint)));
+  f.bytes(idleSuggestion(hint));
   await f.session.snapshot();
-  f.observed.write = data => {
-    if (data === 'scheduled reminder') void f.session.write('\x1b', { humanInput: true });
-  };
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-  try {
-    const delivery = mail.due();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(f.writes).toEqual(['scheduled reminder', '\x1b']);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(await delivery).toMatchObject({ outcome: 'aborted', reason: 'other-input-arrived' });
-  } finally { vi.useRealTimers(); }
-  expect(f.writes).toEqual(['scheduled reminder', '\x1b']);
+  f.observed.write = () => f.bytes(frame(normal + batch.line + draftCaret + reset, size.cols, { hidden: true })
+    .replace(' ▪ Example reply.', ' Session name: ' + fieldCaret + 'A' + reset + 'da'));
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line]);
+});
+
+it.each([
+  ['caret on a trailing space beyond the footer', '\x1b[11;110H' + fieldCaret + ' ' + reset + '\x1b[12;120H'],
+  ['terminal cursor on a blank row above the bottom', '\x1b[11;120H'],
+  ['terminal cursor at the first letter', '\x1b[6;4H'],
+  ['visible terminal cursor with a painted caret', '\x1b[6;4H\x1b[?25h'],
+])('records a hold for a %s', async (_name, overlay) => {
+  const f = recordedSession('qoder', size);
+  f.bytes(idleSuggestion(hint) + overlay);
+  await f.session.snapshot();
+  let now = f.session.lastChangeAt() + NUDGE_QUIET_MS;
+  const mail = recordedMailbox(f.session, () => now);
+  const id = mail.send();
+  await mail.tick();
+  now += NUDGE_QUIET_MS;
+  await mail.tick();
+  expect(f.writes).toEqual([]);
+  expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'unknown-composer', messageIds: [id], count: 1 } }]);
 });
