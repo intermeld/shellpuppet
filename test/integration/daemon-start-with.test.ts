@@ -25,6 +25,8 @@ const consoleWrapper = path.join(repoRoot, 'test', 'fixtures', 'windows-console-
 const boundRunner = path.join(repoRoot, 'test', 'integration', 'fixtures', 'ensure-daemon-bound.mjs');
 const markerEntry = path.join(repoRoot, 'test', 'integration', 'fixtures', 'daemon-entry-marker.mjs');
 const socketHolder = path.join(repoRoot, 'test', 'integration', 'fixtures', 'start-socket-holder.mjs');
+// Windows CI spent over 31 seconds in csc.exe before the old 30 second bound killed it.
+const WRAPPER_COMPILE_TIMEOUT_MS = 90_000;
 const homes: { home: string; pid?: number; cleanupRoot?: string }[] = [];
 const wrapperMarkerWaitMs = process.platform === 'win32' ? 30_000 : 6_000;
 
@@ -295,7 +297,8 @@ describe('configured daemon start wrapper', () => {
       try { return await task(); }
       catch (error) {
         const failure = error as { code?: number | string; signal?: string; killed?: boolean };
-        const detail = { stageMs: Date.now() - started, code: failure.code, signal: failure.signal, killed: failure.killed };
+        const detail = { stageMs: Date.now() - started, code: failure.code, signal: failure.signal, killed: failure.killed,
+          ...(name === 'compile wrapper' ? { timeoutMs: WRAPPER_COMPILE_TIMEOUT_MS } : {}) };
         // The caught subprocess error can contain private paths and environment values.
         // eslint-disable-next-line preserve-caught-error
         throw new Error(`${name} failed: ${facts()}; ${JSON.stringify(detail)}`);
@@ -304,7 +307,7 @@ describe('configured daemon start wrapper', () => {
     const compiler = path.join(process.env['SystemRoot']!, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
     const wrapperExe = path.join(home, 'wrapper.exe');
     await stage('compile wrapper', () => execFileAsync(compiler, ['/nologo', '/out:' + wrapperExe, consoleWrapper],
-      { windowsHide: true, timeout: 30_000 }));
+      { windowsHide: true, timeout: WRAPPER_COMPILE_TIMEOUT_MS }));
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
       viewer: { launchMode: 'no-window' },
       daemon: { startWith: [wrapperExe], startWithOnlyIfEnvContains: 'stand-in-reference' },
@@ -340,7 +343,7 @@ describe('configured daemon start wrapper', () => {
     } finally {
       recordPid(home);
     }
-  }, WRAPPED_START_TIMEOUT_MS + 120_000);
+  }, WRAPPED_START_TIMEOUT_MS + WRAPPER_COMPILE_TIMEOUT_MS + 90_000);
   it.runIf(process.platform !== 'win32')('coordinates two clients with a home beyond the POSIX socket limit', async () => {
     const { home, marker } = longPosixHome();
     expect(Buffer.byteLength(path.join(home, 'daemon-start.sock')) + 1).toBeGreaterThan(process.platform === 'darwin' ? 104 : 108);
