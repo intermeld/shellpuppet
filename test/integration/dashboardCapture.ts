@@ -5,9 +5,13 @@ export const dashboardDiagnosticsScript = `(() => {
   const state = window.__dashboardDiagnostics = {
     arrangements: 0, visibilityPasses: 0, pendingFrames: 0,
     pendingAnimationFrames: 0, arrangeTriggers: [], longTasks: 0, longestTaskMs: 0,
+    visibilityChanges: [{ at: performance.now(), state: document.visibilityState }],
     streams: [], paneCounts: [], scriptErrors: 0, resourceErrors: 0, unhandledRejections: 0,
     cspViolations: 0, inlineCspViolations: 0, cspLines: []
   };
+  document.addEventListener('visibilitychange', () => {
+    state.visibilityChanges.push({ at: performance.now(), state: document.visibilityState });
+  });
   window.addEventListener('securitypolicyviolation', event => {
     state.cspViolations++;
     if (event.blockedURI === 'inline') state.inlineCspViolations++;
@@ -110,6 +114,7 @@ export const dashboardTimeoutProbe = `(() => {
     layout: document.getElementById('panes')?.dataset.layout,
     share: document.getElementById('share-count')?.textContent,
     documentVisibility: document.visibilityState,
+    visibilityChanges: d.visibilityChanges,
     readyState: document.readyState, scriptErrors: d.scriptErrors, resourceErrors: d.resourceErrors,
     cspViolations: d.cspViolations, inlineCspViolations: d.inlineCspViolations,
     cspLines: d.cspLines,

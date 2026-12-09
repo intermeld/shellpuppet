@@ -109,6 +109,13 @@ function captureFacts(message: string) {
         if (Array.isArray(data['missingAssets'])) page['missingAssets'] = data['missingAssets'].filter((asset: unknown) =>
           typeof asset === 'string' && ['/vendor/xterm.js', '/viewer/pane.js', '/viewer/dashboard-layout.js',
             '/viewer/dashboard-folders.js', '/vendor/xterm.css', '/viewer/dashboard.css'].includes(asset));
+        if (Array.isArray(data['visibilityChanges'])) page['visibilityChanges'] = data['visibilityChanges']
+          .flatMap((change: unknown) => {
+            const value = change as { at?: unknown; state?: unknown } | null;
+            return value && typeof value.at === 'number' && Number.isFinite(value.at) && value.at >= 0 &&
+              (value.state === 'visible' || value.state === 'hidden')
+              ? [{ at: value.at, state: value.state }] : [];
+          }).slice(0, 10);
         if (Array.isArray(data['panes'])) {
           page['panes'] = data['panes'].map((pane: unknown) => {
             const { id, size, textarea } = (pane ?? {}) as Record<string, unknown>;
