@@ -51,6 +51,9 @@ import { taskkillTrees } from '../core/session.js';
 import type { Logger } from '../core/types.js';
 
 const AUTO_START_TIMEOUT_MS = 10_000;
+const WINDOWS_CLIENT_CHECK_TIMEOUT_MS = 20_000;
+const WINDOWS_POST_CHECK_TIMEOUT_MS = 30_000;
+const WINDOWS_DIRECT_START_TIMEOUT_MS = 60_000;
 /** A restart may spend ten seconds stopping, then a full direct or wrapped start bound. */
 const RESTART_STOP_TIMEOUT_MS = 10_000;
 /** A person may need time to unlock a configured secrets wrapper. */
@@ -137,6 +140,10 @@ export interface ClientOptions {
   direct?: boolean;
   /** Test seam for failure cleanup. Normal wrapped starts use the named bound. */
   wrappedStartTimeoutMs?: number;
+  /** Test seam for stage failures. Normal Windows direct starts use the named bound. */
+  directStartTimeoutMs?: number;
+  /** Test seam for pending-start waits. Normal clients use the platform bound. */
+  startWaitTimeoutMs?: number;
 }
 
 /**
@@ -214,14 +221,22 @@ class DaemonStartError extends Error {}
 
 const pendingStartMessage = 'A pending daemon start did not settle within its health bound.';
 
-/** Verify permissions within the start budget. Only the append runs on failure. */
-function prepareStart(home: string, deadline: number, reserveLauncher = false) {
-  if (Date.now() >= deadline) throw new DaemonStartError(pendingStartMessage);
+type StartStage = 'client permission check' | 'waiting for the daemon to spawn' | 'waiting for the daemon to become healthy';
+
+function stageTimeout(stage: StartStage, since: number): DaemonStartError {
+  return new DaemonStartError(`ShellPuppet start timed out after ${String(Date.now() - since)} ms: ${stage}. Check daemon.log in the ShellPuppet home.`);
+}
+
+/** Verify permissions within their own budget. Only the append runs on failure. */
+function prepareStart(home: string, overallDeadline: number, reserveLauncher = false) {
+  const since = Date.now();
+  const deadline = Math.min(overallDeadline, since + (process.platform === 'win32' ? WINDOWS_CLIENT_CHECK_TIMEOUT_MS : AUTO_START_TIMEOUT_MS));
+  if (since >= deadline) throw stageTimeout('client permission check', since);
   try {
     const launcher = ensureHome(home, deadline, reserveLauncher);
     return { log: createFileLogger(daemonLogPath(home)), launcher };
   } catch {
-    if (Date.now() >= deadline) throw new DaemonStartError(pendingStartMessage);
+    if (Date.now() >= deadline) throw stageTimeout('client permission check', since);
     throw new DaemonStartError('Could not prepare the ShellPuppet home. SHELLPUPPET_HOME must name a writable private directory.');
   }
 }
@@ -430,8 +445,9 @@ function releaseStartLock(server: net.Server): Promise<void> {
 }
 
 function startWaitBound(home: string, mode?: 'direct' | 'wrapped'): number {
-  if (mode !== undefined) return mode === 'wrapped' ? WRAPPED_START_TIMEOUT_MS : AUTO_START_TIMEOUT_MS;
-  return readDaemonConfig(home).config.daemon?.startWith === undefined ? AUTO_START_TIMEOUT_MS : WRAPPED_START_TIMEOUT_MS;
+  const selected = mode ?? daemonStartMode(home, false);
+  if (selected === 'wrapped') return WRAPPED_START_TIMEOUT_MS;
+  return process.platform === 'win32' ? WINDOWS_DIRECT_START_TIMEOUT_MS : AUTO_START_TIMEOUT_MS;
 }
 
 /** Select the same start path that ensureDaemon will use for this environment. */
@@ -446,17 +462,18 @@ export function daemonStartMode(home: string, direct: boolean | undefined, env: 
   return useStartWrapper(readDaemonConfig(home).config.daemon, direct, env) ? 'wrapped' : 'direct';
 }
 
-function callDeadline(home: string, logger: Logger): number {
+function callDeadline(home: string, logger: Logger, limitMs?: number, direct?: boolean): number {
   const arrived = Date.now();
   const hold = readRestartHold(home, logger);
-  return arrived + (hold?.replacing === undefined ? startWaitBound(home) :
-    RESTART_STOP_TIMEOUT_MS + startWaitBound(home, hold.replacing.startMode));
+  const bound = hold?.replacing === undefined ? startWaitBound(home, daemonStartMode(home, direct)) :
+    RESTART_STOP_TIMEOUT_MS + startWaitBound(home, hold.replacing.startMode);
+  return arrived + Math.min(bound, limitMs ?? bound);
 }
 
 /** Hold the start endpoint while a daemon verb stops and replaces a daemon. */
 export async function withDaemonStartLock<T>(options: ClientOptions, action: (lock: Exclude<StartLockClaim, null>) => Promise<T>): Promise<T> {
   const home = options.home ?? shellpuppetHome();
-  const deadline = Date.now() + startWaitBound(home);
+  const deadline = Date.now() + startWaitBound(home, daemonStartMode(home, options.direct));
   let start = fs.existsSync(home) ? undefined : prepareStart(home, deadline);
   let lock: StartLockClaim = null;
   while (Date.now() < deadline) {
@@ -500,7 +517,7 @@ async function waitForHeldDaemon(options: ClientOptions, home: string, deadline:
 export async function waitForPendingDaemon(options: ClientOptions = {}): Promise<DaemonConnection | null> {
   const home = options.home ?? shellpuppetHome();
   if (!fs.existsSync(home)) return discoverDaemon(options);
-  const deadline = callDeadline(home, options.logger ?? NULL_LOGGER);
+  const deadline = callDeadline(home, options.logger ?? NULL_LOGGER, options.startWaitTimeoutMs);
   while (Date.now() < deadline) {
     const pendingHold = readRestartHold(home, options.logger ?? NULL_LOGGER);
     if (pendingHold !== null) {
@@ -599,7 +616,8 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
  */
 export async function ensureDaemon(options: ClientOptions = {}, heldLock?: Exclude<StartLockClaim, null>): Promise<DaemonConnection> {
   const home = options.home ?? shellpuppetHome();
-  return ensureDaemonUntil(options, heldLock, callDeadline(home, options.logger ?? NULL_LOGGER));
+  return ensureDaemonUntil(options, heldLock, callDeadline(home, options.logger ?? NULL_LOGGER,
+    options.startWaitTimeoutMs, options.direct));
 }
 
 async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<StartLockClaim, null> | undefined, waitDeadline: number): Promise<DaemonConnection> {
@@ -616,8 +634,8 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
   while (heldLock === undefined && Date.now() < waitDeadline) {
     const hold = readRestartHold(home, logger);
     if (hold !== null) {
-      // A peer can arrive at the start of a ten-second stop, followed by a
-      // ten-second direct start or a two-minute configured startWith.
+      // A peer can arrive at the start of a ten-second stop, followed by the
+      // platform's direct or configured startWith bound.
       const replacement = await waitForHeldDaemon(options, home, waitDeadline);
       if (replacement !== null) return replacement;
       continue;
@@ -667,13 +685,20 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     const entry = options.daemonEntry ?? defaultDaemonEntry();
     const cwd = daemonWorkingDirectory();
     const env = childEnv(process.platform, process.env, { SHELLPUPPET_HOME: home });
+    // An old parent may still carry the removed diagnostic variable.
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase() === 'SHELLPUPPET_START_STAGE_ID') delete env[name];
+    }
     removeClaimCredentials(env);
     const startingAt = Date.now();
     const mode = daemonStartMode(home, options.direct, env);
     const startDeadline = Math.min(waitDeadline, startingAt + startWaitBound(home, mode));
     const reserveLauncher = process.platform === 'win32' && mode === 'wrapped';
     if (!start || reserveLauncher) start = prepareStart(home, startDeadline, reserveLauncher);
-    if (Date.now() >= startDeadline) throw new DaemonStartError(pendingStartMessage);
+    const checkedAt = Date.now();
+    const postCheckDeadline = mode === 'direct' && process.platform === 'win32' ?
+      Math.min(startDeadline, checkedAt + (options.directStartTimeoutMs ?? WINDOWS_POST_CHECK_TIMEOUT_MS)) : startDeadline;
+    if (checkedAt >= postCheckDeadline) throw stageTimeout('client permission check', startingAt);
     const parsed = readDaemonConfig(home);
     for (const problem of parsed.problems) {
       if ((problem.startsWith('daemon.') || problem.startsWith('daemon must') || problem.startsWith('daemon has')) &&
@@ -699,7 +724,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
           if (!start.launcher) throw new DaemonStartError('Could not prepare the private Windows daemon launcher.');
           try { handoff = await openWrappedStart(home, entry, logger, start.launcher); }
           catch { throw new DaemonStartError('Could not prepare the private Windows daemon launcher.'); }
-          if (Date.now() >= startDeadline) throw new DaemonStartError(pendingStartMessage);
+          if (Date.now() >= startDeadline) throw stageTimeout('waiting for the daemon to spawn', checkedAt);
           setEnvValue(env, process.platform, WRAPPED_START_ID, handoff.id);
         }
         ({ command, args } = planDaemonStart(wrapper, handoff?.launcher ?? entry, cwd ?? process.cwd(), env));
@@ -710,6 +735,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
       }
     }
     setEnvValue(env, process.platform, 'SHELLPUPPET_DAEMON_STARTED_WRAPPED', wrapped ? '1' : '0');
+    if (Date.now() >= postCheckDeadline) throw stageTimeout('waiting for the daemon to spawn', checkedAt);
     logger.info('auto-starting daemon', { wrapped });
     let startError = false;
     let childExitAt: number | null = null;
@@ -742,11 +768,13 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     });
     child.on('exit', () => { childExitAt = Date.now(); });
     child.unref();
+    const spawnedAt = Date.now();
 
     // A healthy /health response is success regardless of what happened to the
     // child we spawned (§2.2). Only the poll timing out is failure.
-    const timeoutMs = wrapped ? (options.wrappedStartTimeoutMs ?? WRAPPED_START_TIMEOUT_MS) : AUTO_START_TIMEOUT_MS;
-    const deadline = Math.min(Date.now() + timeoutMs, startDeadline, startingAt + (wrapped ? WRAPPED_START_TIMEOUT_MS : AUTO_START_TIMEOUT_MS));
+    const timeoutMs = wrapped ? (options.wrappedStartTimeoutMs ?? WRAPPED_START_TIMEOUT_MS) :
+      process.platform === 'win32' ? (options.directStartTimeoutMs ?? WINDOWS_POST_CHECK_TIMEOUT_MS) : AUTO_START_TIMEOUT_MS;
+    const deadline = Math.min(Date.now() + timeoutMs, postCheckDeadline);
     while (Date.now() < deadline) {
       const state = readDaemonState(home);
       if (state !== null) {
@@ -767,9 +795,10 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
       if (wrapped && !handoff?.launched && childExitAt !== null && Date.now() - childExitAt >= EARLY_WRAPPER_EXIT_GRACE_MS) break;
       await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
     }
-    if (heldLock === undefined && Date.now() >= waitDeadline) {
-      throw new DaemonStartError(pendingStartMessage);
+    if (!wrapped && process.platform === 'win32' && Date.now() >= deadline) {
+      throw stageTimeout('waiting for the daemon to become healthy', spawnedAt);
     }
+    if (heldLock === undefined && Date.now() >= waitDeadline) throw new DaemonStartError(pendingStartMessage);
     if (programName !== undefined) {
       throw new DaemonStartError(`daemon.startWith program ${programName} ${startError ? 'could not be started' :
         childExitAt !== null && Date.now() < deadline ? 'exited before the daemon became healthy' :

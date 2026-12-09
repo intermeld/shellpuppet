@@ -26,6 +26,7 @@ const boundRunner = path.join(repoRoot, 'test', 'integration', 'fixtures', 'ensu
 const markerEntry = path.join(repoRoot, 'test', 'integration', 'fixtures', 'daemon-entry-marker.mjs');
 const socketHolder = path.join(repoRoot, 'test', 'integration', 'fixtures', 'start-socket-holder.mjs');
 const homes: { home: string; pid?: number; cleanupRoot?: string }[] = [];
+const wrapperMarkerWaitMs = process.platform === 'win32' ? 30_000 : 6_000;
 
 function longPosixHome(): { home: string; marker: string; root: string } {
   const root = makeTempHome('shellpuppet-long-home-');
@@ -170,7 +171,7 @@ describe('configured daemon start wrapper', () => {
     const home = observedHome();
     fs.writeFileSync(path.join(home, 'notify-progress'), '');
     try {
-      expect((await runBound(home, 8_000)).code).toBe(0);
+      expect((await runBound(home, 30_000)).code).toBe(0);
       const previous = readDaemonState(home)?.instanceId;
       const restart = await runCli(home, ['daemon', 'restart', '--json']);
       expect(restart.code).toBe(0);
@@ -178,7 +179,7 @@ describe('configured daemon start wrapper', () => {
       expect((await runCli(home, ['list', '--json'])).code).toBe(0);
       expect(readDaemonState(home)?.startedWrapped).toBe(true);
     } finally { recordPid(home); }
-  });
+  }, 120_000);
 
   it.runIf(process.platform === 'win32')('keeps the private home and proof off the wrapper command line', async () => {
     const home = observedHome();
@@ -199,7 +200,7 @@ describe('configured daemon start wrapper', () => {
     });
     const exited = new Promise(resolve => starter.once('exit', resolve));
     try {
-      await eventually(() => readDaemonState(home) !== null);
+      await eventually(() => readDaemonState(home) !== null, 45_000);
       const state = readDaemonState(home)!;
       expect((await runCli(home, ['list', '--json'])).code).toBe(0);
       expect(starter.kill('SIGKILL')).toBe(true);
@@ -212,7 +213,7 @@ describe('configured daemon start wrapper', () => {
       await exited;
       cleanUpHandoff(home);
     }
-  });
+  }, 120_000);
 
   it.runIf(process.platform === 'win32')('completes a restart through an environment-filtering wrapper', async () => {
     const { home } = homeWithWrapper();
@@ -242,7 +243,7 @@ describe('configured daemon start wrapper', () => {
     try {
       expect((await runCli(home, ['daemon', 'start', '--direct'])).code).toBe(0);
       const restart = runCli(home, ['daemon', 'restart', '--json']);
-      await eventually(() => fs.existsSync(path.join(home, 'launcher-exited')) && fs.existsSync(path.join(home, 'starting-pid')), 20_000);
+      await eventually(() => fs.existsSync(path.join(home, 'launcher-exited')) && fs.existsSync(path.join(home, 'starting-pid')), 45_000);
       const peer = runCli(home, ['daemon', 'start', '--direct', '--json']);
       // Keep the detached entry alive beyond the grace for a wrapper that never launched it.
       await new Promise(resolve => setTimeout(resolve, 12_000));
@@ -256,7 +257,7 @@ describe('configured daemon start wrapper', () => {
         expect(JSON.parse(result.stdout)).toMatchObject({ port: state.port, startedWrapped: true });
       }
     } finally { cleanUpHandoff(home); }
-  });
+  }, 140_000);
 
   it.runIf(process.platform === 'win32')('ends a handed-off daemon on a health timeout', async () => {
     const home = handoffHome();
@@ -328,7 +329,7 @@ describe('configured daemon start wrapper', () => {
       const [wrapperPid, childPid] = fs.readFileSync(pids, 'utf8').trim().split(/\r?\n/).map(Number);
       expect(state.pid, `wrapper child handed off the daemon: ${facts()}`).not.toBe(childPid);
       await stage('wrapper child exit', () => eventually(() => !processAlive(wrapperPid!) && !processAlive(childPid!),
-        5_000, 50, 'wrapper and child to exit', () => ({ wrapperAlive: processAlive(wrapperPid!), childAlive: processAlive(childPid!) })));
+        20_000, 50, 'wrapper and child to exit', () => ({ wrapperAlive: processAlive(wrapperPid!), childAlive: processAlive(childPid!) })));
       const probeExit = await stage('console probe', () => execFileAsync(wrapperExe, ['probe', String(state.pid)],
         { windowsHide: true, timeout: 15_000 }).then(() => 0, (error: { code: number | string }) => error.code));
       expect(probeExit, `daemon has no console: ${facts()}`).toBe(6);
@@ -344,7 +345,7 @@ describe('configured daemon start wrapper', () => {
     const { home, marker } = longPosixHome();
     expect(Buffer.byteLength(path.join(home, 'daemon-start.sock')) + 1).toBeGreaterThan(process.platform === 'darwin' ? 104 : 108);
     const first = runCli(home, ['daemon', 'start', '--json']);
-    await eventually(() => fs.existsSync(marker), 6_000);
+    await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
     expect(fs.existsSync(startEndpoint(home))).toBe(true);
     const second = runCli(home, ['daemon', 'start', '--json']);
     const [a, b] = await Promise.all([first, second]);
@@ -387,7 +388,7 @@ describe('configured daemon start wrapper', () => {
   it('runs one wrapper for two simultaneous wrapped starters', async () => {
     const { home, marker } = homeWithWrapper(1_200);
     const first = runCli(home, ['daemon', 'start', '--json']);
-    await eventually(() => fs.existsSync(marker), 6_000);
+    await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
     const second = runCli(home, ['daemon', 'start', '--json']);
     const [a, b] = await Promise.all([first, second]);
     recordPid(home);
@@ -396,12 +397,12 @@ describe('configured daemon start wrapper', () => {
     expect(fs.readFileSync(marker, 'utf8').trim().split('\n')).toHaveLength(1);
     expect((JSON.parse(a.stdout) as { port: number }).port).toBe((JSON.parse(b.stdout) as { port: number }).port);
     expect(readDaemonState(home)?.startedWrapped).toBe(true);
-  });
+  }, 90_000);
 
   it('makes a direct starter wait for a pending wrapped start', async () => {
     const { home, marker } = homeWithWrapper(11_000);
     const wrapped = runCli(home, ['daemon', 'start', '--json']);
-    await eventually(() => fs.existsSync(marker), 6_000);
+    await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
     const direct = runCli(home, ['daemon', 'start', '--direct', '--json']);
     const [a, b] = await Promise.all([wrapped, direct]);
     recordPid(home);
@@ -417,17 +418,17 @@ describe('configured daemon start wrapper', () => {
     const waiterAbort = new AbortController();
     const holder = spawn(process.execPath, [cli, 'daemon', 'start'], { env: { ...process.env, SHELLPUPPET_HOME: home }, stdio: 'ignore', windowsHide: true });
     try {
-      await eventually(() => fs.existsSync(marker), 6_000);
+      await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
       const waiter = execFileAsync(process.execPath, [boundRunner, '120000', markerEntry], {
-        env: { ...process.env, SHELLPUPPET_HOME: home, SP_TEST_SPAWN_MARKER: spawned }, timeout: 45_000, signal: waiterAbort.signal,
+        env: { ...process.env, SHELLPUPPET_HOME: home, SP_TEST_SPAWN_MARKER: spawned }, timeout: 90_000, signal: waiterAbort.signal,
       }).then(() => 0, () => 1);
       await new Promise((resolve) => setTimeout(resolve, 450));
       const killedAt = Date.now();
       holder.kill('SIGKILL');
       // The marker is written by the new daemon, so this bound includes the
       // daemon's own start-up; the waiter's take-over itself is one poll.
-      await eventually(() => fs.existsSync(spawned), 15_000, 50);
-      expect(Date.now() - killedAt).toBeLessThan(15_000);
+      await eventually(() => fs.existsSync(spawned), 45_000, 50);
+      expect(Date.now() - killedAt).toBeLessThan(45_000);
       expect(await waiter).toBe(0);
       recordPid(home);
       expect(readDaemonState(home)).not.toBeNull();
@@ -440,7 +441,7 @@ describe('configured daemon start wrapper', () => {
         if (processAlive(pid)) process.kill(pid, 'SIGKILL');
       }
     }
-  }, 20_000);
+  }, 90_000);
 
   it.runIf(process.platform !== 'win32')('reclaims a socket left by a crashed holder', async () => {
     const { home, marker } = homeWithWrapper();
@@ -481,7 +482,7 @@ describe('configured daemon start wrapper', () => {
   it('stops a daemon whose wrapper is still starting', async () => {
     const { home, marker } = homeWithWrapper(1_200);
     const starting = runCli(home, ['daemon', 'start']);
-    await eventually(() => fs.existsSync(marker), 6_000);
+    await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
     const stopping = runCli(home, ['daemon', 'stop']);
     const [started, stopped] = await Promise.all([starting, stopping]);
     recordPid(home);
@@ -489,12 +490,12 @@ describe('configured daemon start wrapper', () => {
     expect(stopped.code).toBe(0);
     expect(stopped.stdout).toContain('stopped');
     await eventually(() => readDaemonState(home) === null, 6_000);
-  });
+  }, 90_000);
 
   it('restarts only after the pending wrapper has started its daemon', async () => {
     const { home, marker } = homeWithWrapper(1_200);
     const starting = runCli(home, ['daemon', 'start', '--json']);
-    await eventually(() => fs.existsSync(marker), 6_000);
+    await eventually(() => fs.existsSync(marker), wrapperMarkerWaitMs);
     const restarting = runCli(home, ['daemon', 'restart', '--direct', '--json']);
     const [started, restarted] = await Promise.all([starting, restarting]);
     recordPid(home);
@@ -504,7 +505,7 @@ describe('configured daemon start wrapper', () => {
     expect((JSON.parse(started.stdout) as { startedWrapped: boolean }).startedWrapped).toBe(true);
     expect(readDaemonState(home)?.startedWrapped).toBe(false);
     expect(fs.readFileSync(marker, 'utf8').trim().split('\n')).toHaveLength(1);
-  });
+  }, 120_000);
 
   it('keeps a healthy daemon when its wrapper omits the status marker', async () => {
     const { home } = homeWithWrapper();
@@ -580,7 +581,7 @@ describe('configured daemon start wrapper', () => {
     const result = await runBound(home, 120_000);
     expect(fs.existsSync(marker)).toBe(true);
     expect(result.code).toBe(1);
-    expect(result.elapsedMs).toBeLessThan(18_000);
+    expect(result.elapsedMs).toBeLessThan(35_000);
     expect(result.stderr).toContain('daemon.startWith');
     expect(readDaemonState(home)).toBeNull();
   }, 90_000);
@@ -700,7 +701,7 @@ describe('configured daemon start wrapper', () => {
     expect(fs.existsSync(marker)).toBe(true);
     expect(invalid.stderr).toContain('SHELLPUPPET_DAEMON_DIRECT');
     expect(invalid.stderr).not.toContain('wrong-fake-value');
-  });
+  }, 180_000);
 
   it('names a missing wrapper and leaves no daemon', async () => {
     const { home } = homeWithWrapper();

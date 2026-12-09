@@ -365,17 +365,25 @@ the same for one invocation. Other values of the variable are ignored and
 logged once by name. No command, tool, endpoint or environment variable can
 configure the wrapper.
 
-A direct start has the usual ten-second health bound. A wrapped start allows
-two minutes for a person to unlock the tool. Starts are serialised per
+A direct start on Windows allows up to 20 seconds for the client's home permission
+check, then up to 30 seconds for spawn, the daemon's independent permission check,
+discovery and health, within a 60-second overall cap. These are ceilings: a
+healthy start returns as soon as `/health` answers. A timeout names the last
+stage the client can observe (its home check, waiting to spawn or waiting for
+health) and its elapsed time. The daemon logs completion of its own home
+permission check in `daemon.log`. Direct starts on other platforms retain the
+ten-second bound. A wrapped start retains its two-minute total bound for a person
+to unlock the tool. Starts are serialised per
 ShellPuppet home by a local listening endpoint. Another client waits for the
 pending start, including when it requested `--direct`. `daemon stop` waits for
 a pending start. `daemon restart` holds the start endpoint from before stopping
 until the replacement is healthy. It marks the old daemon as being replaced
 before stopping it, so new clients wait even while its health endpoint still
-answers. A peer waits for up to about 20 seconds for a direct restart (ten
-seconds to stop, then ten to start), or about 130 seconds with `startWith`
-(ten to stop, then two minutes to start). Other pending starts use the normal
-ten-second or two-minute bound. A failed wrapped start may add up to 15 seconds
+answers. A Windows peer waits for up to about 70 seconds for a direct restart
+(ten seconds to stop, then 60 to start), or about 130 seconds with `startWith`
+(ten to stop, then two minutes to start). Elsewhere the corresponding
+limits remain about 20 and 130 seconds. Other pending starts use the normal
+direct or wrapped bound. A failed wrapped start may add up to 15 seconds
 for cleanup while the start endpoint remains claimed. The caller's worst case
 is its fixed deadline plus 15 seconds when wrapper cleanup is needed: up to
 135 seconds for an ordinary wrapped start or 145 seconds for a wrapped restart.

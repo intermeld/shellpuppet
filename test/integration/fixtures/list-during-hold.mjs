@@ -6,7 +6,7 @@ import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // Start the ordinary CLI during the final part of the five-second hold.
-// Its one ten-second client deadline also pays for a real cold daemon start.
+// Its client deadline also pays for a real cold daemon start.
 const home = process.env.SHELLPUPPET_HOME;
 const hold = path.join(home, 'restart-hold.json');
 const expiresAt = JSON.parse(fs.readFileSync(hold, 'utf8')).expiresAt;
