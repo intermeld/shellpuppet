@@ -461,9 +461,17 @@ async function openCapturePage(cdp: DevTools, deadline: number,
     targetId = options.launchPage ? await capturePageTarget(cdp, first) : await create(first);
     sessionId = await prepare(first);
   } catch (error) {
-    if (!(error instanceof CaptureTimeout) || Date.now() >= deadline) throw error;
+    // The launch page is provisional. Under load Chromium can discard it just
+    // after announcing it, so attaching or enabling it fails immediately. No
+    // viewer grant has been used yet: prepare one fresh target before navigating.
+    const lostTarget = /No target with given id|Session with given id not found|Target closed|Inspected target navigated or closed/i
+      .test(String(error));
+    if (!(error instanceof CaptureTimeout || lostTarget) || Date.now() >= deadline) throw error;
     const replacement = await create(deadline);
-    if (targetId !== undefined) await cdp.send('Target.closeTarget', { targetId });
+    if (targetId !== undefined) {
+      await cdp.send('Target.closeTarget', { targetId }, undefined, Date.now() + 1_000)
+        .catch(() => undefined);
+    }
     targetId = replacement;
     sessionId = await prepare(deadline);
   }

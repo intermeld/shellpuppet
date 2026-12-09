@@ -7,6 +7,7 @@ import { captureViewer } from '../../src/daemon/screenshot.js';
 const commands: string[] = [];
 let navigationMs = 0;
 let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
+let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
 let created = 0;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
@@ -35,6 +36,11 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
     }));
     if (method === 'Target.createTarget') created++;
     if (stallCommand?.(method, sessionId)) return;
+    if (failCommand?.(method, params)) {
+      queueMicrotask(() => this.emit('message', JSON.stringify({ id,
+        error: { code: -32602, message: 'No target with given id' } })));
+      return;
+    }
     const delay = method === 'Page.navigate' ? navigationMs : params.expression === 'interaction' ? 8_000 : 0;
     if (method === 'Page.navigate') setTimeout(() => this.emit('message', JSON.stringify({
       method: 'Page.frameNavigated', sessionId, params: { frame: { loaderId: 'viewer' } },
@@ -45,7 +51,8 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
   }
 } }));
 
-beforeEach(() => { commands.length = 0; created = 0; navigationMs = 0; stallCommand = undefined; vi.useFakeTimers({ now: 0 }); });
+beforeEach(() => { commands.length = 0; created = 0; navigationMs = 0; stallCommand = undefined;
+  failCommand = undefined; vi.useFakeTimers({ now: 0 }); });
 afterEach(() => { vi.useRealTimers(); });
 
 it('replaces a blank target that never enables its page before navigating once', async () => {
@@ -65,6 +72,28 @@ it('uses the registered page even when discovery omits the command reply', async
   await vi.advanceTimersByTimeAsync(999);
   expect((await capture).probe).toBe(true);
   expect(created).toBe(0);
+});
+
+it('replaces a launch target discarded after discovery before using the viewer grant', async () => {
+  failCommand = (method, params) => method === 'Target.attachToTarget' && params.targetId === 'initial';
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000 });
+  await vi.advanceTimersByTimeAsync(999);
+  expect((await capture).probe).toBe(true);
+  expect(commands.filter(method => ['Target.attachToTarget', 'Target.createTarget', 'Target.closeTarget', 'Page.navigate'].includes(method)))
+    .toEqual(['Target.attachToTarget', 'Target.createTarget', 'Target.closeTarget',
+      'Target.attachToTarget', 'Page.navigate']);
+});
+
+it('does not repeat a caller setup error or navigate its one-use viewer grant', async () => {
+  const beforeNavigate = vi.fn(() => Promise.reject(new Error('fixture setup failed')));
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000,
+    beforeNavigate }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await capture).toContain('fixture setup failed');
+  expect(beforeNavigate).toHaveBeenCalledOnce();
+  expect(commands).not.toContain('Page.navigate');
 });
 
 it.each([true, false])('handles an unanswered navigation with replayable file set to %s', async replayableFile => {
