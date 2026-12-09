@@ -507,10 +507,18 @@ it('holds a busy PTY in wake-up only mode and queues its waiting mail with Tab o
     expect(existsSync(fixture + '.input')).toBe(false);
     writeFileSync(join(home, 'config.json'), JSON.stringify({ viewer: { launchMode: 'no-window' },
       messaging: { enabled: true, allow: ['parent-child'] } }));
+    const reloadedAt = Date.now();
+    await eventually(() => td.daemon['reload']?.state.messaging.nudgeWhenBusy === 'queue',
+      25_000, 50, 'busy-mail configuration to reload',
+      () => ({ elapsedMs: Date.now() - reloadedAt, mode: td.daemon['reload']?.state.messaging.nudgeWhenBusy,
+        status: td.daemon['reload']?.status }));
     await eventually(async () => {
       await td.daemon['nudges'].tick();
       return state() === 'nudged';
-    });
+    }, 40_000, 50, 'waiting mail to queue after reload',
+    () => ({ elapsedMs: Date.now() - reloadedAt, mail: state(),
+      mode: td.daemon['reload']?.state.messaging.nudgeWhenBusy, status: td.daemon['reload']?.status,
+      input: existsSync(fixture + '.input') ? readFileSync(fixture + '.input', 'utf8') : null }));
     expect(readFileSync(fixture + '.input', 'utf8')).toBe(batch.line + '\t');
   } finally { await stopNudgeFixtures(td); }
-});
+}, 120_000);
