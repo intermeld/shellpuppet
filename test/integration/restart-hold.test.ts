@@ -20,7 +20,8 @@ const markerEntry = path.join(repoRoot, 'test', 'integration', 'fixtures', 'daem
 const failureWrapper = path.join(repoRoot, 'test', 'fixtures', 'daemon-start-failure.mjs');
 const homes: string[] = [];
 const started = new Map<string, number>();
-const slowAcl = vi.hoisted(() => ({ enabled: false, delaySeconds: 6 }));
+const slowAcl = vi.hoisted(() => ({ enabled: false, delaySeconds: 6,
+  padToMs: undefined as number | undefined, calls: 0, realMs: 0, totalMs: 0 }));
 
 const spawnReports = vi.hoisted(() => [] as { pid?: number; command: string; args: readonly string[];
   code?: number | null; signal?: string | null; stderrPath: string }[]);
@@ -30,6 +31,23 @@ vi.mock('node:child_process', async (original) => {
   const path = await import('node:path');
   return { ...actual, execFileSync(command: string, args: string[], options: import('node:child_process').ExecFileSyncOptions) {
     if (slowAcl.enabled && options.env?.['SP_PRIVATE_HOME'] && args.at(-2) === '-EncodedCommand') {
+      slowAcl.calls++;
+      if (slowAcl.padToMs !== undefined) {
+        const began = Date.now();
+        try {
+          const result = actual.execFileSync(command, args, options);
+          if (slowAcl.calls === 1) {
+            slowAcl.realMs = Date.now() - began;
+            const remaining = slowAcl.padToMs - slowAcl.realMs;
+            if (remaining > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, remaining);
+            slowAcl.totalMs = Date.now() - began;
+          }
+          return result;
+        } catch (error) {
+          if (slowAcl.calls === 1) slowAcl.realMs = slowAcl.totalMs = Date.now() - began;
+          throw error;
+        }
+      }
       const script = Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
       args = [...args.slice(0, -1), Buffer.from(`Start-Sleep -Seconds ${String(slowAcl.delaySeconds)}\n` + script, 'utf16le').toString('base64')];
     }
@@ -115,13 +133,24 @@ describe('planned daemon restart hold', () => {
   it.runIf(process.platform === 'win32')('accepts a slow client permission check before starting the daemon', async () => {
     const value = home();
     slowAcl.enabled = true;
+    slowAcl.padToMs = 12_000;
+    slowAcl.calls = 0;
+    slowAcl.realMs = slowAcl.totalMs = 0;
     try {
       const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
       started.set(value, connection.pid);
       expect(connection.pid).toBe(readDaemonState(value)?.pid);
       expect(spawnReports).toHaveLength(1);
       expect(readLog(daemonLogPath(value))).toContain('daemon home permission check finished');
-    } finally { slowAcl.enabled = false; }
+      expect(slowAcl.totalMs).toBeGreaterThan(10_000);
+      expect(slowAcl.totalMs).toBeLessThan(20_000);
+    } catch (error) {
+      const detail = `client ACL check: real=${String(slowAcl.realMs)} ms, total=${String(slowAcl.totalMs)} ms, calls=${String(slowAcl.calls)}`;
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; ${detail}`, { cause: error });
+    } finally {
+      slowAcl.enabled = false;
+      slowAcl.padToMs = undefined;
+    }
   }, 60_000);
 
   it.runIf(process.platform === 'win32')('names the known health-wait stage and elapsed time on timeout', async () => {
