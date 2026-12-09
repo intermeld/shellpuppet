@@ -73,6 +73,24 @@ it('names the unanswered setup method without including its URL or parameters', 
     .toThrow(/^runner stalled: Page\.navigate unanswered$/);
 });
 
+it('reports a failed setup command and safe reason without its private parameters', async () => {
+  const secret = 'private-capture-marker';
+  vi.mocked(capture).mockRejectedValueOnce(new Error(
+    `Target.attachToTarget returned a DevTools error after 47 ms (900 ms remaining): ` +
+    `{"code":-32602,"message":"No target with given id ${secret}"}; ` +
+    `capture stage=page setup, elapsedMs=53, remainingMs=900, timings={}; ` +
+    `dashboard diagnostics: page did not answer`));
+  const error: unknown = await captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 10, height: 10 })
+    .catch((failure: unknown) => failure);
+  if (!(error instanceof Error)) throw new Error('Expected a capture failure.');
+  expect(error.message).not.toContain(secret);
+  expect(JSON.parse(error.message.slice(error.message.indexOf('{')))).toMatchObject({
+    stage: 'page setup',
+    setupFailure: { command: 'Target.attachToTarget', durationMs: 47, code: -32602, reason: 'target missing' },
+    page: { answered: false },
+  });
+});
+
 it('samples only the new profile and keeps the last matching browser reply', async () => {
   const root = mkdtempSync(join(tmpdir(), 'capture-monitor-'));
   const previous = 'shellpuppet-capture-AAAAAA';

@@ -85,6 +85,19 @@ function captureFacts(message: string) {
   const header = offset >= 0 ? message.slice(0, offset) : message;
   const start = header.lastIndexOf('; capture stage=');
   const metadata = start >= 0 ? header.slice(start) : '';
+  const failure = start >= 0 ? header.slice(0, start) : header;
+  const setupCommand = /\b(Target\.[A-Za-z]+|Page\.[A-Za-z]+|Emulation\.[A-Za-z]+|Network\.[A-Za-z]+) returned a DevTools error after (\d+) ms/.exec(failure);
+  const setupErrorCode = /"code":(-?\d+)/.exec(failure);
+  const navigationError = /The capture page navigation failed: (net::ERR_[A-Z_]+)/.exec(failure);
+  const setupFailure = setupCommand ? {
+    command: setupCommand[1], durationMs: Number(setupCommand[2]),
+    code: setupErrorCode ? Number(setupErrorCode[1]) : null,
+    reason: /No target with given id/i.test(failure) ? 'target missing'
+      : /Session with given id not found/i.test(failure) ? 'session missing'
+        : /Target closed|Inspected target navigated or closed/i.test(failure) ? 'target closed'
+          : 'DevTools error',
+  } : navigationError ? { command: 'Page.navigate', reason: navigationError[1] }
+    : undefined;
   const stage = /capture stage=(browser start|DevTools connection|page setup|readiness probe|interaction|read viewport rows|Page\.captureScreenshot),/.exec(metadata)?.[1];
   const timings: Record<string, number | null> = {};
   for (const match of metadata.matchAll(/\b(elapsedMs|remainingMs|browserReadyMs|navigationMs|setupMs|readyMs|browserExitCode|devToolsState)"?[:=](\d+|null)\b/g)) {
@@ -135,7 +148,7 @@ function captureFacts(message: string) {
       }
     } catch { /* A failed probe may have no structured reply. */ }
   }
-  return { stage, ...timings, browserSignal, page };
+  return { stage, ...timings, browserSignal, setupFailure, page };
 }
 
 /** Keep browser transport failures separate from assertions made by a responding page. */
