@@ -3,7 +3,8 @@
  * browser, are asked to make no background requests of their own (design §5,
  * and VISION's rule that nothing leaves the machine unless a human sends it or
  * switches it on). These pin that both launches pass the switches, by
- * recording what is spawned. Node stands in for the browser, so nothing opens.
+ * recording what is spawned. A child-process stand-in exits immediately, so
+ * nothing opens and process start-up cannot consume the test's budget.
  */
 
 import * as fs from 'node:fs';
@@ -18,10 +19,17 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
-    // Record the launch, then start a Node that exits at once in its place.
-    spawn: (command: string, args: readonly string[], options: object) => {
+    // This test checks arguments, so report a failed browser without starting
+    // another Node process whose cold start can exceed Vitest's own limit.
+    spawn: (command: string, args: readonly string[]) => {
       spawned.push({ command, args });
-      return actual.spawn(process.execPath, ['-e', ''], options);
+      const child = new actual.ChildProcess();
+      queueMicrotask(() => {
+        child.emit('spawn');
+        Object.defineProperty(child, 'exitCode', { value: 4 });
+        child.emit('exit', 4, null);
+      });
+      return child;
     },
   };
 });
