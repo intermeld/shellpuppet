@@ -1209,7 +1209,11 @@ describe('a profile that allows any local folder', () => {
     });
     request.write(body.slice(0, 1));
     request.flushHeaders();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The first byte must have reached the handler before shutdown starts.
+    // A delay only proves that the client wrote it, not that the server saw it.
+    await eventually(() => daemon.daemon['folderPickerHandlers'].size === 1, 15_000, 5,
+      'paused picker request to enter its handler',
+      () => ({ handlers: daemon.daemon['folderPickerHandlers'].size, starts }));
     const stopped = daemon.daemon.stop();
     request.end(body.slice(1));
     expect((await response).status).toBe(503);

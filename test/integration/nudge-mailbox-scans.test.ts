@@ -1,4 +1,4 @@
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
@@ -109,14 +109,22 @@ it('retains ownership of an exact untouched line across an empty input request',
   await expect.poll(f.input).toBe(mail.line + '\r\r');
   const empty = await api(f.td.port, f.td.token, '/sessions/' + f.session.id + '/input', { body: { data: '' } });
   expect(empty.status).toBe(200);
-  const later = await f.send();
   writeFileSync(f.file + '.accept', '');
   await f.confirmed(mail.id);
   await expect.poll(f.input).toBe(mail.line + '\r\r\r');
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
-  // Hold the next line until the daemon records its retry, even if the PTY paints slowly.
+  // Restore withholding before the second message can trigger a scan.
   unlinkSync(f.file + '.accept');
-  await f.unconfirmed(later.id);
+  expect(existsSync(f.file + '.accept')).toBe(false);
+  const later = await f.send();
+  await eventually(async () => {
+    if (!f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id))) await f.tick();
+    return f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id));
+  }, 40_000, 100, 'second mail to remain unconfirmed after its retry',
+  () => ({ audits: f.audit('nudge').concat(f.audit('nudge-unconfirmed')),
+    input: f.input(), pending: f.session.hasUnconfirmedMail,
+    accepted: existsSync(f.file + '.accept'),
+    states: f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]) }));
   await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r');
   writeFileSync(f.file + '.accept', '');
   await f.confirmed(later.id);
@@ -124,7 +132,7 @@ it('retains ownership of an exact untouched line across an empty input request',
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id], [later.id]]);
   await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r\r');
   expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
-});
+}, 90_000);
 
 it('names each ID marked by a confirmed nudge', async () => {
   const f = await mailFixture('ready');
