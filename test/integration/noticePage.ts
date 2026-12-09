@@ -10,6 +10,10 @@ const fixture = fileURLToPath(new URL('../fixtures/notice-repaint-tui.mjs', impo
 
 // Observe the public stream and the real pane. Each socket still talks to the test daemon.
 export const observeNotices = `(() => {
+  window.noticeVisibility = [{ at: performance.now(), state: document.visibilityState }];
+  document.addEventListener('visibilitychange', () => {
+    window.noticeVisibility.push({ at: performance.now(), state: document.visibilityState });
+  });
   localStorage.setItem('shellpuppet.dashboard', JSON.stringify({ autoFit: false, mode: 'grid' }));
   window.streams = new Map();
   window.terminals = new Map();
@@ -56,7 +60,9 @@ export const observeNotices = `(() => {
 
 export async function withNoticePage(browser: string, mode: string,
   interact: (page: NoticePage, ids: string[], input: (key: string) => Promise<void>, listSessions: () => Promise<FeedSummary[]>) => Promise<unknown>,
-  { count = 1, rows = 24, before = '' } = {}) {
+  { count = 1, rows = 24, before = '', failureFacts, initialLower = false }: { count?: number; rows?: number; before?: string;
+    initialLower?: boolean;
+    failureFacts?: () => object } = {}) {
   let dashboardUrl: string | undefined;
   const td = await startTestDaemon({ promptScanIntervalMs: 100, promptStallMs: 300,
     launcher: url => {
@@ -68,7 +74,7 @@ export async function withNoticePage(browser: string, mode: string,
     const ids: string[] = [];
     for (let i = 0; i < count; i++) {
       const started = await api(td.port, td.token, '/sessions', { body: {
-        command: process.execPath, args: [fixture, String(rows)], cols: 80, rows,
+        command: process.execPath, args: [fixture, String(rows), initialLower ? 'lower' : 'upper'], cols: 80, rows,
         shell: false, hold: true, openViewer: false,
       } });
       expect(started.status).toBe(200);
@@ -95,7 +101,7 @@ export async function withNoticePage(browser: string, mode: string,
       drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 90_000,
       beforeNavigateScript: observeNotices + ';' + before,
       probe: `${JSON.stringify(ids)}.every(id => terminals.has(id) && streams.get(id)?.prompt && !parts(id).button.hidden)`,
-      failureFacts: () => ({ interactionTimeout }),
+      failureFacts: () => ({ interactionTimeout, ...failureFacts?.() }),
       interact: async page => {
         try { return await interact(page, ids, input, listSessions); }
         catch (error) {
