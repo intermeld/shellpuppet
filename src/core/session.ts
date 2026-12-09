@@ -931,6 +931,8 @@ export class Session implements WaitTarget {
   private inputHoldForSubmit = false;
   /** Viewer frames awaiting the serial write chain, including a paste in progress. */
   private queuedViewerFrames = 0;
+  /** Queued human input; terminal reports keep FIFO order but never cancel Enter. */
+  private queuedHumanInputFrames = 0;
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
   private inputFailure: Error | null = null;
   private lastChange = Date.now();
@@ -1463,14 +1465,18 @@ export class Session implements WaitTarget {
       if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
         this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
       }
-    }, true);
+    }, true, !terminalReport && data.length > 0);
   }
 
-  private queueInput<T>(write: () => T | Promise<T>, viewerFrame = false): Promise<T> {
+  private queueInput<T>(write: () => T | Promise<T>, viewerFrame = false, humanInput = false): Promise<T> {
     if (viewerFrame) this.queuedViewerFrames++;
+    if (humanInput) this.queuedHumanInputFrames++;
     const queued = this.writeChain.then(async () => {
       try { return await write(); }
-      finally { if (viewerFrame) this.queuedViewerFrames--; }
+      finally {
+        if (viewerFrame) this.queuedViewerFrames--;
+        if (humanInput) this.queuedHumanInputFrames--;
+      }
     });
     this.writeChain = queued.then(() => undefined, () => undefined);
     return queued;
@@ -1534,7 +1540,9 @@ export class Session implements WaitTarget {
     const delayedSubmit = this.delayedSubmission(data) || options.submitMode === 'on' ||
       (options.submitMode === 'auto' && this.autoSubmitEligible());
     if (delayedSubmit) this.submissionsQueued++;
+    const queuedHumanInput = options.humanInput === true && options.terminalReport !== true && data.length > 0;
     if (options.humanInput === true) this.queuedViewerFrames++;
+    if (queuedHumanInput) this.queuedHumanInputFrames++;
     const queued = this.writeChain.then(async () => {
       if (options.submitMode === 'auto') this.refuseIfEnded();
       const result: TypedWriteResult = { before: '', submitRetried: false };
@@ -1559,8 +1567,16 @@ export class Session implements WaitTarget {
     // The chain must survive a failed write, or one rejection would wedge every
     // subsequent write on this session.
     this.writeChain = queued.then(
-      () => { if (delayedSubmit) this.submissionsQueued--; if (options.humanInput === true) this.queuedViewerFrames--; },
-      () => { if (delayedSubmit) this.submissionsQueued--; if (options.humanInput === true) this.queuedViewerFrames--; },
+      () => {
+        if (delayedSubmit) this.submissionsQueued--;
+        if (options.humanInput === true) this.queuedViewerFrames--;
+        if (queuedHumanInput) this.queuedHumanInputFrames--;
+      },
+      () => {
+        if (delayedSubmit) this.submissionsQueued--;
+        if (options.humanInput === true) this.queuedViewerFrames--;
+        if (queuedHumanInput) this.queuedHumanInputFrames--;
+      },
     );
     return queued;
   }
@@ -2169,10 +2185,10 @@ export class Session implements WaitTarget {
 
   /** A paste is ready only after its draft has appeared and output has settled. */
   private typedSubmitInterrupted(bodyInputVersion: number, queuedInputVersion: number): boolean {
-    // A later tool write remains in the chain after this Enter. A viewer frame
-    // must cancel it now, including a paste still waiting in that chain.
+    // A later tool write remains in the chain after this Enter. Queued human
+    // input must cancel it now; a terminal report only keeps its FIFO place.
     return this.inputVersion !== bodyInputVersion ||
-      (this.queuedViewerFrames > 0 && this.inputQueueVersion !== queuedInputVersion);
+      (this.queuedHumanInputFrames > 0 && this.inputQueueVersion !== queuedInputVersion);
   }
 
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
