@@ -2,8 +2,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopEntry, installDesktopShortcut, parseShellLink, shellLink, uninstallDesktopShortcut } from '../../src/cli/desktopShortcut.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
 
 const folders: string[] = [];
 afterEach(() => { for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true }); });
@@ -57,11 +62,17 @@ describe('desktop shortcut', () => {
     expect(entry).toContain(String.raw`Path=\s/tmp/name\s` + '\n');
     expect(entry).toContain(String.raw`Icon=/tmp/icon\s` + '\n');
   });
-  it('refuses Windows targets it cannot express', () => {
+  it('refuses Windows targets it cannot express before querying the volume', () => {
     const base = { arguments: 'desktop', workingDirectory: String.raw`C:\work\example`, icon: String.raw`C:\icon.ico`, description: 'Start', showCommand: 7 };
-    expect(() => shellLink({ ...base, target: String.raw`\\long-server-name\long-share-name\node.exe` })).toThrow(/local drive letter/);
     const long = 'C:' + String.fromCharCode(92) + Array.from({ length: 130 }, () => 'a'.repeat(250)).join(String.fromCharCode(92)) + String.fromCharCode(92) + 'node.exe';
-    expect(() => shellLink({ ...base, target: long })).toThrow(/too long/);
+    const stat = vi.mocked(fs.statSync).mockClear().mockImplementation(() => { throw new Error('unexpected volume query'); });
+    try {
+      expect(() => shellLink({ ...base, target: String.raw`\\long-server-name\long-share-name\node.exe` })).toThrow(/local drive letter/);
+      expect(() => shellLink({ ...base, target: long })).toThrow(/too long/);
+      expect(stat).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it.runIf(process.platform === 'win32')('resolves Windows targets through both Shell Link readers', () => {
