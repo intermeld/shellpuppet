@@ -199,6 +199,23 @@ it('cancels direct Enter as soon as a large viewer paste is queued', async () =>
   expect(f.writes).toEqual([line, paste.slice(0, 1_024), paste.slice(1_024)]);
 }, 10_000);
 
+it('keeps direct Enter before a queued tool write and binary terminal report', async () => {
+  const line = 'i'.repeat(350);
+  const mouse = Buffer.from([27, 91, 77, 32, 33, 33]);
+  const f = fixture(80, data => {
+    if (data === line) void f.paint(line);
+    if (data === '\r') void f.paint('');
+  });
+  await f.paint('');
+  const submit = f.session.writeWithResult(line, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  const tool = f.session.write('tool');
+  const report = f.session.writeBinary(mouse, { terminalReport: true });
+  await submit;
+  await Promise.all([tool, report]);
+  expect(f.writes).toEqual([line, '\r', 'tool', mouse.toString()]);
+}, 10_000);
+
 it.each([
   ['text', 'x', false], ['Enter', '\r', false], ['Escape', '\x1b', true], ['Ctrl+C', '\x03', true],
 ] as const)('preserves a queued viewer paste before a later %s key', async (_name, key, binary) => {
