@@ -37,7 +37,7 @@ function browserStarts(): void {
     const child = new ChildProcess();
     queueMicrotask(() => {
       child.emit('spawn');
-      child.emit('exit', 0, null);
+      child.emit('exit', 4, null);
     });
     return child;
   });
