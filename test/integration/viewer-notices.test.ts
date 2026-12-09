@@ -267,19 +267,47 @@ it('scrolls upper, lower and partly visible options with a desktop wheel in the 
 
 it('keeps the notice and page in place when tabbing into an oversized terminal', async context => {
   if (!browser) { context.skip(); return; }
-  const result = await withNoticePage(browser, 'viewer', async (page, ids, input) => {
+  // Start with the lower prompt so a redraw cannot retract the notice between focus and Tab.
+  let phase = 'open viewer';
+  let observed: unknown = null;
+  let beforeTab: unknown = null;
+  const result = await withNoticePage(browser, 'viewer', async (page, ids) => {
+    const cpuRate = Number(process.env['SP_NOTICE_CPU_RATE'] || '1');
+    if (cpuRate > 1) await page.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
     await page.evaluate(`void Object.assign(window, parts(${JSON.stringify(ids[0])}))`);
-    await input('b');
-    await eventually(async () => await page.evaluate("term.buffer.active.cursorY === 149 && term.buffer.active.getLine(149)?.translateToString().includes('Reject')") === true);
+    phase = 'initial lower terminal paint';
+    await eventually(async () => {
+      observed = await page.evaluate(`({ rows: term.rows, cursorY: term.buffer.active.cursorY,
+        rejectAtLastRow: term.buffer.active.getLine(149)?.translateToString().includes('Reject'),
+        socketOpen: socket.readyState === WebSocket.OPEN, visibility: document.visibilityState,
+        visibilityChanges: window.noticeVisibility })`);
+      const state = observed as { cursorY: number; rejectAtLastRow: boolean };
+      return state.cursorY === 149 && state.rejectAtLastRow;
+    }, 15_000, 50, 'initial lower terminal paint');
+    phase = 'focus notice';
     await page.evaluate('button.focus()');
+    beforeTab = await page.evaluate(`({ buttonFocused: document.activeElement === button,
+      textareaFocused: document.activeElement === term.textarea, buttonHidden: button.hidden,
+      socketOpen: socket.readyState === WebSocket.OPEN, hasFocus: document.hasFocus(),
+      visibility: document.visibilityState, visibilityChanges: window.noticeVisibility })`);
+    expect(beforeTab).toMatchObject({ buttonFocused: true, buttonHidden: false, hasFocus: true, visibility: 'visible' });
     const oversized = await page.evaluate("term.element.querySelector('.xterm-screen').getBoundingClientRect().height > document.getElementById('wrap').clientHeight");
     const position = () => page.evaluate(`[scrollX, scrollY, document.body.scrollTop, button.getBoundingClientRect().top,
       stack.getBoundingClientRect().top, stack.getBoundingClientRect().bottom]`);
     const before = await position();
+    phase = 'Tab into terminal';
     await key(page, 'Tab', 'Tab', 9);
-    await eventually(async () => await page.evaluate('document.activeElement === term.textarea') === true);
+    await eventually(async () => {
+      observed = await page.evaluate(`({ buttonFocused: document.activeElement === button,
+        textareaFocused: document.activeElement === term.textarea, bodyFocused: document.activeElement === document.body,
+        hasFocus: document.hasFocus(), visibility: document.visibilityState,
+        visibilityChanges: window.noticeVisibility,
+        activeTag: document.activeElement?.tagName, activeId: document.activeElement?.id })`);
+      return (observed as { textareaFocused: boolean }).textareaFocused;
+    }, 15_000, 50, 'Tab into terminal');
     return { oversized, before, after: await position() };
-  }, { rows: 150 }) as { oversized: boolean; before: number[]; after: number[] };
+  }, { rows: 150, initialLower: true,
+    failureFacts: () => ({ phase, observed, beforeTab }) }) as { oversized: boolean; before: number[]; after: number[] };
   expect(result.oversized).toBe(true);
   expect(result.after).toEqual(result.before);
 }, 230_000);

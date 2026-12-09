@@ -2,7 +2,7 @@
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const rows = Number(process.argv[2] ?? 24);
-let lower = false;
+let lower = process.argv[3] === 'lower';
 let question = 'Allow this command to run?';
 function draw() {
   const start = lower ? rows - 3 : 1;
