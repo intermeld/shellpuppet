@@ -86,6 +86,7 @@ interface MailAttempt extends MailNudge {
   startedQueued: boolean;
   queued: boolean;
   editRevision: number;
+  queuedInputVersion: number;
   placeholdersBefore?: ReadonlySet<string>;
   suggestionBeforePaste?: string;
   needsDraft: boolean;
@@ -898,6 +899,9 @@ export class Session implements WaitTarget {
   private outputVersion = 0;
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
+  /** A timed-out attempt may still own the untouched editor until it is cleared. */
+  private expiredMail?: MailAttempt;
+  private expiredMailClearOutput?: number;
   /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
   private mailSlotTimedOut = false;
   /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
@@ -1484,6 +1488,8 @@ export class Session implements WaitTarget {
 
   private notePersonInput(data: string | Buffer): void {
     this.lastMail = undefined;
+    this.expiredMail = undefined;
+    this.expiredMailClearOutput = undefined;
     if (!this.unconfirmedNudge?.receiptOnly) this.expireMail('other-input-arrived');
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
@@ -1598,6 +1604,10 @@ export class Session implements WaitTarget {
     return attempt !== undefined && (attempt.receiptOnly === true || attempt.editRevision === this.promptInputRevision);
   }
 
+  get hasOwnedExpiredMail(): boolean {
+    return this.expiredMail !== undefined && this.expiredMail.editRevision === this.promptInputRevision;
+  }
+
   get hasStaleMail(): boolean {
     const last = this.lastMail;
     return last !== undefined && last.editRevision === this.promptInputRevision && last.finished?.() === true;
@@ -1612,6 +1622,9 @@ export class Session implements WaitTarget {
   private expireMail(reason: string): void {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
+    if (attempt && (reason === 'confirmation-timeout' || reason === 'renderer-timeout') &&
+      attempt.editRevision === this.promptInputRevision && attempt.queuedInputVersion === this.inputQueueVersion &&
+      !attempt.cancelled) this.expiredMail = attempt;
     attempt?.report?.('nudge-expired', attempt.queued, reason);
   }
 
@@ -1623,7 +1636,7 @@ export class Session implements WaitTarget {
     if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
       return Promise.resolve({ outcome: 'unknown' });
     }
-    if (batch && !this.hasUnconfirmedMail && !this.hasStaleMail) {
+    if (batch && !this.hasUnconfirmedMail && !this.hasStaleMail && !this.expiredMail) {
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
       if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason });
     }
@@ -1675,6 +1688,37 @@ export class Session implements WaitTarget {
     if (await this.flushMailBefore(deadline) !== this.outputVersion) {
       if (this.unconfirmedNudge && performance.now() >= this.unconfirmedNudge.expiresAt) this.expireMail('renderer-timeout');
       return { outcome: 'wait', reason: 'renderer-timeout' };
+    }
+    if (this.expiredMail) {
+      const owned = this.expiredMail;
+      if (owned.editRevision !== this.promptInputRevision || owned.queuedInputVersion !== this.inputQueueVersion) {
+        this.expiredMail = undefined;
+        this.expiredMailClearOutput = undefined;
+      }
+      else {
+        const composer = this.mailComposer(owned);
+        if (this.expiredMailClearOutput !== undefined && this.outputVersion === this.expiredMailClearOutput) {
+          return { outcome: 'wait', reason: 'expired-line-clearing' };
+        }
+        if (composer.empty && !composer.ownDraft) {
+          this.expiredMail = undefined;
+          this.expiredMailClearOutput = undefined;
+          this.lastMail = undefined;
+        } else if (this.expiredMailClearOutput !== undefined) {
+          return { outcome: 'wait', reason: 'expired-line-clearing' };
+        } else if (composer.exact && composer.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+          // The key may have been missed. Clear only the exact line we typed;
+          // later mail can use the empty composer after its repaint.
+          const clearOutput = this.outputVersion;
+          this.pty.write('\x15');
+          this.expiredMailClearOutput = clearOutput;
+          this.reportInputRevision++;
+          owned.report?.('nudge-clear-sent', owned.queued, 'expired-line');
+          return { outcome: 'wait', reason: 'expired-line-cleared' };
+        } else {
+          return { outcome: 'wait', reason: 'expired-line' };
+        }
+      }
     }
     if (!this.hasUnconfirmedMail) this.expireMail('other-input-arrived');
     let previous = this.unconfirmedNudge;
@@ -1755,6 +1799,7 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
+        queuedInputVersion: this.inputQueueVersion,
         typedAtOutput: this.outputVersion, expiresAt: performance.now() + MAIL_PENDING_MS,
         placeholdersBefore, needsDraft, suggestionBeforePaste: state.suggestion, audited: false };
       let typedChars = 0;

@@ -3276,7 +3276,7 @@ export class Daemon {
 
     const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
       .filter(entry => entry.state === 'waiting');
-    if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasStaleMail) return 'done';
+    if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasOwnedExpiredMail && !session.hasStaleMail) return 'done';
     const selected = buildNudgeBatch(waiting);
     const batch = confirmOnly ? null : {
       ...selected,
@@ -3345,8 +3345,9 @@ export class Daemon {
       }
       this.pendingSchedules.delete(schedule.name);
     }
-    if (session.hasUnconfirmedMail) await this.deliverNudge(session.id, undefined, true);
-    if (session.hasUnconfirmedMail || (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
+    if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail) await this.deliverNudge(session.id, undefined, true);
+    if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail ||
+      (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
     }
     try {
