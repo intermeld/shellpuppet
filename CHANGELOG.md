@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.14] - 2026-12-09
+
+Mailbox nudges recover after an unconfirmed attempt and record why later mail waits, and long prompts that wrap are submitted while the screen repaints. Daemon record cleanup no longer races a starting daemon, Claude Code copy reaches the clipboard reliably, and dashboards recover from failed asset loads.
+
 ### Fixed
 
 - Long prompts that wrap in an agent's input box are now submitted even while status lines repaint, and stopped deliveries are shown on the dashboard.
