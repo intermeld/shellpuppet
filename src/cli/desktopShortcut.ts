@@ -63,6 +63,8 @@ function targetIdList(target: string): Buffer {
 /** MS-SHLLINK: header, target ID list, local LinkInfo, Unicode StringData and terminal block. */
 export function shellLink(fields: ShortcutFields): Buffer {
   if (!path.win32.isAbsolute(fields.target)) throw new Error('The shortcut target must be absolute.');
+  // Reject unrepresentable targets before a volume query can contact a network share.
+  const idList = targetIdList(fields.target);
   const header = Buffer.alloc(0x4c);
   header.writeUInt32LE(0x4c, 0);
   LINK_CLSID.copy(header, 4);
@@ -90,7 +92,7 @@ export function shellLink(fields: ShortcutFields): Buffer {
   info.writeUInt32LE(0x24 + volumeData.length + base.length, 24);
   info.writeUInt32LE(0x24 + volumeData.length + base.length + suffix.length, 28);
   info.writeUInt32LE(0x24 + volumeData.length + base.length + suffix.length + baseWide.length, 32);
-  return Buffer.concat([header, targetIdList(fields.target), info, volumeData, base, suffix, baseWide, suffixWide,
+  return Buffer.concat([header, idList, info, volumeData, base, suffix, baseWide, suffixWide,
     stringData(fields.description), stringData(fields.workingDirectory),
     stringData(fields.arguments), stringData(fields.icon), Buffer.alloc(4)]);
 }

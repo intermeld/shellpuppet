@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Windows desktop shortcuts reject unsupported targets before looking up their volume, avoiding a wait for an unreachable network share.
 - A system browser opener that starts slowly now gets its full interval to report whether it opened the viewer.
 
 ## [0.5.14] - 2026-12-09
