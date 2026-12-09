@@ -296,7 +296,7 @@ describe('shellpuppet CLI', () => {
       expect(hidden.stdout).toContain('WAITING');
       expect(hidden.stdout).not.toContain(question);
       const screenshot = await cli('screenshot', id, '--hide-reasoning');
-      expect(screenshot.code).toBe(2);
+      expect(screenshot.code, whatHappened(screenshot)).toBe(2);
       expect(screenshot.stderr).toContain('no agent signature');
     } finally {
       await cli('kill', id);
@@ -622,9 +622,10 @@ describe('shellpuppet CLI', () => {
   });
 
   it('usage errors exit 2 with help pointers', async () => {
-    expect((await cli('bogus-verb')).code).toBe(2);
-    expect((await cli('snap')).code).toBe(2);
-    expect((await cli('daemon', 'bogus')).code).toBe(2);
+    for (const args of [['bogus-verb'], ['snap'], ['daemon', 'bogus']]) {
+      const result = await cli(...args);
+      expect(result.code, whatHappened(result)).toBe(2);
+    }
     const help = await cli('help');
     expect(help.code, whatHappened(help)).toBe(0);
     expect(help.stdout).toContain('Usage:');
