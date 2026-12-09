@@ -14,9 +14,11 @@ import { WRAPPED_START_IPC } from './wrappedStart.js';
 async function main(): Promise<void> {
   assertNodeVersion();
   removeClaimCredentials(process.env);
+  const home = shellpuppetHome();
   const supervised = process.env[WRAPPED_START_IPC] === '1' && process.send !== undefined;
   delete process.env[WRAPPED_START_IPC];
-  const { daemon, logger } = await Daemon.standalone(shellpuppetHome(), supervised);
+  const { daemon, logger } = await Daemon.standalone(home, supervised);
+  logger.info('daemon home permission check finished; starting discovery and health');
 
   const shutdown = (signal: string): void => {
     logger.info('signal received, shutting down', { signal });

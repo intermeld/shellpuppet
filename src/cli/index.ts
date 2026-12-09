@@ -1363,7 +1363,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       return;
     }
     case 'restart': {
-      const connection = await withDaemonStartLock({ logger: stderrLogger }, async (lock) => {
+      const connection = await withDaemonStartLock({ logger: stderrLogger, direct }, async (lock) => {
         const home = shellpuppetHome();
         clearRestartHold(home);
         const record = inspectDaemonState(home);
@@ -1378,8 +1378,9 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         }
         // Publish the daemon being replaced before the shutdown request. Peers
         // can still see its healthy port until the stop completes.
+        const startMode = daemonStartMode(home, direct);
         writeRestartHold(home, 140, { ...(existing.instanceId === undefined ? {} : { instanceId: existing.instanceId }),
-          pid: existing.pid, port: existing.port, startMode: daemonStartMode(home, direct) });
+          pid: existing.pid, port: existing.port, startMode });
         try {
           await stopRunning(existing);
           return await ensureDaemon({ logger: stderrLogger, direct }, lock);

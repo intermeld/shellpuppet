@@ -123,9 +123,13 @@ is killed.
 in parallel; two clients may both find no daemon. Only the lock holder spawns.
 The other waits for a healthy daemon rather than starting another wrapper. The rule:
 
-> After spawning, poll `GET /health` (cap ~10 s direct, two minutes wrapped). **A healthy `/health` response is
+> After spawning, poll `GET /health` (on Windows, a 20 s client permission check and up to 30 s from that check to health, within a 60 s direct-start cap; elsewhere, about 10 s direct; two minutes overall for a wrapped start). **A healthy `/health` response is
 > success regardless of what happened to the process you spawned.** Only report failure
 > when the poll times out.
+
+Windows timeout messages name the client's last observable stage: its home
+permission check, waiting to spawn, or waiting for health. The daemon logs
+completion of its independent home permission check in `daemon.log`.
 
 After binding its HTTP listener, the daemon claims the private home by renaming
 a non-empty directory to `daemon-owner`. Its single empty file identifies the

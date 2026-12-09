@@ -147,7 +147,7 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
   files?: string[]): WindowsHome & { launcher?: string } {
   const powershell = systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe');
   try {
-    const timeout = Math.min(15_000, deadline - Date.now());
+    const timeout = Math.min(20_000, deadline - Date.now());
     if (timeout <= 0) throw new Error('Home permission check deadline expired.');
     const script = launchHome === undefined ? windowsAclScript :
       '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' + windowsAclScript + reserveWindowsLauncher;

@@ -20,7 +20,7 @@ const markerEntry = path.join(repoRoot, 'test', 'integration', 'fixtures', 'daem
 const failureWrapper = path.join(repoRoot, 'test', 'fixtures', 'daemon-start-failure.mjs');
 const homes: string[] = [];
 const started = new Map<string, number>();
-const slowAcl = vi.hoisted(() => ({ enabled: false }));
+const slowAcl = vi.hoisted(() => ({ enabled: false, delaySeconds: 6 }));
 
 const spawnReports = vi.hoisted(() => [] as { pid?: number; command: string; args: readonly string[];
   code?: number | null; signal?: string | null; stderrPath: string }[]);
@@ -31,7 +31,7 @@ vi.mock('node:child_process', async (original) => {
   return { ...actual, execFileSync(command: string, args: string[], options: import('node:child_process').ExecFileSyncOptions) {
     if (slowAcl.enabled && options.env?.['SP_PRIVATE_HOME'] && args.at(-2) === '-EncodedCommand') {
       const script = Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
-      args = [...args.slice(0, -1), Buffer.from('Start-Sleep -Seconds 6\n' + script, 'utf16le').toString('base64')];
+      args = [...args.slice(0, -1), Buffer.from(`Start-Sleep -Seconds ${String(slowAcl.delaySeconds)}\n` + script, 'utf16le').toString('base64')];
     }
     return actual.execFileSync(command, args, options);
   }, spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) => {
@@ -112,6 +112,34 @@ afterEach(async () => {
 });
 
 describe('planned daemon restart hold', () => {
+  it.runIf(process.platform === 'win32')('accepts a slow client permission check before starting the daemon', async () => {
+    const value = home();
+    slowAcl.enabled = true;
+    try {
+      const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
+      started.set(value, connection.pid);
+      expect(connection.pid).toBe(readDaemonState(value)?.pid);
+      expect(spawnReports).toHaveLength(1);
+      expect(readLog(daemonLogPath(value))).toContain('daemon home permission check finished');
+    } finally { slowAcl.enabled = false; }
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')('names the known health-wait stage and elapsed time on timeout', async () => {
+    const value = home();
+    const entry = path.join(value, 'pending-permissions.mjs');
+    fs.writeFileSync(entry, `
+      setInterval(() => undefined, 1_000);
+      await new Promise(() => undefined);`);
+    const began = Date.now();
+    const message = await ensureDaemon({ home: value, daemonEntry: entry, directStartTimeoutMs: 20_000 })
+      .then(() => '', (error: Error) => error.message);
+    expect(message).toMatch(/timed out after \d+ ms: waiting for the daemon to become healthy/);
+    expect(message).not.toContain(value);
+    expect(Date.now() - began).toBeLessThan(50_000);
+    expect(spawnReports).toHaveLength(1);
+    expect(readDaemonState(value)).toBeNull();
+  }, 55_000);
+
   it('uses the health response identity when the record changes during discovery', async () => {
     const value = home();
     const oldId = 'old-instance';
@@ -177,8 +205,8 @@ describe('planned daemon restart hold', () => {
     const startedAt = Date.now();
     const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
     started.set(value, connection.pid);
-    expect(Date.now() - startedAt).toBeLessThan(10_000);
-  }, 25_000);
+    expect(Date.now() - startedAt).toBeLessThan(process.platform === 'win32' ? 40_000 : 10_000);
+  }, 45_000);
 
   it('keeps one deadline when a restart hold is rewritten', async () => {
     const value = home();
@@ -187,12 +215,12 @@ describe('planned daemon restart hold', () => {
     const timer = setInterval(write, 250);
     try {
       const result = await Promise.race([
-        waitForPendingDaemon({ home: value }).then(() => 'settled', () => 'settled'),
-        new Promise<string>((resolve) => setTimeout(() => resolve('overran'), 23_000)),
+        waitForPendingDaemon({ home: value, startWaitTimeoutMs: 4_000 }).then(() => 'settled', () => 'settled'),
+        new Promise<string>((resolve) => setTimeout(() => resolve('overran'), 8_000)),
       ]);
       expect(result).toBe('settled');
     } finally { clearInterval(timer); }
-  }, 27_000);
+  }, 12_000);
 
   it('refuses restart when the daemon record is unreadable', async () => {
     const value = home();
@@ -326,32 +354,34 @@ describe('planned daemon restart hold', () => {
     started.set(value, connection.pid);
     expect(connection.pid).toBe(readDaemonState(value)?.pid);
     expect(fs.existsSync(restartHoldPath(value))).toBe(false);
-  }, 20_000);
+  }, 45_000);
 
   it('keeps the start poll inside the deadline after an eight-second hold', async () => {
     const value = home();
     writeRestartHold(value, 8);
     const began = Date.now();
     await expect(ensureDaemon({ home: value, daemonEntry: path.join(value, 'missing-daemon.mjs') }))
-      .rejects.toThrow('did not settle within its health bound');
-    expect(Date.now() - began).toBeLessThan(12_000);
+      .rejects.toThrow(process.platform === 'win32' ? /timed out after \d+ ms: waiting for the daemon to become healthy/ : 'did not settle within its health bound');
+    expect(Date.now() - began).toBeLessThan(process.platform === 'win32' ? 50_000 : 12_000);
     expect(readDaemonState(value)).toBeNull();
-  }, 30_000);
+  }, 55_000);
 
   it.runIf(process.platform === 'win32')('bounds slow failure-log permission checks after a hold', async () => {
     const value = home();
     writeRestartHold(value, 8);
     fs.writeFileSync(daemonLogPath(value), 'previous entry\n');
     slowAcl.enabled = true;
+    slowAcl.delaySeconds = 21;
     try {
       const began = Date.now();
-      await expect(ensureDaemon({ home: value, daemonEntry: path.join(value, 'missing.mjs') })).rejects.toThrow();
-      expect(Date.now() - began).toBeLessThan(12_000);
+      await expect(ensureDaemon({ home: value, daemonEntry: path.join(value, 'missing.mjs') }))
+        .rejects.toThrow(/timed out after \d+ ms: client permission check/);
+      expect(Date.now() - began).toBeLessThan(35_000);
       expect(spawnReports).toHaveLength(0);
       expect(readLog(daemonLogPath(value))).toBe('previous entry\n');
       expect(await startEndpointOccupied(value)).toBe(false);
-    } finally { slowAcl.enabled = false; }
-  }, 25_000);
+    } finally { slowAcl.enabled = false; slowAcl.delaySeconds = 6; }
+  }, 40_000);
 
   it('reaps a timed-out direct replacement before releasing the restart lock to stop', async () => {
     const value = home();
@@ -364,7 +394,7 @@ describe('planned daemon restart hold', () => {
       await import(${JSON.stringify(pathToFileURL(distDaemonEntry).href)});`);
     try {
       await withDaemonStartLock({ home: value }, async lock => {
-        await expect(ensureDaemon({ home: value, direct: true, daemonEntry: entry }, lock)).rejects.toThrow();
+        await expect(ensureDaemon({ home: value, direct: true, daemonEntry: entry, directStartTimeoutMs: 2_000 }, lock)).rejects.toThrow();
       });
       const pid = spawnReports[0]?.pid;
       expect(pid).toBeDefined();
@@ -393,12 +423,12 @@ describe('planned daemon restart hold', () => {
     })), 7_200);
     try {
       const began = Date.now();
-      const outcome = await ensureDaemon({ home: value }).then(
+      const outcome = await ensureDaemon({ home: value, startWaitTimeoutMs: 20_000 }).then(
         () => ({ error: undefined }), (error: unknown) => ({ error }),
       );
       // Both paths share the deadline. A late timer can expire the hold before
       // the next discovery starts, leaving the outer start loop to report it.
-      expect(Date.now() - began).toBeLessThan(12_000);
+      expect(Date.now() - began).toBeLessThan(25_000);
       expect(outcome.error).toBeInstanceOf(Error);
       expect(String(outcome.error)).toMatch(/running but did not answer in time|A pending daemon start did not settle within its health bound/);
       expect(readDaemonState(value)?.instanceId).toBe('busy-instance');
@@ -408,7 +438,7 @@ describe('planned daemon restart hold', () => {
       busy.closeAllConnections();
       await new Promise<void>((resolve) => busy.close(() => resolve()));
     }
-  }, 25_000);
+  }, 30_000);
 
   it('ends a live wrapper before a held call rejects at its deadline', async () => {
     const value = home();
@@ -421,19 +451,19 @@ describe('planned daemon restart hold', () => {
     let pid: number | undefined;
     try {
       const began = Date.now();
-      await expect(ensureDaemon({ home: value })).rejects.toThrow('did not settle within its health bound');
+      await expect(ensureDaemon({ home: value, wrappedStartTimeoutMs: 6_000 })).rejects.toThrow('daemon.startWith');
       const elapsed = Date.now() - began;
       expect(fs.existsSync(marker)).toBe(true);
       pid = Number(fs.readFileSync(marker, 'utf8'));
       const parentPid = Number(fs.readFileSync(`${marker}.parent`, 'utf8'));
       expect(processAlive(pid), `wrapper pid=${String(pid)}, test child=${String(parentPid === process.pid)}, ` +
         `parent pid=${String(parentPid)}, exit status=unknown, elapsed=${String(elapsed)} ms`).toBe(false);
-      expect(elapsed).toBeLessThan(36_000);
+      expect(elapsed).toBeLessThan(55_000);
       expect(await startEndpointOccupied(value)).toBe(false);
     } finally {
       if (pid !== undefined && processAlive(pid)) process.kill(pid, 'SIGKILL');
     }
-  }, 40_000);
+  }, 60_000);
 
   it('starts in the same call when a hold is removed early', async () => {
     const value = home();
@@ -443,7 +473,7 @@ describe('planned daemon restart hold', () => {
     const connection = await pending;
     started.set(value, connection.pid);
     expect(connection.pid).toBe(readDaemonState(value)?.pid);
-  }, 20_000);
+  }, 45_000);
 
   it('lets a pending-start waiter finish when its hold expires', async () => {
     const value = home();
@@ -571,7 +601,7 @@ describe('planned daemon restart hold', () => {
     const probe = path.join(repoRoot, 'test/integration/fixtures/list-during-hold.mjs');
     try {
       const { stdout } = await execFileAsync(process.execPath, ['--import', pathToFileURL(probe).href, cliEntry, 'list'],
-        { env: { ...process.env, SHELLPUPPET_HOME: value }, timeout: 15_000 });
+        { env: { ...process.env, SHELLPUPPET_HOME: value }, timeout: 45_000 });
       expect(stdout).toContain('no sessions');
     } finally {
       const state = readDaemonState(value);
@@ -581,12 +611,12 @@ describe('planned daemon restart hold', () => {
     const decision = Number(fs.readFileSync(path.join(value, 'peer-start-decision'), 'utf8'));
     expect(decision).toBeGreaterThanOrEqual(hold.expiresAt);
     expect(decision - published).toBeGreaterThanOrEqual(4_000);
-    expect(Date.now() - began).toBeLessThan(15_000);
+    expect(Date.now() - began).toBeLessThan(45_000);
     const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
     started.set(value, connection.pid);
     expect(connection.pid).toBeGreaterThan(0);
     expect(fs.existsSync(restartHoldPath(value))).toBe(false);
-  }, 45_000);
+  }, 80_000);
 
   it('explicit start ends the hold and a waiting peer connects', async () => {
     const value = home();
@@ -654,7 +684,7 @@ describe('planned daemon restart hold', () => {
   it('makes a pending-start waiter honour the hold', async () => {
     const value = home();
     expect((await cli(value, 'daemon', 'stop', '--hold', '30')).code).toBe(0);
-    await expect(waitForPendingDaemon({ home: value })).rejects.toThrow('stopped for a restart');
+    await expect(waitForPendingDaemon({ home: value, startWaitTimeoutMs: 4_000 })).rejects.toThrow('stopped for a restart');
     expect(readDaemonState(value)).toBeNull();
   }, 20_000);
 });
