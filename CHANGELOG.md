@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.15] - 2026-12-09
+
+Mailbox nudges typed while Claude Code is busy are submitted even when their line wraps, and an expired nudge line no longer holds later mail. Windows desktop shortcuts reject unsupported targets at once, and a slow system browser opener gets its full time to report.
+
 ### Fixed
 
 - Wrapped mailbox nudges now queue during busy Claude Code turns, and expired untouched drafts are cleared before later mail is delivered.
