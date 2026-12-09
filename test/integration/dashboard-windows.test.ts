@@ -1,6 +1,6 @@
 /** Browser proof of the dashboard window protocol. */
 import { beforeAll, expect, it } from 'vitest';
-import { captureDashboard } from './dashboardCapture.js';
+import { captureDashboard, dashboardDiagnosticsScript } from './dashboardCapture.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import type { LaunchOpen } from '../../src/daemon/launchProfiles.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
@@ -15,13 +15,16 @@ type Page = { evaluate: (expression: string) => Promise<unknown>;
 type Target = { targetId: string; url: string; type: string };
 type Child = Page & { id: string };
 type Primary = Parameters<NonNullable<Parameters<typeof captureDashboard>[0]['interact']>>[0];
-type WindowFacts = { visibility: string; windowCount: number | null; paneCount: number; connected: boolean };
+type WindowFacts = { visibility: string; visibilityChanges: { at: number; state: string }[];
+  windowCount: number | null; paneCount: number; connected: boolean };
 
 const windowFacts = (evaluate: Page['evaluate']): Promise<WindowFacts> =>
   evaluate(`(() => {
     const share = document.getElementById('share-count')?.textContent ?? '';
     const count = /(\\d+) windows?/.exec(share)?.[1];
-    return { visibility: document.visibilityState, windowCount: count ? Number(count) : null,
+    return { visibility: document.visibilityState,
+      visibilityChanges: window.__dashboardDiagnostics?.visibilityChanges ?? [],
+      windowCount: count ? Number(count) : null,
       paneCount: document.querySelectorAll('#panes .pane').length,
       connected: document.getElementById('connection')?.textContent === 'Connected' };
   })()`) as Promise<WindowFacts>;
@@ -39,7 +42,7 @@ async function until<T>(read: () => T | null | Promise<T | null>, limitMs = 30_0
 const ids = (evaluate: Page['evaluate']): Promise<unknown> =>
   evaluate(`[...document.querySelectorAll('#panes .pane')].map(p => p.dataset.session)`);
 
-async function exercise(count: number, action: (primary: Primary, openChild: (useButton?: boolean) => Promise<Child>,
+async function exercise(count: number, action: (primary: Primary, openChild: (useButton?: boolean, tabForFocus?: boolean) => Promise<Child>,
   start: () => Promise<string>, daemon: TestDaemon) => Promise<unknown>, open: LaunchOpen = 'grid'): Promise<unknown> {
   const started = Date.now();
   let phase = 'daemon start';
@@ -101,7 +104,7 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
           phase = 'action after child registration';
           return { id: targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
         };
-        const openChild = async (useButton = false): Promise<Child> => {
+        const openChild = async (useButton = false, tabForFocus = false): Promise<Child> => {
           phase = 'read window count';
           const current = String(await primary.evaluate(`document.getElementById('share-count').textContent`));
           const windowCount = Number(/(\d+) windows?/.exec(current)?.[1] ?? 1) + 1;
@@ -109,6 +112,8 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
             phase = 'create child target';
             const { targetId, sessionId } = await primary.openPage({
               url: `http://127.0.0.1:${String(daemon.port)}/dashboard#screen=test-${Date.now().toString(36)}`,
+              newWindow: !tabForFocus,
+              beforeNavigateScript: dashboardDiagnosticsScript,
             });
             return connectedChild(targetId, sessionId, windowCount);
           }
@@ -332,8 +337,9 @@ it.for(['feed re-registration', 'a live move', 'a live round trip'])(
 it('retains the last real focus of a survivor across its background reconnect', async (context) => {
   if (!browser) { context.skip(); return; }
   await exercise(0, async (primary, openChild, start, { daemon }) => {
-    const b = await openChild();
-    const c = await openChild();
+    // Headless Chromium reports real focus transitions when these pages share a window.
+    const b = await openChild(false, true);
+    const c = await openChild(false, true);
     const registration = async (page: Page) => {
       const protocol = 'sp-csrf.' + String(await page.evaluate("document.querySelector('meta[name=sp-csrf]').content"));
       return () => daemon['dashboardWindows']().find(window => window.socket.protocol === protocol);
@@ -362,7 +368,7 @@ it('retains the last real focus of a survivor across its background reconnect', 
 it.for(['offline', 'online'])('elects the survivor whose focus came last, %s', { timeout: 240_000 }, async (last, context) => {
   if (!browser) { context.skip(); return; }
   await exercise(0, async (primary, openChild, start, { daemon }) => {
-    const b = await openChild(), c = await openChild();
+    const b = await openChild(false, true), c = await openChild(false, true);
     const [aReg, oldB, cReg] = daemon['dashboardWindows']();
     const focus = async (page: Page, pair: string) => {
       const current = () => daemon['dashboardWindows']().find(w => w.pair === pair)!.focused;
@@ -439,11 +445,7 @@ it('transfers the grid to the final window on an onward move before Auto fit', a
     await eventually(() => daemon['geometryController'].get(id)?.protocol === aReg!.socket.protocol);
     // Forward from B on the first offered geometry, while its Auto fit is still settling.
     await b.evaluate(`(() => {
-      const send = WebSocket.prototype.send;
-      WebSocket.prototype.send = function(data) {
-        if (this.url.endsWith('/dashboard/events')) window.eventFeed = this;
-        return send.call(this, data);
-      };
+      window.eventFeed = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events')).socket;
       window.WebSocket = new Proxy(WebSocket, { construct(Target, args) {
         const socket = new Target(...args);
         if (socket.url.includes('/stream')) socket.addEventListener('message', e => {
@@ -471,10 +473,28 @@ it('transfers the grid to the final window on an onward move before Auto fit', a
   });
 }, 240_000);
 
+it('takes an assignment made while its tab is hidden after it becomes visible', async (context) => {
+  if (!browser) { context.skip(); return; }
+  await exercise(0, async (primary, _openChild, start, { daemon }) => {
+    await primary.openPage({ url: 'about:blank' });
+    await eventually(async () => (await windowFacts(primary.evaluate)).visibility === 'hidden');
+    const id = await start();
+    await primary.send('Page.bringToFront');
+    await eventually(async () => (await ids(primary.evaluate) as string[]).includes(id));
+    const protocol = 'sp-csrf.' + String(await primary.evaluate("document.querySelector('meta[name=sp-csrf]').content"));
+    await eventually(() => daemon['geometryController'].get(id)?.protocol === protocol, 15_000, 50,
+      'the visible dashboard to take its assigned grid');
+    expect((await windowFacts(primary.evaluate)).visibilityChanges.map(change => change.state))
+      .toEqual(['visible', 'hidden', 'visible']);
+  });
+}, 240_000);
+
 it.for(['release first', 'recipient first'])('takes an equal-sized grid with %s', { timeout: 240_000 }, async (order, context) => {
   if (!browser) { context.skip(); return; }
   await exercise(1, async (primary, openChild, _start, { daemon }) => {
     const child = await openChild();
+    const primaryAfterOpen = await windowFacts(primary.evaluate);
+    expect(primaryAfterOpen.visibility, JSON.stringify(primaryAfterOpen.visibilityChanges)).toBe('visible');
     const [id] = await ids(primary.evaluate) as [string];
     for (const page of [primary, child]) await page.send('Emulation.setDeviceMetricsOverride',
       { width: 600, height: 210, deviceScaleFactor: 1, mobile: false });
