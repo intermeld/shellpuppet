@@ -27,6 +27,7 @@ interface CliResult {
   stderr: string;
   elapsedMs: number;
   processFailure?: string;
+  stages?: string;
 }
 
 /**
@@ -34,6 +35,7 @@ interface CliResult {
  * also gets the product's full exit-observation interval.
  */
 const CLI_BUDGET_MS = 60_000;
+let cliTraceCounter = 0;
 
 async function cli(...args: string[]): Promise<CliResult> {
   return cliFromHome(home, ...args);
@@ -65,20 +67,30 @@ async function runCli(homeDir: string, env: NodeJS.ProcessEnv, timeout: number, 
   nodeArgs: string[] = []): Promise<CliResult> {
   const startedAt = performance.now();
   const elapsed = () => Math.round(performance.now() - startedAt);
+  // Every failed direct start needs its own client and daemon stage trace.
+  const trace = env['SP_TEST_START_TIMINGS'] ?? path.join(homeDir, `.cli-start-${String(++cliTraceCounter)}.log`);
+  const existingOptions = env['NODE_OPTIONS'] ?? process.env['NODE_OPTIONS'] ?? '';
+  const hasProbe = nodeArgs.includes(timingProbe) || existingOptions.includes(`--import=${timingProbe}`);
+  const traceEnv = { ...process.env, SHELLPUPPET_HOME: homeDir, ...env,
+    NODE_OPTIONS: [existingOptions, ...(hasProbe ? [] : [`--import=${timingProbe}`])].filter(Boolean).join(' '),
+    SP_TEST_START_TIMINGS: trace, SP_TEST_START_ORIGIN_NS: env['SP_TEST_START_ORIGIN_NS'] ?? String(process.hrtime.bigint()),
+  };
+  const stages = () => fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').trim().slice(-4000) : 'unobserved';
   const invocation = execFileAsync(process.execPath, [...nodeArgs, cliEntry, ...args], {
-    env: { ...process.env, SHELLPUPPET_HOME: homeDir, ...env }, timeout,
+    env: traceEnv, timeout,
   });
   let spawned: number | undefined;
   invocation.child.once('spawn', () => { spawned = elapsed(); });
   try {
     const { stdout, stderr } = await invocation;
-    return { code: 0, stdout, stderr, elapsedMs: elapsed() };
+    return { code: 0, stdout, stderr, elapsedMs: elapsed(), stages: stages() };
   } catch (error) {
     const failure = error as { code?: number; stdout?: string; stderr?: string; killed?: boolean; signal?: string };
     return {
       code: failure.code ?? -1, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '', elapsedMs: elapsed(),
       processFailure: `CLI spawn ${String(spawned ?? 'unobserved')} ms, ` +
         `watchdog ${String(timeout)} ms, killed ${String(failure.killed)}, signal ${String(failure.signal ?? 'none')}`,
+      stages: stages(),
     };
   }
 }
@@ -107,6 +119,7 @@ function whatHappened(result: CliResult, homeDir: string = home): string {
     `stderr: ${result.stderr.trim() || '(empty)'}`,
     `stdout: ${result.stdout.trim().slice(-500) || '(empty)'}`,
     `daemon warnings and errors: ${logged.length === 0 ? 'none' : `\n${logged.join('\n')}`}`,
+    `start stages: ${result.stages ?? 'unobserved'}`,
   ].join('\n');
 }
 
@@ -797,7 +810,7 @@ describe('shellpuppet CLI', () => {
         'dashboard',
       );
       expect(failed.code, whatHappened(failed, noWindowHome)).toBe(1);
-      expect(failed.stderr).toContain('The dashboard window did not open');
+      expect(failed.stderr, whatHappened(failed, noWindowHome)).toContain('The dashboard window did not open');
       expect(failed.stderr).toContain('viewer.browserPath');
       expect(failed.stdout).not.toContain('dt=');
       expect(failed.stderr).not.toContain('dt=');
