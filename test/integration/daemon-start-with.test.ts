@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadNodePty } from '../../src/core/nativePty.js';
+import { WRAPPED_START_TIMEOUT_MS } from '../../src/client/http.js';
 import { readDaemonState } from '../../src/daemon/paths.js';
 import { api, distDaemonEntry, eventually, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
 
@@ -280,15 +281,34 @@ describe('configured daemon start wrapper', () => {
   });
   it.runIf(process.platform === 'win32')('survives its wrapper and runs the daemon without a console', async () => {
     const { home } = homeWithWrapper();
+    const began = Date.now();
+    const durations: Record<string, number> = {};
+    let currentStage = 'setup';
+    const pids = path.join(home, 'wrapper-pids');
+    const check = path.join(home, 'inherited');
+    const facts = () => JSON.stringify({ stage: currentStage, elapsedMs: Date.now() - began, durations,
+      wrapperStarted: fs.existsSync(pids), entryRan: fs.existsSync(check), daemonPublished: readDaemonState(home) !== null });
+    const stage = async <T>(name: string, task: () => Promise<T>): Promise<T> => {
+      currentStage = name;
+      const started = Date.now();
+      try { return await task(); }
+      catch (error) {
+        const failure = error as { code?: number | string; signal?: string; killed?: boolean };
+        const detail = { stageMs: Date.now() - started, code: failure.code, signal: failure.signal, killed: failure.killed };
+        // The caught subprocess error can contain private paths and environment values.
+        // eslint-disable-next-line preserve-caught-error
+        throw new Error(`${name} failed: ${facts()}; ${JSON.stringify(detail)}`);
+      } finally { durations[name] = Date.now() - started; }
+    };
     const compiler = path.join(process.env['SystemRoot']!, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
     const wrapperExe = path.join(home, 'wrapper.exe');
-    await execFileAsync(compiler, ['/nologo', '/out:' + wrapperExe, consoleWrapper], { windowsHide: true });
+    await stage('compile wrapper', () => execFileAsync(compiler, ['/nologo', '/out:' + wrapperExe, consoleWrapper],
+      { windowsHide: true, timeout: 30_000 }));
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
       viewer: { launchMode: 'no-window' },
       daemon: { startWith: [wrapperExe], startWithOnlyIfEnvContains: 'stand-in-reference' },
     }));
     const entry = path.join(home, 'daemon entry.mjs');
-    const check = path.join(home, 'inherited');
     fs.writeFileSync(entry, [
       "import { writeFileSync } from 'node:fs';",
       `writeFileSync(${JSON.stringify(check)}, String(process.env.SP_WRAPPER_TEST === 'stand-in-resolved'));`,
@@ -296,29 +316,30 @@ describe('configured daemon start wrapper', () => {
     ].join('\n'));
     const client = pathToFileURL(path.join(repoRoot, 'dist', 'client', 'http.js')).href;
     try {
-      const startCode = await execFileAsync(process.execPath, ['--input-type=module', '-e',
+      await stage('wrapped client start', () => execFileAsync(process.execPath, ['--input-type=module', '-e',
         `import { ensureDaemon } from ${JSON.stringify(client)}; await ensureDaemon({ daemonEntry: process.argv[1] });`, entry], {
-        env: { ...process.env, SHELLPUPPET_HOME: home, SP_WRAPPER_TEST: 'stand-in-reference' }, windowsHide: true, timeout: 30_000,
-      }).then(() => 0, (error: { code: number }) => error.code);
-      const pids = path.join(home, 'wrapper-pids');
-      expect(fs.existsSync(pids), 'wrapper started its child').toBe(true);
-      expect(fs.existsSync(check), 'daemon entry ran').toBe(true);
-      expect(startCode).toBe(0);
+        env: { ...process.env, SHELLPUPPET_HOME: home, SP_WRAPPER_TEST: 'stand-in-reference' }, windowsHide: true,
+        timeout: WRAPPED_START_TIMEOUT_MS + 15_000,
+      }));
+      expect(fs.existsSync(pids), `wrapper started its child: ${facts()}`).toBe(true);
+      expect(fs.existsSync(check), `daemon entry ran: ${facts()}`).toBe(true);
       const state = readDaemonState(home)!;
+      expect(state, `daemon published: ${facts()}`).not.toBeNull();
       const [wrapperPid, childPid] = fs.readFileSync(pids, 'utf8').trim().split(/\r?\n/).map(Number);
-      expect(state.pid).not.toBe(childPid);
-      await eventually(() => !processAlive(wrapperPid!) && !processAlive(childPid!), 5_000);
-      const probeExit = await execFileAsync(wrapperExe, ['probe', String(state.pid)], { windowsHide: true })
-        .then(() => 0, (error: { code: number }) => error.code);
-      expect(probeExit).toBe(6);
-      expect(fs.readFileSync(check, 'utf8')).toBe('true');
-      const status = await runCli(home, ['daemon', 'status']);
-      expect(status.code).toBe(0);
-      expect(status.stdout).toContain('started wrapped: true');
+      expect(state.pid, `wrapper child handed off the daemon: ${facts()}`).not.toBe(childPid);
+      await stage('wrapper child exit', () => eventually(() => !processAlive(wrapperPid!) && !processAlive(childPid!),
+        5_000, 50, 'wrapper and child to exit', () => ({ wrapperAlive: processAlive(wrapperPid!), childAlive: processAlive(childPid!) })));
+      const probeExit = await stage('console probe', () => execFileAsync(wrapperExe, ['probe', String(state.pid)],
+        { windowsHide: true, timeout: 15_000 }).then(() => 0, (error: { code: number | string }) => error.code));
+      expect(probeExit, `daemon has no console: ${facts()}`).toBe(6);
+      expect(fs.readFileSync(check, 'utf8'), `daemon entry inherited the wrapper environment: ${facts()}`).toBe('true');
+      const status = await stage('daemon status', () => execFileAsync(process.execPath, [cli, 'daemon', 'status'],
+        { env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 30_000 }));
+      expect(status.stdout, `daemon status reports a wrapped start: ${facts()}`).toContain('started wrapped: true');
     } finally {
       recordPid(home);
     }
-  });
+  }, WRAPPED_START_TIMEOUT_MS + 120_000);
   it.runIf(process.platform !== 'win32')('coordinates two clients with a home beyond the POSIX socket limit', async () => {
     const { home, marker } = longPosixHome();
     expect(Buffer.byteLength(path.join(home, 'daemon-start.sock')) + 1).toBeGreaterThan(process.platform === 'darwin' ? 104 : 108);
@@ -585,9 +606,12 @@ describe('configured daemon start wrapper', () => {
       viewer: { launchMode: 'no-window' },
       daemon: { startWith: [process.execPath, wrapper, marker, `\0${fragment}`] },
     }));
+    const started = Date.now();
     const result = await runCli(home, ['daemon', 'start']);
     recordPid(home);
-    expect(result.code).toBe(0);
+    expect(result.code, JSON.stringify({ elapsedMs: Date.now() - started,
+      daemonPublished: readDaemonState(home) !== null, wrapperRan: fs.existsSync(marker),
+      stderr: result.stderr.replaceAll(home, '<private-home>').replaceAll(fragment, '<private-argument>') })).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);
     expect(result.stderr).toContain('daemon.startWith');
     expect(result.stdout + result.stderr + fs.readFileSync(path.join(home, 'daemon.log'), 'utf8'))
