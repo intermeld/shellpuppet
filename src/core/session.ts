@@ -929,6 +929,8 @@ export class Session implements WaitTarget {
   private submissionsQueued = 0;
   /** A complete agent body is waiting for its submit check; a person's key may pass it. */
   private inputHoldForSubmit = false;
+  /** Viewer frames awaiting the serial write chain, including a paste in progress. */
+  private queuedViewerFrames = 0;
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
   private inputFailure: Error | null = null;
   private lastChange = Date.now();
@@ -1419,8 +1421,10 @@ export class Session implements WaitTarget {
    * chunks and interleave two inputs into gibberish. Making that ordering the
    * caller's problem would be a trap; the queue keeps writes in call order,
    * as a synchronous write would. Once a complete body is waiting for its
-   * submit check, viewer input passes immediately. A still-pending Enter is
-   * then withheld. No viewer key can land between body chunks.
+   * submit check, the first viewer frame can pass immediately if no earlier
+   * viewer frame is queued. A still-pending Enter is then withheld, and any
+   * queued viewer frames drain in arrival order. No viewer key can land between
+   * body chunks.
    *
    * Resolves with the screen as it was rendered just before this input went
    * in, taken in the queue, so an earlier write still going in cannot be
@@ -1439,7 +1443,7 @@ export class Session implements WaitTarget {
     // Every frame advances submit ordering; only non-report bytes count as typing.
     this.writeQueueVersion++;
     if (!terminalReport) this.inputQueueVersion++;
-    if (!terminalReport && this.inputHoldForSubmit && data.length > 0) {
+    if (!terminalReport && this.inputHoldForSubmit && this.queuedViewerFrames === 0 && data.length > 0) {
       try {
         this.refuseIfInputFailed();
         this.refuseIfEnded();
@@ -1459,11 +1463,15 @@ export class Session implements WaitTarget {
       if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
         this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
       }
-    });
+    }, true);
   }
 
-  private queueInput<T>(write: () => T | Promise<T>): Promise<T> {
-    const queued = this.writeChain.then(write);
+  private queueInput<T>(write: () => T | Promise<T>, viewerFrame = false): Promise<T> {
+    if (viewerFrame) this.queuedViewerFrames++;
+    const queued = this.writeChain.then(async () => {
+      try { return await write(); }
+      finally { if (viewerFrame) this.queuedViewerFrames--; }
+    });
     this.writeChain = queued.then(() => undefined, () => undefined);
     return queued;
   }
@@ -1506,7 +1514,8 @@ export class Session implements WaitTarget {
     this.writeQueueVersion++;
     if (options.terminalReport !== true) this.inputQueueVersion++;
     if (options.humanInput === true && options.submitMode !== 'on' && options.submitMode !== 'auto' &&
-      this.inputHoldForSubmit && data.length > 0 && data.length <= WRITE_CHUNK_CHARS) {
+      this.inputHoldForSubmit && this.queuedViewerFrames === 0 &&
+      data.length > 0 && data.length <= WRITE_CHUNK_CHARS) {
       try {
         this.refuseIfInputFailed();
         this.refuseIfEnded();
@@ -1525,6 +1534,7 @@ export class Session implements WaitTarget {
     const delayedSubmit = this.delayedSubmission(data) || options.submitMode === 'on' ||
       (options.submitMode === 'auto' && this.autoSubmitEligible());
     if (delayedSubmit) this.submissionsQueued++;
+    if (options.humanInput === true) this.queuedViewerFrames++;
     const queued = this.writeChain.then(async () => {
       if (options.submitMode === 'auto') this.refuseIfEnded();
       const result: TypedWriteResult = { before: '', submitRetried: false };
@@ -1549,8 +1559,8 @@ export class Session implements WaitTarget {
     // The chain must survive a failed write, or one rejection would wedge every
     // subsequent write on this session.
     this.writeChain = queued.then(
-      () => { if (delayedSubmit) this.submissionsQueued--; },
-      () => { if (delayedSubmit) this.submissionsQueued--; },
+      () => { if (delayedSubmit) this.submissionsQueued--; if (options.humanInput === true) this.queuedViewerFrames--; },
+      () => { if (delayedSubmit) this.submissionsQueued--; if (options.humanInput === true) this.queuedViewerFrames--; },
     );
     return queued;
   }
@@ -2158,8 +2168,15 @@ export class Session implements WaitTarget {
   }
 
   /** A paste is ready only after its draft has appeared and output has settled. */
+  private typedSubmitInterrupted(bodyInputVersion: number, queuedInputVersion: number): boolean {
+    // A later tool write remains in the chain after this Enter. A viewer frame
+    // must cancel it now, including a paste still waiting in that chain.
+    return this.inputVersion !== bodyInputVersion ||
+      (this.queuedViewerFrames > 0 && this.inputQueueVersion !== queuedInputVersion);
+  }
+
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
-    startedAt: number, minimumMs: number, bodyInputVersion: number): Promise<boolean> {
+    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number): Promise<boolean> {
     const submit = this.agentModule?.input?.submit;
     const quietMs = submit?.quietMs ?? 150;
     const deadline = startedAt + minimumMs +
@@ -2169,7 +2186,7 @@ export class Session implements WaitTarget {
       await this.renderer.flush();
       this.refuseIfInputFailed();
       this.refuseIfEnded();
-      if (this.inputVersion !== bodyInputVersion) return false;
+      if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
       const visible = this.typedDraftVisible(body, placeholdersBefore);
       const now = Date.now();
       // A status footer or transcript can repaint indefinitely while the exact
@@ -2280,7 +2297,7 @@ export class Session implements WaitTarget {
         let typedDraftSeen = false;
         if (readableComposer) {
           typedDraftSeen = await this.waitForTypedDraft(body, placeholdersBefore, bodyWrittenAt,
-            delayMs, bodyInputVersion);
+            delayMs, bodyInputVersion, queuedInputVersion);
         } else {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
@@ -2319,7 +2336,7 @@ export class Session implements WaitTarget {
         const beforeSubmitVerdict = !nudge ? this.pendingComposerVerdict() : null;
         const wasBusy = beforeSubmitVerdict?.ready === false && beforeSubmitVerdict.reason === 'busy';
         if (readableComposer) {
-          if (this.inputVersion !== bodyInputVersion) {
+          if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
             onTypedSubmit?.({ submitted: false, submitRetried: false,
               message: otherInputArrived });
             return screen;
