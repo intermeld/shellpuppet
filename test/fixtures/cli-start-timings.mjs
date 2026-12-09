@@ -2,13 +2,15 @@
 // milestones against the same monotonic clock. No reply, URL or argv is saved.
 import cp from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
-import { appendFileSync, writeSync } from 'node:fs';
+import { appendFileSync, writeFileSync, writeSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname } from 'node:path';
+import { readLinuxProcessIdentity } from '../../dist/core/linuxProcess.js';
 
 const role = basename(dirname(process.argv[1] ?? ''));
 const file = process.env.SP_TEST_START_TIMINGS;
 const origin = process.env.SP_TEST_START_ORIGIN_NS;
+const processReadyAt = Date.now();
 const elapsed = () => origin ? Number((process.hrtime.bigint() - BigInt(origin)) / 1_000_000n) : Math.round(performance.now());
 function mark(stage) {
   const line = `[${role} +${elapsed()} ms] ${stage}\n`;
@@ -64,6 +66,11 @@ channel('child_process').subscribe(({ process: child }) => {
       child.stdout?.once('data', () => mark(`${stage} first output`));
     } else if (child.spawnfile === process.execPath) {
       const stage = role === 'daemon' ? 'browser stand-in' : 'daemon';
+      if (role === 'cli' && file && basename(dirname(child.spawnargs[1] ?? '')) === 'daemon') {
+        writeFileSync(`${file}.pid`, JSON.stringify({
+          pid: child.pid, requestedAt: processReadyAt, spawnedAt: Date.now(), startTick: readLinuxProcessIdentity(child.pid)?.startTick ?? null,
+        }), { mode: 0o600 });
+      }
       mark(`${stage} spawned (requested at ${began} ms)`);
       child.once('exit', () => mark(`${stage} exited`));
     }

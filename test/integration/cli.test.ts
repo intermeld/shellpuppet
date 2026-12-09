@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 import { daemonLogPath, readDaemonState } from '../../src/daemon/paths.js';
-import { DAEMON_STOP_TIMEOUT_MS } from '../../src/daemon/liveness.js';
+import { DAEMON_STOP_TIMEOUT_MS, observedProcessExit } from '../../src/daemon/liveness.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { api, distDaemonEntry, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
@@ -112,6 +112,60 @@ function whatHappened(result: CliResult, homeDir: string = home): string {
 
 const timingProbe = pathToFileURL(path.join(repoRoot, 'test', 'fixtures', 'cli-start-timings.mjs')).href;
 
+interface ReplacementProcess {
+  pid: number;
+  requestedAt: number;
+  spawnedAt: number;
+  startTick: string | null;
+}
+
+/** Stop only the detached process created by this test's restart CLI, even if it never published discovery. */
+async function endReplacement({ pid, requestedAt, spawnedAt, startTick }: ReplacementProcess): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid replacement daemon PID');
+  if (!Number.isSafeInteger(requestedAt) || !Number.isSafeInteger(spawnedAt) || requestedAt > spawnedAt) {
+    throw new Error(`Invalid spawn interval for replacement daemon ${pid}`);
+  }
+  if (observedProcessExit(pid, startTick)) return;
+  if (process.platform === 'win32') {
+    // A held handle prevents PID reuse during the tree walk. Its creation time
+    // also excludes a process that acquired this PID before we opened it.
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      try {
+        $target = [Diagnostics.Process]::GetProcessById(${pid})
+        $null = $target.Handle
+      } catch [ArgumentException] { return } catch [InvalidOperationException] { return }
+      try {
+        $birth = ([DateTimeOffset]$target.StartTime).ToUnixTimeMilliseconds()
+        if ($birth -lt ${requestedAt} -or $birth -gt ${spawnedAt} -or $target.HasExited) { return }
+        & taskkill.exe /T /F /PID ${pid} | Out-Null
+        if (!$target.WaitForExit(${DAEMON_STOP_TIMEOUT_MS})) { throw 'Replacement daemon did not exit' }
+        exit 0
+      } finally { $target.Dispose() }
+    `;
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: CLI_BUDGET_MS + DAEMON_STOP_TIMEOUT_MS, windowsHide: true,
+    });
+    return;
+  }
+  if (process.platform === 'linux') {
+    if (startTick === null) throw new Error(`Missing start tick for live replacement daemon ${pid}`);
+  } else {
+    // BSD ps reports the birth time to the second. The replacement is a
+    // detached process group leader, so its group has the same ID as its PID.
+    const result = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      env: { ...process.env, LC_ALL: 'C' }, timeout: CLI_BUDGET_MS,
+    }).catch(error => { if (observedProcessExit(pid, null)) return { stdout: '' }; throw error; });
+    if (!result.stdout.trim()) return;
+    const birth = Date.parse(result.stdout.trim());
+    if (!Number.isFinite(birth)) throw new Error(`Could not read start time for replacement daemon ${pid}`);
+    if (birth + 999 < requestedAt || birth > spawnedAt) return;
+  }
+  try { process.kill(-pid, 'SIGKILL'); }
+  catch (error) { if (!observedProcessExit(pid, startTick)) throw error; }
+  await eventually(() => observedProcessExit(pid, startTick), DAEMON_STOP_TIMEOUT_MS, 100, `replacement daemon ${pid} to exit`);
+}
+
 /** Supply a real standalone daemon for verbs whose precondition is a running daemon. */
 async function withRunningDaemon(homeDir: string, env: NodeJS.ProcessEnv, run: () => Promise<void>): Promise<void> {
   const began = performance.now();
@@ -124,7 +178,8 @@ async function withRunningDaemon(homeDir: string, env: NodeJS.ProcessEnv, run: (
   child.stderr.setEncoding('utf8').on('data', (text: string) => { stages = (stages + text).slice(-2000); });
   let spawnError: Error | undefined;
   child.once('error', error => { spawnError = error; });
-  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  let closed = false;
+  child.once('close', () => { closed = true; });
   let discovered: number | undefined;
   let healthy: number | undefined;
   const timings = () => ({ spawnMs: spawned, discoveryMs: discovered, healthMs: healthy,
@@ -149,16 +204,23 @@ async function withRunningDaemon(homeDir: string, env: NodeJS.ProcessEnv, run: (
       throw new Error(`${String(error)}\nStandalone fixture timings ${JSON.stringify(timings())}`, { cause: error });
     }
   } finally {
+    const pidFile = path.join(homeDir, 'restart-timings.log.pid');
+    let replacement: ReplacementProcess | undefined;
     try {
+      if (fs.existsSync(pidFile)) replacement = JSON.parse(fs.readFileSync(pidFile, 'utf8')) as ReplacementProcess;
       if (readDaemonState(homeDir)) {
         const stopped = await cliFromHome(homeDir, 'daemon', 'stop', '--force');
         expect.soft(stopped.code, whatHappened(stopped, homeDir)).toBe(0);
       }
     } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-      removeTempHome(homeDir);
+      try {
+        if (replacement) await endReplacement(replacement);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await eventually(() => closed, DAEMON_STOP_TIMEOUT_MS, 100, 'standalone fixture process to close', timings);
+      }
     }
+    removeTempHome(homeDir);
   }
 }
 
@@ -518,9 +580,10 @@ describe('shellpuppet CLI', () => {
       const unseen = missing.filter(([, event]) => !event.test(stages)).map(([name]) => name);
       expect(startedAgain.code, `${whatHappened(startedAgain, roundTripHome)}\nReplacement stages:\n${stages}` +
         `Unobserved: ${unseen.join(', ') || 'none'}`).toBe(0);
+      expect(fs.existsSync(`${trace}.pid`), 'The restart CLI recorded its replacement PID').toBe(true);
       expect(startedAgain.stdout).toContain('started on port');
     });
-  }, 6 * CLI_BUDGET_MS + 2 * DAEMON_STOP_TIMEOUT_MS);
+  }, 7 * CLI_BUDGET_MS + 4 * DAEMON_STOP_TIMEOUT_MS);
 
   it('daemon stop refuses politely while a session is live', async () => {
     const started = await cli('start', '--no-shell', process.execPath, '-e', 'setInterval(() => {}, 200)');
@@ -714,7 +777,7 @@ describe('shellpuppet CLI', () => {
       expect(`${audit}\n${log}`).not.toContain('dt=');
       expect(`${audit}\n${log}`).not.toContain('/dashboard?');
     });
-  }, 4 * CLI_BUDGET_MS + DAEMON_STOP_TIMEOUT_MS);
+  }, 4 * CLI_BUDGET_MS + 2 * DAEMON_STOP_TIMEOUT_MS);
 
   it('dashboard fails with a clear message and no link when no isolated window can open', async () => {
     const noWindowHome = makeTempHome('shellpuppet-cli-dashboard-none-');
