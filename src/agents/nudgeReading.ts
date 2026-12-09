@@ -380,6 +380,9 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
       !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';
   }
   if (view.expectedDraft !== undefined) {
+    // A rotating hint can spell the expected words, but it is never typed input
+    // when the module proves that hint ink cannot be used for a person's draft.
+    if (rule.anyHintInPlaceholderInk === true && region.rows.some(line => rule.placeholderInk(line))) return 'draft';
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
     // A later copy may look like a fresh composer row. Do not select its
     // prompt glyph and forget the earlier copy still waiting above it.

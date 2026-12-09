@@ -4,7 +4,8 @@ import { claude } from '../../src/agents/claude/index.js';
 import { Mailbox } from '../../src/core/mailbox.js';
 import { Session } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
-import { changedFields } from '../../src/daemon/sessionFeed.js';
+import { SessionFeed, changedFields } from '../../src/daemon/sessionFeed.js';
+import type { FeedFrame } from '../../src/daemon/sessionFeed.js';
 
 const sessions: Session[] = [];
 const clear = '\x1b[2J\x1b[H';
@@ -19,7 +20,7 @@ function wrapped(line: string, cols: number): string[] {
   return pieces;
 }
 
-function fixture(cols: number, onWrite?: (data: string) => void) {
+function fixture(cols: number, onWrite?: (data: string) => void, pendingNudgeSettleMs?: number) {
   let output!: (data: string) => void;
   const writes: string[] = [];
   const pty = {
@@ -33,12 +34,13 @@ function fixture(cols: number, onWrite?: (data: string) => void) {
     resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
   const session = new Session('wrapped', { command: process.execPath, agent: 'claude', shell: false, cols, rows: 24 },
-    { platform: 'linux', spawn: () => pty });
+    { platform: 'linux', spawn: () => pty, pendingNudgeSettleMs });
   sessions.push(session);
-  const paint = (line: string, tick = 0) => {
+  const paint = (line: string, tick = 0, dim = false) => {
     const rule = '─'.repeat(cols - 1);
     const greyRule = '\x1b[38;2;136;136;136m' + rule + '\x1b[0m';
-    const rows = ['Task ' + tick, greyRule, ...(line ? wrapped(line, cols) : ['❯ ']), greyRule,
+    const composer = line ? wrapped(line, cols) : ['❯ '];
+    const rows = ['Task ' + tick, greyRule, ...composer.map(row => dim ? `\x1b[2m${row}\x1b[0m` : row), greyRule,
       '  Haiku 4.5 █░░░░░░░░░ 12%', '  ? for shortcuts'];
     output(clear + rows.map((row, index) => `\x1b[${index + 1};1H${row}`).join('') + '\x1b[3;3H');
     return session['renderer'].flush();
@@ -140,6 +142,77 @@ it('surfaces a stopped delivery and never clears the person\'s adjacent text', a
   expect(f.session.summary().deliveryAbort).toEqual({ source: 'schedule', name: 'hourly', reason: 'line-not-seen' });
   expect(changedFields(before, f.session.summary())).toContain('deliveryAbort');
   expect(f.session.nudgeReadyWithLine(line)).toBe(false);
+}, 10_000);
+
+it('clears a delivery-stopped alert through the daemon session feed once the draft is consumed', async () => {
+  const line = 'e'.repeat(350);
+  const f = fixture(80, data => { if (data === line) void f.paint(line + ' person'); }, 0);
+  await f.paint('');
+  const mailbox = new Mailbox({ enabled: true, policy: () => true });
+  mailbox.register({ id: 'wrapped', name: 'worker', kind: 'session' });
+  const feed = new SessionFeed('test', () => [f.session.summary()]);
+  const frames: FeedFrame[] = [];
+  feed.subscribe(frame => frames.push(frame));
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, pendingSchedules: new Map(), manager: { get: () => f.session },
+    now: () => Date.now() + 1600, audit: { record() {} }, sessionFeed: feed,
+    startingIds: new Set(), promptStates: new Map() });
+  const schedule = { name: 'hourly', session: 'worker', message: line, cron: '* * * * *',
+    enabled: true, whenBusy: 'skip' } as const;
+  expect(await daemon['deliverScheduled'](schedule, () => true)).toMatchObject({ outcome: 'aborted' });
+  const updates = () => frames.filter((frame): frame is Extract<FeedFrame, { type: 'session-updated' }> =>
+    frame.type === 'session-updated' && frame.changed.includes('deliveryAbort'));
+  expect(updates()).toHaveLength(1);
+  expect(updates()[0]!.session.deliveryAbort).toMatchObject({ source: 'schedule', name: 'hourly' });
+  await f.paint('');
+  expect(await daemon['clearScheduledBody'](f.session)).toBe(true);
+  expect(updates()).toHaveLength(2);
+  expect(updates()[1]!.session.deliveryAbort).toBeUndefined();
+  expect(f.session.summary().deliveryAbort).toBeUndefined();
+}, 10_000);
+
+it.each([
+  ['person prefix', (line: string) => 'person ' + line, false],
+  ['shared prefix', (line: string) => line.slice(0, -1) + 'z', false],
+  ['clipped final row', (line: string) => line.slice(0, -10), false],
+  ['dim suggestion', (line: string) => line, true],
+] as const)('withholds direct Enter for a %s', async (_name, shown, dim) => {
+  const line = 'f'.repeat(350);
+  const f = fixture(80, data => { if (data === line) void f.paint(shown(line), 0, dim); });
+  await f.paint('');
+  const result = await f.session.writeWithResult(line, { submitMode: 'on' });
+  expect(result.submitted).toBe(false);
+  expect(f.writes).toEqual([line]);
+  expect(f.session.nudgeReadyWithLine(line)).toBe(false);
+}, 10_000);
+
+it('cancels direct Enter as soon as a large viewer paste is queued', async () => {
+  const line = 'g'.repeat(350);
+  const paste = 'p'.repeat(1_025);
+  const f = fixture(80, data => { if (data === line) void f.paint(line); });
+  await f.paint('');
+  const submit = f.session.writeWithResult(line, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  const viewerPaste = f.session.write(paste, { humanInput: true });
+  expect((await submit).submitted).toBe(false);
+  await viewerPaste;
+  expect(f.writes).toEqual([line, paste.slice(0, 1_024), paste.slice(1_024)]);
+}, 10_000);
+
+it.each([
+  ['text', 'x', false], ['Enter', '\r', false], ['Escape', '\x1b', true], ['Ctrl+C', '\x03', true],
+] as const)('preserves a queued viewer paste before a later %s key', async (_name, key, binary) => {
+  const line = 'h'.repeat(350);
+  const paste = 'p'.repeat(1_025);
+  const f = fixture(80, data => { if (data === line) void f.paint(line); });
+  await f.paint('');
+  const submit = f.session.writeWithResult(line, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  const viewerPaste = f.session.write(paste, { humanInput: true });
+  const laterKey = binary ? f.session.writeBinary(Buffer.from(key)) : f.session.write(key, { humanInput: true });
+  expect((await submit).submitted).toBe(false);
+  await Promise.all([viewerPaste, laterKey]);
+  expect(f.writes).toEqual([line, paste.slice(0, 1_024), paste.slice(1_024), key]);
 }, 10_000);
 
 it.each(['text', 'binary'] as const)('passes a person\'s %s key immediately during a submit check', async (kind) => {
