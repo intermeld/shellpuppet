@@ -31,6 +31,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     anyHintInPlaceholderInk: true,
     // Enter during a running turn queues the line; the turn reads it at its next step.
     queueWhileBusy: true,
+    clippedFooterOnWrappedDraft: true,
     // Under the lower rule Claude Code paints exactly its model line, ending in its
     // context bar and percentage, then at most one mode line in its own wording.
     // Anything else there, a panel or a choice, blocks a queued nudge.

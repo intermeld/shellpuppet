@@ -67,6 +67,8 @@ export interface ReadingNudgeRule {
    * the input focus.
    */
   queueFooter?: (rows: readonly StyledLine[]) => boolean;
+  /** A wrapped owned mailbox draft can displace this module's footer below the viewport. */
+  clippedFooterOnWrappedDraft?: boolean;
 }
 
 const GLYPH = /^\s*[❯›>]/u;
@@ -376,8 +378,15 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   }
   if (busy && rule.composerFramed !== true) {
     const below = at + region.rows.length;
+    const footer = lines.slice(below + 1).filter((line) => line.text.trim() !== '');
+    // A wrapped input can push the model footer below the viewport. The
+    // original empty frame was already checked before typing; accept only our
+    // complete draft between the same rules when no replacement panel appears.
+    const ownedDraftWithClippedFooter = rule.clippedFooterOnWrappedDraft === true && view.mailbox === true &&
+      view.expectedDraft !== undefined &&
+      region.rows.length > 1 && footer.length === 0;
     if (!framedByRules(lines, at, below, rule) || rule.queueFooter === undefined ||
-      !rule.queueFooter(lines.slice(below + 1).filter((line) => line.text.trim() !== ''))) return 'busy';
+      (!ownedDraftWithClippedFooter && !rule.queueFooter(footer))) return 'busy';
   }
   if (view.expectedDraft !== undefined) {
     // A rotating hint can spell the expected words, but it is never typed input
