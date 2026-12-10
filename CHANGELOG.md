@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.17] - 2026-12-10
+
+Mailbox nudges that wrap across Claude Code composer rows are submitted on the first attempt with their full wording, and a nudge refused at a usage limit waits for the notice to clear and then recovers. Claude Code profiles can start through a wrapper script with the mailbox channel, and each message keeps one delivery path, channel or typed, until it is settled.
+
 ### Added
 
 - Claude Code launcher profiles can use `mailboxChannelAfter` to pass mailbox channel flags through a wrapper on launch and resume. Closes #397.
