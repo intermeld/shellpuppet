@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code launcher profiles can use `mailboxChannelAfter` to pass mailbox channel flags through a wrapper on launch and resume. Closes #397.
+
 ### Fixed
 
 - Claude Code mailbox nudges now wait while an active usage-limit notice is visible, then recover their exact idle composer line with one checked retry after the notice clears. Fixes #396.

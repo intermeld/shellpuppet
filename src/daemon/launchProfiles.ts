@@ -47,13 +47,15 @@ const MAILBOX_CHANNEL_ARGS = {
   plugin: ['--channels', 'plugin:shellpuppet@intermeld'],
 } as const;
 
-/** Validate the same argv the launcher will pass, including any resume arguments. */
-export function mailboxChannelProblem(channel: keyof typeof MAILBOX_CHANNEL_ARGS, args: readonly string[]): string | undefined {
+/** Check the arguments forwarded to Claude Code, including any resume arguments. */
+export function mailboxChannelProblem(
+  channel: keyof typeof MAILBOX_CHANNEL_ARGS, args: readonly string[], channelIndex = 0,
+): string | undefined {
   const [flag, target] = MAILBOX_CHANNEL_ARGS[channel];
-  if (args[0] !== flag || args[1] !== target) {
-    return `mailboxChannel requires ${flag} ${target} before profile arguments and the -- terminator`;
+  if (args[channelIndex] !== flag || args[channelIndex + 1] !== target) {
+    return `mailboxChannel requires ${flag} ${target} before Claude Code arguments and the -- terminator`;
   }
-  for (const arg of args) {
+  for (const arg of args.slice(channelIndex + 2)) {
     if (arg === '--') break;
     // -c (continue) can precede another short option, as in -cp (continue and print).
     if (/^-c*[phv]/.test(arg) || ['--print', '--help', '--version', '--init-only'].includes(arg)) {
@@ -155,6 +157,8 @@ export interface LaunchProfilePolicy {
 
 export interface LaunchProfile {
   mailboxChannel?: 'development' | 'plugin';
+  /** Position of the channel flags in the prepared args for a wrapper. */
+  mailboxChannelIndex?: number;
   /** Original position in launcher.profiles, before invalid entries were omitted. */
   configIndex?: number;
   resume?: string[];
@@ -207,6 +211,7 @@ export function parseLaunchesPerMinute(raw: unknown): { value: number; problem?:
 
 const PROFILE_KEYS = new Set([
   'mailboxChannel',
+  'mailboxChannelAfter',
   'name',
   'command',
   'args',
@@ -401,9 +406,21 @@ export function parseLaunchProfile(
       (agent !== 'claude' || (mailboxChannel !== 'development' && mailboxChannel !== 'plugin'))) {
     return { problem: 'mailboxChannel requires the claude agent and must be "development" or "plugin"' };
   }
-  const launchArgs = mailboxChannel ? [...MAILBOX_CHANNEL_ARGS[mailboxChannel], ...(args ?? [])] : args ?? [];
+  const launchArgs = [...(args ?? [])];
+  const mailboxChannelAfter = raw['mailboxChannelAfter'];
+  let channelIndex = 0;
+  if (mailboxChannelAfter !== undefined) {
+    if (!mailboxChannel) return { problem: 'mailboxChannelAfter requires mailboxChannel' };
+    if (typeof mailboxChannelAfter !== 'string') return { problem: 'mailboxChannelAfter must be a string' };
+    const match = launchArgs.indexOf(mailboxChannelAfter);
+    if (match === -1 || match !== launchArgs.lastIndexOf(mailboxChannelAfter)) {
+      return { problem: 'mailboxChannelAfter must match exactly one argument in args' };
+    }
+    channelIndex = match + 1;
+  }
   if (mailboxChannel) {
-    const problem = mailboxChannelProblem(mailboxChannel, [...launchArgs, ...(resume ?? [])]);
+    launchArgs.splice(channelIndex, 0, ...MAILBOX_CHANNEL_ARGS[mailboxChannel]);
+    const problem = mailboxChannelProblem(mailboxChannel, [...launchArgs, ...(resume ?? [])], channelIndex);
     if (problem) return { problem };
   }
   if (agent !== undefined) {
@@ -471,6 +488,7 @@ export function parseLaunchProfile(
       command,
       args: launchArgs,
       ...(mailboxChannel === undefined ? {} : { mailboxChannel }),
+      ...(channelIndex === 0 ? {} : { mailboxChannelIndex: channelIndex }),
       ...(resume === undefined ? {} : { resume }),
       ...(typeof shell === 'boolean' ? { shell } : {}),
       ...(askCwd ? { askCwd: true } : { askCwd: false }),

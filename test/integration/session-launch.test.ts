@@ -45,6 +45,38 @@ it('sets the mailbox switch only for an effective interactive channel launch', a
   } finally { await td.stop(); }
 });
 
+it('forwards the channel flags and environment to a wrapper on launch and resume after a config reload', async () => {
+  const td = await startTestDaemon();
+  try {
+    const script = join(td.home, 'example wrapper.cjs');
+    writeFileSync(script, [
+      "const fs = require('node:fs');",
+      'const argv = [...process.execArgv, ...process.argv.slice(1)];',
+      "const receipt = process.env.SHELLPUPPET_SESSION + '.json';",
+      'fs.writeFileSync(receipt + ".tmp", JSON.stringify({ argv, channel: process.env.SHELLPUPPET_MAILBOX_CHANNEL }));',
+      'fs.renameSync(receipt + ".tmp", receipt);',
+    ].join('\n'));
+    const profile = { name: 'wrapped', command: process.execPath, cwd: td.home, shell: false, agent: 'claude',
+      args: ['--no-warnings', script, '--verbose'], mailboxChannel: 'plugin', mailboxChannelAfter: script,
+      resume: ['--resume', '{id}'] };
+    writeFileSync(join(td.home, 'config.json'), JSON.stringify({ viewer: { launchMode: 'no-window' },
+      messaging: { enabled: true, allow: [] }, launcher: { sessionLaunch: ['desk'], profiles: [profile] } }));
+    await td.daemon['configWatcher']!.request();
+    const grant = await api(td.port, td.token, '/messages/claims', { body: { name: 'desk' } });
+    expect(grant.status).toBe(201);
+    const headers = { 'x-shellpuppet-claim': String(grant.body.claimId), 'x-shellpuppet-claim-secret': String(grant.body.secret) };
+    for (const resumeId of [undefined, 'thread-12']) {
+      const launch = await api(td.port, td.token, '/launcher/launch', { headers, body: { profile: 'wrapped', resumeId } });
+      expect(launch.status).toBe(200);
+      const receipt = join(td.home, String(launch.body.id) + '.json');
+      await eventually(() => existsSync(receipt));
+      expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ channel: '1',
+        argv: ['--no-warnings', script, '--channels', 'plugin:shellpuppet@intermeld', '--verbose',
+          ...(resumeId ? ['--resume', resumeId] : [])] });
+    }
+  } finally { await td.stop(); }
+});
+
 describe('session launch grants', () => {
   const home = makeTempHome();
   const launchedFile = join(home, 'launched.json');

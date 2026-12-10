@@ -724,14 +724,35 @@ A name created by `session_claim` stays live while its creating MCP connection
 is open, including when channel notifications are off. Disconnect starts a full
 idle period. Explicit release frees the name immediately.
 
-For a launcher profile with `"agent": "claude"`, `mailboxChannel` accepts
-`"development"` or `"plugin"`. The launcher puts the channel flags before the
-profile arguments. A `--` terminator leaves the remaining arguments literal.
-Channel profiles require an interactive launch, including on resume. Print
-mode (including `-p`, `--print` and `-cp`), help, version and `--init-only`
-are config errors. The launcher sets
-`SHELLPUPPET_MAILBOX_CHANNEL=1` for that launch. Omit it for ordinary typed
-delivery. See the [mailbox channel launch instructions](mcp.md#mailbox-channels).
+For a launcher profile with `"agent": "claude"`, set `mailboxChannel` to
+`"development"` or `"plugin"` to enable mailbox notifications. The launcher
+puts the channel flags first by default and sets `SHELLPUPPET_MAILBOX_CHANNEL=1`
+for that launch. Omit `mailboxChannel` for ordinary typed delivery.
+
+If a wrapper starts Claude Code, set `mailboxChannelAfter` to a string that
+matches exactly one element of `args`, including case. This setting requires
+`mailboxChannel`. For example, this profile puts the channel flags immediately
+after the PowerShell script path on both new and resumed launches.
+
+```json
+{
+  "name": "wrapped-reader",
+  "command": "pwsh",
+  "agent": "claude",
+  "args": ["-NoProfile", "-File", "C:/example/claude-wrapper.ps1", "--verbose"],
+  "mailboxChannel": "development",
+  "mailboxChannelAfter": "C:/example/claude-wrapper.ps1",
+  "resume": ["--resume", "{id}"]
+}
+```
+
+The wrapper must forward its arguments and environment to Claude Code. For
+example, the PowerShell script can run `& claude @args`. Only the forwarded
+arguments, including any resume arguments, are checked for an interactive
+launch. Print mode (including `-p`, `--print` and `-cp`), help, version and
+`--init-only` are config errors. A forwarded `--` makes the remaining arguments
+literal. A saved profile edit applies to the next launch.
+See the [mailbox channel launch instructions](mcp.md#mailbox-channels).
 
 The daemon checks for waiting mail on each screen scan. With an empty composer,
 a supported session receives a line naming the waiting mail and the
