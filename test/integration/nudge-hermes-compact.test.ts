@@ -82,7 +82,7 @@ it.each([
   expect(mail.deliveryOutcomes.map(entry => entry.action)).toEqual(['nudge', 'nudge']);
 });
 
-it.each([128, 126])('delivers notice ids in a mixed batch at %i columns', async cols => {
+it.each([128, 126, 105])('delivers notice ids in a mixed batch at %i columns', async cols => {
   const expected = '[ShellPuppet] 1 message m1 (sender); 3 notices: m2 (child1, prompt), m3 (child2, prompt), ' +
     'and 1 more. Read them with the session_inbox tool.';
   const f = recordedSession('hermes', { cols, rows: 26 });
