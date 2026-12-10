@@ -84,9 +84,16 @@ Read the body with `session_inbox`. The daemon marks the listed IDs nudged
 after the adapter writes the notification. Reading the inbox marks them read.
 An open channel can receive another notification on the next scan. The
 per-recipient interval applies to typed nudges. Both delivery methods share
-the daemon's rolling per-minute limit. If a channel closes
-or its adapter fails to confirm a write, waiting mail in a managed session is
-eligible for typing at the next permitted scan. An outside client has no
+the daemon's rolling per-minute limit.
+
+A managed channel profile waits up to 30 seconds from launch for its first
+feed. A managed session also waits up to 30 seconds when its registered
+channel closes or the adapter fails to confirm a write within two seconds.
+The daemon keeps mail in the inbox during this gap and records a
+`nudge-held` event with reason `channel-wait`. A feed that connects during
+the wait can deliver on the next scan. Once the wait expires, the next
+permitted typed delivery attempt records `nudge-channel-fallback` with the
+cause of the gap and follows the usual composer checks. An outside client has no
 managed terminal and can read its pending inbox on reconnect.
 If the connection drops between a successful write and its receipt at the
 daemon, the same IDs can appear again. The inbox keeps one entry per ID.

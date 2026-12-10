@@ -684,7 +684,7 @@ export class Daemon {
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
   private typedNudge?: { id: string; done: Promise<'sent' | 'wait' | 'done'> };
-  private readonly mailboxFeeds = new MailboxFeeds(id => this.nudges.queue(id), id => this.mailbox.touchClaim(id));
+  private readonly mailboxFeeds = new MailboxFeeds(id => this.nudges.queue(id), id => this.mailbox.touchClaim(id), () => this.now());
   private readonly notices: ParentNotices;
   private readonly transfers: ParentTransfers;
   private noticeSpacePending = false;
@@ -988,10 +988,12 @@ export class Daemon {
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
-      channel: id => this.mailboxFeeds.channel(id),
+      deliveryMode: id => this.mailboxFeeds.deliveryMode(id),
       held: (id, reason) => this.recordNudgeHold(id, reason),
-      deliver: async (id, onWrite) => {
-        if (this.mailboxFeeds.channel(id)) return this.deliverChannelNudge(id, onWrite);
+      deliver: async (id, onWrite, channel) => {
+        if (channel) return this.deliverChannelNudge(id, onWrite);
+        const reason = this.mailboxFeeds.takeFallback(id);
+        if (reason) this.audit.record('daemon', 'nudge-channel-fallback', id, { reason });
         const done = this.deliverNudge(id, onWrite);
         this.typedNudge = { id, done };
         try { return await done; } finally { this.typedNudge = undefined; }
@@ -5025,6 +5027,7 @@ export class Daemon {
         parent: options.parent ?? null, beforeRevision: 0, afterRevision: 1, reason: 'start', outcome: 'recorded',
       });
       if (session.parent && !parentLive()) this.unlinkParent(session, session.parent);
+      if (options.launchProfile && options.env?.['SHELLPUPPET_MAILBOX_CHANNEL'] === '1') this.mailboxFeeds.expectChannel(session.id);
       this.registerMailboxSession(session, mailboxName);
       if (!session.exited) {
         this.watchStalls(session);

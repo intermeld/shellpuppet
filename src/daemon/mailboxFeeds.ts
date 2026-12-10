@@ -4,18 +4,38 @@ import type { WebSocket } from 'ws';
 interface Feed {
   socket: WebSocket;
   channel: boolean;
+  managed: boolean;
   recipient?: string;
 }
+
+const CHANNEL_GRACE_MS = 30_000;
+type ChannelGap = { until: number; reason: 'profile-start' | 'feed-closed' | 'write-timeout' | 'write-error' };
 
 /** An outside feed starts anonymous. Only a successful claim creation can bind it. */
 export class MailboxFeeds {
   private readonly unbound = new Map<string, Feed>();
   private readonly bound = new Map<string, Feed>();
+  private readonly gaps = new Map<string, ChannelGap>();
 
-  constructor(private readonly attached: (id: string) => void, private readonly detached: (id: string) => void) {}
+  constructor(private readonly attached: (id: string) => void, private readonly detached: (id: string) => void,
+    private readonly now: () => number) {}
+
+  /** Start the wait at profile publication, even if the first mail arrives much later. */
+  expectChannel(id: string): void {
+    if (!this.channel(id) && !this.gaps.has(id)) {
+      this.gaps.set(id, { until: this.now() + CHANNEL_GRACE_MS, reason: 'profile-start' });
+    }
+  }
+
+  private unavailable(id: string, feed: Feed, reason: ChannelGap['reason']): void {
+    if (feed.channel && feed.managed && this.bound.get(id) === feed) {
+      this.gaps.set(id, { until: this.now() + CHANNEL_GRACE_MS, reason });
+    }
+    feed.channel = false;
+  }
 
   open(socket: WebSocket, channel: boolean, session?: string): void {
-    const feed: Feed = { socket, channel };
+    const feed: Feed = { socket, channel, managed: session !== undefined };
     const ticket = randomUUID();
     if (session === undefined) this.unbound.set(ticket, feed);
     else this.bind(feed, session);
@@ -23,6 +43,7 @@ export class MailboxFeeds {
       this.unbound.delete(ticket);
       const id = feed.recipient;
       if (id !== undefined && this.bound.get(id) === feed) {
+        this.unavailable(id, feed, 'feed-closed');
         this.detached(id);
         this.bound.delete(id);
       }
@@ -48,15 +69,36 @@ export class MailboxFeeds {
     if (feed.channel) this.attached(id);
   }
 
-  close(id: string): void { this.bound.get(id)?.socket.close(); }
+  close(id: string): void {
+    this.gaps.delete(id);
+    const feed = this.bound.get(id);
+    if (feed) {
+      feed.channel = false;
+      feed.socket.close();
+    }
+  }
   holds(id: string): boolean { return this.bound.has(id); }
 
   channel(id: string): boolean {
     const feed = this.bound.get(id);
-    return feed?.channel === true && feed.socket.readyState === feed.socket.OPEN;
+    if (feed?.channel && feed.socket.readyState !== feed.socket.OPEN) this.unavailable(id, feed, 'feed-closed');
+    return feed?.channel === true;
   }
 
-  /** Only this socket can confirm its outstanding write. An unresponsive writer yields to typing. */
+  deliveryMode(id: string): 'channel' | 'channel-wait' | 'typed' {
+    if (this.channel(id)) return 'channel';
+    const gap = this.gaps.get(id);
+    return gap && this.now() < gap.until ? 'channel-wait' : 'typed';
+  }
+
+  /** Report the transition once when the scheduler first selects typed delivery. */
+  takeFallback(id: string): ChannelGap['reason'] | undefined {
+    const gap = this.gaps.get(id);
+    this.gaps.delete(id);
+    return gap?.reason;
+  }
+
+  /** Only this socket can confirm its outstanding write. */
   write(id: string, content: string): Promise<boolean> {
     const feed = this.bound.get(id)!;
     const ws = feed.socket;
@@ -72,11 +114,11 @@ export class MailboxFeeds {
       const receive = (data: Buffer, binary: boolean) => {
         if (!binary && data.toString() === delivery) finish(true);
       };
-      const timer = setTimeout(() => { feed.channel = false; finish(false); }, 2000);
+      const timer = setTimeout(() => { this.unavailable(id, feed, 'write-timeout'); finish(false); }, 2000);
       ws.once('close', closed);
       ws.on('message', receive);
       ws.send(JSON.stringify({ type: 'mailbox-nudge', content, delivery }), error => {
-        if (error) { feed.channel = false; finish(false); }
+        if (error) { this.unavailable(id, feed, 'write-error'); finish(false); }
       });
     });
   }
