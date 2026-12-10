@@ -16,6 +16,7 @@ version may change behaviour, and every such change is listed here.
 - Claude Code mailbox nudges now wait while an active usage-limit notice is visible, then recover their exact idle composer line with one checked retry after the notice clears. Fixes #396.
 - Claude Code now submits untouched mailbox nudges on the first attempt when they wrap across composer rows, including notices with their full wording (Fixes #395).
 - Open mailbox channels can receive notifications on successive scans while sharing the daemon's per-minute nudge limit.
+- Managed mailbox channels wait up to 30 seconds for their feed to attach or reconnect before falling back to typed nudges.
 
 ## [0.5.16] - 2026-12-10
 

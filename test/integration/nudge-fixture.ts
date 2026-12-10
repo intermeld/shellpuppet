@@ -54,11 +54,12 @@ export async function stopNudgeFixtures(td: TestDaemon, graceMs = 2_000): Promis
 
 /** The sender is an outside group member. Each recipient gets its chair role from an owner launch profile. */
 export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home: string },
-  recipients: Record<string, string>) {
+  recipients: Record<string, string>, channelProfile?: string) {
   const profiles = Object.entries(recipients).map(([name, mode]) => ({
     name, role: 'chair', command: process.execPath, shell: false, cwd: options.home,
     args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures', mode.startsWith('codex-') ? 'buffered-codex.mjs' : 'nudge-tui.mjs'), mode,
       join(options.home, name + '.input'), join(options.home, name + '.read')],
+    ...(name === channelProfile && { mailboxChannel: 'development', mailboxChannelAfter: join(options.home, name + '.read') }),
     ...(mode === 'shell' ? {} : { agent: mode.startsWith('codex-') ? 'codex' : 'claude' }),
   }));
   const { launcher, problems } = parseLauncher({ profiles }, new Set(['claude', 'codex']));
@@ -75,12 +76,12 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
 }
 
 /** One private recipient and an outside sender. Tests drive individual scans explicitly. */
-export async function mailFixture(mode = 'ready') {
+export async function mailFixture(mode = 'ready', options: { now?: () => number; channelProfile?: boolean } = {}) {
   const home = makeTempHome('mail-delivery-');
   const messaging = { enabled: true, allow: [{ group: 'peers', members: ['sender'], roles: ['chair' as const] }],
     nudgeIntervalMs: 1, nudgesPerMinute: 20 };
-  const td = await startNudgeDaemon({ home, messaging, audit: createAuditor(home),
-    promptScanIntervalMs: 120_000 }, { recipient: mode });
+  const td = await startNudgeDaemon({ home, messaging, now: options.now, audit: createAuditor(home),
+    promptScanIntervalMs: 120_000 }, { recipient: mode }, options.channelProfile ? 'recipient' : undefined);
   onTestFinished(() => td.stop());
   const launched = await td.launch('recipient');
   expect(launched.status).toBe(200);

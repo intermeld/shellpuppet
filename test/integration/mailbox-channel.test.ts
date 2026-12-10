@@ -70,8 +70,27 @@ it('delivers channel mail eight seconds apart and holds the third notification a
   expect(f.input()).toBe('');
 });
 
-it('delivers the same nudge to stdio, then resumes typing after disconnect', async () => {
+it('keeps the per-recipient interval for a session using typed delivery', async () => {
   const f = await mailFixture();
+  const scheduler = f.td.daemon['nudges'];
+  let now = Date.now();
+  const clock = vi.spyOn(scheduler['options'], 'now').mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  scheduler.setLimits(30_000, 20);
+  echoBeforeSubmit(f.session);
+  const first = await f.send();
+  await f.tick();
+  expect(f.audit('nudge-typed').at(-1)?.meta.messageIds).toEqual([first.id]);
+  now += 8_000;
+  const second = await f.send();
+  await f.tick();
+  expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'nudge-interval', messageIds: [second.id] });
+  expect(f.input()).not.toContain(second.line);
+});
+
+it('delivers the same nudge to stdio and waits thirty seconds before typing after disconnect', async () => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now });
   const id = f.session.id;
   const sessionEnv = {
     SHELLPUPPET_MAILBOX_CHANNEL: '1', SHELLPUPPET_SESSION: id,
@@ -89,23 +108,97 @@ it('delivers the same nudge to stdio, then resumes typing after disconnect', asy
   await eventually(() => !f.td.daemon['mailboxFeeds'].channel(id));
   const otherClient = await mcp(f.home, sessionEnv, 'another-agent');
   const second = await f.send('private second body');
+  now += 29_999;
+  await f.tick();
+  expect(f.input()).toBe('');
+  expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait', messageIds: [second.id] });
+  expect(f.audit('nudge-channel-fallback')).toEqual([]);
+  now++;
   echoBeforeSubmit(f.session);
   await f.confirmed(second.id);
+  expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'feed-closed' }]);
   expect(f.input()).toContain(second.line);
   expect(f.input()).not.toContain(first.line);
   expect(otherClient.events).toEqual([]);
 });
 
-it('types a waiting batch if its feed drops before confirming the stdio write', async () => {
-  const f = await mailFixture();
+it('retries waiting mail on a channel that reconnects before the grace period expires', async () => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now });
   const { socket } = await openFeed(f.td, 'channel', f.recipient);
   const mail = await f.send();
   socket.once('message', () => socket.terminate());
   await f.tick();
   expect(f.input()).toBe('');
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+  now += 8_000;
+  await f.tick();
+  expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait', messageIds: [mail.id] });
+  const next = await openFeed(f.td, 'channel', f.recipient);
+  const retry = nextFrame(next.socket, nudgeFrame);
+  const writing = f.tick();
+  const frame = await retry;
+  expect(frame.content).toBe(mail.line);
+  next.socket.send(frame.delivery);
+  await writing;
+  expect(f.audit('nudge').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
+  expect(f.audit('nudge-channel-fallback')).toEqual([]);
+  expect(f.input()).toBe('');
+});
+
+it.each([true, false])('holds a channel profile from its first scan, feed attaches=%s', async attaches => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now, channelProfile: true });
+  now += 100;
+  const mail = await f.send();
+  await f.tick();
+  expect(f.audit('nudge-held').map(row => row.meta)).toEqual([{ reason: 'channel-wait', messageIds: [mail.id], count: 1 }]);
+  expect(f.input()).toBe('');
+  if (attaches) {
+    now += 5_000;
+    const { socket } = await openFeed(f.td, 'channel', f.recipient);
+    const offered = nextFrame(socket, nudgeFrame);
+    const writing = f.tick();
+    const frame = await offered;
+    expect(frame.content).toBe(mail.line);
+    socket.send(frame.delivery);
+    await writing;
+    expect(f.audit('nudge').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
+    expect(f.audit('nudge-channel-fallback')).toEqual([]);
+    expect(f.input()).toBe('');
+  } else {
+    now += 29_900;
+    echoBeforeSubmit(f.session);
+    await f.confirmed(mail.id);
+    expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'profile-start' }]);
+    expect(f.input()).toContain(mail.line);
+  }
+});
+
+it.each(['write-timeout', 'write-error'])('gives the feed one grace period after a %s', async reason => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now });
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  if (reason === 'write-error') {
+    const peer = f.td.daemon['mailboxFeeds']['bound'].get(f.session.id)!.socket;
+    vi.spyOn(peer, 'send').mockImplementationOnce((_data, callback?: unknown) => {
+      const fail = callback as (error: Error) => void;
+      fail(new Error('fixture write failed'));
+    });
+  }
+  const mail = await f.send();
+  await f.tick();
+  expect(f.audit('nudge-unconfirmed').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
+  now += 29_999;
+  socket.terminate();
+  await eventually(() => !f.td.daemon['mailboxFeeds'].holds(f.session.id));
+  await f.tick();
+  expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait' });
+  expect(f.input()).toBe('');
+  now++;
   echoBeforeSubmit(f.session);
   await f.confirmed(mail.id);
+  expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason }]);
   expect(f.input()).toContain(mail.line);
 });
 
