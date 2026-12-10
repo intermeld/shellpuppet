@@ -206,6 +206,8 @@ interface ParticipantRecord {
 }
 
 interface StoredMessage {
+  /** A channel offer with no receipt remains readable and must not be offered again. */
+  nudgeOwner?: 'typed' | 'channel';
   withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
   lastNudgeHold?: string;
@@ -678,14 +680,32 @@ export class Mailbox extends EventEmitter {
   }
 
   /** Move messages from `waiting` to `nudged`. Other states are left alone. */
-  markNudged(ids: readonly string[]): void {
+  markNudged(ids: readonly string[]): string[] {
     const wanted = new Set(ids);
+    const confirmed: string[] = [];
     for (const message of this.messages) {
       if (wanted.has(message.id) && message.state === 'waiting') {
         message.state = 'nudged';
+        confirmed.push(message.id);
         this.emit('state', { id: message.id, state: 'nudged' });
       }
     }
+    return confirmed;
+  }
+
+  assignNudge(ids: readonly string[], owner: StoredMessage['nudgeOwner']): void {
+    for (const message of this.messages) {
+      if (message.state === 'waiting' && ids.includes(message.id)) message.nudgeOwner = owner;
+    }
+  }
+
+  /** Fresh channel offers, ordinary typed delivery, or service of an existing typed batch. */
+  waitingNudges(readerId: string, route: 'channel' | 'typed' | 'typed-owned'): MailboxEntry[] {
+    return this.unreadFor(readerId).filter(message => {
+      if (message.state !== 'waiting' || message.nudgeOwner === 'channel') return false;
+      if (route === 'channel') return message.nudgeOwner === undefined;
+      return route === 'typed' || message.nudgeOwner === 'typed';
+    }).map(message => Mailbox.entry(message));
   }
 
   /** Report a hold once per waiting message and reason, including later arrivals. */

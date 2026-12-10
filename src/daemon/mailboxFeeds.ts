@@ -99,27 +99,50 @@ export class MailboxFeeds {
   }
 
   /** Only this socket can confirm its outstanding write. */
-  write(id: string, content: string): Promise<boolean> {
-    const feed = this.bound.get(id)!;
+  write(id: string, content: string, confirmed: () => void): Promise<'confirmed' | 'unknown' | 'not-sent'> {
+    const feed = this.bound.get(id);
+    if (!feed?.channel || feed.socket.readyState !== feed.socket.OPEN) return Promise.resolve('not-sent');
     const ws = feed.socket;
     const delivery = randomUUID();
     return new Promise(resolve => {
-      const finish = (written: boolean) => {
+      let finished = false;
+      const cleanup = () => {
+        finished = true;
         clearTimeout(timer);
         ws.off('message', receive);
         ws.off('close', closed);
-        resolve(written && this.bound.get(id) === feed && ws.readyState === ws.OPEN);
       };
-      const closed = () => finish(false);
+      const closed = () => { cleanup(); resolve('unknown'); };
       const receive = (data: Buffer, binary: boolean) => {
-        if (!binary && data.toString() === delivery) finish(true);
+        if (binary || data.toString() !== delivery || this.bound.get(id) !== feed || ws.readyState !== ws.OPEN) return;
+        cleanup();
+        confirmed();
+        if (!feed.channel) {
+          feed.channel = true;
+          this.gaps.delete(id);
+          this.attached(id);
+        }
+        resolve('confirmed');
       };
-      const timer = setTimeout(() => { this.unavailable(id, feed, 'write-timeout'); finish(false); }, 2000);
+      // Yield the scheduler on timeout. The same socket can still acknowledge this offer.
+      const unknown = (reason: 'write-error' | 'write-timeout') => {
+        if (finished) return;
+        clearTimeout(timer);
+        this.unavailable(id, feed, reason);
+        resolve('unknown');
+      };
+      const timer = setTimeout(() => unknown('write-timeout'), 2000);
       ws.once('close', closed);
       ws.on('message', receive);
-      ws.send(JSON.stringify({ type: 'mailbox-nudge', content, delivery }), error => {
-        if (error) { this.unavailable(id, feed, 'write-error'); finish(false); }
-      });
+      try {
+        ws.send(JSON.stringify({ type: 'mailbox-nudge', content, delivery }), error => {
+          if (error) unknown('write-error');
+        });
+      } catch {
+        cleanup();
+        this.unavailable(id, feed, 'write-error');
+        resolve('not-sent');
+      }
     });
   }
 }

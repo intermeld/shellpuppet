@@ -1632,6 +1632,13 @@ export class Session implements WaitTarget {
     return last !== undefined && last.editRevision === this.promptInputRevision && last.finished?.() === true;
   }
 
+  /** A finished batch needs cleanup only if its owned line has actually reappeared. */
+  get hasPendingMailOperation(): boolean {
+    if (this.hasUnconfirmedMail || this.hasOwnedExpiredMail) return true;
+    const last = this.lastMail;
+    return !!last && this.hasStaleMail && last.cancelled?.clearOutput !== this.outputVersion && this.mailComposer(last).exact;
+  }
+
   get pendingMailReason(): string | undefined {
     const attempt = this.unconfirmedNudge;
     if (attempt?.cancelled) return 'stale-line';

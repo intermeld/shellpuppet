@@ -17,7 +17,7 @@ function failingDelivery(error: Error): { daemon: Daemon; session: Session;
     participant: () => ({ kind: 'session' }),
     observeNudgeHold: () => [],
     nudgeBatchFinished: () => () => false,
-    inbox: () => [{ id: 'm1', state: 'waiting', from: { name: 'sender' } }],
+    waitingNudges: () => [{ id: 'm1', state: 'waiting', from: { name: 'sender' } }],
   }, audit: { record: (_actor: string, action: string, _id: string,
     meta: Record<string, unknown>) => { audit.push({ action, meta }); } } });
   return { daemon, session, audit };
