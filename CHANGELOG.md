@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- Expired mailbox nudges in an idle Claude Code composer get one checked Enter retry even with invisible characters beside the daemon's line; an unconfirmed line is then cleared so waiting mail can be delivered. Withdrawn notices also retain ownership through stale cleanup timeout and clear their exact line without submitting it.
+- Expired mailbox nudges in an idle Claude Code composer get one checked Enter retry even with invisible characters beside the daemon's line; an unconfirmed line is then cleared so waiting mail can be delivered. Withdrawn notices retain ownership through stale cleanup timeout and clear their exact line without submitting it. Notice nudges shorten to fit a single composer row when their full wording is too wide.
 - Windows direct daemon starts now allow separate client permission and spawn-to-health budgets; timeout errors name the client's last observable stage and elapsed time, with daemon permission progress in its log.
 
 ## [0.5.15] - 2026-12-09

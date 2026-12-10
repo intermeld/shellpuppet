@@ -3,16 +3,22 @@ import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.
 
 // Synthetic Claude Code frames. The PTY can repaint a partial paste and finish
 // its turn without accepting a submit key or receiving any client input.
-function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?: number } = {}) {
-  const f = recordedSession('claude', { cols: 200, rows: 12 });
+function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?: number } = {}, cols = 200,
+  wordWrap = false) {
+  const f = recordedSession('claude', { cols, rows: cols === 105 ? 24 : 12 });
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now, messaging);
   const paint = (busy: boolean, draft = '', status = '  ? for shortcuts') => {
-    const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(200) + '\x1b[0m';
+    const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
+    const cursor = 2 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
+    const cut = wordWrap && draft.length > cols - 2 ? draft.lastIndexOf(' ', cols - 2) : -1;
+    const editor = cut > 0 ? ['❯\u00a0' + draft.slice(0, cut), '  ' + draft.slice(cut + 1)] : ['❯\u00a0' + draft];
+    const cursorY = cut > 0 ? 5 : 4 + Math.floor(cursor / cols);
+    const cursorX = cut > 0 ? editor[1]!.length + 1 : 1 + cursor % cols;
     f.bytes('\x1b[2J\x1b[H' + ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
-      rule, '❯\u00a0' + draft, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
-      `\x1b[4;${3 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length}H`);
+      rule, ...editor, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
+      `\x1b[${cursorY};${cursorX}H`);
   };
   const tick = async () => {
     const scan = mail.tick();
@@ -29,10 +35,10 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
     expect(f.session.nudgeState(Date.now(), undefined, true)).toMatchObject(
       draft ? { ready: false, reason: 'draft' } : { ready: true, queued: busy });
   };
-  const notice = (child: string) => {
+  const notice = (child: string, kind: 'permission' | 'prompt' = 'permission', phase: 'first' | 'reminder' = 'first') => {
     mail.mailbox.register({ kind: 'session', id: child, name: child });
     const { id } = mail.mailbox.send(child, 'recipient', 'private body', undefined, {
-      recipient: f.session.id, notice: { episode: 1, parentRevision: 1, kind: 'permission', phase: 'first' },
+      recipient: f.session.id, notice: { episode: 1, parentRevision: 1, kind, phase },
     });
     mail.queue();
     return id;
@@ -41,6 +47,20 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   const state = (id: string) => mail.mailbox.log().find(m => m.id === id)?.state;
   return { ...f, ...mail, paint, settle, tick, notice, accepts, state };
 }
+
+it.each([
+  ['permission', 'first'], ['prompt', 'first'], ['permission', 'reminder'], ['prompt', 'reminder'],
+] as const)('submits a 105-column idle %s notice in %s phase from a 21-character seat', async (kind, phase) => {
+  const s = station({}, 105, true);
+  await s.settle(false);
+  s.mailbox['seq'] = 1881;
+  const id = s.notice('c4_fixpin2_read2_glmb', kind, phase);
+  s.observed.write = data => s.paint(false, data === '\r' ? '' : data);
+  await s.tick();
+  expect(s.writes[0]!.length).toBeLessThanOrEqual(101);
+  expect(s.writes).toContain('\r');
+  expect(s.state(id)).toBe('nudged');
+});
 
 it.each([1_000, 30_000])('reselects an unfinished busy paste at an idle prompt with a %i ms interval', async interval => {
   const s = station({ nudgeIntervalMs: interval });

@@ -24,6 +24,20 @@ it.each([
   );
 });
 
+it.each([
+  ['permission', 'first'], ['prompt', 'first'], ['permission', 'reminder'], ['prompt', 'reminder'],
+] as const)('shortens a %s notice in %s phase to fit a 105-column composer', (kind, phase) => {
+  const entry = notice('m1882', 'c4_fixpin2_read2_glmb', kind, phase);
+  const line = buildNudgeBatch([entry], 101).line;
+  const message = buildNudge([{ id: entry.id, from: entry.from }]);
+  expect(line.length).toBeLessThanOrEqual(101);
+  expect(line.length).toBeLessThanOrEqual(message.length);
+  expect(line).toContain('m1882');
+  expect(line).toContain(kind === 'permission' ? 'needs approval' : 'asks a question');
+  expect(line).toContain('session_inbox');
+  expect(buildNudgeBatch([{ id: entry.id, from: entry.from }], 101).line).toBe(message);
+});
+
 it('includes each kind in a mixed notice list', () => {
   expect(buildNudge([notice('m1', 'X', 'prompt'), notice('m2', 'Y', 'stalled')])).toBe(
     '[ShellPuppet] 2 notices: m1 (X, prompt), m2 (Y, stalled). Read them with the session_inbox tool.',
