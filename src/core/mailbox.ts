@@ -953,18 +953,32 @@ function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number, m
   const messages = entries.map(entry => ({ id: entry.id, from: entry.from }));
   const limit = Math.min(maxLength, fullNudgeLine(messages, messageOnlyCount).length);
   if (full.length <= limit) return full;
-  const first = entries[0]!;
+  const notices = entries.filter(entry => entry.notice);
+  const first = notices[0]!;
   const id = shown(first.id, '?');
   const name = shown(first.from.name, shown(first.from.id, 'unknown'));
-  const status = first.notice && entries.length === 1 ? noticeStatus(name, first.notice) : undefined;
+  const status = entries.length === 1 ? noticeStatus(name, first.notice!) : undefined;
   const short = status ? [
     `[ShellPuppet] Notice ${id}: ${status}. Read session_inbox.`,
     `[ShellPuppet] Notice ${id}: ${status}.`,
-  ] : [
-    `[ShellPuppet] ${entries.length} mailbox items. Read session_inbox.`,
-  ];
-  const fallbacks = [...short, `[ShellPuppet] Notice ${id}. Read session_inbox.`, `[ShellPuppet] Notice ${id}.`];
-  return fallbacks.find(candidate => candidate.length <= limit) ?? fallbacks.at(-1)!;
+  ] : [];
+  const detailed = short.find(candidate => candidate.length <= limit);
+  if (detailed) return detailed;
+  const ids = notices.map(entry => shown(entry.id, '?'));
+  for (let listed = Math.min(ids.length, NUDGE_LIST_CAP); listed > 0; listed--) {
+    const omitted = ids.length - listed;
+    const more = omitted ? `${listed === 1 ? ' ' : ', '}and ${omitted} more` : '';
+    const names = ids.slice(0, listed).join(', ') + more;
+    const candidates = [
+      `[ShellPuppet] ${ids.length === 1 ? 'Notice' : 'Notices'} ${names}. Read session_inbox.`,
+      `[ShellPuppet] ${names}: session_inbox`,
+    ];
+    const fitted = candidates.find(candidate => candidate.length <= limit);
+    if (fitted) return fitted;
+  }
+  // At very narrow widths the count may not fit beside the tool name.
+  const compact = `[ShellPuppet] ${id}: session_inbox`;
+  return compact.length <= limit ? compact : `[ShellPuppet] Notice ${id}.`;
 }
 
 /** Format a supplied batch, using only plain names, ids and notice metadata. */

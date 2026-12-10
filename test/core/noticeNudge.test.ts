@@ -54,6 +54,41 @@ it.each([
   expect(buildNudgeBatch([{ id: entry.id, from: entry.from }], 101).line).toBe(message);
 });
 
+it('names both notices in a 105-column shortened batch', () => {
+  const line = buildNudgeBatch([
+    notice('m2048', 'c2-readleaftests-grok', 'permission'),
+    notice('m2049', 'c4_fixpin2_read2_glmb', 'prompt'),
+  ], 101).line;
+  expect(line.length).toBeLessThanOrEqual(101);
+  expect(line).toContain('m2048');
+  expect(line).toContain('m2049');
+  expect(line).toContain('session_inbox');
+});
+
+it('lists notice IDs that fit before counting the rest', () => {
+  const entries = ['m2048', 'm2049', 'm2050', 'm2051'].map(id =>
+    notice(id, 'c2-readleaftests-grok', 'permission'));
+  const line = buildNudgeBatch(entries, 101).line;
+  expect(line.length).toBeLessThanOrEqual(101);
+  expect(line).toContain('m2048, m2049, m2050, and 1 more');
+  expect(line).toContain('session_inbox');
+});
+
+it('names the actual notice after a message in a 40-column shortened batch', () => {
+  const line = buildNudgeBatch([message, notice('m2048', 'c2-readleaftests-grok', 'permission')], 36).line;
+  expect(line.length).toBeLessThanOrEqual(36);
+  expect(line).toContain('m2048');
+  expect(line).toContain('session_inbox');
+  expect(line).not.toContain('Notice m330');
+});
+
+it('keeps the inbox instruction for one notice at 40 columns', () => {
+  const line = buildNudgeBatch([notice('m2048', 'c2-readleaftests-grok', 'permission')], 36).line;
+  expect(line.length).toBeLessThanOrEqual(36);
+  expect(line).toContain('m2048');
+  expect(line).toContain('session_inbox');
+});
+
 it('includes each kind in a mixed notice list', () => {
   expect(buildNudge([notice('m1', 'X', 'prompt'), notice('m2', 'Y', 'stalled')])).toBe(
     '[ShellPuppet] 2 notices: m1 (X, prompt), m2 (Y, stalled). Read them with the session_inbox tool.',
