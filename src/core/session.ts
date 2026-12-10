@@ -95,6 +95,8 @@ interface MailAttempt extends MailNudge {
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
+  /** One checked Enter after expiry, with a bounded interval for its repaint. */
+  expiredRetry?: { output: number; until: number };
   cancelled?: { clearOutput?: number };
   pendingReason?: string;
   audited: boolean;
@@ -1697,6 +1699,14 @@ export class Session implements WaitTarget {
       }
       else {
         const composer = this.mailComposer(owned);
+        const retry = owned.expiredRetry;
+        if (retry && this.expiredMailClearOutput === undefined &&
+          this.outputVersion !== retry.output && composer.safe && !composer.ownDraft &&
+          (this.mailDraftCleared(owned, composer) || composer.turnStarted)) {
+          this.expiredMail = undefined;
+          this.expiredMailClearOutput = undefined;
+          return { outcome: 'sent', ids: owned.ids, queued: owned.queued };
+        }
         if (this.expiredMailClearOutput !== undefined && this.outputVersion === this.expiredMailClearOutput) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         }
@@ -1707,8 +1717,21 @@ export class Session implements WaitTarget {
         } else if (this.expiredMailClearOutput !== undefined) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         } else if (composer.exact && composer.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
-          // The key may have been missed. Clear only the exact line we typed;
-          // later mail can use the empty composer after its repaint.
+          if (!retry && !composer.queued) {
+            // The old Enter may have met a finishing turn. Retry only the
+            // untouched line in the idle editor, once, inside this input slot.
+            const output = this.outputVersion;
+            this.pty.write(this.nudgeSubmit());
+            this.reportInputRevision++;
+            owned.lastKey = { output, draftSeen: true, retried: true };
+            owned.expiredRetry = { output, until: performance.now() + settleMs };
+            owned.report?.('nudge-retried', owned.queued, 'expired-line');
+            onWrite?.();
+            return { outcome: 'wait', reason: 'pending-confirmation' };
+          }
+          if (retry && performance.now() < retry.until) return { outcome: 'wait', reason: 'pending-confirmation' };
+          // A second missed Enter leaves only our exact line. Clear it before
+          // selecting fresh mail, after the editor has had time to repaint.
           const clearOutput = this.outputVersion;
           this.pty.write('\x15');
           this.expiredMailClearOutput = clearOutput;

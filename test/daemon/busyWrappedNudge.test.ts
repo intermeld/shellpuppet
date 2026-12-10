@@ -26,14 +26,14 @@ function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal') {
     await vi.advanceTimersByTimeAsync(3000);
     await pending;
   };
-  const settle = async () => {
-    paint();
+  const settle = async (busy = true) => {
+    paint('', busy);
     const pending = f.session.snapshot();
     await vi.advanceTimersByTimeAsync(1);
     await pending;
     f.session.nudgeState(Date.now(), undefined, true);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(f.session.nudgeState(Date.now(), undefined, true)).toMatchObject({ ready: true, queued: true });
+    expect(f.session.nudgeState(Date.now(), undefined, true)).toMatchObject({ ready: true, queued: busy });
   };
   return { ...f, ...mail, paint, tick, settle };
 }
@@ -124,3 +124,83 @@ it('leaves an edited expired line with the person and preserves their input orde
   expect(s.writes).toEqual([...before, ' personal edit']);
   expect(s.mailbox.log().find(m => m.id === later)?.state).toBe('waiting');
 });
+
+it('retries one idle Enter after expiry when a finishing Claude turn kept the exact line', async () => {
+  const s = station();
+  await s.settle();
+  const id = s.send();
+  let draft = '';
+  let accepted = false;
+  let finishing = true;
+  s.observed.write = data => {
+    if (data === '\r') {
+      // The first Enter arrives during the turn's completion handoff. Claude
+      // leaves the text in its newly idle composer until a later Enter.
+      finishing = false;
+      if (s.session.hasOwnedExpiredMail) { accepted = true; draft = ''; }
+    } else draft = data;
+    s.paint(draft, finishing);
+  };
+  await s.tick();
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  s.session['expireMail']('confirmation-timeout');
+  s.paint(draft.slice(0, 12), false);
+  const beforeRepaint = [...s.writes];
+  await s.tick();
+  expect(s.writes).toEqual(beforeRepaint);
+  expect(s.audits).toContainEqual({ action: 'nudge-held',
+    meta: { reason: 'expired-line', messageIds: [id], count: 1 } });
+  s.paint(draft, false);
+  await s.tick();
+  expect(accepted).toBe(true);
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  expect(s.writes).not.toContain('\x15');
+  await s.tick();
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+});
+
+it('keeps ownership through mouse and focus reports, then clears after one failed expired retry', async () => {
+  const s = station();
+  await s.settle(false);
+  const first = s.send();
+  let draft = '';
+  let accepting = false;
+  s.observed.write = data => {
+    if (data === '\x15') { draft = ''; accepting = true; }
+    else if (data === '\r' && accepting) draft = '';
+    else if (data !== '\r' && !data.startsWith('\x1b')) draft = data;
+    s.paint(draft, false);
+  };
+  await s.tick();
+  s.session['expireMail']('confirmation-timeout');
+  await s.session.write('\x1b[<35;12;7M', { terminalReport: true });
+  await s.session.write('\x1b[I', { terminalReport: true });
+  expect(s.session.hasOwnedExpiredMail).toBe(true);
+  const later = s.send();
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  expect(s.writes).not.toContain('\x15');
+  await s.tick();
+  expect(s.writes).toContain('\x15');
+  for (let i = 0; i < 4; i++) await s.tick();
+  expect(s.writes.slice(s.writes.indexOf('\x15') + 1).some(data => data.includes(first))).toBe(true);
+  expect([first, later].map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['nudged', 'nudged']);
+});
+
+it.each(['typed', 'paste', 'Enter', 'Escape', 'Ctrl+C'] as const)(
+  'releases an expired line to a person’s %s in input order', async kind => {
+    const s = station();
+    await s.settle(false);
+    s.send();
+    let draft = '';
+    s.observed.write = data => { if (data !== '\r') draft += data; s.paint(draft, false); };
+    await s.tick();
+    s.session['expireMail']('confirmation-timeout');
+    const input = { typed: 'x', paste: 'my own text', Enter: '\r', Escape: '\x1b', 'Ctrl+C': '\x03' }[kind];
+    const before = [...s.writes];
+    await s.session.write(input, { humanInput: true });
+    expect(s.session.hasOwnedExpiredMail).toBe(false);
+    s.send();
+    await s.tick();
+    expect(s.writes).toEqual([...before, input]);
+  });
