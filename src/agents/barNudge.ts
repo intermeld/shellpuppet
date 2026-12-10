@@ -26,3 +26,15 @@ export function composerTop(rows: readonly string[], foot: number, gutter: strin
   while (top > 0 && rows[top - 1]!.startsWith(gutter)) top--;
   return top;
 }
+
+/** The editor gutters, mode row and controls identify the live bar even with a draft. */
+export function barComposerVisible(view: NudgeView, controls: string): boolean {
+  const bar = barFrame(view);
+  if (!bar || !view.cursor) return false;
+  const { foot, gutter } = bar;
+  const top = composerTop(view.rows, foot, gutter);
+  const status = view.rows[foot - 1]!;
+  return top <= foot - 4 && view.cursor.y >= top && view.cursor.y < foot &&
+    status.startsWith(gutter) && /^ {2}(?:Build|Plan) · \S/u.test(status.slice(gutter.length)) &&
+    (view.rows[foot + 1] ?? '').includes(controls);
+}
