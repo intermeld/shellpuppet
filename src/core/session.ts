@@ -101,6 +101,21 @@ interface MailAttempt extends MailNudge {
   pendingReason?: string;
   audited: boolean;
 }
+// An expired line may carry an invisible character that Claude Code received
+// from terminal input. Only its recovery comparison ignores these characters;
+// normal typing and submission still require the unmodified renderer view.
+/* eslint-disable no-control-regex -- recovery must recognise control bytes retained in a rendered row. */
+const EXPIRED_INVISIBLE = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]/u;
+const EXPIRED_INVISIBLE_ALL = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]/gu;
+/* eslint-enable no-control-regex */
+
+function withoutExpiredInvisible(line: StyledLine): StyledLine {
+  if (!EXPIRED_INVISIBLE.test(line.text)) return line;
+  const visibleTo = (end: number) => line.text.slice(0, end).replace(EXPIRED_INVISIBLE_ALL, '').length;
+  return { ...line, text: line.text.replace(EXPIRED_INVISIBLE_ALL, ''),
+    spans: line.spans.map(span => ({ ...span, from: visibleTo(span.from), to: visibleTo(span.to) }))
+      .filter(span => span.to > span.from) };
+}
 type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string } | { outcome: 'done' } |
   { outcome: 'sent' | 'unconfirmed'; ids: string[]; queued: boolean };
 
@@ -1699,6 +1714,7 @@ export class Session implements WaitTarget {
       }
       else {
         const composer = this.mailComposer(owned);
+        const checked = composer.exact || !composer.safe ? composer : this.mailComposer(owned, true);
         const retry = owned.expiredRetry;
         if (retry && this.expiredMailClearOutput === undefined &&
           this.outputVersion !== retry.output && composer.safe && !composer.ownDraft &&
@@ -1710,14 +1726,14 @@ export class Session implements WaitTarget {
         if (this.expiredMailClearOutput !== undefined && this.outputVersion === this.expiredMailClearOutput) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         }
-        if (composer.empty && !composer.ownDraft) {
+        if (composer.empty && !composer.ownDraft && !checked.exact) {
           this.expiredMail = undefined;
           this.expiredMailClearOutput = undefined;
           this.lastMail = undefined;
         } else if (this.expiredMailClearOutput !== undefined) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
-        } else if (composer.exact && composer.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
-          if (!retry && !composer.queued) {
+        } else if (checked.exact && checked.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+          if (!retry && !checked.queued) {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
             const output = this.outputVersion;
@@ -2027,10 +2043,17 @@ export class Session implements WaitTarget {
     return observed === this.outputVersion && exact ? 'exact' : 'wait';
   }
 
-  private mailComposer(attempt: MailAttempt) {
-    const view = { ...this.nudgeView(), mailbox: true, suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
+  private mailComposer(attempt: MailAttempt, ignoreInvisible = false) {
+    const raw = this.nudgeView();
+    const styled = ignoreInvisible ? raw.styled.map(withoutExpiredInvisible) : raw.styled;
+    const view = { ...raw, styled, rows: styled.map(line => line.text),
+      untrimmedRow: ignoreInvisible ? (y: number, includeUnderline?: boolean) => {
+        const row = raw.untrimmedRow(y, includeUnderline);
+        return row === undefined ? undefined : withoutExpiredInvisible(row);
+      } : raw.untrimmedRow,
+      mailbox: true, suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
-    const safe = !hasNudgePrompt(view.rows, this.agentModule!, view.viewportRows, view.styled) && !this.getStalled();
+    const safe = !hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) && !this.getStalled();
     const reading = safe ? module.readiness(view) : 'unknown';
     const needsQueue = reading === 'busy' || reading === 'queue';
     const inspectDraft = attempt.startedQueued ? module.stagedDraft : undefined;
