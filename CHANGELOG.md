@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code mailbox nudges now wait while an active usage-limit notice is visible, then recover their exact idle composer line with one checked retry after the notice clears. Fixes #396.
+
 ## [0.5.16] - 2026-12-10
 
 A mailbox nudge left unsent in an idle Claude Code composer gets one checked retry and is then cleared, so it no longer holds later mail, and notice nudges to Claude Code fit on one row at the session's width. Direct daemon starts on Windows allow more time for the permission check and for start-up.

@@ -2060,7 +2060,8 @@ export class Session implements WaitTarget {
       } : raw.untrimmedRow,
       mailbox: true, suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
-    const safe = !hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) && !this.getStalled();
+    const safe = !hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) &&
+      !module.blocked?.(view) && !this.getStalled();
     const reading = safe ? module.readiness(view) : 'unknown';
     const needsQueue = reading === 'busy' || reading === 'queue';
     const inspectDraft = attempt.startedQueued ? module.stagedDraft : undefined;

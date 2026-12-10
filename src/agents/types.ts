@@ -188,6 +188,8 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
+    /** A transient status below an otherwise readable editor that forbids delivery. */
+    blocked?(view: NudgeView): boolean;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
     queueKey?: string;

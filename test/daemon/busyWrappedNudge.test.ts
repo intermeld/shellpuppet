@@ -1,24 +1,27 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
 
-function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal') {
-  const f = recordedSession('claude', { cols: 120, rows: 16 });
+function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal', size = { cols: 120, rows: 16 }) {
+  const { cols, rows: height } = size;
+  const f = recordedSession('claude', { cols, rows: height });
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now);
-  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(119) + '\x1b[0m';
-  const paint = (draft = '', busy = true) => {
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols - 1) + '\x1b[0m';
+  const paint = (draft = '', busy = true, limited = false) => {
     const editor = ['❯\u00a0' + draft];
-    if (draft.length > 118 && wrap !== 'terminal') {
-      const cut = wrap === 'word' ? draft.lastIndexOf(' ', 118) : 118;
+    if (draft.length > cols - 2 && wrap !== 'terminal') {
+      const cut = wrap === 'word' ? draft.lastIndexOf(' ', cols - 2) : cols - 2;
       editor.splice(0, 1, '❯\u00a0' + draft.slice(0, cut), '  ' + draft.slice(cut + Number(wrap === 'word')));
     }
     // A busy repaint can show the wrapped editor before its model footer is visible.
     const rows = ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished', rule, ...editor,
-      rule, ...(draft.length > 118 ? [] : ['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'])];
+      rule, ...(draft.length > cols - 2 ? [] : ['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'])];
+    if (limited) rows.push('  Usage limit reached · limit resets 3:45pm',
+      '  Continuing automatically at 3:45pm · Esc to cancel');
     const visibleLength = draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
-    const x = wrap === 'terminal' ? (visibleLength + 2) % 120 : editor.at(-1)!.length;
-    const y = wrap === 'terminal' ? 4 + Math.floor((draft.length + 2) / 120) : 3 + editor.length;
+    const x = wrap === 'terminal' ? (visibleLength + 2) % cols : editor.at(-1)!.length;
+    const y = wrap === 'terminal' ? 4 + Math.floor((draft.length + 2) / cols) : 3 + editor.length;
     f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') +
       `\x1b[${y};${x + 1}H`);
   };
@@ -168,6 +171,100 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
   expect(s.writes).not.toContain('\x15');
   await s.tick();
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+});
+
+it.each([['idle', false], ['busy', true]] as const)(
+  'holds an expired %s-typed Claude line during a usage limit, then retries when it clears', async (_phase, initiallyBusy) => {
+  const s = station('terminal', { cols: 170, rows: 84 });
+  await s.settle(initiallyBusy);
+  const first = s.send();
+  let draft = '';
+  let limited = false;
+  s.observed.write = data => {
+    if (data === '\r') {
+      if (s.session.hasOwnedExpiredMail) { draft = ''; limited = false; }
+      else limited = true;
+    } else if (data !== '\x15') draft = data;
+    s.paint(draft, false, limited);
+  };
+  await s.tick();
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  s.session['expireMail']('confirmation-timeout');
+  const before = [...s.writes];
+  s.send();
+  expect(s.session.getStalled()).toBeUndefined();
+  expect(s.session['mailComposer'](s.session['expiredMail']!)).toMatchObject({ safe: false, exact: false });
+  await s.tick();
+  await s.tick();
+  expect(s.writes).toEqual(before);
+  limited = false;
+  s.paint(draft, false);
+  const repainted = s.session.snapshot();
+  await vi.advanceTimersByTimeAsync(1);
+  await repainted;
+  expect(s.session['mailComposer'](s.session['expiredMail']!)).toMatchObject({ safe: true, exact: true });
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(before.filter(data => data === '\r').length + 1);
+  await s.tick();
+  expect(s.mailbox.log().find(m => m.id === first)?.state).toBe('nudged');
+});
+
+it('clears only its exact line if the retry after a usage limit also misses', async () => {
+  const s = station('terminal', { cols: 170, rows: 84 });
+  await s.settle(false);
+  s.send();
+  let draft = '';
+  let limited = false;
+  s.observed.write = data => {
+    if (data === '\r' && !s.session.hasOwnedExpiredMail) limited = true;
+    else if (data === '\x15') draft = '';
+    else if (data !== '\r') draft = data;
+    s.paint(draft, false, limited);
+  };
+  await s.tick();
+  s.session['expireMail']('confirmation-timeout');
+  s.send();
+  await s.tick();
+  expect(s.writes).not.toContain('\x15');
+  limited = false;
+  s.paint(draft, false);
+  const before = s.writes.filter(data => data === '\r').length;
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(before + 1);
+  expect(s.writes).not.toContain('\x15');
+  await s.tick();
+  expect(s.writes.filter(data => data === '\x15')).toHaveLength(1);
+  expect(draft).toBe('');
+});
+
+it('ignores a past usage-limit notice above the current Claude composer', async () => {
+  const s = station();
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(119) + '\x1b[0m';
+  s.bytes('\x1b[2J\x1b[H' + ['  Usage limit reached · limit resets 3:45pm', '● Finished',
+    rule, '❯', rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n'));
+  const painted = s.session.snapshot();
+  await vi.advanceTimersByTimeAsync(1);
+  await painted;
+  expect(s.session.nudgeState(s.session.lastChangeAt() + 2000, undefined, true)).toMatchObject({ ready: true });
+});
+
+it('does not treat a Claude queued line above an empty busy composer as an idle draft', async () => {
+  const s = station();
+  await s.settle();
+  s.send();
+  let line = '';
+  s.observed.write = data => {
+    if (data !== '\r') line = data;
+    s.paint(line);
+  };
+  await s.tick();
+  s.session['expireMail']('confirmation-timeout');
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(119) + '\x1b[0m';
+  s.bytes('\x1b[2J\x1b[H' + ['❯ earlier request', '✻ Thinking… (5s)', `❯ ${line}`,
+    rule, '❯', rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') + '\x1b[5;2H');
+  const before = [...s.writes];
+  await s.tick();
+  expect(s.writes).toEqual(before);
 });
 
 it('keeps ownership through mouse and focus reports, then clears after one failed expired retry', async () => {
