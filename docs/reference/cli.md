@@ -4,8 +4,10 @@
 policy-visible launch command matches its program list. `--no-enter` types
 only, and `--enter` explicitly requests Enter for any session. An interactive
 shell remains auto off, even if an agent is later started inside it.
-ShellPuppet's own one-shot launch wrapper is eligible. Auto and explicit true
-use the same guarded path: type the body, wait for the exact line or a
+ShellPuppet's own one-shot launch wrapper is eligible. At the shell prompt
+before the declared agent starts, `--enter` writes the text followed by Enter
+and reports `submitted` when both writes succeed. In an agent composer,
+auto and explicit submit type the body, wait for the exact line or a
 recognised paste placeholder in a readable composer, and check again just
 before sending Enter separately on the input queue. Codex waits at least 3 ms
 per character, or 150 ms for short lines, with up to five more seconds for
@@ -18,9 +20,9 @@ checks visible text, which may have cleared after submission.
 New clients send `X-ShellPuppet-Submit: auto|on|off` when `/health` advertises
 `inputSubmitMode: 1`. CLI JSON includes `outcome` alongside the legacy fields.
 `withheld` has a fixed reason; `not-requested` means policy selected off.
-`submitted` requires an agent-owned event tied to this input and turn. No
-current module supplies one, so written Enter reports `unconfirmed` even when
-legacy `submitted` is true. An empty composer, busy hint, transcript echo or
+In an agent composer, `submitted` requires an agent-owned event tied to this
+input and turn. Current modules report `unconfirmed` even when legacy
+`submitted` is true. An empty composer, busy hint, transcript echo or
 title change does not prove acceptance. Check the session before resending.
 
 An older daemon refuses omitted submit before writing. Explicit `--enter` uses
