@@ -75,3 +75,21 @@ it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the 
     await eventually(() => existsSync(join(td.home, 'glyph.txt')));
   });
 });
+
+it.runIf(process.platform === 'win32')('submits after PowerShell paints an Enter hint in a command comment', async () => {
+  await withPowerShell('review> ', async (td, session) => {
+    const body = 'Set-Content echo-marker.txt ok # Press enter to continue';
+    const writer = session as unknown as { writeData: Session['writeData'] };
+    const original = writer.writeData.bind(session);
+    const writes = vi.spyOn(session['pty'], 'write');
+    vi.spyOn(writer, 'writeData').mockImplementation(async (...args) => {
+      await original(...args);
+      if (args[0] === body) await eventually(() => session.getScreen().includes(body));
+    });
+    const result = await session.writeWithResult(body, { submitMode: 'on' });
+    expect(result.plainSubmitSent).toBe(true);
+    expect(writes.mock.calls.map(([data]) => data)).toEqual([body, '\r']);
+    const marker = join(td.home, 'echo-marker.txt');
+    await eventually(() => existsSync(marker) && readFileSync(marker, 'utf8').trim() === 'ok');
+  });
+}, 60_000);

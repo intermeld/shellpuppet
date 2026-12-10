@@ -184,6 +184,40 @@ export class ScreenRenderer {
 
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
+  /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
+  trackInputEcho(body: string): { prompt: string; matches: () => boolean } | undefined {
+    const buffer = this.term.buffer.active;
+    if (buffer.type !== 'normal') return undefined;
+    const { baseY, cursorX, cursorY } = buffer;
+    const start = baseY + cursorY;
+    const cols = this.term.cols;
+    const first = buffer.getLine(start);
+    if (!first || first.isWrapped || first.translateToString(true, cursorX).trim()) return undefined;
+    const prompt = first.translateToString(false, 0, cursorX);
+    const rows = this.plainViewport();
+    if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
+    const expected = prompt + body;
+    return { prompt, matches: () => {
+      const current = this.term.buffer.active;
+      const end = current.baseY + current.cursorY;
+      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return false;
+      // A handoff can leave the shell echo intact and paint a menu beside it.
+      for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
+        if (y >= start && y <= end) continue;
+        if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return false;
+      }
+      let offset = 0;
+      for (let y = start; y <= end; y++) {
+        const row = current.getLine(y);
+        if (!row || (y === end && row.translateToString(true, current.cursorX).trim())) return false;
+        const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
+        if (!expected.startsWith(piece, offset)) return false;
+        offset += piece.length;
+      }
+      return offset >= prompt.length;
+    } };
+  }
+
   resize(cols: number, rows: number): void {
     if (this.closed) return;
     this.width = cols;
