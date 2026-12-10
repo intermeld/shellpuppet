@@ -364,6 +364,9 @@ footer beside the composer. Prompt detection still reads the full viewport.
 Before typing during a turn it requires a blank input and the complete progress and
 `esc interrupt` footer. Only the eight progress cells may animate within the
 composer block during the quiet period.
+After a finished MiMo turn, the usage and shortcuts can occupy three rows at
+80 columns. The focused input can show a grey follow-up suggestion with its
+accept hint clipped. MiMo mail waits for the exact draft to appear before Enter.
 Other text is a draft. This screen judgement never overrides a pending nudge body. Plain rows
 and styled rows are the same visible viewport, and the
 terminal height is required so clipped prompt detection can use it. The core
@@ -474,7 +477,8 @@ message whom, and a clock.
   accepted a queued nudge but its receipt never arrived, a fresh nudge at a
   settled idle empty composer can repeat an ID that is still waiting. Each waiting
   ID gets a `nudge-held` record when the reason changes, including when a
-  previous attempt or a rate limit defers the next batch. A withdrawn notice
+  previous attempt or a rate limit defers the next batch. Scans repeat the
+  record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
 - The channel rechecks selected notices before dispatch and again before

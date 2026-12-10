@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Waiting mail now reaches MiMo after a long answer at narrow and wide terminal sizes, and the audit repeats a continuing hold every five minutes. Fixes #400.
+
 ## [0.5.17] - 2026-12-10
 
 Mailbox nudges that wrap across Claude Code composer rows are submitted on the first attempt with their full wording, and a nudge refused at a usage limit waits for the notice to clear and then recovers. Claude Code profiles can start through a wrapper script with the mailbox channel, and each message keeps one delivery path, channel or typed, until it is settled.
