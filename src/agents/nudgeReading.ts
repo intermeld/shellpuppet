@@ -293,13 +293,19 @@ function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeV
   raw[raw.length - 1] = cursorTail(tail, cursor);
   raw[0] = raw[0]!.slice(prefix.length);
   if (rows.length === 1) return raw[0] === expected;
-  const physical = matchesTerminalWrap(rows, expected, prefix.length, cursor);
-  if (physical) return true;
-  const end = view.viewportCols ?? stringWidth(view.rows[last + 1] ?? '');
   const indent = ' '.repeat(stringWidth(prefix));
-  if (physical === undefined && matchesWrappedDraft(raw, expected, end, end - indent.length)) return true;
-  if (!raw.slice(1).every(piece => piece.startsWith(indent))) return false;
+  const indented = raw.slice(1).every(piece => piece.startsWith(indent));
+  // A word break can hide one or more input spaces in the right padding.
+  // Without ownership, a layout must also spell the line without restoring any.
+  const visibleOrOwned = (pieces: readonly string[]) => view.mailbox !== true ||
+    view.mailBodyUncontested === true || pieces.join('') === expected;
+  const physical = matchesTerminalWrap(rows, expected, prefix.length, cursor);
+  if (physical && (!indented || visibleOrOwned(raw))) return true;
+  const end = view.viewportCols ?? stringWidth(view.rows[last + 1] ?? '');
+  if (physical === undefined && visibleOrOwned(raw) && matchesWrappedDraft(raw, expected, end, end - indent.length)) return true;
+  if (!indented) return false;
   const pieces = raw.map((piece, i) => i === 0 ? piece : piece.slice(indent.length));
+  if (!visibleOrOwned(pieces)) return false;
   const margins = rightMargin === undefined ? [0, 1] : [0, 1, rightMargin];
   return margins.some(margin => matchesWrappedDraft(pieces, expected, end - indent.length - margin));
 }

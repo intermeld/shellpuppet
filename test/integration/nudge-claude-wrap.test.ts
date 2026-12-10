@@ -43,12 +43,22 @@ function frame(cols: number, pieces: string[]) {
 beforeEach(() => vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
 afterEach(() => vi.useRealTimers());
 
-async function deliver(cols: number, batch: { line: string; ids: string[] }, pieces: string[], exact: boolean) {
+async function station(cols: number) {
   const f = recordedSession('claude', { cols, rows: 24 });
   f.bytes(frame(cols, ['']));
   const ready = f.settle();
   await vi.advanceTimersByTimeAsync(6000);
   await ready;
+  return f;
+}
+
+async function advance<T>(pending: Promise<T>): Promise<T> {
+  await vi.advanceTimersByTimeAsync(6000);
+  return pending;
+}
+
+async function deliver(cols: number, batch: { line: string; ids: string[] }, pieces: string[], exact: boolean) {
+  const f = await station(cols);
   f.observed.write = data => f.bytes(frame(cols, data === '\r' ? [''] : pieces));
   const events: string[] = [];
   const attempt = f.session.deliverMailNudge({ ...batch, report: action => events.push(action) }, () => f.session.lastChangeAt() + 2000);
@@ -58,7 +68,89 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
   expect(events).toEqual(exact ? ['nudge-typed', 'nudge-submitted'] : ['nudge-typed', 'nudge-pending']);
 }
 
+const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
+
+function boundaryFrames(cols: number) {
+  const original = wordRows(reviewed.line, cols);
+  const boundary = original[0]!.length;
+  expect(reviewed.line[boundary]).toBe(' ');
+  const doubled = wordRows(reviewed.line.slice(0, boundary) + ' ' + reviewed.line.slice(boundary), cols);
+  expect(frame(cols, doubled)).toBe(frame(cols, original));
+  return { original, doubled };
+}
+
 for (const cols of [105, 80]) {
+  it(`accepts the reviewer's doubled-space paint with only the daemon body on the PTY at ${cols} columns`, async () => {
+    // The frames are identical. Only the original line was written, so its provenance resolves the separator.
+    await deliver(cols, reviewed, boundaryFrames(cols).doubled, true);
+  });
+
+  it.each(['viewer', 'terminal_type'] as const)(`protects a boundary space written by %s at ${cols} columns`, async source => {
+    const { doubled } = boundaryFrames(cols);
+    const f = await station(cols);
+    const scan = () => f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000);
+    // A partial paint leaves the body pending and releases the writer slot. The next
+    // writer really reaches the PTY before the complete editor is observed.
+    f.observed.write = data => f.bytes(frame(cols, data === reviewed.line ? ['[Shell'] : doubled));
+    expect((await advance(scan())).outcome).toBe('wait');
+    const attempt = f.session['unconfirmedNudge']!;
+    if (source === 'viewer') await advance(f.session.write(' ', { humanInput: true }));
+    else await advance(f.session.writeWithResult(' ', { submitMode: 'off' }));
+    await advance(f.session.snapshot());
+    expect(f.session['mailComposer'](attempt).exact).toBe(false);
+    await advance(scan());
+    await vi.advanceTimersByTimeAsync(31_000);
+    await advance(scan());
+    expect(f.writes).toEqual([reviewed.line, ' ']);
+  });
+
+  it.each(['between scans', 'before expired retry', 'before expired clear'] as const)(
+    `withholds ambiguous mail keys after a PTY report %s at ${cols} columns`, async phase => {
+      const { original } = boundaryFrames(cols);
+      const f = await station(cols);
+      const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+      f.observed.write = data => f.bytes(frame(cols, phase === 'between scans' && data === reviewed.line ? ['[Shell'] : original));
+      await scan();
+      if (phase !== 'between scans') f.session['expireMail']('confirmation-timeout');
+      if (phase === 'before expired clear') {
+        expect(await scan()).toMatchObject({ reason: 'pending-confirmation' });
+      }
+      // A terminal report reaches the PTY without ending the existing mail attempt.
+      const report = '\x1b[I';
+      await advance(f.session.writeBinary(Buffer.from(report), { terminalReport: true }));
+      const before = [...f.writes];
+      expect(before.at(-1)).toBe(report);
+      await scan();
+      await vi.advanceTimersByTimeAsync(31_000);
+      await scan();
+      expect(f.writes).toEqual(before);
+    });
+
+  it(`still submits a lossless mid-word match after a PTY report at ${cols} columns`, async () => {
+    const f = await station(cols);
+    const pieces = ['a'.repeat(cols - 4), 'abc'];
+    const line = pieces.join('');
+    const scan = () => advance(f.session.deliverMailNudge({ line, ids: ['m1'] }, () => f.session.lastChangeAt() + 2000));
+    f.observed.write = data => f.bytes(frame(cols, data === line ? ['aa'] : data === '\r' ? [''] : pieces));
+    expect((await scan()).outcome).toBe('wait');
+    await advance(f.session.write('\x1b[I', { terminalReport: true }));
+    expect((await scan()).outcome).toBe('sent');
+    expect(f.writes).toEqual([line, '\x1b[I', '\r']);
+  });
+
+  it(`keeps its checked retry and clear for an untouched expired word wrap at ${cols} columns`, async () => {
+    const f = await station(cols);
+    const { original } = boundaryFrames(cols);
+    f.observed.write = data => f.bytes(frame(cols, data === '\x15' ? [''] : original));
+    const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+    await scan();
+    f.session['expireMail']('confirmation-timeout');
+    const before = [...f.writes];
+    expect(await scan()).toMatchObject({ reason: 'pending-confirmation' });
+    expect(await scan()).toMatchObject({ reason: 'expired-line-cleared' });
+    expect(f.writes).toEqual([...before, '\r', '\x15']);
+  });
+
   it.each(cases)(`submits the $name on its first attempt at ${cols} columns`, async ({ mail, rows105, rows80 }) => {
     const batch = buildNudgeBatch(mail);
     const pieces = wordRows(batch.line, cols);

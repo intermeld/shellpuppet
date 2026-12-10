@@ -133,6 +133,8 @@ export interface NudgeView {
   queueDraft?: boolean;
   /** A mailbox submit may need a stronger turn boundary than a composer read. */
   mailbox?: boolean;
+  /** Every PTY write since this mailbox body belongs to the same attempt. */
+  mailBodyUncontested?: boolean;
   /** Require a blank composer or the module's exact known placeholder. */
   exactEmpty?: boolean;
 }
