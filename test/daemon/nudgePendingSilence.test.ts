@@ -12,7 +12,7 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   const paint = (busy: boolean, draft = '', status = '  ? for shortcuts') => {
     const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
     const cursor = 2 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
-    const cut = wordWrap && draft.length > cols - 2 ? draft.lastIndexOf(' ', cols - 2) : -1;
+    const cut = wordWrap && draft.length > cols - 4 ? draft.lastIndexOf(' ', cols - 4) : -1;
     const editor = cut > 0 ? ['❯\u00a0' + draft.slice(0, cut), '  ' + draft.slice(cut + 1)] : ['❯\u00a0' + draft];
     const cursorY = cut > 0 ? 5 : 4 + Math.floor(cursor / cols);
     const cursorX = cut > 0 ? editor[1]!.length + 1 : 1 + cursor % cols;
@@ -64,8 +64,9 @@ for (const [label, sequence] of [
     const id = s.notice(label, kind, phase);
     s.observed.write = data => s.paint(false, data === '\r' ? '' : data);
     await s.tick();
-    expect(s.writes[0]!.length).toBeLessThanOrEqual(101);
-    expect(s.writes).toContain('\r');
+    const action = kind === 'permission' ? 'needs approval' : 'asks a question';
+    const status = phase === 'reminder' ? 'still ' + action : action;
+    expect(s.writes).toEqual([`[ShellPuppet] Notice ${id}: ${label} ${status}. Read it with the session_inbox tool.`, '\r']);
     expect(s.state(id)).toBe('nudged');
   });
 }

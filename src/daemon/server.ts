@@ -3277,10 +3277,7 @@ export class Daemon {
     const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
       .filter(entry => entry.state === 'waiting');
     if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasOwnedExpiredMail && !session.hasStaleMail) return 'done';
-    // Claude's notice stays within one editor row. Other agents accept the
-    // original wrapped wording, including mixed batches.
-    const selected = session.agent === 'claude'
-      ? buildNudgeBatch(waiting, Math.max(1, session.cols - 4)) : buildNudgeBatch(waiting);
+    const selected = buildNudgeBatch(waiting);
     const batch = confirmOnly ? null : {
       ...selected,
       finished: this.mailbox.nudgeBatchFinished(selected.ids),
