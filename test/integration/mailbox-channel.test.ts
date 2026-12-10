@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { z } from 'zod';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
@@ -38,6 +38,37 @@ async function openFeed(td: TestDaemon, mode: 'hold' | 'channel', headers?: Reco
   const ready = await nextFrame(socket, readyFrame);
   return { socket, ticket: ready.ticket };
 }
+
+it('delivers channel mail eight seconds apart and holds the third notification at the per-minute limit', async () => {
+  const f = await mailFixture();
+  const scheduler = f.td.daemon['nudges'];
+  let now = 100_000;
+  const clock = vi.spyOn(scheduler['options'], 'now').mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  scheduler.setLimits(30_000, 2);
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const lines: string[] = [];
+  socket.on('message', (data: Buffer) => {
+    const frame = nudgeFrame.parse(JSON.parse(data.toString()));
+    lines.push(frame.content);
+    socket.send(frame.delivery);
+  });
+  const first = await f.send();
+  await f.tick();
+  now += 8_000;
+  const second = await f.send();
+  await f.tick();
+  expect(lines).toEqual([first.line, second.line]);
+  expect(f.audit('nudge-held')).toEqual([]);
+  const third = await f.send();
+  await f.tick();
+  expect(lines).toHaveLength(2);
+  expect(f.audit('nudge-held').map(row => row.meta)).toEqual([{ messageIds: [third.id], count: 1, reason: 'rate-limit' }]);
+  now += 52_000;
+  await f.tick();
+  expect(lines).toEqual([first.line, second.line, third.line]);
+  expect(f.input()).toBe('');
+});
 
 it('delivers the same nudge to stdio, then resumes typing after disconnect', async () => {
   const f = await mailFixture();

@@ -82,7 +82,9 @@ Claude Code can receive a mailbox nudge while idle, during a turn or with an
 unsent draft. The notification contains the same fixed line as a typed nudge.
 Read the body with `session_inbox`. The daemon marks the listed IDs nudged
 after the adapter writes the notification. Reading the inbox marks them read.
-The ordinary nudge limits apply to both delivery methods. If a channel closes
+An open channel can receive another notification on the next scan. The
+per-recipient interval applies to typed nudges. Both delivery methods share
+the daemon's rolling per-minute limit. If a channel closes
 or its adapter fails to confirm a write, waiting mail in a managed session is
 eligible for typing at the next permitted scan. An outside client has no
 managed terminal and can read its pending inbox on reconnect.

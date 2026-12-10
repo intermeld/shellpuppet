@@ -988,6 +988,7 @@ export class Daemon {
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
+      channel: id => this.mailboxFeeds.channel(id),
       held: (id, reason) => this.recordNudgeHold(id, reason),
       deliver: async (id, onWrite) => {
         if (this.mailboxFeeds.channel(id)) return this.deliverChannelNudge(id, onWrite);
