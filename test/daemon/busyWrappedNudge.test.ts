@@ -16,7 +16,8 @@ function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal') {
     // A busy repaint can show the wrapped editor before its model footer is visible.
     const rows = ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished', rule, ...editor,
       rule, ...(draft.length > 118 ? [] : ['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'])];
-    const x = wrap === 'terminal' ? (draft.length + 2) % 120 : editor.at(-1)!.length;
+    const visibleLength = draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
+    const x = wrap === 'terminal' ? (visibleLength + 2) % 120 : editor.at(-1)!.length;
     const y = wrap === 'terminal' ? 4 + Math.floor((draft.length + 2) / 120) : 3 + editor.length;
     f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') +
       `\x1b[${y};${x + 1}H`);
@@ -66,6 +67,16 @@ it('withholds Enter when the wrapped busy draft contains extra text', async () =
   await s.tick();
   expect(s.writes).toHaveLength(1);
   expect(ids.map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['waiting', 'waiting']);
+});
+
+it('still withholds the initial Enter when an invisible character alters the typed draft', async () => {
+  const s = station();
+  await s.settle(false);
+  const id = s.send();
+  s.observed.write = data => s.paint(data + '\u200b', false);
+  await s.tick();
+  expect(s.writes).toHaveLength(1);
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('waiting');
 });
 
 it('clears its exact untouched line after an unconfirmed attempt expires, then delivers later mail', async () => {
@@ -204,3 +215,97 @@ it.each(['typed', 'paste', 'Enter', 'Escape', 'Ctrl+C'] as const)(
     await s.tick();
     expect(s.writes).toEqual([...before, input]);
   });
+
+it('recovers an expired idle line with a zero-width space beside its own text', async () => {
+  const s = station();
+  await s.settle(false);
+  const id = s.send();
+  let draft = '';
+  s.observed.write = data => {
+    if (data === '\r' && s.session.hasOwnedExpiredMail) draft = '';
+    else if (data !== '\r') draft = data;
+    s.paint(draft, false);
+  };
+  await s.tick();
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  s.session['expireMail']('confirmation-timeout');
+  s.paint(draft + '\u200b', false);
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  await s.tick();
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+});
+
+it('clears and redelivers an invisible-contaminated line after its expired retry is missed', async () => {
+  const s = station();
+  await s.settle(false);
+  const first = s.send();
+  let draft = '';
+  let contaminated = false;
+  let accepting = false;
+  const paint = () => s.paint(draft + (contaminated ? '\u200b' : ''), false);
+  s.observed.write = data => {
+    if (data === '\x15') { draft = ''; contaminated = false; accepting = true; }
+    else if (data === '\r' && accepting) draft = '';
+    else if (data !== '\r') draft = data;
+    paint();
+  };
+  await s.tick();
+  s.session['expireMail']('confirmation-timeout');
+  contaminated = true;
+  paint();
+  const later = s.send();
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  expect(s.writes).not.toContain('\x15');
+  await s.tick();
+  expect(s.writes).toContain('\x15');
+  for (let i = 0; i < 4; i++) await s.tick();
+  expect(s.writes.slice(s.writes.indexOf('\x15') + 1).some(data => data.includes(first))).toBe(true);
+  expect([first, later].map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['nudged', 'nudged']);
+});
+
+it('recovers an expired line whose rendered editor retains a stray control byte', async () => {
+  const s = station();
+  await s.settle(false);
+  const id = s.send();
+  let draft = '';
+  s.observed.write = data => {
+    if (data === '\r' && s.session.hasOwnedExpiredMail) draft = '';
+    else if (data !== '\r') draft = data;
+    s.paint(draft, false);
+  };
+  await s.tick();
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  s.session['expireMail']('confirmation-timeout');
+  const renderer = s.session['renderer'];
+  const styledLines = renderer.styledLines.bind(renderer);
+  const styledSpy = vi.spyOn(renderer, 'styledLines').mockImplementation(options => {
+    const view = styledLines(options);
+    return { ...view, lines: view.lines.map(line => line.text.includes(draft) && draft.length > 0
+      ? { ...line, text: line.text.replace(draft, draft + '\x1b'),
+        spans: line.spans.map(span => ({ ...span, to: span.to === line.text.length ? span.to + 1 : span.to })) }
+      : line) };
+  });
+  onTestFinished(() => styledSpy.mockRestore());
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  await s.tick();
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+});
+
+it('keeps a visibly edited expired line with the person', async () => {
+  const s = station();
+  await s.settle(false);
+  s.send();
+  let draft = '';
+  s.observed.write = data => { if (data !== '\r') draft = data; s.paint(draft, false); };
+  await s.tick();
+  s.session['expireMail']('confirmation-timeout');
+  s.paint(draft + '!', false);
+  const before = [...s.writes];
+  await s.tick();
+  expect(s.writes).toEqual(before);
+  expect(s.audits.some(entry => entry.action === 'nudge-held' &&
+    (entry.meta as { reason?: string }).reason === 'expired-line')).toBe(true);
+});
