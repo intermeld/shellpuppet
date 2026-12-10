@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code now submits untouched mailbox nudges on the first attempt when they wrap across composer rows, including notices with their full wording (Fixes #395).
+
 ## [0.5.16] - 2026-12-10
 
 A mailbox nudge left unsent in an idle Claude Code composer gets one checked retry and is then cleared, so it no longer holds later mail, and notice nudges to Claude Code fit on one row at the session's width. Direct daemon starts on Windows allow more time for the permission check and for start-up.

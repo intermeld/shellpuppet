@@ -50,6 +50,8 @@ export interface ReadingNudgeRule {
   ruleRows?: readonly RegExp[];
   /** The ink a declared rule row is drawn in. Typed text in a draft has other ink. */
   ruleInk?: (line: StyledLine) => boolean;
+  /** Extra cells the framed editor reserves on the right when wrapping its input. */
+  wrappedRightMargin?: number;
   /**
    * The program takes a submitted line while a turn runs (it queues it or
    * hands it to the turn). A busy turn with a visible, empty composer is then
@@ -280,7 +282,7 @@ export function matchesTerminalWrap(rows: readonly StyledLine[], expected: strin
   return text.slice(prefix) === expected;
 }
 
-function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number): boolean {
+function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number, rightMargin?: number): boolean {
   const head = rows[0]!.text;
   const prefix = /^\s*[❯›>][\u00a0 ]?/u.exec(head)?.[0];
   if (!prefix) return false;
@@ -298,7 +300,8 @@ function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeV
   if (physical === undefined && matchesWrappedDraft(raw, expected, end, end - indent.length)) return true;
   if (!raw.slice(1).every(piece => piece.startsWith(indent))) return false;
   const pieces = raw.map((piece, i) => i === 0 ? piece : piece.slice(indent.length));
-  return [end, end - 1].some(edge => matchesWrappedDraft(pieces, expected, edge - indent.length));
+  const margins = rightMargin === undefined ? [0, 1] : [0, 1, rightMargin];
+  return margins.some(margin => matchesWrappedDraft(pieces, expected, end - indent.length - margin));
 }
 
 /**
@@ -397,7 +400,9 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     // prompt glyph and forget the earlier copy still waiting above it.
     if (lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
-    if (promptDraft(region.rows, view.expectedDraft, view, at)) return 'ready';
+    const margin = rule.wrappedRightMargin !== undefined && region.rows.length > 1 &&
+      framedByRules(lines, at, at + region.rows.length, rule) ? rule.wrappedRightMargin : undefined;
+    if (promptDraft(region.rows, view.expectedDraft, view, at, margin)) return 'ready';
     return !busy && view.suggestionBeforePaste != null &&
       rule.matchesPastedDraft?.(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
   }
