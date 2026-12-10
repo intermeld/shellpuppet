@@ -86,6 +86,7 @@ interface MailAttempt extends MailNudge {
   startedQueued: boolean;
   queued: boolean;
   editRevision: number;
+  ptyWriteRevision: number;
   queuedInputVersion: number;
   placeholdersBefore?: ReadonlySet<string>;
   suggestionBeforePaste?: string;
@@ -913,6 +914,7 @@ export class Session implements WaitTarget {
   /** Serialises write() so chunked writes cannot interleave. See write(). */
   private writeChain: Promise<void> = Promise.resolve();
   private inputVersion = 0;
+  private ptyWriteRevision = 0;
   private outputVersion = 0;
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
@@ -1471,7 +1473,7 @@ export class Session implements WaitTarget {
         this.refuseIfInputFailed();
         this.refuseIfEnded();
         this.noteRawInput(data);
-        this.pty.write(data);
+        this.writePty(data);
         if (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length)) {
           this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
         }
@@ -1482,7 +1484,7 @@ export class Session implements WaitTarget {
       this.refuseIfInputFailed();
       this.refuseIfEnded();
       if (!terminalReport && data.length > 0) this.noteRawInput(data);
-      this.pty.write(data);
+      this.writePty(data);
       if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
         this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
       }
@@ -1551,7 +1553,7 @@ export class Session implements WaitTarget {
         const before = this.renderer.snapshot().screen;
         this.lastInputData = data;
         this.noteRawInput(data);
-        this.pty.write(data);
+        this.writePty(data);
         if (reportingChunks(data)(data.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
         const submit = this.agentModule?.input?.submit;
         if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
@@ -1742,7 +1744,7 @@ export class Session implements WaitTarget {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
             const output = this.outputVersion;
-            this.pty.write(this.nudgeSubmit());
+            this.writePty(this.nudgeSubmit(), owned);
             this.reportInputRevision++;
             owned.lastKey = { output, draftSeen: true, retried: true };
             owned.expiredRetry = { output, until: performance.now() + settleMs };
@@ -1756,7 +1758,7 @@ export class Session implements WaitTarget {
           // A second missed Enter leaves only our exact line. Clear it before
           // selecting fresh mail, after the editor has had time to repaint.
           const clearOutput = this.outputVersion;
-          this.pty.write('\x15');
+          this.writePty('\x15', owned);
           this.expiredMailClearOutput = clearOutput;
           this.reportInputRevision++;
           owned.report?.('nudge-clear-sent', owned.queued, owned.cancelled ? 'stale-line' : 'expired-line');
@@ -1845,6 +1847,7 @@ export class Session implements WaitTarget {
       this.promptInputRevision++;
       const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
+        ptyWriteRevision: this.ptyWriteRevision,
         queuedInputVersion: this.inputQueueVersion,
         typedAtOutput: this.outputVersion, expiresAt: performance.now() + MAIL_PENDING_MS,
         placeholdersBefore, needsDraft, suggestionBeforePaste: state.suggestion, audited: false };
@@ -1859,7 +1862,7 @@ export class Session implements WaitTarget {
             batch.report?.('nudge-typed', state.queued);
             onWrite?.();
           }
-        });
+        }, attempt);
       } catch (error) {
         if (typedChars && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
           this.unconfirmedNudge = attempt;
@@ -1923,7 +1926,7 @@ export class Session implements WaitTarget {
     } else if (composer.exact && cancelled.clearOutput !== output && !this.answerablePrompt(this.renderer.snapshot().screen)) {
       // A partial echo can finish on a later scan. Clear only the exact owned
       // line, then wait for a repaint to confirm that the composer is empty.
-      this.pty.write('\x15');
+      this.writePty('\x15', attempt);
       this.reportInputRevision++;
       cancelled.clearOutput = output;
       attempt.report?.('nudge-clear-sent', attempt.queued, 'stale-line');
@@ -1952,7 +1955,7 @@ export class Session implements WaitTarget {
 
   /** Called on a freshly proved exact draft, still inside its serialised input slot. */
   private clearStagedMail(attempt: MailAttempt): void {
-    this.pty.write('\x15');
+    this.writePty('\x15', attempt);
     this.reportInputRevision++;
     attempt.report?.('nudge-clear-sent', attempt.queued, attempt.lastKey ? 'retained-draft' : 'unsubmitted-line');
     if (attempt.lastKey?.receiptBefore !== undefined) attempt.receiptOnly = true;
@@ -2021,7 +2024,7 @@ export class Session implements WaitTarget {
     if (performance.now() >= drainUntil) return 'wait';
     attempt.queued = before.queued;
     const output = this.outputVersion;
-    this.pty.write(this.nudgeSubmit(attempt.queued));
+    this.writePty(this.nudgeSubmit(attempt.queued), attempt);
     this.reportInputRevision++;
     attempt.report?.(attempt.lastKey ? 'nudge-retried' : 'nudge-submitted', attempt.queued);
     const keyedAt = performance.now();
@@ -2058,7 +2061,8 @@ export class Session implements WaitTarget {
         const row = raw.untrimmedRow(y, includeUnderline);
         return row === undefined ? undefined : withoutExpiredInvisible(row);
       } : raw.untrimmedRow,
-      mailbox: true, suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
+      mailbox: true, mailBodyUncontested: attempt.ptyWriteRevision === this.ptyWriteRevision,
+      suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
     const safe = !hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) &&
       !module.blocked?.(view) && !this.getStalled();
@@ -2466,7 +2470,7 @@ export class Session implements WaitTarget {
         if (this.agentModule?.nudge !== undefined && this.programEnded) {
           throw new Error(`Session ${this.id} exited while input was being written.`);
         }
-        this.pty.write(key);
+        this.writePty(key);
         onAccepted(key);
         if (!nudge) {
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
@@ -2545,7 +2549,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };
     }
-    this.pty.write(key);
+    this.writePty(key);
     this.reportInputRevision++;
     await new Promise((resolve) => setTimeout(resolve, settleMs));
     await this.renderer.flush();
@@ -2563,10 +2567,19 @@ export class Session implements WaitTarget {
       message: 'Submit key retried once after the typed text remained in the composer.' };
   }
 
-  private async writeData(data: string, onAccepted?: (data: string) => void): Promise<void> {
+  /** Track accepted bytes at the PTY, including raw reports. Only the same attempt's
+   * body chunks and keys can carry its proof forward across a write. */
+  private writePty(data: string | Buffer, mail?: MailAttempt): void {
+    this.pty.write(data);
+    if (data.length === 0) return;
+    const previous = this.ptyWriteRevision++;
+    if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
+  }
+
+  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt): Promise<void> {
     if (data.length <= WRITE_CHUNK_CHARS) {
       if (data !== '' && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.pty.write(data);
+      this.writePty(data, mail);
       onAccepted?.(data);
       return;
     }
@@ -2582,7 +2595,7 @@ export class Session implements WaitTarget {
       const trailer = newlineAt === -1 ? '' : data.slice(newlineAt);
       this.lastWriteWrapped = true;
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.pty.write(`${PASTE_START}${body}${PASTE_END}${trailer}`);
+      this.writePty(`${PASTE_START}${body}${PASTE_END}${trailer}`, mail);
       onAccepted?.(data);
       return;
     }
@@ -2603,7 +2616,7 @@ export class Session implements WaitTarget {
       }
 
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.pty.write(data.slice(offset, end));
+      this.writePty(data.slice(offset, end), mail);
       onAccepted?.(data.slice(offset, end));
       offset = end;
       if (offset < data.length) {
