@@ -79,7 +79,11 @@ export function composerVisible(view: NudgeView): boolean {
     }
     if (!row.wrapped && row.text.trim() && !row.text.startsWith('  ')) return false;
   }
-  return false;
+  // A short viewport can end inside the editor, before the blank spacer and footer.
+  // Codex paints its own continuation indent. A shell wrapping a glyph prompt does not.
+  return cursor.y > at && cursor.y < styled.length && cursor.x >= 2 &&
+    styled.slice(at + 1, cursor.y + 1).every(row => !row.wrapped && row.text.startsWith('  ')) &&
+    styled.slice(cursor.y + 1).every(row => !row.text.trim() || row.text.startsWith('  '));
 }
 
 function lastTurnRow(view: NudgeView, composer: number): number {
