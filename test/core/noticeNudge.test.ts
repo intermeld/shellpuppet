@@ -24,20 +24,30 @@ it.each([
   );
 });
 
-it('keeps every allowed seat-label length within a 105-column NOTICE row', () => {
+it('keeps the inbox action whenever its compact form fits', () => {
+  const compact = '[ShellPuppet] m2048: session_inbox';
   for (let length = 1; length <= 40; length++) {
     for (const kind of ['permission', 'prompt'] as const) {
       for (const phase of ['first', 'reminder'] as const) {
         const entry = notice('m2048', 'x'.repeat(length), kind, phase);
-        const line = buildNudgeBatch([entry], 101).line;
         const message = buildNudge([{ id: entry.id, from: entry.from }]);
-        expect(line.length).toBeLessThanOrEqual(101);
-        expect(line.length).toBeLessThanOrEqual(message.length);
-        expect(line).toContain('m2048');
-        expect(line).toContain(kind === 'permission' ? 'needs approval' : 'asks a question');
+        for (const cols of [40, 60, 80, 105, 160]) {
+          const limit = Math.min(cols - 4, message.length);
+          const line = buildNudgeBatch([entry], cols - 4).line;
+          expect(line.length).toBeLessThanOrEqual(limit);
+          expect(line).toContain('m2048');
+          if (compact.length <= limit) expect(line).toContain('session_inbox');
+        }
       }
     }
   }
+});
+
+it('keeps session_inbox for a 40-character seat in a reminder notice', () => {
+  const entry = notice('m2048', 'x'.repeat(40), 'permission', 'reminder');
+  const line = buildNudgeBatch([entry], 101).line;
+  expect(line.length).toBeLessThanOrEqual(101);
+  expect(line).toContain('session_inbox');
 });
 
 it.each([
