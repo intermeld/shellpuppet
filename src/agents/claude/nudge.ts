@@ -2,9 +2,19 @@ import type { StyledLine } from '../../core/renderer.js';
 import { bodyStyles, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
+import { framedComposerVisible } from '../input.js';
 
 /** Claude Code draws the rules above and below its composer in this grey. */
 const RULE_INK = '#888888';
+const TITLED_RULE = /^─{10,} \S(?:.*\S)? ─{1,}$/u;
+
+function ruleInk(line: StyledLine): boolean {
+  return line.spans.length > 0 && line.spans.every(span => span.fg === RULE_INK && !span.dim);
+}
+
+export function composerVisible(view: NudgeView): boolean {
+  return framedComposerVisible(reading, view, undefined, line => TITLED_RULE.test(line.text) && ruleInk(line));
+}
 
 /**
  * Claude Code's status line: a Claude model family and version, its effort when
@@ -51,7 +61,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
       CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd()) &&
       (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd())),
     // The rule above the composer may carry the session's title in the same grey.
-    ruleRows: [/^─{10,}$/u, /^─{10,} \S(?:.*\S)? ─{1,}$/u],
-    ruleInk: (line) => line.spans.length > 0 && line.spans.every((span) => span.fg === RULE_INK && !span.dim),
+    ruleRows: [/^─{10,}$/u, TITLED_RULE],
+    ruleInk,
   });
 }

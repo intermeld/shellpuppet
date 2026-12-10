@@ -1,4 +1,4 @@
-import { activeUsageLimit, readiness as nudgeReadiness } from './nudge.js';
+import { activeUsageLimit, composerVisible, readiness as nudgeReadiness } from './nudge.js';
 import { prompts } from './prompts.js';
 import type { AgentModule } from '../types.js';
 import { reading } from './reading.js';
@@ -6,7 +6,7 @@ import { submittingText } from '../input.js';
 
 export const claude: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts,
-  input: { submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
+  input: { composerVisible, submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
   readiness: { readyText: ['? for shortcuts', 'shift+tab'] },
   nudge: { readiness: nudgeReadiness, blocked: activeUsageLimit },
   resumeIdMarkers: ['CLAUDE_CODE_SESSION_ID'],
