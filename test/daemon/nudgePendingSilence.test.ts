@@ -165,6 +165,28 @@ it.each([false, true])('clears a withdrawn notice after stale cleanup times out,
   expect(s.state(later)).toBe('nudged');
 });
 
+it('clears an expired notice withdrawn before the next scan without retrying Enter', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 });
+  await s.settle(false);
+  const first = s.notice('alpha');
+  s.observed.write = data => { if (data !== '\r') s.paint(false, data); };
+  await s.tick();
+  expect(s.session.hasUnconfirmedMail).toBe(true);
+  s.session['expireMail']('confirmation-timeout');
+  const enters = s.writes.filter(data => data === '\r').length;
+  s.mailbox.end('alpha');
+  const later = s.send();
+  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(enters);
+  expect(s.writes.at(-1)).toBe('\x15');
+  for (let i = 0; i < 4; i++) await s.tick();
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(enters + 1);
+  expect(s.state(first)).toBe('withdrawn');
+  expect(s.state(later)).toBe('nudged');
+});
+
 it.each([false, true])('releases a withdrawn combined notice after the turn, exact echo %s', async exact => {
   const s = station();
   await s.settle(true);
