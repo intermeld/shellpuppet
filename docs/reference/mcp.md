@@ -4,10 +4,12 @@
 launch command matches that agent's program list. `submit: false` types only;
 `submit: true` explicitly requests Enter for any session. An interactive shell
 remains auto off, even if someone starts an agent inside it. ShellPuppet's own
-one-shot launch wrapper is eligible. Auto and explicit true use the same guarded
-path: type the body, wait for a readable composer to show the exact line or a
-recognised paste placeholder, and check again immediately before sending Enter
-separately on the same input queue. Codex waits at least 3 ms per character, or
+one-shot launch wrapper is eligible. At the shell prompt before the declared
+agent starts, `submit: true` writes the text followed by Enter and reports
+`submitted` when both writes succeed. In an agent composer, auto and explicit
+submit type the body, wait for the exact line or a recognised paste placeholder,
+and check again immediately before sending Enter separately on the same input
+queue. Codex waits at least 3 ms per character, or
 150 ms for short lines, with up to five more seconds for paint and quiet. A
 placeholder must be new since this write and match the body's character count.
 If the draft is absent, a prompt opens or other input arrives, Enter is withheld
@@ -20,9 +22,9 @@ New clients send `X-ShellPuppet-Submit: auto|on|off` to a daemon advertising
 with one serialisation and the same 1,000,000-byte limit. `auto` resolves in the
 session queue. Marked replies include `outcome` in the text and structured
 result. `withheld` carries a fixed reason; `not-requested` means policy chose
-off. `submitted` requires an agent-owned event correlated to this input and
-turn. No current module supplies one, so a written Enter is `unconfirmed` even
-when the legacy `submitted` field is true. An empty composer, busy hint,
+off. In an agent composer, `submitted` requires an agent-owned event correlated
+to this input and turn. Current modules report `unconfirmed` even when the
+legacy `submitted` field is true. An empty composer, busy hint,
 transcript echo or title change does not prove acceptance. Check the session
 before resending an unconfirmed line. `verified` describes text visibility.
 
