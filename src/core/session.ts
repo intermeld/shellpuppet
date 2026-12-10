@@ -1639,9 +1639,10 @@ export class Session implements WaitTarget {
   private expireMail(reason: string): void {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
-    if (attempt && (reason === 'confirmation-timeout' || reason === 'renderer-timeout') &&
+    if (attempt && (reason === 'confirmation-timeout' || reason === 'renderer-timeout' ||
+      reason === 'stale-cleanup-timeout') &&
       attempt.editRevision === this.promptInputRevision && attempt.queuedInputVersion === this.inputQueueVersion &&
-      !attempt.cancelled) this.expiredMail = attempt;
+      (!attempt.cancelled || reason === 'stale-cleanup-timeout')) this.expiredMail = attempt;
     attempt?.report?.('nudge-expired', attempt.queued, reason);
   }
 
@@ -1733,7 +1734,7 @@ export class Session implements WaitTarget {
         } else if (this.expiredMailClearOutput !== undefined) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         } else if (checked.exact && checked.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
-          if (!retry && !checked.queued) {
+          if (!owned.cancelled && !retry && !checked.queued) {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
             const output = this.outputVersion;
@@ -1752,7 +1753,7 @@ export class Session implements WaitTarget {
           this.pty.write('\x15');
           this.expiredMailClearOutput = clearOutput;
           this.reportInputRevision++;
-          owned.report?.('nudge-clear-sent', owned.queued, 'expired-line');
+          owned.report?.('nudge-clear-sent', owned.queued, owned.cancelled ? 'stale-line' : 'expired-line');
           return { outcome: 'wait', reason: 'expired-line-cleared' };
         } else {
           return { outcome: 'wait', reason: 'expired-line' };
