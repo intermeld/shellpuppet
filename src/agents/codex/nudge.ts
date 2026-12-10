@@ -62,6 +62,26 @@ function dimInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.dim);
 }
 
+/** The input marker also occurs in transcripts and custom shell prompts. */
+export function composerVisible(view: NudgeView): boolean {
+  const { cursor, styled } = view;
+  if (!cursor || !styled) return false;
+  let at = styled.length - 1;
+  while (at >= 0 && (styled[at]!.wrapped || !/^›(?: |$)/u.test(styled[at]!.text))) at--;
+  const editor = styled[at];
+  if (!editor) return false;
+  if (cursor.y === at && editor.text === '› ' + PLACEHOLDER && dimInk(editor)) return true;
+  for (let i = at + 1; i < styled.length; i++) {
+    const row = styled[i]!;
+    if (!row.wrapped && (MODEL_STATUS.test(row.text) || BUSY_SHORTCUTS.test(row.text) || SHORTCUTS.test(row.text))) {
+      if (cursor.y < i && styled.slice(i + 1).every(line => !line.text.trim() ||
+        BUSY_SHORTCUTS.test(line.text) || line.text === TAB_HINT)) return true;
+    }
+    if (!row.wrapped && row.text.trim() && !row.text.startsWith('  ')) return false;
+  }
+  return false;
+}
+
 function lastTurnRow(view: NudgeView, composer: number): number {
   let end = composer - 1;
   while (end >= 0 && (!view.rows[end]!.trim() || QUOTA.test(view.rows[end]!))) end--;

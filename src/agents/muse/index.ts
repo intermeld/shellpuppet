@@ -4,6 +4,7 @@ import { readiness as nudgeReadiness } from './nudge.js';
 import { MusePromptSettler, prompts } from './prompts.js';
 import type { AgentModule } from '../types.js';
 import { reading } from './reading.js';
+import { framedComposerVisible } from '../input.js';
 
 export const muse: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts, readingRules,
@@ -15,7 +16,8 @@ export const muse: AgentModule = {
     },
   },
   nudge: { readiness: nudgeReadiness },
-  input: { submit: { key: '\r', auto: true, delayMs: MUSE_SUBMIT_DELAY_MS, matches: museSubmittingText }, resizeBehindSubmit: true },
+  input: { composerVisible: view => framedComposerVisible(reading, view, /^(?:background task \d+| {2}.+ · Launch overrides)$/u),
+    submit: { key: '\r', auto: true, delayMs: MUSE_SUBMIT_DELAY_MS, matches: museSubmittingText }, resizeBehindSubmit: true },
   createPromptSettler: () => new MusePromptSettler(),
   matchesProgram: (pattern, program) => pattern === 'muse-bin-*' && /^muse-bin-\d+(?:\.\d+)*(?:[-+][a-z0-9]+(?:[.-][a-z0-9]+)*)?$/.test(program),
 };

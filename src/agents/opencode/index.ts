@@ -4,10 +4,12 @@ import { reading } from './reading.js';
 import { stalls } from './stalls.js';
 import { composerBlock, idlePane, readiness } from './nudge.js';
 import { submittingText } from '../input.js';
+import { barComposerVisible } from '../barNudge.js';
 
 export const opencode: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts, stalls,
-  input: { submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
+  input: { composerVisible: view => barComposerVisible(view, 'ctrl+p commands'),
+    submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
   nudge: { readiness, composerBlock, idlePane },
   readiness: { readyText: ['ctrl+p'] },
   env: {
