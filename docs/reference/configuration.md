@@ -710,8 +710,9 @@ so a daemon restart clears every mailbox.
 }
 ```
 
-`nudgeIntervalMs` is the minimum time between mailbox nudges to one recipient
-(default 30,000 milliseconds). `nudgesPerMinute` caps mailbox nudges across the
+`nudgeIntervalMs` is the minimum time a recipient waits after a nudge before
+another can be typed (default 30,000 milliseconds). An open channel can receive
+a notification on each scan. `nudgesPerMinute` caps mailbox nudges across the
 daemon in a rolling minute (default 20). Both must be positive integers.
 Each scan that writes a body or retries a submit key uses one allowance under
 both limits. The immediate key retry shares the original scan's allowance.

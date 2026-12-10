@@ -10,6 +10,7 @@ export class NudgeScheduler {
     now(): number;
     intervalMs: number;
     perMinute: number;
+    channel?(id: string): boolean;
     held?(id: string, reason: string): void;
     /** Call onWrite on the first accepted body byte or a later scan's retry key. */
     deliver(id: string, onWrite: () => void): Promise<'sent' | 'wait' | 'done'>;
@@ -38,7 +39,7 @@ export class NudgeScheduler {
     for (const [id, requested] of this.pending) {
       const now = this.options.now();
       while (this.sentTimes.length > 0 && this.sentTimes[0]! <= now - 60_000) this.sentTimes.shift();
-      const limit = now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ? 'nudge-interval'
+      const limit = !this.options.channel?.(id) && now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ? 'nudge-interval'
         : this.sentTimes.length >= this.options.perMinute ? 'rate-limit' : undefined;
       if (limit) {
         if (requested.held !== limit) this.options.held?.(id, limit);
