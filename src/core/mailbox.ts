@@ -917,7 +917,7 @@ function nudgeGroup(count: number, noun: string, items: string[]): string {
   return label + (count === 1 ? ' ' : ': ') + items.join(', ');
 }
 
-function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
+function fullNudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
   if (!entries.length) return '';
   const listed = entries.slice(0, NUDGE_LIST_CAP).map(entry => ({
     id: shown(entry?.id, '?'),
@@ -947,13 +947,33 @@ function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): 
   return line(nudgeGroup(entries.length - notices, 'message', messages) + '; ' + nudgeGroup(notices, 'notice', noticeItems) + tail);
 }
 
+function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number, maxLength?: number): string {
+  const full = fullNudgeLine(entries, messageOnlyCount);
+  if (maxLength === undefined || !entries.some(entry => entry.notice)) return full;
+  const messages = entries.map(entry => ({ id: entry.id, from: entry.from }));
+  const limit = Math.min(maxLength, fullNudgeLine(messages, messageOnlyCount).length);
+  if (full.length <= limit) return full;
+  const first = entries[0]!;
+  const id = shown(first.id, '?');
+  const name = shown(first.from.name, shown(first.from.id, 'unknown'));
+  const status = first.notice && entries.length === 1 ? noticeStatus(name, first.notice) : undefined;
+  const short = status ? [
+    `[ShellPuppet] Notice ${id}: ${status}. Read session_inbox.`,
+    `[ShellPuppet] Notice ${id}: ${status}.`,
+  ] : [
+    `[ShellPuppet] ${entries.length} mailbox items. Read session_inbox.`,
+  ];
+  const fallbacks = [...short, `[ShellPuppet] Notice ${id}. Read session_inbox.`, `[ShellPuppet] Notice ${id}.`];
+  return fallbacks.find(candidate => candidate.length <= limit) ?? fallbacks.at(-1)!;
+}
+
 /** Format a supplied batch, using only plain names, ids and notice metadata. */
 export function buildNudge(entries: readonly NudgeMessage[]): string {
   return nudgeLine(entries, entries.length);
 }
 
 /** Delivery confirms only the listed ids, even when the wording can include the backlog. */
-export function buildNudgeBatch(waiting: readonly NudgeMessage[]) {
+export function buildNudgeBatch(waiting: readonly NudgeMessage[], maxLength?: number) {
   const ids = waiting.slice(0, NUDGE_LIST_CAP).map(entry => entry.id);
-  return { ids, line: nudgeLine(waiting, ids.length) };
+  return { ids, line: nudgeLine(waiting, ids.length, maxLength) };
 }
