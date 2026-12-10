@@ -958,12 +958,8 @@ function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number, m
   const id = shown(first.id, '?');
   const name = shown(first.from.name, shown(first.from.id, 'unknown'));
   const status = entries.length === 1 ? noticeStatus(name, first.notice!) : undefined;
-  const short = status ? [
-    `[ShellPuppet] Notice ${id}: ${status}. Read session_inbox.`,
-    `[ShellPuppet] Notice ${id}: ${status}.`,
-  ] : [];
-  const detailed = short.find(candidate => candidate.length <= limit);
-  if (detailed) return detailed;
+  const detailed = status ? `[ShellPuppet] Notice ${id}: ${status}. Read session_inbox.` : undefined;
+  if (detailed && detailed.length <= limit) return detailed;
   const ids = notices.map(entry => shown(entry.id, '?'));
   for (let listed = Math.min(ids.length, NUDGE_LIST_CAP); listed > 0; listed--) {
     const omitted = ids.length - listed;
