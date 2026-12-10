@@ -1852,7 +1852,8 @@ export class Session implements WaitTarget {
       this.lastInputAt = Date.now();
       this.inputVersion++;
       this.promptInputRevision++;
-      const needsDraft = state.paneQuiet && this.agentModule.nudge.queueKey !== undefined;
+      const needsDraft = (state.paneQuiet && this.agentModule.nudge.queueKey !== undefined) ||
+        (!state.queued && this.agentModule.nudge.requireIdleMailEcho === true);
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
         ptyWriteRevision: this.ptyWriteRevision,
         queuedInputVersion: this.inputQueueVersion,

@@ -49,6 +49,7 @@ export const MAX_MAILBOX_BYTES = 8 * 1024 * 1024;
 export const MAX_OUTBOX_TOMBSTONES = 200;
 const CLAIM_ID_PATTERN = /^claim_[a-f0-9]{32}$/;
 const DUMMY_CLAIM_DIGEST = '0'.repeat(64);
+const NUDGE_HOLD_REPEAT_MS = 5 * 60_000;
 
 // ---------------------------------------------------------------------- types
 
@@ -210,7 +211,7 @@ interface StoredMessage {
   nudgeOwner?: 'typed' | 'channel';
   withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
-  lastNudgeHold?: string;
+  lastNudgeHold?: { reason: string; at: number };
   id: string;
   /** Send order, monotonic for the life of the module. */
   seq: number;
@@ -708,18 +709,19 @@ export class Mailbox extends EventEmitter {
     }).map(message => Mailbox.entry(message));
   }
 
-  /** Report a hold once per waiting message and reason, including later arrivals. */
+  /** Report each waiting message on a reason change and every five minutes thereafter. */
   observeNudgeHold(readerId: string, reason: string): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
+    const now = this.now();
     if (reason === 'unknown-composer') {
-      const now = this.now();
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;
-    const newlyHeld = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' && m.lastNudgeHold !== reason);
-    for (const message of newlyHeld) message.lastNudgeHold = reason;
-    return newlyHeld.map(m => m.id);
+    const due = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' &&
+      (m.lastNudgeHold?.reason !== reason || now - m.lastNudgeHold.at >= NUDGE_HOLD_REPEAT_MS));
+    for (const message of due) message.lastNudgeHold = { reason, at: now };
+    return due.map(m => m.id);
   }
 
   // ------------------------------------------------------------------ reading

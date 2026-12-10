@@ -9,6 +9,6 @@ import { submittingText } from '../input.js';
 export const mimo: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts, stalls, readingRules,
   input: { submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
-  nudge: { readiness, composerBlock, queuedLine },
+  nudge: { readiness, composerBlock, queuedLine, requireIdleMailEcho: true },
   readiness: { readyText: ['ctrl+p'] },
 };
