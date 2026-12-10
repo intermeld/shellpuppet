@@ -1714,10 +1714,14 @@ export class Session implements WaitTarget {
         this.expiredMailClearOutput = undefined;
       }
       else {
+        if (!owned.cancelled && owned.current?.() === false) {
+          owned.cancelled = {};
+          owned.report?.('nudge-pending-stale', owned.queued, 'notice-no-longer-waiting');
+        }
         const composer = this.mailComposer(owned);
         const checked = composer.exact || !composer.safe ? composer : this.mailComposer(owned, true);
         const retry = owned.expiredRetry;
-        if (retry && this.expiredMailClearOutput === undefined &&
+        if (!owned.cancelled && retry && this.expiredMailClearOutput === undefined &&
           this.outputVersion !== retry.output && composer.safe && !composer.ownDraft &&
           (this.mailDraftCleared(owned, composer) || composer.turnStarted)) {
           this.expiredMail = undefined;
@@ -1746,7 +1750,9 @@ export class Session implements WaitTarget {
             onWrite?.();
             return { outcome: 'wait', reason: 'pending-confirmation' };
           }
-          if (retry && performance.now() < retry.until) return { outcome: 'wait', reason: 'pending-confirmation' };
+          if (!owned.cancelled && retry && performance.now() < retry.until) {
+            return { outcome: 'wait', reason: 'pending-confirmation' };
+          }
           // A second missed Enter leaves only our exact line. Clear it before
           // selecting fresh mail, after the editor has had time to repaint.
           const clearOutput = this.outputVersion;
