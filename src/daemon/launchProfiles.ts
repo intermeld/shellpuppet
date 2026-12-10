@@ -49,7 +49,7 @@ const MAILBOX_CHANNEL_ARGS = {
 
 /** Check the arguments forwarded to Claude Code, including any resume arguments. */
 export function mailboxChannelProblem(
-  channel: keyof typeof MAILBOX_CHANNEL_ARGS, args: readonly string[], channelIndex = 0,
+  channel: keyof typeof MAILBOX_CHANNEL_ARGS, args: readonly string[], channelIndex = 0, shell = process.platform === 'win32',
 ): string | undefined {
   const [flag, target] = MAILBOX_CHANNEL_ARGS[channel];
   if (args[channelIndex] !== flag || args[channelIndex + 1] !== target) {
@@ -57,6 +57,9 @@ export function mailboxChannelProblem(
   }
   for (const arg of args.slice(channelIndex + 2)) {
     if (arg === '--') break;
+    if (shell && (!arg || /[^\p{L}\p{N}_./:=+,@-]/u.test(arg))) {
+      return 'mailboxChannel requires single literal shell arguments before --. Use shell: false for spaces or shell syntax';
+    }
     // -c (continue) can precede another short option, as in -cp (continue and print).
     if (/^-c*[phv]/.test(arg) || ['--print', '--help', '--version', '--init-only'].includes(arg)) {
       return `mailboxChannel requires an interactive launch and cannot be used with ${arg}`;
@@ -420,7 +423,8 @@ export function parseLaunchProfile(
   }
   if (mailboxChannel) {
     launchArgs.splice(channelIndex, 0, ...MAILBOX_CHANNEL_ARGS[mailboxChannel]);
-    const problem = mailboxChannelProblem(mailboxChannel, [...launchArgs, ...(resume ?? [])], channelIndex);
+    const resumeArgs = (resume ?? []).map(arg => arg === '{id}' ? 'id' : arg);
+    const problem = mailboxChannelProblem(mailboxChannel, [...launchArgs, ...resumeArgs], channelIndex, shell);
     if (problem) return { problem };
   }
   if (agent !== undefined) {
