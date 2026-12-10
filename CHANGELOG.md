@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.16] - 2026-12-10
+
+A mailbox nudge left unsent in an idle Claude Code composer gets one checked retry and is then cleared, so it no longer holds later mail, and notice nudges to Claude Code fit on one row at the session's width. Direct daemon starts on Windows allow more time for the permission check and for start-up.
+
 ### Fixed
 
 - Expired mailbox nudges in an idle Claude Code composer get one checked Enter retry even with invisible characters beside the daemon's line; an unconfirmed line is then cleared so waiting mail can be delivered. Withdrawn notices retain ownership through stale cleanup timeout and clear their exact line without submitting it. Notice nudges shorten to fit a single composer row when their full wording is too wide.
