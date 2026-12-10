@@ -23,6 +23,17 @@ function placeholderInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.dim);
 }
 
+export function activeUsageLimit(view: NudgeView): boolean {
+  // Claude can restore a refused prompt to its editor while the active
+  // usage-limit notice remains below it. A notice above the latest editor is
+  // historical transcript and must not hold a later attempt.
+  let editor = -1;
+  for (let i = view.rows.length - 1; i >= 0; i--) {
+    if (/^❯(?:[\u00a0 ]|$)/u.test(view.rows[i]!)) { editor = i; break; }
+  }
+  return editor >= 0 && view.rows.slice(editor + 1).some(row => /^\s*Usage limit reached\b/u.test(row));
+}
+
 export function readiness(view: NudgeView): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
