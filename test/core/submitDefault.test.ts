@@ -9,7 +9,7 @@ import { Session, submitOutcome } from '../../src/core/session.js';
 const sessions: Session[] = [];
 const line = 'Reply with the word ok.';
 
-function fixture(command: string, agent: string, shell = false) {
+function fixture(command: string, agent: string, shell = false, echo = false) {
   let exit!: (event: { exitCode: number }) => void;
   let output!: (data: string) => void;
   const writes: string[] = [];
@@ -17,11 +17,11 @@ function fixture(command: string, agent: string, shell = false) {
     pid: 0, cols: 80, rows: 24, process: 'fixture', handleFlowControl: false,
     onData(listener) { output = listener; return { dispose() {} }; },
     onExit(listener) { exit = listener; return { dispose() {} }; },
-    write(data: string) { writes.push(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
+    write(data: string) { writes.push(data); if (echo) output(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('s1', { command, agent, shell }, { platform: 'linux', spawn: () => pty });
+  const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform: 'linux', spawn: () => pty });
   sessions.push(session);
-  return { session, writes, exit: () => exit({ exitCode: 0 }),
+  return { session, writes, pty, exit: () => exit({ exitCode: 0 }),
     paint: async (data: string) => { output(data); await session['renderer'].flush(); } };
 }
 
@@ -31,6 +31,51 @@ afterEach(async () => {
 });
 
 describe('marked submit policy', () => {
+  it.each([['short', 'codex'], ['wrapping', 'codex ' + 'a'.repeat(240)]] as const)(
+    'submits a %s launch command at a custom PowerShell prompt', async (_name, command) => {
+      const f = fixture('pwsh', 'codex', true, true);
+      await f.paint('review> ');
+      const readiness = vi.spyOn(codex.nudge!, 'readiness');
+      try {
+        const written = await f.session.writeWithResult(command, { submitMode: 'on' });
+        expect(submitOutcome(written, true)).toEqual({ outcome: 'submitted' });
+        expect(f.writes).toEqual([command, '\r']);
+        expect(readiness).not.toHaveBeenCalled();
+      } finally { readiness.mockRestore(); }
+    }, 10_000);
+
+  it('keeps viewer keys in order around an explicit shell submit', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    await f.paint('PS D:\\work> ');
+    await Promise.all([
+      f.session.write('x', { humanInput: true }),
+      f.session.writeWithResult('yz', { submitMode: 'on' }),
+      f.session.write('1', { humanInput: true }),
+      f.session.write('2', { humanInput: true }),
+    ]);
+    expect(f.writes).toEqual(['x', 'yz', '\r', '1', '2']);
+  });
+
+  it('checks the draft once Codex paints its composer in the shell and keeps auto off', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    await f.paint('PS D:\\work> ');
+    await f.session.writeWithResult('codex', { submitMode: 'on' });
+    await f.paint('\x1b[2J\x1b[H› Ask Codex to do anything\r\n\r\n  ? for shortcuts\x1b[1;3H');
+    const auto = await f.session.writeWithResult(line, { submitMode: 'auto' });
+    expect(auto.submitApplied).toBe(false);
+    const explicit = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(submitOutcome(explicit, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual(['codex', '\r', line, line]);
+  }, 10_000);
+
+  it('guards a matching foreground agent while it is still painting its first frame', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    f.pty.process = 'codex';
+    const written = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual([line]);
+  }, 10_000);
+
   it('uses the policy-visible command for a one-shot wrapper and ignores an agent typed in a shell', async () => {
     const wrapped = fixture('codex', 'codex', true);
     const shell = fixture('pwsh', 'codex', true);

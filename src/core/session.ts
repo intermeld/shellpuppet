@@ -306,6 +306,7 @@ export interface TypedWriteResult {
   message?: string;
   /** Internal accounting for a marked request. */
   submitApplied?: boolean;
+  plainSubmitSent?: boolean;
   inputBytes?: number;
   warning?: string;
 }
@@ -315,6 +316,7 @@ const otherInputArrived = 'Other input arrived after the typed text; Enter was n
 
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
 export function submitOutcome(written: TypedWriteResult, honest = false) {
+  if (written.plainSubmitSent) return { outcome: 'submitted' } as const;
   // The legacy positive field is a screen inference, not a correlated acceptance event.
   if (!honest && written.submitted === true) return { outcome: 'submitted' } as const;
   if (written.submitted === false && !written.submitRetried) {
@@ -1571,7 +1573,7 @@ export class Session implements WaitTarget {
       try {
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          (outcome) => Object.assign(result, outcome))) ?? '';
+          { onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: options.submitMode === 'on' })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
@@ -1626,10 +1628,24 @@ export class Session implements WaitTarget {
 
   /** The stored command precedes ShellPuppet's own one-shot shell wrapper. */
   private autoSubmitEligible(): boolean {
-    const module = this.agentModule;
-    if (module?.input?.submit?.auto !== true || this.exitedFlag || this.isKilled || this.programEnded) return false;
-    const program = programName(this.command);
+    return this.agentModule?.input?.submit?.auto === true && !this.exitedFlag && !this.isKilled &&
+      !this.programEnded && this.agentProgramMatches(this.agentModule, this.command);
+  }
+
+  private agentProgramMatches(module: AgentModule, command: string): boolean {
+    const program = programName(command);
     return module.programs.some(pattern => pattern === program || module.matchesProgram?.(pattern, program) === true);
+  }
+
+  /** The host command stays the same when an agent opens its composer or a menu inside it. */
+  private hostShowsAgent(module: AgentModule, screen: string): boolean {
+    const marker = module.reading.composer.text;
+    if (marker !== undefined && !new RegExp(marker, 'mu').test(screen)) {
+      return this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
+    }
+    // A composer marker in old output alone cannot claim the current prompt.
+    const frame = this.pendingComposerVerdict();
+    return frame.ready || frame.reason !== 'unknown';
   }
 
   get hasUnconfirmedMail(): boolean {
@@ -2187,7 +2203,7 @@ export class Session implements WaitTarget {
         this.scheduleName = schedule;
         this.writingSchedule = true;
         const result = await this.withSubmitGuard(() => this.writeInput(data, false, ready,
-          reason => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery), failedCheck, undefined, suggestionBeforePaste));
+          reason => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery), failedCheck, { suggestionBeforePaste }));
         if (abortReason !== null && this.scheduleDraft !== null) {
           this.deliveryAbort = { source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason: abortReason };
         } else if (result !== null) {
@@ -2404,15 +2420,22 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void,
-    suggestionBeforePaste?: string): Promise<string | null> {
+    { onTypedSubmit, explicitSubmit, suggestionBeforePaste }: {
+      onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
+      explicitSubmit?: boolean;
+      suggestionBeforePaste?: string;
+    } = {}): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
       if (hasInput(chunk.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
     };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
-    if (ready !== undefined) await this.waitForSubmit(this.renderer.flush());
+    const module = this.agentModule;
+    // node-pty can also identify a foreground child on Unix. On Windows it returns the terminal name.
+    const host = explicitSubmit && module?.nudge !== undefined && !this.agentProgramMatches(module, this.command) &&
+      (this.platform === 'win32' || !this.agentProgramMatches(module, this.pty.process));
+    if (ready !== undefined || host) await this.waitForSubmit(this.renderer.flush());
     // A pending mailbox body already had its bounded renderer drain. Let the
     // person's next key through even if optional stall discovery cannot read yet.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
@@ -2452,7 +2475,9 @@ export class Session implements WaitTarget {
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
     if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
 
-    if (nudge || this.delayedSubmission(data)) {
+    const plainSubmit = host && !this.hostShowsAgent(module, screen);
+
+    if (!plainSubmit && (nudge || this.delayedSubmission(data))) {
       const submit = this.agentModule?.input?.submit;
       const key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
@@ -2588,7 +2613,16 @@ export class Session implements WaitTarget {
       return screen;
     }
 
-    await this.writeData(data, onAccepted);
+    if (plainSubmit) {
+      await this.writeData(data.slice(0, -1), onAccepted);
+      this.refuseIfInputFailed();
+      this.refuseIfEnded();
+      this.pty.write('\r');
+      onAccepted('\r');
+      onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
+    } else {
+      await this.writeData(data, onAccepted);
+    }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
     return screen;
