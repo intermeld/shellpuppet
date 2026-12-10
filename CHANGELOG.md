@@ -17,6 +17,7 @@ version may change behaviour, and every such change is listed here.
 - Claude Code now submits untouched mailbox nudges on the first attempt when they wrap across composer rows, including notices with their full wording (Fixes #395).
 - Open mailbox channels can receive notifications on successive scans while sharing the daemon's per-minute nudge limit.
 - Managed mailbox channels wait up to 30 seconds for their feed to attach or reconnect before falling back to typed nudges.
+- Mailbox delivery keeps typed submissions on the terminal, honours late channel receipts and prevents automatic replay of uncertain offers. Shell-backed channel profiles validate forwarded argument boundaries, and only a channel profile can set the channel environment switch.
 
 ## [0.5.16] - 2026-12-10
 

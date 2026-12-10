@@ -122,7 +122,7 @@ it('delivers the same nudge to stdio and waits thirty seconds before typing afte
   expect(otherClient.events).toEqual([]);
 });
 
-it('retries waiting mail on a channel that reconnects before the grace period expires', async () => {
+it('keeps an unacknowledged offer readable and sends only fresh mail on reconnect', async () => {
   let now = Date.now();
   const f = await mailFixture('ready', { now: () => now });
   const { socket } = await openFeed(f.td, 'channel', f.recipient);
@@ -135,13 +135,15 @@ it('retries waiting mail on a channel that reconnects before the grace period ex
   await f.tick();
   expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait', messageIds: [mail.id] });
   const next = await openFeed(f.td, 'channel', f.recipient);
+  const fresh = await f.send();
   const retry = nextFrame(next.socket, nudgeFrame);
   const writing = f.tick();
   const frame = await retry;
-  expect(frame.content).toBe(mail.line);
+  expect(frame.content).toBe(fresh.line);
   next.socket.send(frame.delivery);
   await writing;
-  expect(f.audit('nudge').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
+  expect(f.audit('nudge').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [fresh.id] });
+  expect(f.td.daemon['mailbox'].inbox(f.session.id)).toContainEqual(expect.objectContaining({ id: mail.id }));
   expect(f.audit('nudge-channel-fallback')).toEqual([]);
   expect(f.input()).toBe('');
 });
@@ -175,7 +177,7 @@ it.each([true, false])('holds a channel profile from its first scan, feed attach
   }
 });
 
-it.each(['write-timeout', 'write-error'])('gives the feed one grace period after a %s', async reason => {
+it.each(['write-timeout', 'write-error'])('types only fresh mail after an uncertain %s and disconnect', async reason => {
   let now = Date.now();
   const f = await mailFixture('ready', { now: () => now });
   const { socket } = await openFeed(f.td, 'channel', f.recipient);
@@ -196,10 +198,135 @@ it.each(['write-timeout', 'write-error'])('gives the feed one grace period after
   expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait' });
   expect(f.input()).toBe('');
   now++;
+  const fresh = await f.send();
   echoBeforeSubmit(f.session);
-  await f.confirmed(mail.id);
+  await f.confirmed(fresh.id);
   expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason }]);
-  expect(f.input()).toContain(mail.line);
+  expect(f.input()).toContain(fresh.line);
+  expect(f.input()).not.toContain(mail.line);
+});
+
+it('accepts a late receipt on the original socket during grace', async () => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now });
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const mail = await f.send();
+  const offered = nextFrame(socket, nudgeFrame);
+  await f.tick();
+  const frame = await offered;
+  expect(frame.content).toBe(mail.line);
+  expect(f.td.daemon['mailboxFeeds'].channel(f.session.id)).toBe(false);
+  now += 8_000;
+  socket.send(frame.delivery);
+  await eventually(() => f.audit('nudge').length === 1);
+  expect(f.audit('nudge')[0]?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
+  expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
+  now += 30_000;
+  await f.tick();
+  expect(f.input()).toBe('');
+  expect(f.audit('nudge-channel-fallback')).toEqual([]);
+});
+
+it('charges unconfirmed channel dispatches until their rolling minute expires', async () => {
+  let now = Date.now();
+  const f = await mailFixture('ready', { now: () => now });
+  f.td.daemon['nudges'].setLimits(30_000, 1);
+  const first = await openFeed(f.td, 'channel', f.recipient);
+  await f.send();
+  const offered = nextFrame(first.socket, nudgeFrame);
+  await f.tick();
+  await offered;
+  f.td.daemon['mailbox'].inbox(f.session.id);
+  const next = await openFeed(f.td, 'channel', f.recipient);
+  const fresh = await f.send();
+  now += 59_999;
+  await f.tick();
+  expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ messageIds: [fresh.id], reason: 'rate-limit' });
+  now++;
+  const frame = nextFrame(next.socket, nudgeFrame);
+  const writing = f.tick();
+  const received = await frame;
+  expect(received.content).toBe(fresh.line);
+  next.socket.send(received.delivery);
+  await writing;
+  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[fresh.id]]);
+});
+
+it('refunds a channel reservation when the socket refuses the send before handoff', async () => {
+  const f = await mailFixture();
+  f.td.daemon['nudges'].setLimits(30_000, 1);
+  await openFeed(f.td, 'channel', f.recipient);
+  const peer = f.td.daemon['mailboxFeeds']['bound'].get(f.session.id)!.socket;
+  vi.spyOn(peer, 'send').mockImplementationOnce(() => { throw new Error('fixture refused the send'); });
+  const mail = await f.send();
+  await f.tick();
+  const next = await openFeed(f.td, 'channel', f.recipient);
+  const offered = nextFrame(next.socket, nudgeFrame);
+  const writing = f.tick();
+  const frame = await offered;
+  expect(frame.content).toBe(mail.line);
+  next.socket.send(frame.delivery);
+  await writing;
+  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[mail.id]]);
+});
+
+it('preserves the fallback reason when mail is read before the first typed scan', async () => {
+  let offset = 0;
+  const f = await mailFixture('ready', { now: () => Date.now() + offset, channelProfile: true });
+  await f.send();
+  await f.tick();
+  expect((await api(f.td.port, f.td.token, '/messages/inbox', { headers: f.recipient })).status).toBe(200);
+  offset += 30_000;
+  await f.tick();
+  expect(f.audit('nudge-channel-fallback')).toEqual([]);
+  expect(f.input()).toBe('');
+  const fresh = await f.send();
+  echoBeforeSubmit(f.session);
+  await f.confirmed(fresh.id);
+  expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'profile-start' }]);
+
+  // A previously confirmed typed line can be checked for stale echoes after an inbox read.
+  // With an empty composer that check alone must not consume a later disconnect reason.
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  socket.terminate();
+  await eventually(() => !f.td.daemon['mailboxFeeds'].holds(f.session.id));
+  await api(f.td.port, f.td.token, '/messages/inbox', { headers: f.recipient });
+  offset += 30_000;
+  await f.tick();
+  expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'profile-start' }]);
+});
+
+it('services an existing typed submission when a channel attaches and preserves human input order', async () => {
+  let offset = 0;
+  const f = await mailFixture('withhold', { now: () => Date.now() + offset, channelProfile: true });
+  offset += 30_000;
+  const typed = await f.send();
+  echoBeforeSubmit(f.session);
+  await f.tick();
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  expect(f.input()).toContain(typed.line);
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const lines: string[] = [];
+  socket.on('message', (data: Buffer) => {
+    const frame = nudgeFrame.parse(JSON.parse(data.toString()));
+    lines.push(frame.content);
+    socket.send(frame.delivery);
+  });
+  const fresh = await f.send();
+  await f.confirmed(fresh.id);
+  expect(lines).toEqual([fresh.line]);
+  const service = vi.spyOn(f.session, 'deliverMailNudge');
+  offset += 30_000;
+  const another = await f.send();
+  await f.tick();
+  expect(service).toHaveBeenCalled();
+  expect(lines).toEqual([fresh.line]);
+  await f.confirmed(another.id);
+  expect(lines).toEqual([fresh.line, another.line]);
+  expect(f.audit('nudge-channel-fallback')).toHaveLength(1);
+  const before = f.input();
+  await Promise.all(['\x1b', '\x03', 'my input'].map(key => f.session.writeWithResult(key, { humanInput: true })));
+  await eventually(() => f.input() === before + '\x1b\x03my input');
 });
 
 it('binds a ticket to exactly one concurrent creation and refuses later replay', async () => {
@@ -235,7 +362,7 @@ it('delivers only to the newest channel client for one session', async () => {
   expect(f.input()).toBe('');
 });
 
-it('requires a fresh receipt when a connection is replaced during a write', async () => {
+it('keeps a replaced socket’s outstanding offer separate from new mail and receipts', async () => {
   const f = await mailFixture();
   const first = await openFeed(f.td, 'channel', f.recipient);
   const mail = await f.send();
@@ -247,10 +374,11 @@ it('requires a fresh receipt when a connection is replaced during a write', asyn
   await originalWrite;
   const state = () => f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })[0]?.state;
   expect(state()).toBe('waiting');
+  const fresh = await f.send();
   const retry = nextFrame(next.socket, nudgeFrame);
   const nextWrite = f.tick();
   const frame = await retry;
-  expect(frame.content).toBe(mail.line);
+  expect(frame.content).toBe(fresh.line);
   expect(frame.delivery).not.toBe(oldFrame.delivery);
   next.socket.send(oldFrame.delivery);
   const processed = once(next.socket, 'pong');
@@ -259,8 +387,8 @@ it('requires a fresh receipt when a connection is replaced during a write', asyn
   expect(state()).toBe('waiting');
   next.socket.send(frame.delivery);
   await nextWrite;
-  expect(state()).toBe('nudged');
-  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[mail.id]]);
+  expect(state()).toBe('waiting');
+  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[fresh.id]]);
   expect(f.input()).toBe('');
 });
 
@@ -273,6 +401,7 @@ it('does not confirm a notice withdrawn while its channel receipt is pending', a
     recipient: f.session.id,
     notice: { kind: 'permission', phase: 'first', episode: 1, parentRevision: 1 },
   }).id;
+  const peer = await f.send();
   const offered = nextFrame(socket, nudgeFrame);
   const writing = f.tick();
   const frame = await offered;
@@ -281,7 +410,8 @@ it('does not confirm a notice withdrawn while its channel receipt is pending', a
   socket.send(frame.delivery);
   await writing;
   expect(box.log().find(entry => entry.id === notice)?.state).toBe('withdrawn');
-  expect(f.audit('nudge')).toEqual([]);
+  expect(box.log().find(entry => entry.id === peer.id)?.state).toBe('nudged');
+  expect(f.audit('nudge').map(row => row.meta.messageIds)).toEqual([[peer.id]]);
 });
 
 it('ends pending channel delivery when the recipient exits during a write', async () => {

@@ -988,13 +988,16 @@ export class Daemon {
       now: () => this.now(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
-      deliveryMode: id => this.mailboxFeeds.deliveryMode(id),
+      deliveryMode: id => {
+        const mode = this.mailboxFeeds.deliveryMode(id);
+        if (mode === 'typed') return mode;
+        if (mode === 'channel' && this.mailbox.waitingNudges(id, 'channel').length) return this.hasTypedNudge(id) ? 'both' : mode;
+        return this.hasTypedNudge(id) ? 'typed' : mode;
+      },
       held: (id, reason) => this.recordNudgeHold(id, reason),
       deliver: async (id, onWrite, channel) => {
         if (channel) return this.deliverChannelNudge(id, onWrite);
-        const reason = this.mailboxFeeds.takeFallback(id);
-        if (reason) this.audit.record('daemon', 'nudge-channel-fallback', id, { reason });
-        const done = this.deliverNudge(id, onWrite);
+        const done = this.deliverNudge(id, onWrite, false, this.mailboxFeeds.deliveryMode(id));
         this.typedNudge = { id, done };
         try { return await done; } finally { this.typedNudge = undefined; }
       },
@@ -3250,41 +3253,59 @@ export class Daemon {
     return 'wait';
   }
 
-  private async deliverChannelNudge(id: string, onWrite: () => void): Promise<'sent' | 'wait' | 'done'> {
-    const waiting = this.mailbox.inbox(id, { markRead: false }).filter(entry => entry.state === 'waiting');
+  private hasTypedNudge(id: string): boolean {
+    const session = this.manager.get(id);
+    return !!session && (session.hasPendingMailOperation || this.mailbox.waitingNudges(id, 'typed-owned').length > 0);
+  }
+
+  private async deliverChannelNudge(id: string, reserve: () => () => void): Promise<'sent' | 'wait' | 'done'> {
+    const waiting = this.mailbox.waitingNudges(id, 'channel');
     if (!waiting.length) return 'done';
     const { ids, line } = buildNudgeBatch(waiting);
     const current = waiting.some(entry => entry.notice) ? this.mailbox.noticeNudgeGuard(id) : () => true;
     if (!current()) return this.recordNudgeHold(id, 'notice-changed');
     this.audit.record('daemon', 'nudge-channel-pending', id, { messageIds: ids, count: ids.length });
-    if (!await this.mailboxFeeds.write(id, line)) {
+    this.mailbox.assignNudge(ids, 'channel');
+    const refund = reserve();
+    const outcome = await this.mailboxFeeds.write(id, line, () => {
+      if (!current()) {
+        this.audit.record('daemon', 'nudge-pending-stale', id, { messageIds: ids, count: ids.length, channel: true });
+      }
+      // Reads or withdrawals during the offer can settle individual members of a batch.
+      const confirmed = this.mailbox.markNudged(ids);
+      if (confirmed.length) this.audit.record('daemon', 'nudge', id, { messageIds: confirmed, count: confirmed.length, channel: true });
+    });
+    if (outcome !== 'confirmed') {
+      if (outcome === 'not-sent') {
+        this.mailbox.assignNudge(ids, undefined);
+        refund();
+      }
       this.audit.record('daemon', 'nudge-unconfirmed', id, { messageIds: ids, count: ids.length, channel: true });
       return this.recordNudgeHold(id, 'channel-unconfirmed');
     }
-    onWrite();
-    if (!current()) {
-      this.audit.record('daemon', 'nudge-pending-stale', id, { messageIds: ids, count: ids.length, channel: true });
-      return this.recordNudgeHold(id, 'notice-changed');
-    }
-    this.mailbox.markNudged(ids);
-    this.audit.record('daemon', 'nudge', id, { messageIds: ids, count: ids.length, channel: true });
     return ids.length < waiting.length ? this.recordNudgeHold(id, 'batch-limit') : 'sent';
   }
 
-  private async deliverNudge(id: string, onWrite?: () => void, confirmOnly = false): Promise<'sent' | 'wait' | 'done'> {
+  private async deliverNudge(id: string, onWrite?: () => void, confirmOnly = false,
+    mode?: 'channel' | 'channel-wait' | 'typed'): Promise<'sent' | 'wait' | 'done'> {
     const session = this.manager.get(id);
     if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
     const hold = (reason: string) => confirmOnly ? 'wait' as const : this.recordNudgeHold(id, reason);
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return hold('pending-schedule');
-
-    const waiting = confirmOnly ? [] : this.mailbox.inbox(id, { markRead: false })
-      .filter(entry => entry.state === 'waiting');
+    const waiting = confirmOnly ? [] : this.mailbox.waitingNudges(id, mode && mode !== 'typed' ? 'typed-owned' : 'typed');
     if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasOwnedExpiredMail && !session.hasStaleMail) return 'done';
+    if (mode === 'typed' && (waiting.length || session.hasPendingMailOperation)) {
+      const reason = this.mailboxFeeds.takeFallback(id);
+      if (reason) this.audit.record('daemon', 'nudge-channel-fallback', id, { reason });
+    }
     const selected = buildNudgeBatch(waiting);
     const batch = confirmOnly ? null : {
       ...selected,
       finished: this.mailbox.nudgeBatchFinished(selected.ids),
-      report: (action: string, queued: boolean, reason?: string) => record(action, selected.ids, queued, reason),
+      report: (action: string, queued: boolean, reason?: string) => {
+        if (action === 'nudge-typed') this.mailbox.assignNudge(selected.ids, 'typed');
+        record(action, selected.ids, queued, reason);
+      },
       ...(waiting.some(entry => entry.notice) && { current: this.mailbox.noticeNudgeGuard(id) }),
     };
     const live = () => !session.exited && !session.programEnded && !session.isKilled &&

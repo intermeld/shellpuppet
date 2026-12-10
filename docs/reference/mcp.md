@@ -84,7 +84,8 @@ Read the body with `session_inbox`. The daemon marks the listed IDs nudged
 after the adapter writes the notification. Reading the inbox marks them read.
 An open channel can receive another notification on the next scan. The
 per-recipient interval applies to typed nudges. Both delivery methods share
-the daemon's rolling per-minute limit.
+the daemon's rolling per-minute limit. A channel dispatch reserves one
+allowance immediately. Only a definite failure before handoff returns it.
 
 A managed channel profile waits up to 30 seconds from launch for its first
 feed. A managed session also waits up to 30 seconds when its registered
@@ -95,8 +96,11 @@ the wait can deliver on the next scan. Once the wait expires, the next
 permitted typed delivery attempt records `nudge-channel-fallback` with the
 cause of the gap and follows the usual composer checks. An outside client has no
 managed terminal and can read its pending inbox on reconnect.
-If the connection drops between a successful write and its receipt at the
-daemon, the same IDs can appear again. The inbox keeps one entry per ID.
+A late receipt on the original open socket confirms its original batch.
+If the socket disappears with the outcome unknown, those IDs stay readable
+in the inbox and automatic delivery skips them on both routes. Fresh mail
+can still use the replacement channel or the typed fallback. A line already
+typed into the composer stays with typed delivery for submission and cleanup.
 
 Enable ShellPuppet messaging and an allow rule for the participants. On Team
 and Enterprise, have the organisation owner enable channels as well. Set
