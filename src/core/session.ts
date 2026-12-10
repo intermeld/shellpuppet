@@ -15,6 +15,7 @@
  */
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
+import { framedComposerVisible } from '../agents/input.js';
 import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
@@ -1585,7 +1586,7 @@ export class Session implements WaitTarget {
         (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(effective));
       }
-      if (result.submitted === true) this.recentInputUntil = 0;
+      if (result.submitted === true && !result.plainSubmitSent) this.recentInputUntil = 0;
       return result;
     };
     return this.queueInput(async () => {
@@ -1639,15 +1640,13 @@ export class Session implements WaitTarget {
     return module.programs.some(pattern => pattern === program || module.matchesProgram?.(pattern, program) === true);
   }
 
-  /** The host command stays the same when an agent opens its composer or a menu inside it. */
-  private hostShowsAgent(module: AgentModule, screen: string): boolean {
-    const marker = module.reading.composer.text;
-    if (marker !== undefined && !new RegExp(marker, 'mu').test(screen)) {
-      return this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
-    }
-    // A composer marker in old output alone cannot claim the current prompt.
-    const frame = this.pendingComposerVerdict();
-    return frame.ready || frame.reason !== 'unknown';
+  private agentOwnsInput(module: AgentModule, screen: string): boolean {
+    // Unix exposes the foreground child. ConPTY exposes the terminal name.
+    if (this.agentProgramMatches(module, this.command) ||
+      (this.platform !== 'win32' && this.agentProgramMatches(module, this.pty.process))) return true;
+    const view = this.nudgeView();
+    return (module.input?.composerVisible?.(view) ?? framedComposerVisible(module.reading, view)) ||
+      this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
   }
 
   get hasUnconfirmedMail(): boolean {
@@ -2435,10 +2434,8 @@ export class Session implements WaitTarget {
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
     const module = this.agentModule;
-    // node-pty can also identify a foreground child on Unix. On Windows it returns the terminal name.
-    const host = explicitSubmit && module?.nudge !== undefined && !this.agentProgramMatches(module, this.command) &&
-      (this.platform === 'win32' || !this.agentProgramMatches(module, this.pty.process));
-    if (ready !== undefined || host) await this.waitForSubmit(this.renderer.flush());
+    const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
+    if (ready !== undefined || explicitModule) await this.waitForSubmit(this.renderer.flush());
     // A pending mailbox body already had its bounded renderer drain. Let the
     // person's next key through even if optional stall discovery cannot read yet.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
@@ -2478,9 +2475,7 @@ export class Session implements WaitTarget {
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
     if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
 
-    const plainSubmit = host && !this.hostShowsAgent(module, screen);
-
-    if (!humanInput && !plainSubmit && (nudge || this.delayedSubmission(data))) {
+    if (!humanInput && (explicitModule || nudge || this.delayedSubmission(data))) {
       const submit = this.agentModule?.input?.submit;
       const key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
@@ -2488,12 +2483,9 @@ export class Session implements WaitTarget {
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
-      if (!nudge && this.agentModule?.nudge !== undefined) await this.waitForSubmit(this.renderer.flush());
-      // Typed text waits for proof only when the agent's own composer is on screen. Before the
-      // agent has started (a shell prompt typing its launch command), the module cannot read a
-      // composer, so the line and its Enter are written as for any other program.
-      const readableComposer = !nudge && this.agentModule?.nudge !== undefined &&
-        !this.shellPromptBeforeAgent();
+      if (!explicitModule && !nudge && module?.nudge) await this.waitForSubmit(this.renderer.flush());
+      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen) :
+        !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
       const placeholdersBefore = readableComposer && settledBefore
@@ -2517,6 +2509,22 @@ export class Session implements WaitTarget {
           onAccepted(chunk);
         });
         bodyComplete = true;
+        if (explicitModule && !readableComposer) {
+          // Output and the foreground process can change while the body is written in chunks.
+          await this.waitForSubmit(this.renderer.flush());
+          this.refuseIfInputFailed();
+          this.refuseIfEnded();
+          if (!this.agentOwnsInput(explicitModule, this.renderer.snapshot().screen)) {
+            this.submitGuard?.signal.throwIfAborted();
+            this.writePty(key);
+            onAccepted(key);
+            onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
+            if (this.scheduleDraft !== null) this.pendingTurnSubmitted = true;
+            return screen;
+          }
+          // A newly opened agent must show the body we already sent.
+          readableComposer = true;
+        }
         const bodyWrittenAt = Date.now();
         let typedDraftSeen = false;
         if (readableComposer) {
@@ -2616,16 +2624,7 @@ export class Session implements WaitTarget {
       return screen;
     }
 
-    if (plainSubmit) {
-      await this.writeData(data.slice(0, -1), onAccepted);
-      this.refuseIfInputFailed();
-      this.refuseIfEnded();
-      this.pty.write('\r');
-      onAccepted('\r');
-      onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
-    } else {
-      await this.writeData(data, onAccepted, undefined, humanInput);
-    }
+    await this.writeData(data, onAccepted, undefined, humanInput);
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
     return screen;

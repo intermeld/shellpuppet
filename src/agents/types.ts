@@ -152,6 +152,8 @@ export interface AgentModule {
   /** A recognisable but incomplete menu whose text could fool the shared row heuristics. */
   incompleteMenu?: (rows: readonly string[]) => boolean;
   input?: {
+    /** The live editor and its surrounding interface, including an occupied editor. */
+    composerVisible?: (view: NudgeView) => boolean;
     submit?: {
       key: string;
       /** Omitted submit may use this module's existing guarded submit path. */

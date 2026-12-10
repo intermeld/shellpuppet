@@ -9,7 +9,7 @@ import { Session, submitOutcome } from '../../src/core/session.js';
 const sessions: Session[] = [];
 const line = 'Reply with the word ok.';
 
-function fixture(command: string, agent: string, shell = false, echo = false) {
+function fixture(command: string, agent: string, shell = false, echo = false, platform: 'linux' | 'win32' = 'linux') {
   let exit!: (event: { exitCode: number }) => void;
   let output!: (data: string) => void;
   const writes: string[] = [];
@@ -19,7 +19,7 @@ function fixture(command: string, agent: string, shell = false, echo = false) {
     onExit(listener) { exit = listener; return { dispose() {} }; },
     write(data: string) { writes.push(data); if (echo) output(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform: 'linux', spawn: () => pty });
+  const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform, spawn: () => pty });
   sessions.push(session);
   return { session, writes, pty, exit: () => exit({ exitCode: 0 }),
     paint: async (data: string) => { output(data); await session['renderer'].flush(); } };
@@ -56,6 +56,14 @@ describe('marked submit policy', () => {
     expect(f.writes).toEqual(['x', 'yz', '\r', '1', '2']);
   });
 
+  it('passes through bracket markers already sent by a viewer', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    await f.paint('\x1b[?2004h');
+    const paste = '\x1b[200~' + 'a'.repeat(2050) + '\x1b[201~';
+    await f.session.write(paste, { humanInput: true });
+    expect(f.writes).toEqual([paste]);
+  });
+
   it('checks the draft once Codex paints its composer in the shell and keeps auto off', async () => {
     const f = fixture('pwsh', 'codex', true);
     await f.paint('PS D:\\work> ');
@@ -75,6 +83,71 @@ describe('marked submit policy', () => {
     expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
     expect(f.writes).toEqual([line]);
   }, 10_000);
+
+  it('guards a wrapped Codex editor above its footer on Windows', async () => {
+    const f = fixture('pwsh', 'codex', true, false, 'win32');
+    await f.paint('Example: PS D:\\work>\r\n› ' + 'A'.repeat(90) + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u');
+    const written = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual([line]);
+  }, 10_000);
+
+  it('requires draft proof when the foreground agent displays a shell prompt', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    f.pty.process = '/usr/bin/codex';
+    await f.paint('Example session:\r\nPS D:\\work> ');
+    const written = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual([line]);
+  }, 10_000);
+
+  it.each(['linux', 'win32'] as const)('rechecks ownership after a chunked write on %s', async platform => {
+    const f = fixture('pwsh', 'codex', true, false, platform);
+    const body = 'a'.repeat(2050);
+    f.pty.process = 'pwsh';
+    await f.paint('review> ');
+    const write = f.pty.write.bind(f.pty);
+    vi.spyOn(f.pty, 'write').mockImplementation(data => {
+      write(data);
+      if (f.writes.length === 1) {
+        if (platform === 'linux') f.pty.process = '/usr/bin/codex';
+        else void f.paint('\x1b[2J\x1b[H› Ask Codex to do anything\r\n\r\n  ? for shortcuts\x1b[1;3H');
+      }
+    });
+    const written = await f.session.writeWithResult(body, { submitMode: 'on' });
+    expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual([body.slice(0, 1024), body.slice(1024, 2048), body.slice(2048)]);
+  }, 20_000);
+
+  it('sends one Enter when the new agent shows the body written during handoff', async () => {
+    const f = fixture('pwsh', 'codex', true, false, 'win32');
+    await f.paint('review> ');
+    const write = f.pty.write.bind(f.pty);
+    vi.spyOn(f.pty, 'write').mockImplementation(data => {
+      write(data);
+      const draft = data === line ? line : 'Ask Codex to do anything';
+      void f.paint('\x1b[2J\x1b[H› ' + draft + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u');
+    });
+    const written = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(written.plainSubmitSent).toBeUndefined();
+    expect(f.writes).toEqual([line, '\r']);
+  }, 10_000);
+
+  it('holds mailbox input after a viewer key and a successful shell launch', async () => {
+    const f = fixture('pwsh', 'codex', true);
+    await f.paint('PS D:\\work> ');
+    await f.session.write(' ', { humanInput: true });
+    const written = await f.session.writeWithResult('codex', { submitMode: 'on' });
+    expect(submitOutcome(written, true)).toEqual({ outcome: 'submitted' });
+    await f.paint('\x1b[2J\x1b[H  >_ OpenAI Codex (v0.165.0)\r\n  /review - review any changes and find issues\r\n\r\n' +
+      '› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  GPT-test high · Context 90% left · weekly 90% left\x1b[4;3H');
+    const later = Date.now() + 2000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(f.session.nudgeState(later, 'skip', true)).toMatchObject({ ready: false, reason: 'recent-input' });
+      expect(f.writes).toEqual([' ', 'codex', '\r']);
+    } finally { clock.mockRestore(); }
+  });
 
   it('uses the policy-visible command for a one-shot wrapper and ignores an agent typed in a shell', async () => {
     const wrapped = fixture('codex', 'codex', true);

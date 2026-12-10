@@ -67,3 +67,11 @@ it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter b
     } finally { viewer.close(); }
   });
 });
+
+it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the Codex glyph', async () => {
+  await withPowerShell('› work ', async (td, session) => {
+    const written = await session.writeWithResult("Set-Content glyph.txt 'ok'", { submitMode: 'on' });
+    expect(written.plainSubmitSent).toBe(true);
+    await eventually(() => existsSync(join(td.home, 'glyph.txt')));
+  });
+});
