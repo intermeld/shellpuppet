@@ -48,19 +48,27 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   return { ...f, ...mail, paint, settle, tick, notice, accepts, state };
 }
 
-it.each([
-  ['permission', 'first'], ['prompt', 'first'], ['permission', 'reminder'], ['prompt', 'reminder'],
-] as const)('submits a 105-column idle %s notice in %s phase from a 21-character seat', async (kind, phase) => {
-  const s = station({}, 105, true);
-  await s.settle(false);
-  s.mailbox['seq'] = 1881;
-  const id = s.notice('c4_fixpin2_read2_glmb', kind, phase);
-  s.observed.write = data => s.paint(false, data === '\r' ? '' : data);
-  await s.tick();
-  expect(s.writes[0]!.length).toBeLessThanOrEqual(101);
-  expect(s.writes).toContain('\r');
-  expect(s.state(id)).toBe('nudged');
-});
+const secondSeat = 'c2-readleaftests-grok';
+for (const [label, sequence] of [
+  ['c4_fixpin2_read2_glmb', 1881],
+  [secondSeat.slice(0, 20), 2047],
+  [secondSeat, 2047],
+  [secondSeat + 'x', 2047],
+] as const) {
+  it.each([
+    ['permission', 'first'], ['prompt', 'first'], ['permission', 'reminder'], ['prompt', 'reminder'],
+  ] as const)(`submits a 105-column idle %s notice in %s phase from ${label}`, async (kind, phase) => {
+    const s = station({}, 105, true);
+    await s.settle(false);
+    s.mailbox['seq'] = sequence;
+    const id = s.notice(label, kind, phase);
+    s.observed.write = data => s.paint(false, data === '\r' ? '' : data);
+    await s.tick();
+    expect(s.writes[0]!.length).toBeLessThanOrEqual(101);
+    expect(s.writes).toContain('\r');
+    expect(s.state(id)).toBe('nudged');
+  });
+}
 
 it.each([1_000, 30_000])('reselects an unfinished busy paste at an idle prompt with a %i ms interval', async interval => {
   const s = station({ nudgeIntervalMs: interval });

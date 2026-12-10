@@ -24,6 +24,22 @@ it.each([
   );
 });
 
+it('keeps every allowed seat-label length within a 105-column NOTICE row', () => {
+  for (let length = 1; length <= 40; length++) {
+    for (const kind of ['permission', 'prompt'] as const) {
+      for (const phase of ['first', 'reminder'] as const) {
+        const entry = notice('m2048', 'x'.repeat(length), kind, phase);
+        const line = buildNudgeBatch([entry], 101).line;
+        const message = buildNudge([{ id: entry.id, from: entry.from }]);
+        expect(line.length).toBeLessThanOrEqual(101);
+        expect(line.length).toBeLessThanOrEqual(message.length);
+        expect(line).toContain('m2048');
+        expect(line).toContain(kind === 'permission' ? 'needs approval' : 'asks a question');
+      }
+    }
+  }
+});
+
 it.each([
   ['permission', 'first'], ['prompt', 'first'], ['permission', 'reminder'], ['prompt', 'reminder'],
 ] as const)('shortens a %s notice in %s phase to fit a 105-column composer', (kind, phase) => {
