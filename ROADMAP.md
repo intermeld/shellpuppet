@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.17** (2026-12-10). Wrapped Claude Code nudges submit first time; usage-limit refusals recover; mailbox channels through wrapper profiles.
 - **0.5.16** (2026-12-10). Stranded nudge lines in idle Claude Code sessions are retried then cleared, notices fit narrow panes, and Windows start budgets are longer.
 - **0.5.15** (2026-12-09). Wrapped busy-turn nudges are queued again, expired nudge lines are cleared, and Windows shortcut and browser opener fixes.
 - **0.5.14** (2026-12-09). Recovering mailbox nudges, wrapped prompt submission, safe discovery cleanup, reliable Claude Code copy and dashboard asset recovery.
