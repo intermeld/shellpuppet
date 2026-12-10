@@ -288,6 +288,7 @@ function composerBlockKey(rows: readonly string[]): string {
 /** Let the program repaint its composer before deciding whether Enter landed. */
 const TYPED_SUBMIT_SETTLE_MS = 300;
 const TYPED_SUBMIT_WAIT_MS = 2_000;
+const SHELL_PROGRAMS = new Set(['pwsh', 'powershell', 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
 /** Shell prompts a launch command is typed at before an agent starts. */
 const SHELL_PROMPTS: readonly RegExp[] = [
   /^PS [^>]+>$/u, // PowerShell: PS D:\work>
@@ -1641,12 +1642,15 @@ export class Session implements WaitTarget {
   }
 
   private agentOwnsInput(module: AgentModule, screen: string): boolean {
+    return this.agentInterfaceVisible(module) || this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
+  }
+
+  private agentInterfaceVisible(module: AgentModule): boolean {
     // Unix exposes the foreground child. ConPTY exposes the terminal name.
     if (this.agentProgramMatches(module, this.command) ||
       (this.platform !== 'win32' && this.agentProgramMatches(module, this.pty.process))) return true;
     const view = this.nudgeView();
-    return (module.input?.composerVisible?.(view) ?? framedComposerVisible(module.reading, view)) ||
-      this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
+    return module.input?.composerVisible?.(view) ?? framedComposerVisible(module.reading, view);
   }
 
   get hasUnconfirmedMail(): boolean {
@@ -1746,7 +1750,7 @@ export class Session implements WaitTarget {
     if (!submit || !this.agentModule?.nudge || !this.painted) return { outcome: 'unknown' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
-    if (await this.flushMailBefore(deadline) !== this.outputVersion) {
+    if (await this.flushOutputBefore(deadline) !== this.outputVersion) {
       if (this.unconfirmedNudge && performance.now() >= this.unconfirmedNudge.expiresAt) this.expireMail('renderer-timeout');
       return { outcome: 'wait', reason: 'renderer-timeout' };
     }
@@ -1939,7 +1943,7 @@ export class Session implements WaitTarget {
         attempt.startedQueued && this.agentModule.nudge.queuedLine && !this.submitGuard?.signal.aborted) {
         await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
       } else if (result !== 'sent' && !this.submitGuard?.signal.aborted && attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
-        await this.flushMailBefore(performance.now() + settleMs) === this.outputVersion &&
+        await this.flushOutputBefore(performance.now() + settleMs) === this.outputVersion &&
         attempt.editRevision === this.promptInputRevision) {
         const final = this.mailComposer(attempt);
         if (this.mailDraftCleared(attempt, final)) result = 'sent';
@@ -1986,7 +1990,7 @@ export class Session implements WaitTarget {
   }
 
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
-  private async flushMailBefore(deadline: number, interruptible = true): Promise<number | undefined> {
+  private async flushOutputBefore(deadline: number, interruptible = true): Promise<number | undefined> {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -2000,7 +2004,7 @@ export class Session implements WaitTarget {
         this.refuseIfEnded();
         this.refuseIfInputFailed();
         if (!flushed || performance.now() >= deadline) return undefined;
-      } while (this.outputVersion !== output);
+      } while (this.outputVersion !== output || this.renderer.hasPendingWrites);
       return output;
     } finally { clearTimeout(timer); }
   }
@@ -2022,7 +2026,7 @@ export class Session implements WaitTarget {
     const written = typedChars === attempt.line.length ? attempt : { ...attempt, line: attempt.line.slice(0, typedChars) };
     while (performance.now() < deadline) {
       try {
-        if (await this.flushMailBefore(deadline) !== this.outputVersion || attempt.editRevision !== this.promptInputRevision) break;
+        if (await this.flushOutputBefore(deadline) !== this.outputVersion || attempt.editRevision !== this.promptInputRevision) break;
         const frame = this.mailComposer(written);
         if ((frame.stagedDraft || frame.exact) && !this.answerablePrompt(this.renderer.snapshot().screen)) {
           this.clearStagedMail(attempt);
@@ -2078,7 +2082,7 @@ export class Session implements WaitTarget {
     const drainUntil = staged ? deadline + settleMs : deadline;
     let before;
     for (;;) {
-      if (await this.flushMailBefore(drainUntil) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
+      if (await this.flushOutputBefore(drainUntil) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
       this.submitGuard?.signal.throwIfAborted();
       this.refuseIfEnded();
       before = this.mailComposer(attempt);
@@ -2119,7 +2123,7 @@ export class Session implements WaitTarget {
     let exact = before.exact;
     let observed = output;
     while (performance.now() < confirmUntil) {
-      if (await this.flushMailBefore(confirmUntil) !== this.outputVersion) return 'wait';
+      if (await this.flushOutputBefore(confirmUntil) !== this.outputVersion) return 'wait';
       const after = this.mailComposer(attempt);
       if (this.cancelStaleMail(attempt, after)) return 'wait';
       if (this.mailDraftCleared(attempt, after)) return 'sent';
@@ -2235,7 +2239,7 @@ export class Session implements WaitTarget {
   async clearConsumedNudge(): Promise<boolean> {
     if (this.scheduleDraft === null || this.writingSchedule) return false;
     const line = this.scheduleDraft;
-    if (await this.flushMailBefore(performance.now() + NUDGE_QUIET_MS, false) !== this.outputVersion) return false;
+    if (await this.flushOutputBefore(performance.now() + NUDGE_QUIET_MS, false) !== this.outputVersion) return false;
     if (this.scheduleDraft !== line || this.writingSchedule) return false;
     const verdict = this.pendingComposerVerdict();
     if (!verdict.ready && verdict.reason === 'busy' && this.pendingTurnSubmitted) this.pendingTurnBusy = true;
@@ -2435,11 +2439,13 @@ export class Session implements WaitTarget {
     this.refuseIfInputFailed();
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
-    if (ready !== undefined || explicitModule) await this.waitForSubmit(this.renderer.flush());
+    if (ready !== undefined) await this.waitForSubmit(this.renderer.flush());
+    const currentBefore = !explicitModule ||
+      await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS) === this.outputVersion && !this.renderer.hasPendingWrites;
     // A pending mailbox body already had its bounded renderer drain. Let the
     // person's next key through even if optional stall discovery cannot read yet.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
-      if (!this.unconfirmedNudge) await this.waitForSubmit(this.renderer.flush());
+      if (!this.unconfirmedNudge && !explicitModule) await this.waitForSubmit(this.renderer.flush());
       if (!this.renderer.hasPendingWrites && this.stallInk?.possible) this.refreshStall();
     }
     if (ready !== undefined) {
@@ -2486,6 +2492,10 @@ export class Session implements WaitTarget {
       if (!explicitModule && !nudge && module?.nudge) await this.waitForSubmit(this.renderer.flush());
       let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
+      const shell = explicitModule && currentBefore && !readableComposer &&
+        (SHELL_PROGRAMS.has(programName(this.command)) ||
+          (this.platform !== 'win32' && SHELL_PROGRAMS.has(programName(this.pty.process))));
+      const echo = shell ? this.renderer.trackInputEcho(body) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
       const placeholdersBefore = readableComposer && settledBefore
@@ -2509,12 +2519,30 @@ export class Session implements WaitTarget {
           onAccepted(chunk);
         });
         bodyComplete = true;
+        if (explicitModule && !currentBefore) {
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+          return screen;
+        }
         if (explicitModule && !readableComposer) {
-          // Output and the foreground process can change while the body is written in chunks.
-          await this.waitForSubmit(this.renderer.flush());
-          this.refuseIfInputFailed();
-          this.refuseIfEnded();
-          if (!this.agentOwnsInput(explicitModule, this.renderer.snapshot().screen)) {
+          const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
+          let drained: number | undefined;
+          do {
+            drained = await this.flushOutputBefore(deadline);
+          } while (drained !== undefined && (drained !== this.outputVersion || this.renderer.hasPendingWrites));
+          if (this.inputVersion !== bodyInputVersion) {
+            onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
+            return screen;
+          }
+          if (drained === undefined) {
+            onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+            return screen;
+          }
+          // The original prompt was checked before typing. Only its own echo can be
+          // excluded from prompt detection. Any independent change needs draft proof.
+          if (echo && /(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd()) &&
+            echo.matches() && !this.agentInterfaceVisible(explicitModule)) {
+            this.refuseIfInputFailed();
+            this.refuseIfEnded();
             this.submitGuard?.signal.throwIfAborted();
             this.writePty(key);
             onAccepted(key);

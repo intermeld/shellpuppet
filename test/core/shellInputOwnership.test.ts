@@ -4,6 +4,8 @@ import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Session, submitOutcome } from '../../src/core/session.js';
 
+const clear = '\x1b[2J\x1b[H';
+const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const sessions: Session[] = [];
 
 function terminal(agent: string, rows = 24, command = 'pwsh') {
@@ -47,4 +49,88 @@ it('protects a Claude editor with a grey titled rule', async () => {
   const result = await f.session.writeWithResult('new text', { submitMode: 'on' });
   expect(f.writes).toEqual(['new text']);
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+}, 10_000);
+
+it('drains the next PTY event received as the shell echo finishes rendering', async () => {
+  const f = terminal('codex');
+  const body = 'new review text';
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => {
+    f.writes.push(data);
+    f.output(data);
+    void f.session['renderer'].flush().then(() => f.output(editor('existing draft')));
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body]);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+}, 10_000);
+
+it('withholds Enter if the post-body renderer drain stalls', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => {
+    f.writes.push(data);
+    f.output(data);
+    vi.spyOn(f.session['renderer'], 'flush').mockReturnValue(stalled);
+  });
+  const timer = setTimeout(release, 4500);
+  try {
+    const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+    expect(submitOutcome(result, true)).toMatchObject({ outcome: 'withheld' });
+    expect(f.writes).toEqual(['example']);
+  } finally { clearTimeout(timer); release(); }
+}, 8000);
+
+it('keeps an independently painted prompt after the shell echoes the body', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  const body = "echo 'Press enter to continue'";
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => {
+    f.writes.push(data);
+    f.output(data + '\r\nPress enter to continue');
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome: 'withheld' });
+  expect(f.writes).toEqual([body]);
+}, 10_000);
+
+it('recognises only the shell echo when an Enter hint wraps across rows', async () => {
+  const f = terminal('codex', 10);
+  const body = 'echo ' + 'a'.repeat(780) + ' Press enter to continue';
+  await f.paint('old output\r\nreview> ');
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => { f.writes.push(data); f.output(data); });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'submitted' });
+  expect(f.writes).toEqual([body, '\r']);
+});
+
+it('withholds a shell Enter if an unrecognised screen replaces the prompt', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => { f.writes.push(data); f.output(clear + 'Loading'); });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome: 'withheld' });
+  expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it.each([32, 2050])('immediately delivers a %i-character bracketed paste and following viewer keys', async size => {
+  const f = terminal('codex', 24, 'codex');
+  await f.paint('\x1b[?2004h' + editor('Ask Codex to do anything'));
+  let sent!: () => void;
+  const entered = new Promise<void>(resolve => { sent = resolve; });
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (f.writes.length === 1) f.output(editor(data));
+    if (f.writes.length === 2 && data === '\r') { f.output(editor('Ask Codex to do anything')); sent(); }
+  });
+  const submitting = f.session.writeWithResult('fresh line', { submitMode: 'on' });
+  await entered;
+  const keys = ['\x1b[200~' + 'v'.repeat(size) + '\x1b[201~', 'z', '\r', '\x1b', '\x03'];
+  const pending = keys.map(key => f.session.write(key, { humanInput: true }));
+  const immediateWrites = [...f.writes];
+  await Promise.all([submitting, ...pending]);
+  expect(immediateWrites).toEqual(['fresh line', '\r', ...keys]);
+  expect(f.writes).toEqual(immediateWrites);
 }, 10_000);

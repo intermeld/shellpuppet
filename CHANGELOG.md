@@ -12,6 +12,7 @@ version may change behaviour, and every such change is listed here.
 - On Windows, a session's console host now exits when the program finishes, the session is killed or the daemon stops. Each session closes its own terminal pipes, so the daemon never chooses a process to end by its start time.
 - Typing with `--enter` at a shell prompt now sends Enter and reports `submitted` before the declared agent starts, including for commands that wrap. (Fixes #398)
 - Viewer pastes retain their final Enter and reach the terminal in order before the next command.
+- Viewer pastes retain their final Enter and reach the terminal in order before the next command. (Fixes #399)
 
 - Viewer input arriving between a typed body and its submit key takes priority for every agent. Mail and parent notices stay waiting for the next eligible scan. Fixes #406.
 - Waiting mail now reaches MiMo after a long answer at narrow and wide terminal sizes. For any session, the audit repeats a continuing mail hold every five minutes. Fixes #400.
