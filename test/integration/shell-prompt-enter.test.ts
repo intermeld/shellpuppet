@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
-import { api, eventually, interactiveShell, repoRoot, startTestDaemon } from './helpers.js';
+import type { Session } from '../../src/core/session.js';
+import { api, connectWs, eventually, interactiveShell, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 it('runs short and wrapping shell commands with CLI --enter and audits each submission', async () => {
   const td = await startTestDaemon();
@@ -33,4 +34,36 @@ it('runs short and wrapping shell commands with CLI --enter and audits each subm
       await eventually(() => existsSync(result) && readFileSync(result, 'utf8').trim() === text);
     }
   } finally { await td.stop(); }
+});
+
+async function withPowerShell(prompt: string, check: (td: TestDaemon, session: Session) => Promise<void>) {
+  const td = await startTestDaemon();
+  try {
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: 'pwsh', shell: false, agent: 'codex', cwd: td.home, cols: 80, rows: 24, openViewer: false,
+      args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command',
+        `function global:prompt { [Console]::Write([char]27 + '[?2004l'); '${prompt}' }`],
+    } });
+    expect(started.status).toBe(200);
+    const session = td.daemon['manager'].get(String(started.body.id))!;
+    await eventually(() => session.getScreen().trimEnd().endsWith(prompt.trimEnd()));
+    await check(td, session);
+  } finally { await td.stop(); }
+}
+
+it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter before a PowerShell command', async () => {
+  await withPowerShell('review> ', async (td, session) => {
+    const viewer = await connectWs(td.port, session.id, td.token);
+    const writes = vi.spyOn(session['pty'], 'write');
+    const paste = '# viewer note\r';
+    const command = "Set-Content paste.txt 'ok'";
+    try {
+      expect(session['bracketedPaste']).toBe(false);
+      viewer.ws.send(paste);
+      await eventually(() => writes.mock.calls.length > 0);
+      await session.writeWithResult(command, { submitMode: 'on' });
+      expect(writes.mock.calls.map(([data]) => data)).toEqual([paste, command, '\r']);
+      await eventually(() => existsSync(join(td.home, 'paste.txt')));
+    } finally { viewer.close(); }
+  });
 });

@@ -1536,8 +1536,9 @@ export class Session implements WaitTarget {
     submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
     this.writeQueueVersion++;
     if (options.terminalReport !== true) this.inputQueueVersion++;
+    const submitMode = options.humanInput ? undefined : options.submitMode;
     const person = options.humanInput === true && !options.terminalReport && data.length > 0;
-    if (person && (this.submitGuard || this.submissionsQueued) && options.submitMode !== 'on' && options.submitMode !== 'auto') {
+    if (person && (this.submitGuard || this.submissionsQueued)) {
       // Preserve the viewer's frame verbatim, including an already bracketed
       // paste or a trailing Enter. It has no daemon paste or echo wait of its own.
       return this.queueInput(() => {
@@ -1556,14 +1557,14 @@ export class Session implements WaitTarget {
       }, true);
     }
     const chunkedEnter = !options.terminalReport && data.length > WRITE_CHUNK_CHARS && data.endsWith('\r');
-    const delayedSubmit = this.delayedSubmission(data) || chunkedEnter || options.submitMode === 'on' ||
-      (options.submitMode === 'auto' && this.autoSubmitEligible());
+    const delayedSubmit = !options.humanInput && (this.delayedSubmission(data) || chunkedEnter || submitMode === 'on' ||
+      (submitMode === 'auto' && this.autoSubmitEligible()));
     if (delayedSubmit) this.submissionsQueued++;
     const run = async () => {
-      if (options.submitMode === 'auto') this.refuseIfEnded();
+      if (submitMode === 'auto') this.refuseIfEnded();
       const result: TypedWriteResult = { before: '', submitRetried: false };
-      const effective = data + (options.submitMode === 'on' ||
-        (options.submitMode === 'auto' && this.autoSubmitEligible()) ? '\r' : '');
+      const effective = data + (submitMode === 'on' ||
+        (submitMode === 'auto' && this.autoSubmitEligible()) ? '\r' : '');
       result.submitApplied = effective !== data;
       result.inputBytes = effective.length;
       const submit = this.agentModule?.input?.submit;
@@ -1573,7 +1574,8 @@ export class Session implements WaitTarget {
       try {
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          { onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: options.submitMode === 'on' })) ?? '';
+          { onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on',
+            humanInput: options.humanInput })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
@@ -2420,10 +2422,11 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, suggestionBeforePaste }: {
+    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput }: {
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
       suggestionBeforePaste?: string;
+      humanInput?: boolean;
     } = {}): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
@@ -2477,7 +2480,7 @@ export class Session implements WaitTarget {
 
     const plainSubmit = host && !this.hostShowsAgent(module, screen);
 
-    if (!plainSubmit && (nudge || this.delayedSubmission(data))) {
+    if (!humanInput && !plainSubmit && (nudge || this.delayedSubmission(data))) {
       const submit = this.agentModule?.input?.submit;
       const key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
@@ -2621,7 +2624,7 @@ export class Session implements WaitTarget {
       onAccepted('\r');
       onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
     } else {
-      await this.writeData(data, onAccepted);
+      await this.writeData(data, onAccepted, undefined, humanInput);
     }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
@@ -2710,9 +2713,10 @@ export class Session implements WaitTarget {
     if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
   }
 
-  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt): Promise<void> {
+  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, humanInput = false): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
-    if (data.length <= WRITE_CHUNK_CHARS) {
+    // The viewer's terminal has already encoded its paste, including any bracket markers.
+    if (data.length <= WRITE_CHUNK_CHARS || (humanInput && this.bracketedPaste)) {
       if (data !== '' && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       this.writePty(data, mail);
       onAccepted?.(data);
