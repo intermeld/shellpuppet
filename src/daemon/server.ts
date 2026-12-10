@@ -2469,7 +2469,7 @@ export class Daemon {
 
     const { env, copied } = copyDaemonEnv(profile.envFromDaemon, this.daemonEnv, undefined, this.omitInheritedNoColor);
     if (profile.mailboxChannel) {
-      const problem = mailboxChannelProblem(profile.mailboxChannel, args, profile.mailboxChannelIndex);
+      const problem = mailboxChannelProblem(profile.mailboxChannel, args, profile.mailboxChannelIndex, profile.shell);
       if (problem) { json(res, 400, { error: problem }); return; }
       env['SHELLPUPPET_MAILBOX_CHANNEL'] = '1';
     }
@@ -4643,8 +4643,9 @@ export class Daemon {
         ? { readyQuiet: asNumber(body['readyQuiet']) }
         : {}),
       ...(asBoolean(body['shell']) !== undefined ? { shell: asBoolean(body['shell']) } : {}),
-      // Shape-checked above: names to string values.
-      ...(body['env'] !== undefined ? { env: body['env'] as Record<string, string> } : {}),
+      // Only the validated profile launch can supply the mailbox channel switch.
+      ...(body['env'] !== undefined ? { env: Object.fromEntries(Object.entries(body['env'] as Record<string, string>)
+        .filter(([name]) => name.toUpperCase() !== 'SHELLPUPPET_MAILBOX_CHANNEL')) } : {}),
     };
     const envNames = Object.keys(options.env ?? {});
 

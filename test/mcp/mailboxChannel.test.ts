@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { channelCapabilities } from '../../src/mcp/mailboxFeed.js';
 import { parseLauncher } from '../../src/daemon/launchProfiles.js';
 import { buildSessionEnv } from '../../src/core/session.js';
@@ -30,6 +31,24 @@ describe('mailbox channel opt-in', () => {
 
   const script = 'C:/example/claude-wrapper.ps1';
   const wrapped = { command: 'pwsh', mailboxChannel: 'plugin', mailboxChannelAfter: script };
+
+  it('requires literal shell words in forwarded options, including on resume', () => {
+    for (const options of [{ args: [script, '--verbose --help'] }, { args: [script], resume: ['--verbose --help', '{id}'] }]) {
+      expect(profile({ ...wrapped, ...options, shell: true }).problems.join(' ')).toContain('literal shell arguments');
+      expect(profile({ ...wrapped, ...options, shell: false }).problems).toEqual([]);
+      expect(profile({ ...wrapped, ...options }).problems.length > 0).toBe(process.platform === 'win32');
+    }
+    expect(profile({ ...wrapped, shell: true, args: ['wrapper text', script, '--', 'literal prompt'] }).problems).toEqual([]);
+  });
+
+  it('lists both mailbox settings and the wrapper example in the launcher reference table', () => {
+    const reference = readFileSync(new URL('../../docs/reference/configuration.md', import.meta.url), 'utf8');
+    const table = reference.split('Each entry has these keys.')[1]?.split('Launch profiles and dashboard launches')[0];
+    expect(table).toMatch(/\| `command` \| yes \| [^\n]*executable or wrapper/);
+    for (const key of ['mailboxChannel', 'mailboxChannelAfter']) {
+      expect(table?.split('\n').find(row => row.startsWith('| `' + key + '` |'))).toContain('#mailbox-channel-launch-profiles');
+    }
+  });
 
   it('inserts the flags after the script and honours the forwarded option terminator', () => {
     const prefix = ['--print', '-File', script];

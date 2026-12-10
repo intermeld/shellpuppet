@@ -725,6 +725,8 @@ A name created by `session_claim` stays live while its creating MCP connection
 is open, including when channel notifications are off. Disconnect starts a full
 idle period. Explicit release frees the name immediately.
 
+### Mailbox channel launch profiles
+
 For a launcher profile with `"agent": "claude"`, set `mailboxChannel` to
 `"development"` or `"plugin"` to enable mailbox notifications. The launcher
 puts the channel flags first by default and sets `SHELLPUPPET_MAILBOX_CHANNEL=1`
@@ -752,7 +754,9 @@ example, the PowerShell script can run `& claude @args`. Only the forwarded
 arguments, including any resume arguments, are checked for an interactive
 launch. Print mode (including `-p`, `--print` and `-cp`), help, version and
 `--init-only` are config errors. A forwarded `--` makes the remaining arguments
-literal. A saved profile edit applies to the next launch.
+literal for Claude Code. With a shell-backed launch, each forwarded argument
+before `--` must be a single literal word. Use `"shell": false` for argument
+values containing spaces or shell syntax. A saved profile edit applies to the next launch.
 See the [mailbox channel launch instructions](mcp.md#mailbox-channels).
 
 The daemon checks for waiting mail on each screen scan. With an empty composer,
@@ -894,7 +898,7 @@ Each entry has these keys. Unknown keys refuse that entry.
 |---|---|---|
 | `name` | yes | Unique, `^[a-z][a-z0-9-]{0,31}$`. The page names this. |
 | `role` | no | `"chair"` is the only accepted value. Other values are reported and ignored, leaving a delegate. Starts through the dashboard or a granted session use the profile role. |
-| `command` | yes | The real program, not a shell wrapper. A bare name is found on `PATH` only; a relative path with a separator is taken from the profile's working directory. A launch whose command cannot be resolved is refused. |
+| `command` | yes | The executable or wrapper the launcher starts. A bare name is found on `PATH` only. A relative path with a separator is taken from the profile's working directory. A launch whose command cannot be resolved is refused. |
 | `args` | no | Array of strings, stored literally. |
 | `resume` | no | Array of additional arguments with `{id}` as a whole argument, for example `["--resume", "{id}"]`. The launcher offers a Resume session id field for this profile. |
 | `shell` | no | Boolean. Omitted means the platform default. |
@@ -902,6 +906,8 @@ Each entry has these keys. Unknown keys refuse that entry.
 | `folders` | no | Named `{ "name", "path" }` choices, or `"any"` to allow a typed or picked local folder path, when `cwd` is `"ask"`. |
 | `folderRoots` | no | Non-empty array of directories when `cwd` is `"ask"`. The daemon offers up to 500 immediate folders per root, sorted by name. May be used with named folders or `"any"`. At least one folder source is required for `"ask"`. |
 | `agent` | no | A built-in signature name, or one from `agents.signatures`. |
+| `mailboxChannel` | no | Enables the `development` or `plugin` mailbox channel for a Claude Code profile. See [mailbox channel launch profiles](#mailbox-channel-launch-profiles). |
+| `mailboxChannelAfter` | no | Inserts the channel flags after the one argument in `args` matching this string. Requires `mailboxChannel`. See the [PowerShell wrapper example](#mailbox-channel-launch-profiles). |
 | `envFromDaemon` | no | An array of variable names copied from the daemon's environment, or `"all"` for its whole environment. |
 | `readyText` | no | A literal substring that marks the session ready. |
 | `readyQuiet` | no | Milliseconds of quiet that mark the session ready. Not with `readyText`. |

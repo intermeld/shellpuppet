@@ -77,6 +77,23 @@ it('forwards the channel flags and environment to a wrapper on launch and resume
   } finally { await td.stop(); }
 });
 
+it('strips channel switches from ordinary start overrides regardless of case', async () => {
+  const td = await startTestDaemon();
+  try {
+    const receipt = join(td.home, 'ordinary.json');
+    writeFileSync(join(td.home, 'record.cjs'), [
+      "const switches = Object.keys(process.env).filter(key => key.toUpperCase() === 'SHELLPUPPET_MAILBOX_CHANNEL');",
+      "require('node:fs').writeFileSync('ordinary.json', JSON.stringify([switches, process.env.EXAMPLE]));",
+    ].join('\n'));
+    const launched = await api(td.port, td.token, '/sessions', { body: { command: process.execPath, agent: 'claude',
+      shell: false, cwd: td.home, args: ['record.cjs'], openViewer: false,
+      env: { SHELLPUPPET_MAILBOX_CHANNEL: '1', shellpuppet_mailbox_channel: '1', EXAMPLE: 'kept' } } });
+    expect(launched.status).toBeLessThan(300);
+    await eventually(() => existsSync(receipt));
+    expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual([[], 'kept']);
+  } finally { await td.stop(); }
+});
+
 describe('session launch grants', () => {
   const home = makeTempHome();
   const launchedFile = join(home, 'launched.json');
