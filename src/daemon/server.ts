@@ -2466,7 +2466,7 @@ export class Daemon {
 
     const { env, copied } = copyDaemonEnv(profile.envFromDaemon, this.daemonEnv, undefined, this.omitInheritedNoColor);
     if (profile.mailboxChannel) {
-      const problem = mailboxChannelProblem(profile.mailboxChannel, args);
+      const problem = mailboxChannelProblem(profile.mailboxChannel, args, profile.mailboxChannelIndex);
       if (problem) { json(res, 400, { error: problem }); return; }
       env['SHELLPUPPET_MAILBOX_CHANNEL'] = '1';
     }

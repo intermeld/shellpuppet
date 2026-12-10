@@ -28,6 +28,38 @@ describe('mailbox channel opt-in', () => {
       ['--dangerously-load-development-channels', 'server:shellpuppet', ...args]);
   });
 
+  const script = 'C:/example/claude-wrapper.ps1';
+  const wrapped = { command: 'pwsh', mailboxChannel: 'plugin', mailboxChannelAfter: script };
+
+  it('inserts the flags after the script and honours the forwarded option terminator', () => {
+    const prefix = ['--print', '-File', script];
+    const suffix = ['--verbose', '--', '--version'];
+    const parsed = profile({ ...wrapped, args: [...prefix, ...suffix] });
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.launcher.profiles[0]?.args).toEqual([...prefix, '--channels', 'plugin:shellpuppet@intermeld', ...suffix]);
+  });
+
+  it.each([
+    [{ mailboxChannel: undefined, args: [script] }, 'requires mailboxChannel'],
+    [{ mailboxChannelAfter: 2, args: [script] }, 'must be a string'],
+    [{ args: [script.toUpperCase()], resume: [script, '{id}'] }, 'must match exactly one argument in args'],
+    [{ args: [script, script] }, 'must match exactly one argument in args'],
+  ] as const)('reports an invalid wrapper configuration %j', (options, reason) => {
+    const parsed = profile({ ...wrapped, ...options });
+    expect(parsed.launcher.profiles).toEqual([]);
+    expect(parsed.problems.join(' ')).toContain('mailboxChannelAfter ' + reason);
+  });
+
+  it.each(['--print', '--help', '--version', '--init-only', '-cp', '-ch', '-cv'])(
+    'rejects %s in forwarded profile or resume arguments even after a wrapper terminator', flag => {
+      const prefix = ['--', script];
+      for (const options of [{ args: [...prefix, flag] }, { args: prefix, resume: ['{id}', flag] }]) {
+        const parsed = profile({ ...wrapped, ...options });
+        expect(parsed.launcher.profiles).toEqual([]);
+        expect(parsed.problems.join(' ')).toContain('interactive launch and cannot be used with ' + flag);
+      }
+    });
+
   it.each(['-p', '--print', '-cp', '--init-only', '--help', '--version'])('rejects a non-interactive channel launch with %s', flag => {
     for (const options of [{ args: [flag, 'hello'] }, { resume: ['--resume', '{id}', flag] }]) {
       const parsed = profile({ mailboxChannel: 'development', ...options });
