@@ -8,19 +8,19 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now, messaging);
-  const paint = (busy: boolean, draft = '') => {
+  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts') => {
     const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(200) + '\x1b[0m';
     f.bytes('\x1b[2J\x1b[H' + ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
-      rule, '❯\u00a0' + draft, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') +
-      `\x1b[4;${3 + draft.length}H`);
+      rule, '❯\u00a0' + draft, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
+      `\x1b[4;${3 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length}H`);
   };
   const tick = async () => {
     const scan = mail.tick();
     await vi.advanceTimersByTimeAsync(2000);
     await scan;
   };
-  const settle = async (busy: boolean, draft = '') => {
-    paint(busy, draft);
+  const settle = async (busy: boolean, draft = '', status = '  ? for shortcuts') => {
+    paint(busy, draft, status);
     const drained = f.session.snapshot();
     await vi.advanceTimersByTimeAsync(1);
     await drained;
@@ -67,6 +67,17 @@ it.each([1_000, 30_000])('reselects an unfinished busy paste at an idle prompt w
   expect(s.audits.find(a => a.action === 'nudge-expired')?.meta).toMatchObject({ messageIds: [first], reason: 'empty-composer' });
   expect(s.writes.slice(1)).toEqual([expect.stringContaining(later), '\r']);
 });
+
+it.each(['  2 background tasks', '  ⏵⏵ auto mode on · 2 background tasks'])(
+  'submits an idle nudge with the background-task status %s', async status => {
+    const s = station();
+    await s.settle(false, '', status);
+    const id = s.send();
+    s.observed.write = data => s.paint(false, data === '\r' ? '' : data, status);
+    await s.tick();
+    expect(s.writes).toEqual([expect.stringContaining(id), '\r']);
+    expect(s.state(id)).toBe('nudged');
+  });
 
 it('accounts for two arrivals within ten seconds of an unconfirmed submit without client input', async () => {
   const s = station();
@@ -124,6 +135,33 @@ it('releases an unconfirmed notice after it and two replacements are withdrawn',
   await s.tick();
   await s.tick();
   expect(s.audits.find(a => a.action === 'nudge-pending-stale')?.meta).toMatchObject({ messageIds: [first] });
+  expect(s.state(later)).toBe('nudged');
+});
+
+it.each([false, true])('clears a withdrawn notice after stale cleanup times out, invisible %s', async invisible => {
+  const s = station({ nudgeIntervalMs: 1_000 });
+  await s.settle(false);
+  const first = s.notice('alpha');
+  s.observed.write = data => s.paint(false, data.slice(0, 20));
+  await s.tick();
+  expect(s.writes).toHaveLength(1);
+  expect(s.audits.find(a => a.action === 'nudge-pending')?.meta).toMatchObject({
+    messageIds: [first], reason: 'pending-submit',
+  });
+  s.mailbox.end('alpha');
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-expired')?.meta).toMatchObject({
+    messageIds: [first], reason: 'stale-cleanup-timeout',
+  });
+  expect(s.writes).toHaveLength(1);
+  s.paint(false, s.writes[0]! + (invisible ? '\u200b' : ''));
+  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  await s.tick();
+  expect(s.writes[1]).toBe('\x15');
+  for (let i = 0; i < 4; i++) await s.tick();
+  expect(s.writes).toEqual([expect.stringContaining(first), '\x15', expect.stringContaining(later), '\r']);
   expect(s.state(later)).toBe('nudged');
 });
 
