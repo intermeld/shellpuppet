@@ -917,7 +917,7 @@ function nudgeGroup(count: number, noun: string, items: string[]): string {
   return label + (count === 1 ? ' ' : ': ') + items.join(', ');
 }
 
-function fullNudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
+function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
   if (!entries.length) return '';
   const listed = entries.slice(0, NUDGE_LIST_CAP).map(entry => ({
     id: shown(entry?.id, '?'),
@@ -947,43 +947,13 @@ function fullNudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: numbe
   return line(nudgeGroup(entries.length - notices, 'message', messages) + '; ' + nudgeGroup(notices, 'notice', noticeItems) + tail);
 }
 
-function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number, maxLength?: number): string {
-  const full = fullNudgeLine(entries, messageOnlyCount);
-  if (maxLength === undefined || !entries.some(entry => entry.notice)) return full;
-  const messages = entries.map(entry => ({ id: entry.id, from: entry.from }));
-  const limit = Math.min(maxLength, fullNudgeLine(messages, messageOnlyCount).length);
-  if (full.length <= limit) return full;
-  const notices = entries.filter(entry => entry.notice);
-  const first = notices[0]!;
-  const id = shown(first.id, '?');
-  const name = shown(first.from.name, shown(first.from.id, 'unknown'));
-  const status = entries.length === 1 ? noticeStatus(name, first.notice!) : undefined;
-  const detailed = status ? `[ShellPuppet] Notice ${id}: ${status}. Read session_inbox.` : undefined;
-  if (detailed && detailed.length <= limit) return detailed;
-  const ids = notices.map(entry => shown(entry.id, '?'));
-  for (let listed = Math.min(ids.length, NUDGE_LIST_CAP); listed > 0; listed--) {
-    const omitted = ids.length - listed;
-    const more = omitted ? `${listed === 1 ? ' ' : ', '}and ${omitted} more` : '';
-    const names = ids.slice(0, listed).join(', ') + more;
-    const candidates = [
-      `[ShellPuppet] ${ids.length === 1 ? 'Notice' : 'Notices'} ${names}. Read session_inbox.`,
-      `[ShellPuppet] ${names}: session_inbox`,
-    ];
-    const fitted = candidates.find(candidate => candidate.length <= limit);
-    if (fitted) return fitted;
-  }
-  // At very narrow widths the count may not fit beside the tool name.
-  const compact = `[ShellPuppet] ${id}: session_inbox`;
-  return compact.length <= limit ? compact : `[ShellPuppet] Notice ${id}.`;
-}
-
 /** Format a supplied batch, using only plain names, ids and notice metadata. */
 export function buildNudge(entries: readonly NudgeMessage[]): string {
   return nudgeLine(entries, entries.length);
 }
 
 /** Delivery confirms only the listed ids, even when the wording can include the backlog. */
-export function buildNudgeBatch(waiting: readonly NudgeMessage[], maxLength?: number) {
+export function buildNudgeBatch(waiting: readonly NudgeMessage[]) {
   const ids = waiting.slice(0, NUDGE_LIST_CAP).map(entry => entry.id);
-  return { ids, line: nudgeLine(waiting, ids.length, maxLength) };
+  return { ids, line: nudgeLine(waiting, ids.length) };
 }
