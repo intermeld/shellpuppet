@@ -1775,6 +1775,21 @@ export class Session implements WaitTarget {
       if (this.unconfirmedNudge && performance.now() >= this.unconfirmedNudge.expiresAt) this.expireMail('renderer-timeout');
       return { outcome: 'wait', reason: 'renderer-timeout' };
     }
+    if (!this.hasUnconfirmedMail) this.expireMail('other-input-arrived');
+    let previous = this.unconfirmedNudge;
+    if (!this.expiredMail && !previous && this.hasStaleMail && this.lastMail &&
+      this.lastMail.cancelled?.clearOutput !== this.outputVersion && this.mailComposer(this.lastMail).exact) {
+      previous = this.unconfirmedNudge = this.lastMail;
+      if (!previous.cancelled) previous.report?.('nudge-pending-stale', previous.queued, 'batch-finished');
+      previous.cancelled ??= {};
+      previous.expiresAt = performance.now() + MAIL_PENDING_MS;
+    }
+    const composer = previous && this.mailComposer(previous);
+    if (previous && composer && this.cancelStaleMail(previous, composer)) {
+      if (this.unconfirmedNudge) return { outcome: 'wait', reason: 'stale-line' };
+      previous = undefined;
+    }
+    // Cancellation can transfer a restored line to recovery on this very scan.
     if (this.expiredMail) {
       const owned = this.expiredMail;
       if (owned.editRevision !== this.promptInputRevision || owned.queuedInputVersion !== this.inputQueueVersion) {
@@ -1844,21 +1859,6 @@ export class Session implements WaitTarget {
           return { outcome: 'wait', reason: 'expired-line' };
         }
       }
-    }
-    if (!this.hasUnconfirmedMail) this.expireMail('other-input-arrived');
-    let previous = this.unconfirmedNudge;
-    if (!previous && this.hasStaleMail && this.lastMail &&
-      this.lastMail.cancelled?.clearOutput !== this.outputVersion && this.mailComposer(this.lastMail).exact) {
-      previous = this.unconfirmedNudge = this.lastMail;
-      if (!previous.cancelled) previous.report?.('nudge-pending-stale', previous.queued, 'batch-finished');
-      previous.cancelled ??= {};
-      previous.expiresAt = performance.now() + MAIL_PENDING_MS;
-    }
-    const composer = previous && this.mailComposer(previous);
-    if (previous && composer && this.cancelStaleMail(previous, composer)) {
-      if (this.expiredMail) return { outcome: 'wait', reason: 'expired-line' };
-      if (this.unconfirmedNudge) return { outcome: 'wait', reason: 'stale-line' };
-      previous = undefined;
     }
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
       this.unconfirmedNudge = undefined;
