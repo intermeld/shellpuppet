@@ -1,3 +1,5 @@
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 import type { CaptureOptions } from '../../src/daemon/screenshot.js';
@@ -58,8 +60,14 @@ export const observeNotices = `(() => {
   };
 })()`;
 
+interface NoticeFixture {
+  input: (key: string) => Promise<void>;
+  listSessions: () => Promise<FeedSummary[]>;
+  repaint: (position: 'upper' | 'lower') => Promise<void>;
+}
+
 export async function withNoticePage(browser: string, mode: string,
-  interact: (page: NoticePage, ids: string[], input: (key: string) => Promise<void>, listSessions: () => Promise<FeedSummary[]>) => Promise<unknown>,
+  interact: (page: NoticePage, ids: string[], fixture: NoticeFixture) => Promise<unknown>,
   { count = 1, rows = 24, before = '', failureFacts, initialLower = false }: { count?: number; rows?: number; before?: string;
     initialLower?: boolean;
     failureFacts?: () => object } = {}) {
@@ -72,9 +80,13 @@ export async function withNoticePage(browser: string, mode: string,
   });
   try {
     const ids: string[] = [];
+    const lowerMarker = join(td.home, 'lower-prompt');
+    const repaint = (position: 'upper' | 'lower') => position === 'lower'
+      ? writeFile(lowerMarker, '') : rm(lowerMarker, { force: true });
+    if (initialLower) await repaint('lower');
     for (let i = 0; i < count; i++) {
       const started = await api(td.port, td.token, '/sessions', { body: {
-        command: process.execPath, args: [fixture, String(rows), initialLower ? 'lower' : 'upper'], cols: 80, rows,
+        command: process.execPath, args: [fixture, String(rows), initialLower ? 'lower' : 'upper', ...(i === 0 ? [lowerMarker] : [])], cols: 80, rows,
         shell: false, hold: true, openViewer: false,
       } });
       expect(started.status).toBe(200);
@@ -103,7 +115,7 @@ export async function withNoticePage(browser: string, mode: string,
       probe: `${JSON.stringify(ids)}.every(id => terminals.has(id) && streams.get(id)?.prompt && !parts(id).button.hidden)`,
       failureFacts: () => ({ interactionTimeout, ...failureFacts?.() }),
       interact: async page => {
-        try { return await interact(page, ids, input, listSessions); }
+        try { return await interact(page, ids, { input, listSessions, repaint }); }
         catch (error) {
           if (error instanceof Error && error.message.startsWith('Timed out waiting for ')) interactionTimeout = error.message;
           throw error;

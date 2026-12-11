@@ -35,21 +35,31 @@ async function holdMatchingReplay(page: NoticePage, sessionId: string) {
 describe.each(['viewer', 'dashboard'])('%s waiting notice', mode => {
   it('anchors both prompt positions and isolates mouse and keyboard disclosure from the terminal', async context => {
     if (!browser) { context.skip(); return; }
-    const result = await withNoticePage(browser, mode, async (page, ids, input) => {
+    const result = await withNoticePage(browser, mode, async (page, ids, { input, repaint }) => {
       const { evaluate, send } = page;
       await evaluate(`void Object.assign(window, parts(${JSON.stringify(ids[0])}))`);
-      const state = () => evaluate(`(() => {
+      const readState = `(() => {
         const heading = button.getBoundingClientRect(), body = stack.getBoundingClientRect();
         const viewport = stack.parentElement.getBoundingClientRect(), screen = term.element.querySelector('.xterm-screen').getBoundingClientRect();
         return { expanded: button.getAttribute('aria-expanded'), hidden: alert.hidden,
           top: Math.abs(body.top - viewport.top) <= 1, clear: heading.bottom <= screen.top + 1,
           slim: heading.height > 0 && heading.height <= 22, focused: document.activeElement === button };
-      })()`);
-      const row = async (number: number) => eventually(async () =>
-        await evaluate(`term.buffer.active.cursorY === ${String(number)} && term.buffer.active.getLine(0)?.translateToString().includes('Permission Required')`) === true,
-      10_000, 30, 'upper prompt snapshot');
-      await row(0);
-      const upper = await state();
+      })()`;
+      const state = () => evaluate(readState);
+      const atPosition = async (position: 'upper' | 'lower') => {
+        const top = position === 'upper' ? 0 : 20;
+        const cursor = position === 'upper' ? 0 : 23;
+        let measured: unknown;
+        await eventually(async () => {
+          measured = await evaluate(`!button.hidden && term.buffer.active.cursorY === ${cursor} &&
+            term.buffer.active.getLine(${top})?.translateToString().includes('Permission Required') &&
+            term.buffer.active.getLine(${top + 3})?.translateToString().includes('Reject') ? ${readState} : null`);
+          return measured != null;
+        }, 10_000, 30, position + ' prompt and visible heading');
+        return measured;
+      };
+      const upper = await atPosition('upper');
+      const firstSince = await evaluate('socket.prompt.since');
       const statusNode = await send('Runtime.evaluate', { expression: "alert.closest('[role=status]')" }) as {
         result: { objectId: string };
       };
@@ -72,10 +82,16 @@ describe.each(['viewer', 'dashboard'])('%s waiting notice', mode => {
           complete: [button.textContent, socket.prompt.question, ...socket.prompt.options]
             .every(text => ${JSON.stringify(spoken)}.includes(text)) };
       })()`);
-      await input('b');
-      await eventually(async () => await evaluate("term.buffer.active.cursorY === 23 && term.buffer.active.getLine(23).translateToString().includes('Reject')") === true,
-        10_000, 30, 'lower prompt repaint');
-      const lower = await state();
+      // An input followed by a scan of an incomplete redraw can end the prompt's episode.
+      // These two moves must be output-only and keep the original notice throughout.
+      await evaluate(`window.repaintEvents = [];
+        socket.addEventListener('message', event => {
+          if (typeof event.data !== 'string') return;
+          const { type } = JSON.parse(event.data);
+          if (type === 'input-source' || type === 'prompt-clear') repaintEvents.push(type);
+        });`);
+      await repaint('lower');
+      const lower = await atPosition('lower');
       await evaluate('socket.sent.length = 0; window.gridBefore = [term.cols, term.rows, stack.parentElement.clientHeight].join()');
       const point = await evaluate('(() => { const r = button.getBoundingClientRect(); return { x: r.left + 12, y: r.top + r.height / 2 }; })()') as { x: number; y: number };
       const click = async () => {
@@ -109,10 +125,9 @@ describe.each(['viewer', 'dashboard'])('%s waiting notice', mode => {
       await key(page, 'Enter', 'Enter', 13);
       const sameGrid = await evaluate('gridBefore === [term.cols, term.rows, stack.parentElement.clientHeight].join()');
       const sent = await evaluate("socket.sent.filter(data => typeof data !== 'string' || !data.startsWith('{') || JSON.parse(data).type !== 'layout')");
-      await input('t');
-      await row(0);
-      const repainted = await state();
-      const firstSince = await evaluate('socket.prompt.since');
+      await repaint('upper');
+      const repainted = await atPosition('upper');
+      const redraw = await evaluate(`({ events: repaintEvents, samePrompt: socket.prompt.since === ${String(firstSince)} })`);
       await input('c');
       await eventually(async () => await evaluate('button.hidden && alert.hidden') === true);
       await input('t');
@@ -122,13 +137,14 @@ describe.each(['viewer', 'dashboard'])('%s waiting notice', mode => {
       await input('n');
       await eventually(async () => await evaluate("!alert.hidden && alert.textContent.includes('Replace this file?')") === true);
       return { upper, lower, announcement, folded, mouseOpen, sameGrid, otherExpanded, leftButton, returned, keyboardOpen, keyboardClosed,
-        enterClicks, heldEnterOpen, sent, repainted, identical, heading: await evaluate('button.textContent'), different: await state() };
+        enterClicks, heldEnterOpen, sent, repainted, redraw, identical, heading: await evaluate('button.textContent'), different: await state() };
     }, { count: mode === 'dashboard' ? 2 : 1 });
     const open = { expanded: 'true', hidden: false, top: true };
     const closed = { expanded: 'false', hidden: true, slim: true, clear: true };
     expect(result).toMatchObject({ upper: open, lower: open, mouseOpen: open, sameGrid: true, folded: { ...closed, focused: true }, otherExpanded: true,
       leftButton: true, returned: true, keyboardOpen: { ...open, focused: true }, keyboardClosed: { ...closed, focused: true },
-      enterClicks: 1, heldEnterOpen: { ...open, focused: true }, sent: [], repainted: closed, identical: true, different: open });
+      enterClicks: 1, heldEnterOpen: { ...open, focused: true }, sent: [], repainted: closed,
+      redraw: { events: [], samePrompt: true }, identical: true, different: open });
     expect((result as { heading: string }).heading).toMatch(/^Waiting for you: \d+s unanswered$/);
     expect(result).toMatchObject({ announcement: { count: 1, polite: true, complete: true, repeatChanges: 0 } });
   }, 230_000);
