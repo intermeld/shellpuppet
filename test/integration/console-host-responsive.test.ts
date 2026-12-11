@@ -1,9 +1,6 @@
 /**
- * Ending a console host runs PowerShell, which can take seconds just to
- * start. That work must not run on the daemon's thread: while a slow end is
- * in progress the daemon keeps answering `/health`. A stand-in holds the end
- * for 2.5 s. The same test fails when the end is `execFileSync`, because the
- * hold then blocks every request.
+ * Checking a console host runs PowerShell, which can take seconds to start.
+ * The daemon must keep answering /health while the process list is pending.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -29,15 +26,13 @@ vi.mock('node:child_process', async (importOriginal) => {
     const script = index >= 0 ? args[index + 1] : undefined;
     return typeof script === 'string' ? script : '';
   };
-  const isEnd = (file: unknown, args: unknown): boolean =>
-    file === 'powershell.exe' && scriptFrom(args).includes('$proc.Kill()');
   const isList = (file: unknown, args: unknown): boolean =>
     file === 'powershell.exe' && scriptFrom(args).includes('Get-CimInstance');
   const hold = new Int32Array(new SharedArrayBuffer(4));
   return {
     ...actual,
     execFileSync: ((file: string, args?: ReadonlyArray<string>, options?: unknown) => {
-      if (isEnd(file, args)) {
+      if (isList(file, args)) {
         observed.syncHolds += 1;
         observed.startedAt = Date.now();
         Atomics.wait(hold, 0, 0, HOLD_MS);
@@ -59,15 +54,11 @@ vi.mock('node:child_process', async (importOriginal) => {
       const cb = typeof options === 'function' ? options as typeof callback : callback;
       const opts = typeof options === 'function' ? undefined : options;
       if (isList(file, args)) {
-        cb?.(null, `70 ${String(process.pid)} conhost.exe ${String(observed.edge)}\n`, '');
-        return { unref(): void {} };
-      }
-      if (isEnd(file, args)) {
         observed.asyncHolds += 1;
         observed.startedAt = Date.now();
         setTimeout(() => {
           observed.finishedAt = Date.now();
-          cb?.(null, '70 3\n', '');
+          cb?.(null, '', '');
         }, HOLD_MS);
         return { unref(): void {} };
       }
@@ -81,8 +72,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-describe.skipIf(process.platform !== 'win32')('console host end stays off the daemon thread', () => {
-  it('answers /health while a slow end is in progress', async () => {
+describe.skipIf(process.platform !== 'win32')('console host lookup stays off the daemon thread', () => {
+  it('answers /health while a slow lookup is in progress', async () => {
     const td = await startTestDaemon();
     const marks: number[] = [];
     let stop = false;
@@ -108,7 +99,7 @@ describe.skipIf(process.platform !== 'win32')('console host end stays off the da
         window: { t0: observed.edge - 50, t1: observed.edge },
         log: () => undefined,
       });
-      // Coalesce is 300 ms, then the stand-in holds the end for HOLD_MS.
+      // Coalesce is 300 ms, then the stand-in holds the list for HOLD_MS.
       await new Promise((resolve) => setTimeout(resolve, HOLD_MS + 1_500));
 
       expect(observed.finishedAt).toBeGreaterThan(observed.startedAt);

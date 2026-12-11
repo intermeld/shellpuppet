@@ -1,8 +1,8 @@
 /**
  * On Windows a session's console host is a child of the daemon, and node-pty
  * leaves it running after the session ends. These tests start sessions
- * on a daemon of their own. Each end waits until the daemon's queue has
- * listed and ended the host, then polls for the host to leave the process
+ * on a daemon of their own. Each end waits for the daemon's host check,
+ * then polls for the host to leave the process
  * list. A PowerShell query can create a console host of its own, so the
  * checks only count hosts created while a test session started.
  *
@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CONSOLE_HOST_GUARD_MS, listConsoleHosts, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
 import type { ConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
+import { NULL_LOGGER } from '../../src/core/types.js';
 import { api, eventually, makeTempHome, removeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
@@ -23,6 +24,8 @@ function hostKey(host: ConsoleHostProcess): string {
 }
 
 interface SessionStart { id: string; from: number; to: number }
+
+const checks: { daemon: number; message: string; meta: Record<string, unknown> | undefined }[] = [];
 
 function recordedFor(host: ConsoleHostProcess, starts: readonly SessionStart[]): string[] {
   return starts
@@ -63,6 +66,7 @@ async function hostDiagnostic(hosts: readonly ConsoleHostProcess[], starts: read
   });
   return JSON.stringify({
     starts,
+    checks,
     hosts: hosts.map((host) => ({
       ...host,
       commandLine: commandLines[host.pid] ?? 'unavailable',
@@ -96,9 +100,8 @@ async function waitUntilExited(daemon: TestDaemon, ids: readonly string[]): Prom
 
 describe.skipIf(process.platform !== 'win32')('Windows console hosts of a test daemon', () => {
   const homes: string[] = [];
-  const starts: SessionStart[] = [];
   /** The kill test's daemon and the host it leaves alive, for the stop test. */
-  let carried: { daemon: TestDaemon; survivorPid: number } | undefined;
+  let carried: { daemon: TestDaemon; survivor: ConsoleHostProcess; starts: SessionStart[] } | undefined;
 
   it('counts hosts from session starts without counting a later query host', () => {
     const recorded = [{ id: 'session', from: 1_000, to: 1_100 }];
@@ -120,13 +123,19 @@ describe.skipIf(process.platform !== 'win32')('Windows console hosts of a test d
         // Already stopped.
       }
       await whenConsoleHostBatchSettled();
-      await endStrays();
     }
     for (const home of homes) removeTempHome(home);
   });
 
   async function daemon(): Promise<TestDaemon> {
-    const started = await startTestDaemon({ home: makeTempHome('shellpuppet-conhost-') });
+    const number = homes.length + 1;
+    const record = (message: string, meta?: Record<string, unknown>): void => {
+      if (message.startsWith('console host ')) checks.push({ daemon: number, message, meta });
+    };
+    const started = await startTestDaemon({
+      home: makeTempHome('shellpuppet-conhost-'),
+      logger: { ...NULL_LOGGER, info: record, warn: record },
+    });
     homes.push(started.home);
     return started;
   }
@@ -141,21 +150,9 @@ describe.skipIf(process.platform !== 'win32')('Windows console hosts of a test d
     removeTempHome(started.home);
   }
 
-  /** End only console hosts created while this file started its sessions. */
-  async function endStrays(): Promise<void> {
-    const left = await listConsoleHosts(process.pid).catch(() => [] as ConsoleHostProcess[]);
-    for (const host of sessionHosts(left, starts)) {
-      try {
-        process.kill(host.pid);
-      } catch {
-        // Already gone.
-      }
-    }
-  }
-
   it('ends its console host after a program exits on its own', async () => {
+    const starts: SessionStart[] = [];
     let started: TestDaemon | undefined;
-    let passed = false;
     try {
       started = await daemon();
       const id = await startSession(started, {
@@ -175,14 +172,13 @@ describe.skipIf(process.platform !== 'win32')('Windows console hosts of a test d
       }, 30_000, 250).catch(async () => {
         throw new Error(`Session host remained after exit: ${await hostDiagnostic(after, starts)}`);
       });
-      passed = true;
     } finally {
-      if (!passed) await endStrays();
       await stop(started);
     }
   }, 240_000);
 
   it('ends the killed session\'s console host and leaves the other session\'s host', async () => {
+    const starts: SessionStart[] = [];
     let started: TestDaemon | undefined;
     let passed = false;
     try {
@@ -213,51 +209,48 @@ describe.skipIf(process.platform !== 'win32')('Windows console hosts of a test d
       }, 30_000, 250).catch(async () => {
         throw new Error(`Killed and surviving hosts had the wrong state: ${await hostDiagnostic(after, starts)}`);
       });
-      carried = { daemon: started, survivorPid: later.pid };
+      carried = { daemon: started, survivor: later, starts };
       passed = true;
     } finally {
       if (!passed) {
         carried = undefined;
-        await endStrays();
         await stop(started);
       }
     }
   }, 240_000);
 
   it('ends a live session\'s console host when the daemon stops', async () => {
+    const starts = carried?.starts ?? [];
     let started: TestDaemon | undefined;
-    let passed = false;
-    const survivorPid = carried?.survivorPid;
+    const previous = carried?.survivor;
     try {
       started = carried?.daemon ?? (await daemon());
       carried = undefined;
       const openedId = await startSession(started, { command: shell(), shell: false, openViewer: false }, starts);
       const before = await listConsoleHosts(process.pid);
       const hosts = sessionHosts(before, starts);
-      if (survivorPid === undefined) {
+      if (previous === undefined) {
         if (hosts.length !== 1) throw new Error(`Expected one session host: ${await hostDiagnostic(before, starts)}`);
       } else {
         if (hosts.length !== 2) throw new Error(`Expected two session hosts: ${await hostDiagnostic(before, starts)}`);
-        const survivor = hosts.find((host) => host.pid === survivorPid);
+        const survivor = hosts.find((host) => hostKey(host) === hostKey(previous));
         const opened = hosts.find((host) => recordedFor(host, starts).includes(openedId));
         if (survivor === undefined || opened === undefined) {
           throw new Error(`Expected the surviving host and the new host: ${await hostDiagnostic(before, starts)}`);
         }
-        expect(survivor.pid).toBe(survivorPid);
         expect(survivor.pid).not.toBe(opened.pid);
       }
       await started.daemon.stop();
       await whenConsoleHostBatchSettled();
+      const expectedGone = new Set(hosts.map(hostKey));
       let after: ConsoleHostProcess[] = [];
       await eventually(async () => {
         after = await listConsoleHosts(process.pid);
-        return sessionHosts(after, starts).length === 0;
+        return after.every(host => !expectedGone.has(hostKey(host)));
       }, 30_000, 250).catch(async () => {
         throw new Error(`Session host remained after daemon stop: ${await hostDiagnostic(after, starts)}`);
       });
-      passed = true;
     } finally {
-      if (!passed) await endStrays();
       await stop(started);
       for (const home of homes) removeTempHome(home);
     }

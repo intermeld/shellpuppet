@@ -5,13 +5,11 @@
  * through reflection before and after Kill.
  */
 
-import { execFileSync } from 'node:child_process';
 import type { ExecFileException } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
-import type { SpawnWindow } from '../../src/core/windowsConsoleHost.js';
-import { endConsoleHostProcess, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
+import { endConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
 
 const captured = vi.hoisted(() => ({
   scripts: [] as string[],
@@ -113,50 +111,35 @@ function instrument(script: string): string {
   return replaced;
 }
 
-function endRecorded(pid: number): void {
-  try {
-    execFileSync('taskkill.exe', ['/T', '/F', '/PID', String(pid)], {
-      windowsHide: true,
-      stdio: 'ignore',
-    });
-  } catch {
-    // Already gone.
-  }
-}
-
 describe.skipIf(process.platform !== 'win32')('the console-host kill uses the handle opened before the checks', () => {
   it('kills the session host through the handle read before the name and the start time', async () => {
-    let window: SpawnWindow | undefined;
     const manager = new SessionManager(compilePolicy(undefined), undefined, {
       queueConsoleHostEnd: () => undefined,
-      registerConsoleHostWindow: (_id, recorded) => {
-        window = recorded;
-      },
+      registerConsoleHostWindow: () => undefined,
     });
     const session = manager.create({
       command: process.execPath,
       args: ['-e', 'setInterval(() => {}, 1000)'],
+      shell: false, cols: 149, rows: 31,
     });
-    let hostPid: number | undefined;
-    let script = '';
     try {
-      const recorded = window;
-      if (recorded === undefined) throw new Error('the session did not record a spawn window');
-      const hosts = await listConsoleHosts(process.pid);
-      const matched = hosts.filter((host) =>
-        host.creationTime >= recorded.t0 && host.creationTime <= recorded.t1);
-      if (matched.length !== 1) {
-        throw new Error(`expected the session's one host, saw ${JSON.stringify(matched)}`);
-      }
-      const host = matched[0];
-      if (host === undefined) throw new Error('the session host was not listed');
-      hostPid = host.pid;
-
+      expect(await session.startedProgramPid()).toBeGreaterThan(0);
+      // Identify the test's still-live terminal independently of its JS spawn interval.
+      const result = await powershell([
+        "$ErrorActionPreference = 'Stop'",
+        `$hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND (Name='conhost.exe' OR Name='OpenConsole.exe')" |`,
+        '  Where-Object { $_.CommandLine -match " --headless .*--width 149 --height 31 " })',
+        'if ($hosts.Count -ne 1) { throw "Expected one marked console host, found $($hosts.Count)" }',
+        '$created = [DateTimeOffset]::new($hosts[0].CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()',
+        '[pscustomobject]@{ pid = $hosts[0].ProcessId; creationTime = $created } | ConvertTo-Json -Compress',
+      ].join('\n'));
+      const host = JSON.parse(result) as { pid: number; creationTime: number };
+      expect(session.exited).toBe(false);
       // Captures the script and reports "not that host", so this call kills nothing.
       await expect(endConsoleHostProcess(host.pid, host.creationTime)).rejects.toMatchObject({ code: 'ESRCH' });
       expect(alive(host.pid)).toBe(true);
       expect(captured.scripts).toHaveLength(1);
-      script = captured.scripts[0] ?? '';
+      const script = captured.scripts[0] ?? '';
 
       const stdout = await powershell(instrument(script));
       const match = /^HANDLE (True|False) (True|False) (-?\d+) (-?\d+)$/m.exec(stdout);
@@ -178,21 +161,7 @@ describe.skipIf(process.platform !== 'win32')('the console-host kill uses the ha
       expect(startAt).toBeLessThan(killAt);
       expect(script.split('$proc.Handle').length - 1).toBe(1);
     } finally {
-      try {
-        await session.kill();
-      } catch {
-        // The tree kill can lose a race with the program exiting.
-      }
-      // Read here, not at the create: node-pty reports pid 0 until the
-      // program exists, and this guard must never act on that.
-      const sessionPid = session.pid;
-      if (alive(sessionPid)) endRecorded(sessionPid);
-      if (hostPid !== undefined && alive(hostPid)) {
-        if (script.includes('$proc.Kill()')) {
-          await powershell(script).catch(() => undefined);
-        }
-        if (alive(hostPid)) endRecorded(hostPid);
-      }
+      await session.kill();
     }
   });
 });

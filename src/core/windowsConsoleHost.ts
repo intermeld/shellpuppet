@@ -5,31 +5,12 @@
  * after the host exists. The session stores the time immediately before and
  * after it. Nothing is listed then, and a start does not wait.
  *
- * After the session ends, it is queued. One short-lived PowerShell runs
- * `Get-CimInstance` for every session queued within a few hundred
- * milliseconds and asks for the daemon's children. The host that is ended is
- * the one `conhost.exe` or `OpenConsole.exe` whose parent is the daemon and
- * whose creation time falls in that exact window. Candidates are assigned
- * across the batch and other known session windows before any host is ended.
- * A host near another known window outside the batch is protected by a
- * 16 ms guard. After three prompt attempts, lookup and end failures share a
- * two-minute retry timer. An attribution refusal leaves the host running.
- *
- * A failed worker start waits for its own host check. The list compiles nothing: no
- * `Add-Type`, no P/Invoke. Production tracking is on only for Windows.
- * POSIX never queues.
- *
- * Ending the host reclaims the process. Windows PowerShell 5.1's Get-Process
- * holds no handle, and Process.Kill opens its own by pid. The end reads the
- * process handle first, which opens and caches it; a failure to open is the
- * host gone. It then checks the name and the listed creation time, and kills
- * through that cached handle only when both match. The open handle keeps
- * Windows from reusing the pid until the script releases it. A call with no
- * creation time is refused before any process is opened. A large list of
- * attributed hosts is split across asynchronous PowerShell calls that fit
- * the Windows command line. The queue settles after the last call finishes.
- * The daemon's own pseudoconsole handle stays open until the
- * daemon exits, and the host is given no CTRL_CLOSE_EVENT.
+ * The session releases its own input pipe on exit or after its tree kill.
+ * The daemon then checks for remaining hosts in a batched CIM query. A
+ * process timestamp can fall outside the JS spawn interval. The 16 ms guard
+ * lets a nearby host withhold confirmation, including for a failed worker
+ * start that is waiting to retry. Only the pipe determines which terminal
+ * receives EOF. The daemon's queue has no PID termination callback.
  */
 
 import { execFile } from 'node:child_process';
@@ -141,13 +122,14 @@ function matchingHosts(
   window: SpawnWindow,
   hosts: readonly ConsoleHostProcess[],
   parentPid: number,
+  guard = 0,
 ): ConsoleHostProcess[] {
   return hosts.filter(
     (host) =>
       host.parentPid === parentPid &&
       isConsoleHostName(host.name) &&
-      host.creationTime >= window.t0 &&
-      host.creationTime <= window.t1,
+      host.creationTime >= window.t0 - guard &&
+      host.creationTime <= window.t1 + guard,
   );
 }
 
@@ -169,6 +151,8 @@ export interface ConsoleHostEndResult {
 export interface ConsoleHostQueueOptions {
   parentPid: number;
   list: (parentPid: number, timeoutMs?: number) => Promise<readonly ConsoleHostProcess[]>;
+  /** Check an owned pipe release. A surviving candidate withholds confirmation. */
+  observeOnly?: boolean;
   /**
    * End one attributed host. May return a promise: the queue settles only
    * after it finishes. Not called when `endBatch` is set.
@@ -235,12 +219,16 @@ function assignUnambiguousHosts(assignments: HostAssignment[]): void {
 }
 
 /**
- * Queue ended sessions and list once for each batch. A host is ended only
- * after one-to-one attribution has chosen that process. The queue settles
- * only once those ends have finished.
+ * Queue ended sessions and list once for each batch. In observation mode
+ * the queue is read-only. An explicitly supplied end callback otherwise runs
+ * only for an unambiguous match and settles before the queue does.
  */
 export function createConsoleHostQueue(options: ConsoleHostQueueOptions): ConsoleHostQueue {
-  if (options.endBatch === undefined && options.endProcess === undefined) {
+  // The daemon closes a session-owned pipe. Its background check can
+  // withhold confirmation when a host remains, including on a clock edge.
+  const observeOnly = options.observeOnly === true;
+  const unconfirmed = observeOnly ? 'console host release unconfirmed' : 'console host not ended';
+  if (!observeOnly && options.endBatch === undefined && options.endProcess === undefined) {
     throw new Error('console host queue has no way to end a process');
   }
   const coalesceMs = options.coalesceMs ?? CONSOLE_HOST_COALESCE_MS;
@@ -315,7 +303,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
 
   const retry = (item: PendingRelease, refusal?: Record<string, unknown>): void => {
     if (refusal && !item.warnedRefusal) {
-      item.log('warn', 'console host not ended', { id: item.id, ...refusal });
+      item.log('warn', unconfirmed, { id: item.id, ...refusal });
       item.warnedRefusal = true;
     }
     item.attempts++;
@@ -418,13 +406,13 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       const windows = [...batch, ...others];
       const refused = (reason: string) => new Map(batch.map(item => [item, { reason }] as const));
       if (windows.length > CONSOLE_HOST_MAX_WINDOWS) return refused('window cap exceeded');
-      const assignments: HostAssignment[] = windows.map(known => ({
-        candidates: matchingHosts(known.window, hosts, options.parentPid),
-        match: null,
-      }));
+      const assignments: HostAssignment[] = windows.map(known => {
+        const candidates = matchingHosts(known.window, hosts, options.parentPid, observeOnly ? CONSOLE_HOST_GUARD_MS : 0);
+        return { candidates, match: observeOnly && candidates.length === 1 ? candidates[0]! : null };
+      });
       const candidateCount = assignments.reduce((count, assignment) => count + assignment.candidates.length, 0);
       if (candidateCount > CONSOLE_HOST_MAX_CANDIDATES) return refused('candidate cap exceeded');
-      assignUnambiguousHosts(assignments);
+      if (!observeOnly) assignUnambiguousHosts(assignments);
       const byItem = new Map<PendingRelease, ConsoleHostProcess | { reason: string; pid?: number } | null>();
       for (const [index, item] of batch.entries()) {
         const assignment = assignments[index]!;
@@ -434,6 +422,8 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
           byItem.set(item, count === 0 ? null : { reason: unmatchedReason(count) });
         } else if (others.some(known => nearWindow(match, known))) {
           byItem.set(item, { pid: match.pid, reason: 'host near another session window' });
+        } else if (observeOnly) {
+          byItem.set(item, { pid: match.pid, reason: 'a console host remains near the session spawn' });
         } else {
           byItem.set(item, match);
         }
@@ -458,7 +448,10 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
           const decision = decisions.get(item);
           if (decision === undefined) throw new Error('console host release was not in the lookup');
           if (decision === null) {
-            item.log('info', 'console host not ended', { id: item.id, reason: unmatchedReason(0) });
+            if (observeOnly) item.log('info', 'console host check complete', {
+              id: item.id, reason: 'no console host was found near the session window',
+            });
+            else item.log('info', 'console host not ended', { id: item.id, reason: unmatchedReason(0) });
             finish(item, true);
           } else if ('reason' in decision) {
             retry(item, decision);
@@ -477,7 +470,7 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
       (error: unknown) => {
         const reason = queryFailureReason(error);
         for (const item of batch) {
-          if (item.attempts < CONSOLE_HOST_MAX_ATTEMPTS) item.log('warn', 'console host not ended', { id: item.id, reason });
+          if (item.attempts < CONSOLE_HOST_MAX_ATTEMPTS) item.log('warn', unconfirmed, { id: item.id, reason });
           retry(item);
         }
       },
@@ -800,8 +793,9 @@ function runEndScript(script: string, timeout: number): Promise<string> {
 }
 
 /**
- * End the listed hosts in bounded PowerShell commands. Each pid was read
- * from a process list, so by the time this runs Windows may have given it to
+ * End independently identified hosts in bounded PowerShell commands. The
+ * caller establishes terminal ownership separately. The daemon uses
+ * read-only checks. By the time this runs Windows may have given a listed pid to
  * another process. A bare `process.kill` would then reach that process,
  * including one on another console.
  */
@@ -887,10 +881,7 @@ function getDaemonQueue(): ConsoleHostQueue {
   daemonQueue ??= createConsoleHostQueue({
     parentPid: process.pid,
     list: listConsoleHosts,
-    endBatch: (items, deadline) => endConsoleHostProcesses(items.map((item) => ({
-      pid: item.pid,
-      creationTime: item.host.creationTime,
-    })), deadline),
+    observeOnly: true,
     knownWindows: () => [...knownConsoleHostWindows].map(([window, id]) => ({ id, window })),
     resolved: (_id, window) => { knownConsoleHostWindows.delete(window); },
   });

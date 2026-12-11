@@ -649,19 +649,12 @@ record the command line.
 - `terminal_kill` uses `taskkill /T /F` (Windows) / process-group signals
   (POSIX). Descendants that detach from the console or process group can
   survive; kill-on-close Job Objects are a documented future hardening. On
-  Windows a process on the session's console but outside the killed tree,
-  such as one whose parent has exited, can survive too: once the tree kill
-  has ended the program, node-pty no longer holds the terminal, so its kill
-  sends no close event. The session's console host is such a process: it is a
-  child of the daemon, created while the session's spawn runs. The session
-  records the time immediately before and after that spawn. After the session
-  ends, one list of the daemon's children ends the one console host
-  (`conhost.exe` or `OpenConsole.exe`) whose creation time falls in that
-  window. Ending it does not close the daemon's pseudoconsole handle and does
-  not send CTRL_CLOSE_EVENT, so the handle stays open until the daemon exits.
-  The list compiles nothing. Zero or several hosts in the window, or a list
-  that fails or times out, ends nothing, and that host can keep running until
-  the daemon exits.
+  Windows the console host is a child of the daemon, outside the program's
+  tree. After tree teardown or natural exit, the session closes its own
+  ConPTY input writer and disposes its output worker. A read-only process
+  list checks for a remaining host. Timing or PID reuse in that list cannot
+  redirect the pipe closure to another terminal. A program outside the tree
+  can survive the tree walk.
   Two further cases, stated plainly because neither is fixed:
 
   - **If the daemon itself dies without running its teardown**, closing its
@@ -684,14 +677,8 @@ record the command line.
     kill has while `taskkill` enumerates the processes. Once the code is
     recorded the pid is not walked. Under ConPTY, a pid that is still live is not logged as
     this session's root having survived, because the handle is already closed
-    and the pid may have been given out. The console host
-    ended afterwards is killed through the handle opened by reading it before
-    the name and creation-time checks, and only when that process is still the
-    listed host, so a reused pid is left alone. The open handle keeps Windows
-    from reusing the pid until it is closed. A call with no creation time is
-    refused and leaves the process running. The hosts of one batch are ended
-    by one asynchronous PowerShell, so the daemon keeps answering while it
-    runs. There is no winpty path any more: node-pty 1.2.0 removed it, so
+    and the pid may have been given out. The host check runs asynchronously,
+    so the daemon keeps answering while it runs. There is no winpty path any more: node-pty 1.2.0 removed it, so
     every Windows session runs on ConPTY and the list-nothing wrapper covers
     every kill. A Windows build below the ConPTY floor (Windows 10 version
     1809, build 18309) cannot start a session at all (the start is refused

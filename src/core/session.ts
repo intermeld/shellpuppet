@@ -47,6 +47,7 @@ import {
   observeConptyStartError,
   recordedExitCode,
   releaseFailedStarts,
+  releaseWindowsPtyPipes,
   temporaryResizeReady,
 } from './windowsPtyStart.js';
 import { observeSlowConsoleHostQuery, queueConsoleHostEnd, registerConsoleHostWindow } from './windowsConsoleHost.js';
@@ -832,8 +833,8 @@ export function buildSessionEnv(
 }
 
 /** A deferred release can outlive the session and its terminal buffers. */
-function consoleHostLogger(logger: Logger): QueuedConsoleHost['log'] {
-  return (level, message, meta) => logger[level](message, meta);
+function consoleHostLogger(logger: Logger, window: SpawnWindow): QueuedConsoleHost['log'] {
+  return (level, message, meta) => logger[level](message, { ...meta, window });
 }
 
 export class Session implements WaitTarget {
@@ -1083,8 +1084,8 @@ export class Session implements WaitTarget {
     if (spawn !== undefined && process.platform === 'win32') releaseFailedStarts();
     if (spawn !== undefined) ensureSpawnHelperExecutable();
     // On Windows, ConPTY creates the console host inside this synchronous
-    // call, before it returns. The two times are the window a later list
-    // uses to recognise that host. Nothing is listed here, and the start
+    // call, before it returns. A later list checks for hosts near this
+    // interval. Nothing is listed here, and the start
     // does not wait. The platform is the session's, so a test can stand in
     // for Windows without a Windows process.
     const trackConsoleHost = this.platform === 'win32';
@@ -1244,10 +1245,12 @@ export class Session implements WaitTarget {
       this.logger.info('session exit', { id, exitCode });
       if (!this.programEnded) this.endingProgram = this.endProgram();
       for (const listener of this.exitListeners) listener(exitCode);
-      // The console host is a child of the daemon, so the program ending
-      // leaves it running. A later list ends the one host created in this
-      // spawn's window. Nothing here waits for that list.
-      this.queueConsoleHost();
+      // Keep the root alive for a tree walk after a broken output stream.
+      // An explicit kill releases the input itself after its walk finishes.
+      if (!this.isKilled) {
+        if (this.endingProgram === null) this.queueConsoleHost();
+        else void this.endingProgram.then(() => this.queueConsoleHost());
+      }
     });
 
     // Readiness (§3.1): first paint ≠ ready. With no condition given the
@@ -3306,15 +3309,9 @@ export class Session implements WaitTarget {
    * (`listNothingToKill` in `windowsPtyStart.ts`), and it closes the
    * pseudoconsole, which sends CTRL_CLOSE_EVENT to the processes on the
    * console, only while node-pty still holds the terminal: while the program
-   * runs. After a tree kill that ended the program, its kill closes nothing,
-   * so a process on the session's console outside the killed tree gets no
-   * close event. The console host is not in that tree. After this returns, a
-   * later list ends the one host created during this spawn's window. This does
-   * not wait for that list. The daemon's pseudoconsole handle stays open, and
-   * the host is given no CTRL_CLOSE_EVENT. (The design's Job
-   * Object hardening needs a native module and is
-   * deferred. If the daemon itself dies, its pseudoconsole handles close,
-   * which gives console-attached descendants a close signal.)
+   * runs. Once the program exits, its native PTY baton is gone. Closing
+   * this terminal's input writer signals EOF to its console host. A later
+   * CIM query checks for a remaining host near the spawn time.
    *
    * POSIX: the PTY child is the session leader of its own process group, so
    * signalling the negated pid takes the group down.
@@ -3415,21 +3412,21 @@ export class Session implements WaitTarget {
   }
 
   /**
-   * Queue an end of this session's console host, once. The list runs later
-   * and is not awaited. With no window there is nothing to end. On any
-   * platform but Windows the queue does nothing.
+   * Close this session's input writer once, then queue the independent
+   * Windows host check. A failed start can await its own check.
    */
   private queueConsoleHost(): void {
     if (this.platform !== 'win32') return;
     const window = this.consoleHostWindow;
     if (window === null || this.consoleHostQueued) return;
     this.consoleHostQueued = true;
+    releaseWindowsPtyPipes(this.pty);
     let settle: (result: boolean | SlowConsoleHostQuery) => void = () => undefined;
     this.consoleHostSettlement = new Promise((resolve) => { settle = resolve; });
     this.endConsoleHost({
       id: this.id,
       window,
-      log: consoleHostLogger(this.logger),
+      log: consoleHostLogger(this.logger, window),
       onSettled: settle,
       onQuery: query => {
         // The terminal can publish its exit before our agent error listener runs.

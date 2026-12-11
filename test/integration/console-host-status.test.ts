@@ -67,8 +67,8 @@ describe('daemon status and stop with pending console host releases', () => {
       query.busy = false;
       await Promise.all([daemon.daemon.stop(), daemon.daemon.stop()]);
       expect(query.calls).toBe(4);
-      expect(log).toHaveBeenCalledWith('info', 'console host not ended', {
-        id: 'ending', reason: 'no console host was found in the session window',
+      expect(log).toHaveBeenCalledWith('info', 'console host check complete', {
+        id: 'ending', reason: 'no console host was found near the session window',
       });
     } finally {
       query.busy = false;
