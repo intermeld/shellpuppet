@@ -209,10 +209,15 @@ export class ScreenRenderer {
       let offset = 0;
       for (let y = start; y <= end; y++) {
         const row = current.getLine(y);
-        if (!row || (y === end && row.translateToString(true, current.cursorX).trim())) return 'changed';
+        if (!row) return 'changed';
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
         if (!expected.startsWith(piece, offset)) return 'changed';
         offset += piece.length;
+        if (y === end) {
+          // PowerShell can paint the whole line before moving its caret to the end.
+          const afterCaret = row.translateToString(true, current.cursorX);
+          if (afterCaret.trim() && afterCaret !== expected.slice(offset)) return 'changed';
+        }
       }
       if (offset < prompt.length) return 'changed';
       return offset === expected.length ? 'complete' : 'partial';

@@ -192,6 +192,20 @@ it('withholds Enter when only a prefix ever echoes at the shell caret', async ()
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'shell-echo-timeout' });
 });
 
+it('waits for the caret to reach the end of an already painted shell echo', async () => {
+  const f = terminal('codex');
+  await f.paint('› work ');
+  const body = "Set-Content glyph.txt 'ok'";
+  const echo = f.session['renderer'].trackInputEcho(body)!;
+  const behind = body.length - 1;
+  await f.paint(body + `\x1b[${behind}D`);
+  expect(echo.read()).toBe('partial');
+  await f.paint(`\x1b[${behind}C`);
+  expect(echo.read()).toBe('complete');
+  await f.paint(` menu\x1b[${behind + 5}D`);
+  expect(echo.read()).toBe('changed');
+});
+
 it('rechecks the foreground agent when the shell echo completes', async () => {
   const f = terminal('codex', 24, 'pwsh', 'linux');
   f.pty.process = 'pwsh';
