@@ -164,5 +164,5 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
   }
   return { home, port: td.port, token: td.token, input, session, sender, claim, request, paint, recipient, audit: td.daemon['audit'],
     accepted, send, state, bytes, consumeAfterIgnoredSubmits, typed, audits, events, viewer, inbox, environment, revise, screen,
-    scan, afterScan, firstSubmit, scanAfterInputSettles, observeSubmit };
+    scan, afterScan, firstSubmit, scanAfterInputSettles, holdSubmitUntil, observeSubmit };
 }

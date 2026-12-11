@@ -76,15 +76,27 @@ it.each([['clears', '\x15'], ['submits', '\r']])(
     await expect.poll(() => s.state(id)).toBe('nudged');
   });
 
-it('applies a person’s keystroke after the in-flight submit', async () => {
-  const s = await station();
+it.each([
+  { mode: 'acceptance-idle', echoed: true, draft: 'the exact body is visible' },
+  { mode: 'acceptance-slow-paint', echoed: false, draft: 'the body has yet to appear' },
+])('gives the person’s keystroke priority over the nudge’s Enter when $draft', async ({ mode, echoed }) => {
+  const s = await station(mode);
   await s.paint();
   const viewer = await s.viewer();
-  const inputDuringPaste = s.observeSubmit(() => viewer.send('x'), () => s.audits('input').length > 0, 12_000);
-  const body = line(await s.accepted('serial input'));
-  await s.typed(body + '\rx');
-  expect(inputDuringPaste()).toBe(true);
-  await expect.poll(s.screen).toMatch(/^❯\s*x\s*$/mu);
+  s.holdSubmitUntil(() => s.audits('input').length > 0, 12_000);
+  const id = await s.accepted('input during paste');
+  const body = line(id);
+  const composer = () => s.recipient.getScreen().split('\n').filter(row => row.startsWith('❯')).at(-1)?.slice(1).trim();
+  await s.typed(body);
+  if (echoed) await expect.poll(composer).toBe(body);
+  else expect(s.recipient.getScreen()).not.toContain(body);
+  viewer.send('x');
+
+  const expectedBytes = body + (echoed ? '\x15' : '') + 'x';
+  await s.typed(expectedBytes);
+  await expect.poll(composer, { timeout: 5000 }).toBe(echoed ? 'x' : body + 'x');
+  expect(await s.state(id)).toBe('waiting');
+  expect(s.bytes()).toBe(expectedBytes);
 });
 
 it('5. queues each new ID once with Tab during one busy Hermes turn (#274)', async () => {
