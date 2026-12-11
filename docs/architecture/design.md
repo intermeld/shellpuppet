@@ -367,6 +367,8 @@ composer block during the quiet period.
 After a finished MiMo turn, the usage and shortcuts can occupy three rows at
 80 columns. The focused input can show a grey follow-up suggestion with its
 accept hint clipped. MiMo mail waits for the exact draft to appear before Enter.
+Viewer input queued after the mailbox body takes precedence. The daemon withholds
+Enter and clears its own draft only when it can still prove the exact unsent text.
 Other text is a draft. This screen judgement never overrides a pending nudge body. Plain rows
 and styled rows are the same visible viewport, and the
 terminal height is required so clipped prompt detection can use it. The core
