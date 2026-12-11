@@ -28,6 +28,73 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
+// Signal the exact drain being held so the viewer frame cannot miss that window.
+function stallRenderer(session: Session) {
+  let start!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { start = resolve; });
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(session['renderer'], 'flush').mockImplementation(() => { start(); return stalled; });
+  return { entered, release };
+}
+
+it('gives Ctrl+C priority during a stalled pre-body drain', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  const drain = stallRenderer(f.session);
+  const submitting = f.session.writeWithResult('launch', { submitMode: 'on' });
+  await drain.entered;
+  const viewer = f.session.write('\x03', { humanInput: true });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const beforeRelease = [...f.writes];
+  const result = await submitting.finally(drain.release);
+  await viewer;
+  expect({ beforeRelease, writes: f.writes, ...submitOutcome(result, true) }).toEqual({
+    beforeRelease: ['\x03'], writes: ['\x03'], outcome: 'withheld', reason: 'other-input-arrived',
+  });
+});
+
+it('gives a long raw viewer frame priority during a stalled echo wait', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  let drain!: ReturnType<typeof stallRenderer>;
+  let firstViewerWriteAt = 0;
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (f.writes.length === 1) drain = stallRenderer(f.session);
+    if (f.writes.length === 2) firstViewerWriteAt = performance.now();
+  });
+  const submitting = f.session.writeWithResult('launch', { submitMode: 'on' });
+  await vi.waitFor(() => expect(drain).toBeDefined());
+  await drain.entered;
+  const frame = 'v'.repeat(2050) + '\r';
+  const start = performance.now();
+  const viewer = [frame, '\x1b', '\x03'].map(key => f.session.write(key, { humanInput: true }));
+  const result = await submitting.finally(drain.release);
+  await Promise.all(viewer);
+  expect(f.writes[0]).toBe('launch');
+  expect(f.writes.slice(1).join('')).toBe(frame + '\x1b\x03');
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect(firstViewerWriteAt - start).toBeLessThan(100);
+});
+
+it('releases a stalled drain to the viewer even with a second submit queued', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  const drain = stallRenderer(f.session);
+  const first = f.session.writeWithResult('first', { submitMode: 'on' });
+  await drain.entered;
+  const second = f.session.writeWithResult('second', { submitMode: 'on' });
+  const viewer = f.session.write('\x1b', { humanInput: true });
+  try {
+    await vi.waitFor(() => expect(f.writes).toEqual(['\x1b']), { timeout: 100, interval: 5 });
+  } finally { drain.release(); await viewer; }
+  for (const result of await Promise.all([first, second])) {
+    expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  }
+  expect(f.writes).toEqual(['\x1b']);
+});
+
 it.each([false, true])('protects the 80x10 Codex editor with its footer clipped, handoff %s', async handoff => {
   const f = terminal('codex', 10);
   const capture = readFileSync(join(__dirname, '../fixtures/nudge/codex-date-10.ansi'), 'utf8');

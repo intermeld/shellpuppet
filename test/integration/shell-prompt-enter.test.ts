@@ -88,6 +88,34 @@ it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter b
   });
 });
 
+it.runIf(process.platform === 'win32')('audits a shell write withheld before its body when a viewer interrupts', async () => {
+  await withPowerShell('review> ', async (td, session) => {
+    const viewer = await connectWs(td.port, session.id, td.token);
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await viewer.waitForData('review>');
+      const writes = vi.spyOn(session['pty'], 'write').mockImplementation(() => {});
+      const drain = vi.spyOn(session['renderer'], 'flush').mockReturnValueOnce(stalled);
+      const request = api(td.port, td.token, '/sessions/' + session.id + '/input', {
+        body: { data: 'launch' }, headers: { 'x-shellpuppet-submit': 'on' },
+      });
+      await eventually(() => drain.mock.calls.length > 0);
+      viewer.ws.send('\x03');
+      const reply = await request;
+      await eventually(() => writes.mock.calls.some(([data]) => data === '\x03'));
+      expect(writes.mock.calls).toEqual([['\x03']]);
+      const withheld = { outcome: 'withheld', reason: 'other-input-arrived' };
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject(withheld);
+      const audit = readFileSync(auditLogPath(td.home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
+      expect(audit).toContainEqual(expect.objectContaining({
+        action: 'input', session: session.id, meta: { chars: 7, submitMode: 'on', ...withheld },
+      }));
+    } finally { release(); viewer.close(); }
+  });
+});
+
 it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the Codex glyph', async () => {
   await withPowerShell('› work ', async (td, session) => {
     const written = await session.writeWithResult("Set-Content glyph.txt 'ok'", { submitMode: 'on' });
