@@ -36,7 +36,7 @@ import type { MessagingConfig } from './config.js';
 import {
   CommandNotFoundError,
   DEFAULT_SESSION_ENV,
-  MailNudgeWriteError, SessionInputFailedError,
+  MailNudgeWriteError, PersonInputQueued, SessionInputFailedError,
   SessionProgramEndedError,
   TemporaryResizeNotReadyError,
   WindowsWithoutConPTYError,
@@ -4225,18 +4225,20 @@ export class Daemon {
           });
           return;
         }
-        const reporting = submitMode === undefined ? submit ? submitOutcome(written) : undefined
+        const reporting = written.writeWithheld ? submitOutcome(written)
+          : submitMode === undefined ? submit ? submitOutcome(written) : undefined
           : submitMode === 'off' || (submitMode === 'auto' && !written.submitApplied)
             ? { outcome: 'not-requested' as const }
             : submitOutcome(written, true);
-        const bytes = submitMode === undefined ? data.length : written.inputBytes ?? 0;
+        const bytes = written.inputBytes ?? data.length;
         if (report !== null) {
           this.audit.record(actor, 'report', id, { kind: report, chars: bytes,
             ...(this.reload?.state.config.audit?.captureContent ? { data } : {}) });
         } else {
           this.audit.record(actor, 'input', id, { chars: bytes,
-            ...(submitMode !== undefined ? { submitMode, ...reporting } : reporting ? { submit: true, ...reporting } : {}) });
-          this.broadcastControl(id, { type: 'input-source', source: 'agent' });
+            ...(submitMode !== undefined ? { submitMode } : submit ? { submit: true } : {}), ...reporting });
+          // The viewer already announced the input that interrupted this writer.
+          if (!written.writeWithheld) this.broadcastControl(id, { type: 'input-source', source: 'agent' });
         }
         // §3.1: TUIs silently swallow input while loading or when a panel has
         // stolen focus. verify re-reads the screen and reports whether the
@@ -4247,7 +4249,7 @@ export class Daemon {
             ok: true,
             bytes,
             ...reporting,
-            verified: await this.verifyTyped(session, data, written.before),
+            verified: !written.writeWithheld && await this.verifyTyped(session, data, written.before),
             ...(written.submitted !== undefined ? { submitted: written.submitted } : {}),
             ...(written.submitRetried ? { submitRetried: true } : {}),
             ...(written.message !== undefined ? { message: written.message } : {}),
@@ -4280,6 +4282,12 @@ export class Daemon {
           if (key.trim().toLowerCase() === 'enter') warning = await session.writeEnter();
           else await session.write(bytes);
         } catch (error) {
+          if (error instanceof PersonInputQueued) {
+            const reporting = { outcome: 'withheld', reason: 'other-input-arrived' };
+            this.audit.record(actor, 'key', id, { key, ...reporting });
+            json(res, 409, { error: error.message, ...reporting });
+            return;
+          }
           json(res, 409, {
             error:
               error instanceof SessionInputFailedError

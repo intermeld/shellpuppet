@@ -37,12 +37,12 @@ it('runs short and wrapping shell commands with CLI --enter and audits each subm
   } finally { await td.stop(); }
 });
 
-async function withPowerShell(prompt: string, check: (td: TestDaemon, session: Session) => Promise<void>) {
+async function withPowerShell(prompt: string, check: (td: TestDaemon, session: Session) => Promise<void>, agent = 'codex') {
   const home = makeTempHome();
   const td = await startTestDaemon({ home, audit: createAuditor(home) });
   try {
     const started = await api(td.port, td.token, '/sessions', { body: {
-      command: 'pwsh', shell: false, agent: 'codex', cwd: td.home, cols: 80, rows: 24, openViewer: false,
+      command: 'pwsh', shell: false, agent, cwd: td.home, cols: 80, rows: 24, openViewer: false,
       args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command',
         `function global:prompt { [Console]::Write([char]27 + '[?2004l'); '${prompt}' }`],
     } });
@@ -124,6 +124,44 @@ it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the 
     expect(written.plainSubmitSent).toBe(true);
     await eventually(() => existsSync(join(td.home, 'glyph.txt')));
   });
+});
+
+it.runIf(process.platform === 'win32')('reports and audits ordinary input and keys withheld for the viewer', async () => {
+  await withPowerShell('review> ', async (td, session) => {
+    const viewer = await connectWs(td.port, session.id, td.token);
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await viewer.waitForData('review>');
+      const writes = vi.spyOn(session['pty'], 'write').mockImplementation(() => {});
+      const drain = vi.spyOn(session['renderer'], 'flush').mockReturnValueOnce(stalled);
+      const queued = vi.spyOn(session, 'writeWithResult');
+      const path = '/sessions/' + session.id;
+      const active = api(td.port, td.token, path + '/input', {
+        body: { data: 'review', verify: true }, headers: { 'x-shellpuppet-submit': 'off' },
+      });
+      await eventually(() => drain.mock.calls.length > 0);
+      const legacy = api(td.port, td.token, path + '/input', { body: { data: 'second' } });
+      const key = api(td.port, td.token, path + '/key', { body: { key: 'escape' } });
+      await eventually(() => queued.mock.calls.length === 3);
+      viewer.ws.send('\x03');
+      try { await vi.waitFor(() => expect(writes.mock.calls).toEqual([['\x03']]), { timeout: 1000 }); }
+      finally { release(); }
+      const [first, second, escape] = await Promise.all([active, legacy, key]);
+      const withheld = { outcome: 'withheld', reason: 'other-input-arrived' };
+      expect(first.body).toMatchObject({ bytes: 0, verified: false, ...withheld });
+      expect(second.body).toMatchObject({ bytes: 0, ...withheld });
+      expect(escape.status).toBe(409);
+      expect(escape.body).toMatchObject(withheld);
+      const audit = readFileSync(auditLogPath(td.home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
+      for (const [action, meta] of [
+        ['input', { chars: 0, submitMode: 'off', ...withheld }],
+        ['input', { chars: 0, ...withheld }],
+        ['key', { key: 'escape', ...withheld }],
+      ]) expect(audit).toContainEqual(expect.objectContaining({ session: session.id, action, meta }));
+      expect(writes.mock.calls).toEqual([['\x03']]);
+    } finally { release(); viewer.close(); }
+  }, 'opencode');
 });
 
 it.runIf(process.platform === 'win32')('submits after PowerShell paints an Enter hint in a command comment', async () => {

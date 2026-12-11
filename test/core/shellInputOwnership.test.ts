@@ -38,6 +38,81 @@ function stallRenderer(session: Session) {
   return { entered, release };
 }
 
+const viewerFrames = ['\x03', 'person text', '\x1b[200~' + 'p'.repeat(2050) + '\x1b[201~', '\r', '\x1b'];
+
+it.each(['claude', 'codex', 'opencode', 'generic'])(
+  'withholds ordinary writes queued between a %s submit and viewer frames', async agent => {
+    const f = terminal(agent);
+    await f.paint('review> ');
+    // A generic shell has no pre-body renderer check. Interrupt its body-to-Enter delay.
+    const drain = agent === 'generic' ? undefined : stallRenderer(f.session);
+    const submitting = f.session.writeWithResult('first', { submitMode: 'on' });
+    if (drain) await drain.entered;
+    else await vi.waitFor(() => expect(f.writes).toEqual(['first']), { interval: 1 });
+    const ordinary = ['second', 'third'].map(text => f.session.writeWithResult(text, { submitMode: 'off' }));
+    const viewer = viewerFrames.map(key => f.session.write(key, { humanInput: true }));
+    const expected = drain ? viewerFrames : ['first', ...viewerFrames];
+    try {
+      await vi.waitFor(() => expect(f.writes).toEqual(expected), { timeout: 300, interval: 5 });
+    } finally {
+      drain?.release();
+      await Promise.all([submitting, ...ordinary, ...viewer]);
+    }
+    const withheld = { outcome: 'withheld', reason: 'other-input-arrived' };
+    expect(submitOutcome(await submitting, true)).toEqual(withheld);
+    for (const result of await Promise.all(ordinary)) {
+      expect(submitOutcome(result, true)).toEqual(withheld);
+      expect(result.inputBytes).toBe(0);
+    }
+    expect(f.writes).toEqual(expected);
+  });
+
+it('releases an ordinary OpenCode stall check to viewer frames before the drain settles', async () => {
+  const f = terminal('opencode');
+  await f.paint('review> ');
+  const drain = stallRenderer(f.session);
+  const ordinary = f.session.writeWithResult('daemon', { submitMode: 'off' });
+  await drain.entered;
+  const viewer = viewerFrames.map(key => f.session.write(key, { humanInput: true }));
+  try {
+    await vi.waitFor(() => expect(f.writes).toEqual(viewerFrames), { timeout: 300, interval: 5 });
+  } finally {
+    drain.release();
+    await Promise.all([ordinary, ...viewer]);
+  }
+  expect(submitOutcome(await ordinary, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect((await ordinary).inputBytes).toBe(0);
+  expect(f.writes).toEqual(viewerFrames);
+});
+
+it('bounds optional OpenCode stall discovery when nobody interrupts', async () => {
+  const f = terminal('opencode');
+  await f.paint('review> ');
+  const drain = stallRenderer(f.session);
+  const ordinary = f.session.writeWithResult('daemon', { submitMode: 'off' });
+  await drain.entered;
+  try {
+    await vi.waitFor(() => expect(f.writes).toEqual(['daemon']), { timeout: 3000 });
+  } finally { drain.release(); await ordinary; }
+  expect(f.writes).toEqual(['daemon']);
+});
+
+it.each(['tail', '\na second line\r'])('reports the accepted prefix when binary viewer input interrupts before %j', async tail => {
+  const f = terminal('generic');
+  const firstChunk = 'v'.repeat(1024);
+  let accepted!: () => void;
+  const started = new Promise<void>(resolve => { accepted = resolve; });
+  vi.spyOn(f.pty, 'write').mockImplementation(data => { f.writes.push(data); accepted(); });
+  const ordinary = f.session.writeWithResult(firstChunk + tail, { submitMode: 'off' });
+  await started;
+  const key = Buffer.from([3]);
+  await f.session.writeBinary(key);
+  const result = await ordinary;
+  expect(f.writes).toEqual([firstChunk, key]);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect(result.inputBytes).toBe(firstChunk.length);
+});
+
 it('gives Ctrl+C priority during a stalled pre-body drain', async () => {
   const f = terminal('codex');
   await f.paint('review> ');
