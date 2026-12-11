@@ -275,6 +275,31 @@ function finished(agent: Agent, draft: string) {
   }
 }
 
+it('audits continuing busy Antigravity mail every five minutes and delivers once idle', async () => {
+  const f = recordedSession('agy', size);
+  f.bytes(frame('agy'));
+  await f.session.snapshot();
+  const start = f.session.lastChangeAt() + 2000;
+  let elapsed = 0;
+  const mail = recordedMailbox(f.session, () => start + elapsed, { nudgeWhenBusy: 'hold' });
+  const id = mail.send();
+  const held = { action: 'nudge-held', meta: { reason: 'busy', messageIds: [id], count: 1 } };
+  for (const [ms, count] of [[0, 1], [299_999, 1], [300_000, 2], [300_000, 2], [599_999, 2], [600_000, 3]] as const) {
+    elapsed = ms;
+    await mail.tick();
+    expect(mail.audits).toEqual(Array(count).fill(held));
+    expect(f.writes).toEqual([]);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  }
+  f.bytes(finished('agy', ''));
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(finished('agy', data === '\r' ? '' : data));
+  await mail.tick();
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+});
+
 it('reselects later mail at a settled idle composer after a missing queue receipt', async () => {
   const f = recordedSession('codex', size);
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -339,7 +364,7 @@ it('clears a retained Codex draft after Tab and observes its late receipt across
   expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
 });
 
-it.each(agents)('%s delivers the staged mail once when the turn finishes just before a person types', async agent => {
+it.each(agents)('%s keeps mail separate from a reply typed as the turn finishes', async agent => {
   const f = recordedSession(agent, size);
   const mail = recordedMailbox(f.session);
   const id = mail.send();
@@ -364,6 +389,13 @@ it.each(agents)('%s delivers the staged mail once when the turn finishes just be
   expect.soft(editor).toBe(reply);
   await f.session.write('\r');
   await mail.tick();
+  if (agent === 'mimo') {
+    expect(submitted).toEqual([reply]);
+    expect(f.writes).toEqual([batch.line, '\x15', reply, '\r']);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+    expect(mail.deliveryOutcomes).toEqual([]);
+    return;
+  }
   expect(submitted).toEqual([batch.line, reply]);
   expect(f.writes).toEqual([batch.line, '\r', reply, '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
