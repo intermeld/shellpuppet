@@ -9,6 +9,8 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- A withdrawn Claude Code notice can now be cleared across wrapped rows after its Enter leaves an extra newline or invisible character. Unproved drafts stay with the person typing, and the old attempt releases its hold after ten minutes. Fixes #408.
+
 - On Windows, a session's console host now exits when the program finishes, the session is killed or the daemon stops. Each session closes its own terminal pipes, so the daemon never chooses a process to end by its start time.
 - Typing with `--enter` at a shell prompt now sends Enter and reports `submitted` before the declared agent starts, including for commands that wrap. (Fixes #398)
 - Viewer pastes retain their final Enter and reach the terminal in order before the next command. (Fixes #399)

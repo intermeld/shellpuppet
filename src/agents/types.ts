@@ -207,6 +207,8 @@ export interface AgentModule {
     queuedLine?(view: NudgeView, line: string): boolean;
     /** Which key a focused, exact mailbox draft staged during a turn can take. */
     stagedDraft?: (view: NudgeView, line: string) => 'idle' | 'queue' | 'clear' | undefined;
+    /** Editing keys for a proved post-Enter draft. Each repaint must have a shorter suffix. */
+    retainedDraft?(view: NudgeView, line: string): { suffixLength: number; erase: string } | undefined;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */

@@ -1,5 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { reading } from './reading.js';
 import { framedComposerVisible } from '../input.js';
@@ -33,6 +34,42 @@ function placeholderInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.dim);
 }
 
+function queueFooter(rows: readonly StyledLine[]): boolean {
+  return rows.length >= 1 && rows.length <= 2 && CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd()) &&
+    (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
+}
+
+/** Backspace joins the final newline. Ctrl+U then kills one visual row per key. */
+export function retainedDraft(view: NudgeView, line: string): { suffixLength: number; erase: string } | undefined {
+  const { styled, cursor } = view;
+  if (!cursor || !styled) return;
+  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
+  const last = cursor.y;
+  const top = styled[first - 1];
+  const bottom = styled[last + 1];
+  const tail = styled[last];
+  if (first < 0 || last < first || !top || !bottom || !tail || !ruleInk(top) || !ruleInk(bottom) ||
+    !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text)) || !/^─{10,}$/u.test(bottom.text)) return;
+  const footer = styled.slice(last + 2).filter(row => row.text.trim() !== '');
+  if (footer.length && !queueFooter(footer)) return;
+
+  // Remove at most one trailing invisible code point from the comparison.
+  // An extra blank row counts only at the continuation gutter, with the whole
+  // original body still independently proved above it at this viewport width.
+  const visible = tail.text.replace(/\p{Default_Ignorable_Code_Point}$/u, '');
+  const invisible = visible !== tail.text;
+  const newline = last > first && cursor.x === 2 && (visible === '' || visible === '  ');
+  if (!newline && cursor.x !== stringWidth(visible)) return;
+  const body = [...styled];
+  if (newline) body.splice(last, 1);
+  else if (invisible) body[last] = { ...tail, text: visible };
+  const proof = { ...view, rows: body.map(row => row.text), styled: body, expectedDraft: line,
+    cursor: newline ? undefined : cursor };
+  if (readiness(proof) !== 'ready') return;
+  const suffixLength = Number(invisible) + Number(newline);
+  return { suffixLength, erase: suffixLength ? '\x7f' : '\x15'.repeat(last - first + 1) };
+}
+
 export function activeUsageLimit(view: NudgeView): boolean {
   // Claude can restore a refused prompt to its editor while the active
   // usage-limit notice remains below it. A notice above the latest editor is
@@ -57,9 +94,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     // Under the lower rule Claude Code paints exactly its model line, ending in its
     // context bar and percentage, then at most one mode line in its own wording.
     // Anything else there, a panel or a choice, blocks a queued nudge.
-    queueFooter: (rows) => rows.length >= 1 && rows.length <= 2 &&
-      CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd()) &&
-      (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd())),
+    queueFooter,
     // The rule above the composer may carry the session's title in the same grey.
     ruleRows: [/^─{10,}$/u, TITLED_RULE],
     ruleInk,
