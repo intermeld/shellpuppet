@@ -2346,6 +2346,8 @@ export class Session implements WaitTarget {
   nudgeScreenRevision(): number { return this.screenRevision; }
 
   nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', suggestionBeforePaste?: string): boolean {
+    // A viewer key may have reached the PTY while its echo is still being parsed.
+    if (this.renderer.hasPendingWrites) return false;
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
     if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
