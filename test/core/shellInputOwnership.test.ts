@@ -228,6 +228,25 @@ it('withholds a shell Enter if an unrecognised screen replaces the prompt', asyn
   expect(f.writes).toEqual(['example']);
 }, 10_000);
 
+it('keeps a queued terminal report ahead of a viewer frame after the daemon Enter', async () => {
+  const f = terminal('codex', 24, 'codex');
+  await f.paint(editor('Ask Codex to do anything'));
+  let sent!: () => void;
+  const entered = new Promise<void>(resolve => { sent = resolve; });
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === 'fresh line') f.output(editor(data));
+    if (data === '\r') sent();
+  });
+  const submitting = f.session.writeWithResult('fresh line', { submitMode: 'on' });
+  await entered;
+  const report = f.session.write('\x1b[I', { terminalReport: true });
+  const viewer = f.session.write('z', { humanInput: true });
+  const [result] = await Promise.all([submitting, report, viewer]);
+  expect(result.submitRetried).toBe(false);
+  expect(f.writes).toEqual(['fresh line', '\r', '\x1b[I', 'z']);
+}, 10_000);
+
 it.each([32, 2050])('immediately delivers a %i-character bracketed paste and following viewer keys', async size => {
   const f = terminal('codex', 24, 'codex');
   await f.paint('\x1b[?2004h' + editor('Ask Codex to do anything'));
