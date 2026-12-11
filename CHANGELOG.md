@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- Waiting mail now reaches MiMo after a long answer at narrow and wide terminal sizes, and the audit repeats a continuing hold every five minutes. Fixes #400.
+- Waiting mail now reaches MiMo after a long answer at narrow and wide terminal sizes. For any session, the audit repeats a continuing mail hold every five minutes. Fixes #400.
 
 ## [0.5.17] - 2026-12-10
 
