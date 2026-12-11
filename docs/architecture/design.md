@@ -367,8 +367,6 @@ composer block during the quiet period.
 After a finished MiMo turn, the usage and shortcuts can occupy three rows at
 80 columns. The focused input can show a grey follow-up suggestion with its
 accept hint clipped. MiMo mail waits for the exact draft to appear before Enter.
-Viewer input queued after the mailbox body takes precedence. The daemon withholds
-Enter and clears its own draft only when it can still prove the exact unsent text.
 Other text is a draft. This screen judgement never overrides a pending nudge body. Plain rows
 and styled rows are the same visible viewport, and the
 terminal height is required so clipped prompt detection can use it. The core
@@ -463,7 +461,13 @@ message whom, and a clock.
   the daemon. Both limits apply across configuration changes.
   Type, the module's minimum paste delay, the submit key and bounded confirmation
   share one place in the input queue. A wait may return the message during that
-  operation. A person's next input follows it. If the exact line remains, the
+  operation. Viewer input interrupts the paste delay, renderer drain or echo wait.
+  Before the first submit key, the daemon can clear its body only if the latest
+  fully parsed frame proves the exact draft and the terminal has no answerable
+  prompt. It releases the writer to the viewer, records the hold as
+  `other-input-arrived`, and leaves the IDs waiting for the next eligible scan.
+  Scheduled prompts and typed submissions yield to the viewer in the same way.
+  If a submit key was sent and the exact line remains, the
   daemon retries its submit key and records `nudge-unconfirmed` once if the line
   stays. Later scans can retry the key while the line remains untouched.
   A batch containing a notice rechecks its selected notices in the input queue

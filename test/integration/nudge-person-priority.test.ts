@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { submitOutcome } from '../../src/core/session.js';
+import { frame, modules } from './nudge-frame.js';
+import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+
+beforeEach(() => { vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe.each(modules)('%s mailbox', agent => {
+  it.each([
+    ['text', 'x'], ['bracketed paste', '\x1b[200~two\rrows\x1b[201~'], ['raw paste', 'first\nsecond'],
+    ['Enter', '\r'], ['Escape', '\x1b'], ['Ctrl+C', '\x03'],
+  ])('yields its exact body to %s and retries on a later scan', async (_label, first) => {
+    const f = recordedSession(agent, { cols: 128, rows: 24 });
+    const paint = (body: string) => f.bytes(frame(agent, 128, 'word', body));
+    const mail = recordedMailbox(f.session);
+    const id = mail.send();
+    paint('');
+    const settled = f.settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settled;
+    let interrupt = true;
+    let viewer: Promise<unknown> | undefined;
+    f.observed.write = data => {
+      if (data === batch.line) {
+        paint(data);
+        if (interrupt) {
+          viewer = f.session['renderer'].flush().then(() => Promise.all([
+            f.session.writeBinary(Buffer.from(first)), f.session.write('next', { humanInput: true }),
+          ]));
+        }
+      } else if (data === '\x15' || data === '\r') paint('');
+    };
+    const firstScan = mail.tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    await firstScan;
+    await viewer;
+    expect(f.writes).toEqual([batch.line, '\x15', first, 'next']);
+    expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: {
+      reason: 'other-input-arrived', messageIds: [id], count: 1,
+    } });
+    expect(mail.audits.some(row => row.action === 'nudge-submitted')).toBe(false);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+
+    interrupt = false;
+    paint('');
+    await vi.advanceTimersByTimeAsync(12_000);
+    const retry = mail.tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    await retry;
+    expect(f.writes).toEqual([batch.line, '\x15', first, 'next', batch.line, '\r']);
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+  });
+});
+
+it('withholds the separate Enter chunk of a multiline terminal_type and forwards the raw viewer paste', async () => {
+  const f = recordedSession('claude', { cols: 128, rows: 24 });
+  const body = 'a'.repeat(1022) + '\nb';
+  const paste = '\x1b[200~' + 'é'.repeat(1100) + '\r\n\x1b[201~';
+  let viewer: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data === body) viewer = f.session.write(paste, { humanInput: true });
+  };
+  const delivery = f.session.writeWithResult(body, { submitMode: 'on' });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(submitOutcome(await delivery, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  await viewer;
+  expect(f.writes).toEqual([body, paste]);
+});
+
+describe.each(['mailbox', 'parent notice', 'schedule', 'terminal_type'] as const)('%s with a stalled renderer drain', path => {
+  it.each(['exact', 'edited', 'prompt'] as const)('releases the viewer while the frame is %s', async kind => {
+    const f = recordedSession('claude', { cols: 128, rows: 24 });
+    const paint = (body: string) => f.bytes(frame('claude', 128, 'word', body));
+    const mail = recordedMailbox(f.session);
+    if (path === 'parent notice') {
+      mail.mailbox.register({ kind: 'session', id: 'child', name: 'child' });
+      mail.mailbox.send('child', f.session.id, 'notice', undefined, { recipient: f.session.id,
+        notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
+      mail.queue();
+    } else if (path === 'mailbox') mail.send();
+    const isMail = path === 'mailbox' || path === 'parent notice';
+    const body = isMail ? buildNudgeBatch(mail.mailbox.waitingNudges(f.session.id, 'typed')).line : 'scheduled reminder';
+    paint('');
+    const settled = f.settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settled;
+    const renderer = f.session['renderer'];
+    const flush = renderer.flush.bind(renderer);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let inDrain = false;
+    const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => {
+      if (!f.writes.length) return flush();
+      inDrain = true;
+      return blocked;
+    });
+    f.observed.write = data => {
+      if (data !== body) return;
+      if (kind === 'prompt') f.bytes(frame('claude', 128, 'word', body) +
+        '\x1b[8;1HDo you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n Enter to confirm · Esc to cancel');
+      else paint(kind === 'exact' ? body : body + ' my edit');
+    };
+    const delivery = isMail ? mail.tick() : path === 'schedule' ? mail.due() :
+      f.session.writeWithResult(body, { submitMode: 'on' }).then(result => submitOutcome(result, true));
+    try {
+      await vi.advanceTimersByTimeAsync(155);
+      expect(inDrain).toBe(true);
+      if (kind === 'prompt') expect(f.session.answerablePrompt(f.session.getScreen())).toBeTruthy();
+      const viewer = f.session.write('person', { humanInput: true });
+      // The renderer never releases this drain during the assertion.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.writes).toEqual([body, ...(kind === 'exact' ? ['\x15'] : []), 'person']);
+      await viewer;
+    } finally {
+      release();
+      drain.mockRestore();
+      await vi.advanceTimersByTimeAsync(6000);
+      await delivery;
+    }
+    const result = await delivery;
+    if (isMail) {
+      const inbox = mail.mailbox.inbox(f.session.id, { markRead: false });
+      expect(inbox).toMatchObject([{ state: 'waiting' }]);
+      expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: {
+        reason: 'other-input-arrived', messageIds: [inbox[0]!.id], count: 1,
+      } });
+    }
+    if (path === 'terminal_type') expect(result).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+    if (path === 'schedule') expect(result).toMatchObject({ outcome: 'aborted', reason: 'other-input-arrived' });
+  });
+});

@@ -192,11 +192,12 @@ it('cancels direct Enter as soon as a large viewer paste is queued', async () =>
   const f = fixture(80, data => { if (data === line) void f.paint(line); });
   await f.paint('');
   const submit = f.session.writeWithResult(line, { submitMode: 'on' });
-  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  await vi.waitFor(() => expect(f.writes).toEqual([line]));
+  await f.session['renderer'].flush();
   const viewerPaste = f.session.write(paste, { humanInput: true });
   expect((await submit).submitted).toBe(false);
   await viewerPaste;
-  expect(f.writes).toEqual([line, paste.slice(0, 1_024), paste.slice(1_024)]);
+  expect(f.writes).toEqual([line, '\x15', paste]);
 }, 10_000);
 
 it('keeps direct Enter before a queued tool write and binary terminal report', async () => {
@@ -208,7 +209,8 @@ it('keeps direct Enter before a queued tool write and binary terminal report', a
   });
   await f.paint('');
   const submit = f.session.writeWithResult(line, { submitMode: 'on' });
-  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  await vi.waitFor(() => expect(f.writes).toEqual([line]));
+  await f.session['renderer'].flush();
   const tool = f.session.write('tool');
   const report = f.session.writeBinary(mouse, { terminalReport: true });
   await submit;
@@ -224,31 +226,32 @@ it.each([
   const f = fixture(80, data => { if (data === line) void f.paint(line); });
   await f.paint('');
   const submit = f.session.writeWithResult(line, { submitMode: 'on' });
-  await vi.waitFor(() => expect(f.session['inputHoldForSubmit']).toBe(true));
+  await vi.waitFor(() => expect(f.writes).toEqual([line]));
+  await f.session['renderer'].flush();
   const viewerPaste = f.session.write(paste, { humanInput: true });
   const laterKey = binary ? f.session.writeBinary(Buffer.from(key)) : f.session.write(key, { humanInput: true });
   expect((await submit).submitted).toBe(false);
   await Promise.all([viewerPaste, laterKey]);
-  expect(f.writes).toEqual([line, paste.slice(0, 1_024), paste.slice(1_024), key]);
+  expect(f.writes).toEqual([line, '\x15', paste, key]);
 }, 10_000);
 
 it.each(['text', 'binary'] as const)('passes a person\'s %s key immediately during a submit check', async (kind) => {
   const line = 'd'.repeat(350);
   const f = fixture(80, data => {
     if (data === line) void f.paint(line);
-    if (data === 'x') void f.paint(line + 'x');
+    if (data === '\x15') void f.paint('');
+    if (data === 'x') void f.paint('x');
   });
   await f.paint('');
   const submit = f.session.writeWithResult(line, { submitMode: 'on' });
   await vi.waitFor(() => expect(f.writes).toEqual([line]));
-  let submitSettled = false;
-  void submit.finally(() => { submitSettled = true; });
+  await f.session['renderer'].flush();
   if (kind === 'text') await f.session.write('x', { humanInput: true });
   else await f.session.writeBinary(Buffer.from('x'));
-  expect(submitSettled).toBe(false);
-  expect(f.writes).toEqual([line, 'x']);
+  expect(f.writes).toEqual([line, '\x15', 'x']);
   const result = await submit;
   expect(result.submitted).toBe(false);
-  expect(f.writes).toEqual([line, 'x']);
+  expect(f.writes).toEqual([line, '\x15', 'x']);
+  await f.session['renderer'].flush();
   expect(f.session.nudgeReadyWithLine(line)).toBe(false);
 }, 10_000);

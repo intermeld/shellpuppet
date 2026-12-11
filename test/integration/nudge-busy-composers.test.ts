@@ -52,15 +52,24 @@ it.each(agents)('%s submits once and marks only the line seen in the queue', asy
   f.session.nudgeState(f.session.lastChangeAt());
   const key = agent === 'codex' ? '\t' : '\r';
   f.observed.write = data => f.bytes(data === key ? frame(agent, '', 'an earlier message') : frame(agent, data));
-  await mail.tick();
-  expect(f.writes).toEqual([batch.line, key]);
-  expect(state()).toBe('waiting');
-  await mail.tick();
-  expect(f.writes).toEqual([batch.line, key]);
-  f.bytes(frame(agent, '', batch.line));
-  await mail.tick();
-  expect(state()).toBe('nudged');
-  expect(mail.audits).toContainEqual({ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } });
+  // Keep the paste delay and its receipt deadline on the same test clock.
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const tick = async () => {
+    const delivery = mail.tick();
+    await vi.advanceTimersByTimeAsync(2500);
+    await delivery;
+  };
+  try {
+    await tick();
+    expect(f.writes).toEqual([batch.line, key]);
+    expect(state()).toBe('waiting');
+    await tick();
+    expect(f.writes).toEqual([batch.line, key]);
+    f.bytes(frame(agent, '', batch.line));
+    await tick();
+    expect(state()).toBe('nudged');
+    expect(mail.audits).toContainEqual({ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } });
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(agents)('%s holds a personal draft, a dialog and wake-up only delivery', async agent => {
@@ -100,7 +109,7 @@ it('uses the queue hint while an answer streams without a work line', async () =
   expect(f.writes).toEqual([batch.line, '\t']);
 });
 
-it.each(agents)('%s cleans up a busy write after its renderer misses the submit deadline', async agent => {
+it.each(agents)('%s releases viewer input while a busy draft cannot be proved', async agent => {
   const f = recordedSession(agent, size);
   const mail = recordedMailbox(f.session);
   const id = mail.send();
@@ -130,14 +139,14 @@ it.each(agents)('%s cleans up a busy write after its renderer misses the submit 
   try {
     const delivery = mail.tick();
     await vi.advanceTimersByTimeAsync(agent === 'codex' ? 2100 : 650);
-    expect.soft(f.writes).toEqual([batch.line]);
+    expect.soft(f.writes).toEqual([batch.line, reply]);
     held = false;
     release();
     await vi.advanceTimersByTimeAsync(3000);
     await delivery;
     await person;
-    expect.soft(editor).toBe(reply);
-    expect(f.writes).toEqual([batch.line, '\x15', reply]);
+    expect(editor).toBe(batch.line + reply);
+    expect(f.writes).toEqual([batch.line, reply]);
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
     expect(mail.deliveryOutcomes).toEqual([]);
   } finally { held = false; release(); drain.mockRestore(); vi.useRealTimers(); }
@@ -168,8 +177,8 @@ it.each(agents)('%s releases person input and audits once when the editor stays 
     const delivery = mail.tick();
     await vi.advanceTimersByTimeAsync(6000);
     expect.soft(f.writes).toEqual([batch.line, 'x']);
-    expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge-aborted', meta: { reason: 'cleanup-timeout',
-      messageIds: [id], count: 1, pendingBody: true, submitSent: false, typedChars: batch.line.length } }]);
+    expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { reason: 'other-input-arrived',
+      messageIds: [id], count: 1 } });
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
     await delivery;
     await person;
@@ -187,7 +196,7 @@ it.each(agents)('%s clears its busy draft if delivery changes to wake-up only af
     if (data !== batch.line) return;
     f.bytes(frame(agent, data));
     queue = false;
-    person = f.session.writeBinary(Buffer.from('x'));
+    person = f.session['renderer'].flush().then(() => f.session.writeBinary(Buffer.from('x')));
   };
   const result = await f.session.deliverMailNudge(batch, Date.now, undefined, undefined, () => queue);
   await person;
@@ -205,7 +214,7 @@ it('clears only the accepted prefix after an interrupted chunked busy paste', as
   f.observed.write = data => {
     if (data.length < 2) return;
     f.bytes(frame('codex', data));
-    person = f.session.writeBinary(Buffer.from('z'));
+    person = f.session['renderer'].flush().then(() => f.session.writeBinary(Buffer.from('z')));
   };
   const delivery = f.session.deliverMailNudge({ ...batch, line }, Date.now, () => { throw new Error('interrupted'); });
   await expect(delivery).rejects.toMatchObject({ typedChars: 1024 });
@@ -231,7 +240,7 @@ it('clears the exact unsubmitted streaming draft before releasing input and retr
     if (data === '\x15') editor = '';
     else editor += data;
     f.bytes(stream(editor).replace('  tab to queue message', '  ? for shortcuts'));
-    if (data === batch.line) person = f.session.write(reply, { humanInput: true });
+    if (data === batch.line) person = f.session['renderer'].flush().then(() => f.session.write(reply, { humanInput: true }));
   };
   await mail.tick();
   await person;
@@ -344,7 +353,7 @@ it('clears a retained Codex draft after Tab and observes its late receipt across
   f.observed.write = data => {
     if (data === '\t') {
       f.bytes(finished('codex', editor));
-      person = f.session.write(reply, { humanInput: true });
+      person = f.session['renderer'].flush().then(() => f.session.write(reply, { humanInput: true }));
     } else if (data === batch.line) {
       editor += data;
       f.bytes(frame('codex', editor));
@@ -381,7 +390,7 @@ it.each(agents)('%s keeps mail separate from a reply typed as the turn finishes'
     else editor += data;
     if (data === batch.line) {
       f.bytes(finished(agent, editor));
-      person = f.session.write(reply, { humanInput: true });
+      person = f.session['renderer'].flush().then(() => f.session.write(reply, { humanInput: true }));
     } else f.bytes(finished(agent, editor));
   };
   await mail.tick();
@@ -389,17 +398,10 @@ it.each(agents)('%s keeps mail separate from a reply typed as the turn finishes'
   expect.soft(editor).toBe(reply);
   await f.session.write('\r');
   await mail.tick();
-  if (agent === 'mimo') {
-    expect(submitted).toEqual([reply]);
-    expect(f.writes).toEqual([batch.line, '\x15', reply, '\r']);
-    expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
-    expect(mail.deliveryOutcomes).toEqual([]);
-    return;
-  }
-  expect(submitted).toEqual([batch.line, reply]);
-  expect(f.writes).toEqual([batch.line, '\r', reply, '\r']);
-  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
-  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(submitted).toEqual([reply]);
+  expect(f.writes).toEqual([batch.line, '\x15', reply, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  expect(mail.deliveryOutcomes).toEqual([]);
 });
 
 it.each([
