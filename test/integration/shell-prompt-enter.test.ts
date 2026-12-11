@@ -81,8 +81,10 @@ it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter b
       expect(session['bracketedPaste']).toBe(false);
       viewer.ws.send(paste);
       await eventually(() => writes.mock.calls.length > 0);
-      await session.writeWithResult(command, { submitMode: 'on' });
-      expect(writes.mock.calls.map(([data]) => data)).toEqual([paste, command, '\r']);
+      const written = await session.writeWithResult(command, { submitMode: 'on' });
+      expect(writes.mock.calls.map(([data]) => data), JSON.stringify({
+        message: written.message, before: written.before, after: session.getScreen(),
+      })).toEqual([paste, command, '\r']);
       await eventually(() => existsSync(join(td.home, 'paste.txt')));
     } finally { viewer.close(); }
   });
