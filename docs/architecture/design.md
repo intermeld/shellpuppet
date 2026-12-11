@@ -749,6 +749,11 @@ Viewer input interrupts the renderer wait before the body and the echo wait
 after it. In the first case the daemon withholds the whole write. In the
 second it leaves the body in place and withholds Enter. Both cases record
 `other-input-arrived`. The viewer writer delivers the person's frames in order.
+An ordinary daemon write also yields to a viewer frame. The session discards
+queued daemon input and any unwritten suffix of the active write, since replay
+could append it to the person's draft. The input reply and audit report
+`withheld`, `other-input-arrived` and the accepted character count. Optional
+stall discovery waits up to two seconds for the renderer when nobody interrupts.
 For a single typed line with Enter, the resolved agent module supplies a
 submit key and timing. The session writes the body first, then waits for a
 readable composer to paint the exact line or a recognised paste placeholder

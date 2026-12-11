@@ -73,7 +73,7 @@ interface PromptFrame {
 
 // Only the serialised daemon writer observes this cancellation. The viewer's
 // bytes still use the same FIFO as every other PTY write.
-class PersonInputQueued extends Error {}
+export class PersonInputQueued extends Error {}
 
 type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pending' |
   'nudge-expired' | 'nudge-pending-stale' | 'nudge-clear-sent' | 'nudge-released';
@@ -311,7 +311,15 @@ export interface TypedWriteResult {
   submitApplied?: boolean;
   plainSubmitSent?: boolean;
   inputBytes?: number;
+  /** An ordinary daemon write yielded before all its characters reached the PTY. */
+  writeWithheld?: 'other-input-arrived';
   warning?: string;
+}
+
+/** Raw and key callers have no structured result in which to report a withheld write. */
+function requireCompleteWrite(result: TypedWriteResult): TypedWriteResult {
+  if (result.writeWithheld) throw new PersonInputQueued(result.message);
+  return result;
 }
 
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
@@ -321,6 +329,7 @@ const otherInputArrived = 'Other input arrived after the typed text; Enter was n
 
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
 export function submitOutcome(written: TypedWriteResult, honest = false) {
+  if (written.writeWithheld) return { outcome: 'withheld', reason: written.writeWithheld } as const;
   if (written.plainSubmitSent) return { outcome: 'submitted' } as const;
   // The legacy positive field is a screen inference, not a correlated acceptance event.
   if (!honest && written.submitted === true) return { outcome: 'submitted' } as const;
@@ -1461,7 +1470,7 @@ export class Session implements WaitTarget {
    * hands us for a clipboard drop) could land *between* an earlier write's
    * chunks and interleave two inputs into gibberish. Making that ordering the
    * caller's problem would be a trap; the queue keeps writes in call order,
-   * as a synchronous write would. A viewer frame interrupts a daemon's submit waits
+   * as a synchronous write would. A viewer frame cancels outstanding daemon input
    * so the writer releases the slot before that frame is applied.
    *
    * Resolves with the screen as it was rendered just before this input went
@@ -1472,7 +1481,7 @@ export class Session implements WaitTarget {
    * including for the rest of a chunked write it fails part-way through.
    */
   write(data: string, options: { terminalReport?: boolean; humanInput?: boolean } = {}): Promise<string> {
-    return this.writeWithResult(data, { ...options, kind: 'raw' }).then((result) => result.before);
+    return this.writeWithResult(data, { ...options, kind: 'raw' }).then(result => requireCompleteWrite(result).before);
   }
 
   /** Queue raw terminal bytes without applying text paste or submit rules. */
@@ -1569,8 +1578,12 @@ export class Session implements WaitTarget {
       }, true);
     }
     const chunkedEnter = !options.terminalReport && data.length > WRITE_CHUNK_CHARS && data.endsWith('\r');
-    const delayedSubmit = !options.humanInput && (this.delayedSubmission(data) || chunkedEnter || submitMode === 'on' ||
+    const submitsText = !options.humanInput && (this.delayedSubmission(data) || submitMode === 'on' ||
       (submitMode === 'auto' && this.autoSubmitEligible()));
+    // A multiline raw frame ending in Enter reserves submit ordering, but can
+    // still be interrupted between chunks and must report its accepted prefix.
+    const delayedSubmit = submitsText || (!options.humanInput && chunkedEnter);
+    const ordinary = !submitsText && !options.humanInput && !options.terminalReport && data.length > 0;
     if (delayedSubmit) this.submissionsQueued++;
     const run = async () => {
       if (submitMode === 'auto') this.refuseIfEnded();
@@ -1579,30 +1592,39 @@ export class Session implements WaitTarget {
         (submitMode === 'auto' && this.autoSubmitEligible()) ? '\r' : '');
       result.submitApplied = effective !== data;
       result.inputBytes = effective.length;
+      let pasteText = effective;
       const submit = this.agentModule?.input?.submit;
       if (options.kind === 'enter' && performance.now() < this.pasteWindowEnd) {
         result.warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
       }
+      let acceptedChars = 0;
       try {
+        if (ordinary) this.submitGuard?.signal.throwIfAborted();
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on',
-            humanInput: options.humanInput })) ?? '';
+            humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
         result.before = this.renderer.snapshot().screen;
-        result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
+        if (ordinary) {
+          result.writeWithheld = 'other-input-arrived';
+          result.inputBytes = acceptedChars;
+          pasteText = effective.slice(0, acceptedChars);
+          result.message = acceptedChars === 0 ? interruptedBeforeBody :
+            `Viewer input arrived after ${String(acceptedChars)} characters were written. The remaining text was withheld.`;
+        } else result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
       }
       if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
-        (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key)) {
-        this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(effective));
+        (options.kind === undefined || options.humanInput) && pasteText.length > 0 && !pasteText.endsWith(submit.key)) {
+        this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(pasteText));
       }
       if (result.submitted === true && !result.plainSubmitSent) this.recentInputUntil = 0;
       return result;
     };
     const queued = this.queueInput(async () => {
-      try { return delayedSubmit ? await this.withSubmitGuard(run) : await run(); }
+      try { return delayedSubmit || ordinary ? await this.withSubmitGuard(run) : await run(); }
       finally { if (delayedSubmit) this.submissionsQueued--; }
     }, person);
     const writerTail = this.writeChain;
@@ -1643,7 +1665,7 @@ export class Session implements WaitTarget {
   }
 
   async writeEnter(): Promise<string | undefined> {
-    return (await this.writeWithResult('\r', { kind: 'enter' })).warning;
+    return requireCompleteWrite(await this.writeWithResult('\r', { kind: 'enter' })).warning;
   }
 
   /** The stored command precedes ShellPuppet's own one-shot shell wrapper. */
@@ -2472,15 +2494,17 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail }: {
+    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail, onInputAccepted }: {
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
       suggestionBeforePaste?: string;
       humanInput?: boolean;
+      onInputAccepted?: (chars: number) => void;
     } = {}): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
+      onInputAccepted?.(chunk.length);
       if (hasInput(chunk.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
     };
     const nudge = nudgeKey !== undefined;
@@ -2498,7 +2522,10 @@ export class Session implements WaitTarget {
     }
     // Optional stall discovery can use an applied frame. It must not hold a viewer key.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
-      if (!humanInput && !this.unconfirmedNudge && !typedSubmit) await this.waitForSubmit(this.renderer.flush());
+      if (!humanInput && !this.unconfirmedNudge && !typedSubmit) {
+        await this.renderedBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+        this.submitGuard?.signal.throwIfAborted();
+      }
       if (!this.renderer.hasPendingWrites && this.stallInk?.possible) this.refreshStall();
     }
     if (ready !== undefined) {

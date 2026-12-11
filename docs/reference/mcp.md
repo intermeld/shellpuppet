@@ -28,6 +28,11 @@ legacy `submitted` field is true. An empty composer, busy hint,
 transcript echo or title change does not prove acceptance. Check the session
 before resending an unconfirmed line. `verified` describes text visibility.
 
+Viewer input can also interrupt `terminal_type` with submit off. The reply
+reports `withheld` with reason `other-input-arrived`. Its `bytes` field uses
+the usual character count and covers only the prefix already written. A queued
+write reports zero. The daemon discards the remaining text.
+
 An older daemon refuses omitted submit before writing anything. Explicit true
 uses the old encoded carriage return and reporting marker, including the
 exact-size fallback; explicit false uses the old body. The older MCP reply
