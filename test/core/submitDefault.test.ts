@@ -48,13 +48,26 @@ describe('marked submit policy', () => {
   it('keeps viewer keys in order around an explicit shell submit', async () => {
     const f = fixture('pwsh', 'codex', true, 'yz');
     await f.paint('PS D:\\work> ');
-    await Promise.all([
+    const [, submitted] = await Promise.all([
+      f.session.write('x', { humanInput: true }),
+      f.session.writeWithResult('yz', { submitMode: 'on' }),
+    ]);
+    await Promise.all(['1', '2'].map(key => f.session.write(key, { humanInput: true })));
+    expect(submitOutcome(submitted, true)).toEqual({ outcome: 'submitted' });
+    expect(f.writes).toEqual(['x', 'yz', '\r', '1', '2']);
+  });
+
+  it('withholds a queued shell submit when later viewer keys are already waiting', async () => {
+    const f = fixture('pwsh', 'codex', true, 'yz');
+    await f.paint('PS D:\\work> ');
+    const [, withheld] = await Promise.all([
       f.session.write('x', { humanInput: true }),
       f.session.writeWithResult('yz', { submitMode: 'on' }),
       f.session.write('1', { humanInput: true }),
       f.session.write('2', { humanInput: true }),
     ]);
-    expect(f.writes).toEqual(['x', 'yz', '\r', '1', '2']);
+    expect(f.writes).toEqual(['x', '1', '2']);
+    expect(submitOutcome(withheld, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
   });
 
   it('passes through bracket markers already sent by a viewer', async () => {

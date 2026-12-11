@@ -965,6 +965,8 @@ export class Session implements WaitTarget {
   private nudgeComposerSince = 0;
   private submissionsQueued = 0;
   private submitGuard?: AbortController;
+  /** Queue position of a typed write that has sent Enter and is only checking its repaint. */
+  private confirmingTypedWrite?: Promise<void>;
   /** Queued human input; terminal reports keep FIFO order but never cancel Enter. */
   private queuedHumanInputFrames = 0;
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
@@ -1489,10 +1491,13 @@ export class Session implements WaitTarget {
     }, !terminalReport && data.length > 0);
   }
 
-  private queueInput<T>(write: () => T | Promise<T>, humanInput = false): Promise<T> {
+  private async queueInput<T>(write: () => T | Promise<T>, humanInput = false): Promise<T> {
     if (humanInput) {
-      this.queuedHumanInputFrames++;
       this.submitGuard?.abort(new PersonInputQueued());
+      // After Enter the guard cancels any retry. Apply the viewer's verbatim frame
+      // synchronously only when no intervening writer has reserved the next slot.
+      if (this.confirmingTypedWrite === this.writeChain) return write();
+      this.queuedHumanInputFrames++;
     }
     const queued = this.writeChain.then(async () => {
       try { return await write(); }
@@ -1581,13 +1586,13 @@ export class Session implements WaitTarget {
       try {
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          { onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on',
+          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on',
             humanInput: options.humanInput })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
         result.before = this.renderer.snapshot().screen;
-        result.message = interruptedBeforeBody;
+        result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
       }
       if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
         (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key)) {
@@ -1596,10 +1601,12 @@ export class Session implements WaitTarget {
       if (result.submitted === true && !result.plainSubmitSent) this.recentInputUntil = 0;
       return result;
     };
-    return this.queueInput(async () => {
-      try { return delayedSubmit && !person ? await this.withSubmitGuard(run) : await run(); }
+    const queued = this.queueInput(async () => {
+      try { return delayedSubmit ? await this.withSubmitGuard(run) : await run(); }
       finally { if (delayedSubmit) this.submissionsQueued--; }
     }, person);
+    const writerTail = this.writeChain;
+    return queued;
   }
 
   /** Only called from the head of the serial write queue. */
@@ -1607,7 +1614,10 @@ export class Session implements WaitTarget {
     this.submitGuard = new AbortController();
     if (this.queuedHumanInputFrames) this.submitGuard.abort(new PersonInputQueued());
     try { return await run(); }
-    finally { this.submitGuard = undefined; }
+    finally {
+      this.confirmingTypedWrite = undefined;
+      this.submitGuard = undefined;
+    }
   }
 
   private async waitForSubmit<T>(pending: Promise<T>): Promise<T> {
@@ -2438,7 +2448,8 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput }: {
+    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail }: {
+      writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
       suggestionBeforePaste?: string;
@@ -2634,6 +2645,7 @@ export class Session implements WaitTarget {
         this.writePty(key);
         onAccepted(key);
         if (!nudge) {
+          this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(body, key, queuedWriteVersion,
               typedDraftSeen, beforeSubmitScreen, wasBusy, placeholdersBefore)
