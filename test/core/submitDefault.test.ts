@@ -9,7 +9,7 @@ import { Session, submitOutcome } from '../../src/core/session.js';
 const sessions: Session[] = [];
 const line = 'Reply with the word ok.';
 
-function fixture(command: string, agent: string, shell = false, echo = false, platform: 'linux' | 'win32' = 'linux') {
+function fixture(command: string, agent: string, shell = false, echo: boolean | string = false, platform: 'linux' | 'win32' = 'linux') {
   let exit!: (event: { exitCode: number }) => void;
   let output!: (data: string) => void;
   const writes: string[] = [];
@@ -17,7 +17,8 @@ function fixture(command: string, agent: string, shell = false, echo = false, pl
     pid: 0, cols: 80, rows: 24, process: 'fixture', handleFlowControl: false,
     onData(listener) { output = listener; return { dispose() {} }; },
     onExit(listener) { exit = listener; return { dispose() {} }; },
-    write(data: string) { writes.push(data); if (echo) output(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
+    write(data: string) { writes.push(data); if (echo === true || echo === data) output(data); },
+    resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
   const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform, spawn: () => pty });
   sessions.push(session);
@@ -45,7 +46,7 @@ describe('marked submit policy', () => {
     }, 10_000);
 
   it('keeps viewer keys in order around an explicit shell submit', async () => {
-    const f = fixture('pwsh', 'codex', true);
+    const f = fixture('pwsh', 'codex', true, 'yz');
     await f.paint('PS D:\\work> ');
     await Promise.all([
       f.session.write('x', { humanInput: true }),
@@ -65,7 +66,7 @@ describe('marked submit policy', () => {
   });
 
   it('checks the draft once Codex paints its composer in the shell and keeps auto off', async () => {
-    const f = fixture('pwsh', 'codex', true);
+    const f = fixture('pwsh', 'codex', true, 'codex');
     await f.paint('PS D:\\work> ');
     await f.session.writeWithResult('codex', { submitMode: 'on' });
     await f.paint('\x1b[2J\x1b[H› Ask Codex to do anything\r\n\r\n  ? for shortcuts\x1b[1;3H');
@@ -134,7 +135,7 @@ describe('marked submit policy', () => {
   }, 10_000);
 
   it('holds mailbox input after a viewer key and a successful shell launch', async () => {
-    const f = fixture('pwsh', 'codex', true);
+    const f = fixture('pwsh', 'codex', true, 'codex');
     await f.paint('PS D:\\work> ');
     await f.session.write(' ', { humanInput: true });
     const written = await f.session.writeWithResult('codex', { submitMode: 'on' });
