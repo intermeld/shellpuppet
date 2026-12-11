@@ -22,7 +22,7 @@ const holdSnapshot = `(() => {
 
 it('recognises replayed waits, handles a missed clear, and restores a provider stall', async context => {
   if (!browser) { context.skip(); return; }
-  const result = await withNoticePage(browser, 'viewer', async ({ evaluate }, ids, input, listSessions) => {
+  const result = await withNoticePage(browser, 'viewer', async ({ evaluate }, ids, { input, listSessions }) => {
     await evaluate(`window.id = ${JSON.stringify(ids[0])}; void Object.assign(window, parts(id))`);
     const beforeParse = await evaluate("!alert.hidden && alert.textContent.includes('Allow once') && alert.getBoundingClientRect().top === stack.parentElement.getBoundingClientRect().top + stack.clientTop");
     await evaluate('releaseSnapshot(); button.click(); window.firstSince = socket.prompt.since; socket.close()');
@@ -125,7 +125,7 @@ it.for(['viewer', 'dashboard'])('%s avoids layout reads during output and after 
 for (const rows of [24, 150]) for (const ended of [false, true]) {
   it(`places the ${ended ? 'ended' : 'live'} pane on Pop out and reattachment at 80x${String(rows)}`, async context => {
     if (!browser) { context.skip(); return; }
-    const result = await withNoticePage(browser, 'dashboard', async ({ evaluate, send, openPage }, ids, input) => {
+    const result = await withNoticePage(browser, 'dashboard', async ({ evaluate, send, openPage }, ids, { input }) => {
       const id = JSON.stringify(ids[0]);
       await evaluate(`window.original = streams.get(${id}); parts(${id}).button.click()`);
       if (ended) {
