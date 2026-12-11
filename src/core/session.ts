@@ -313,6 +313,7 @@ export interface TypedWriteResult {
 }
 
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
+const shellEchoTimeout = 'Timed out waiting for the complete shell echo. Enter was withheld.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
@@ -322,6 +323,7 @@ export function submitOutcome(written: TypedWriteResult, honest = false) {
   if (!honest && written.submitted === true) return { outcome: 'submitted' } as const;
   if (written.submitted === false && !written.submitRetried) {
     if (written.message === lineNotSeen) return { outcome: 'withheld', reason: 'line-not-seen' } as const;
+    if (written.message === shellEchoTimeout) return { outcome: 'withheld', reason: 'shell-echo-timeout' } as const;
     if (written.message === otherInputArrived) return { outcome: 'withheld', reason: 'other-input-arrived' } as const;
   }
   return { outcome: 'unconfirmed' } as const;
@@ -2522,30 +2524,32 @@ export class Session implements WaitTarget {
         }
         if (explicitModule && !readableComposer) {
           const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
-          let drained: number | undefined;
-          do {
-            drained = await this.flushOutputBefore(deadline);
-          } while (drained !== undefined && (drained !== this.outputVersion || this.renderer.hasPendingWrites));
-          if (this.inputVersion !== bodyInputVersion) {
-            onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
-            return screen;
-          }
-          if (drained === undefined) {
-            onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
-            return screen;
-          }
-          // The original prompt was checked before typing. Only its own echo can be
-          // excluded from prompt detection. Any independent change needs draft proof.
-          if (echo && /(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd()) &&
-            echo.matches() && !this.agentInterfaceVisible(explicitModule)) {
-            this.refuseIfInputFailed();
-            this.refuseIfEnded();
-            this.submitGuard?.signal.throwIfAborted();
-            this.writePty(key);
-            onAccepted(key);
-            onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
-            if (this.scheduleDraft !== null) this.pendingTurnSubmitted = true;
-            return screen;
+          const shellEcho = echo && /(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd()) ? echo : undefined;
+          for (;;) {
+            const drained = await this.flushOutputBefore(deadline);
+            if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
+              onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
+              return screen;
+            }
+            if (drained === undefined) {
+              onTypedSubmit?.({ submitted: false, submitRetried: false, message: shellEcho ? shellEchoTimeout : lineNotSeen });
+              return screen;
+            }
+            if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
+            // An independent repaint or a foreground agent needs its own draft proof.
+            const state = shellEcho?.read();
+            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule)) break;
+            if (state === 'complete') {
+              this.refuseIfInputFailed();
+              this.refuseIfEnded();
+              this.submitGuard?.signal.throwIfAborted();
+              this.writePty(key);
+              onAccepted(key);
+              onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
+              if (this.scheduleDraft !== null) this.pendingTurnSubmitted = true;
+              return screen;
+            }
+            await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, deadline - performance.now()));
           }
           // A newly opened agent must show the body we already sent.
           readableComposer = true;

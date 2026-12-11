@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import type { Session } from '../../src/core/session.js';
-import { api, connectWs, eventually, interactiveShell, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { api, connectWs, eventually, interactiveShell, makeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 it('runs short and wrapping shell commands with CLI --enter and audits each submission', async () => {
   const td = await startTestDaemon();
@@ -37,7 +38,8 @@ it('runs short and wrapping shell commands with CLI --enter and audits each subm
 });
 
 async function withPowerShell(prompt: string, check: (td: TestDaemon, session: Session) => Promise<void>) {
-  const td = await startTestDaemon();
+  const home = makeTempHome();
+  const td = await startTestDaemon({ home, audit: createAuditor(home) });
   try {
     const started = await api(td.port, td.token, '/sessions', { body: {
       command: 'pwsh', shell: false, agent: 'codex', cwd: td.home, cols: 80, rows: 24, openViewer: false,
@@ -50,6 +52,24 @@ async function withPowerShell(prompt: string, check: (td: TestDaemon, session: S
     await check(td, session);
   } finally { await td.stop(); }
 }
+
+it.runIf(process.platform === 'win32')('withholds and audits Enter when a shell handoff produces no echo', async () => {
+  await withPowerShell('review> ', async (td, session) => {
+    // Record the PTY writes while the last shell frame stays on screen.
+    const writes = vi.spyOn(session['pty'], 'write').mockImplementation(() => {});
+    const reply = await api(td.port, td.token, '/sessions/' + session.id + '/input', {
+      body: { data: 'launch' }, headers: { 'x-shellpuppet-submit': 'on' },
+    });
+    expect(reply.status).toBe(200);
+    const withheld = { outcome: 'withheld', reason: 'shell-echo-timeout' };
+    const records = readFileSync(auditLogPath(td.home), 'utf8').trimEnd().split('\n')
+      .map(line => JSON.parse(line) as { action: string; session?: string; meta?: Record<string, unknown> });
+    expect({
+      writes: writes.mock.calls.map(([data]) => data),
+      response: reply.body, audit: records.find(record => record.action === 'input' && record.session === session.id)?.meta,
+    }).toMatchObject({ writes: ['launch'], response: withheld, audit: { submitMode: 'on', ...withheld } });
+  });
+});
 
 it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter before a PowerShell command', async () => {
   await withPowerShell('review> ', async (td, session) => {

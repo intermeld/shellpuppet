@@ -8,7 +8,7 @@ const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const sessions: Session[] = [];
 
-function terminal(agent: string, rows = 24, command = 'pwsh') {
+function terminal(agent: string, rows = 24, command = 'pwsh', platform: 'linux' | 'win32' = 'win32') {
   let output!: (value: string) => void;
   const writes: string[] = [];
   const pty = {
@@ -17,7 +17,7 @@ function terminal(agent: string, rows = 24, command = 'pwsh') {
     onExit() { return { dispose() {} }; },
     write(data: string) { writes.push(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('s1', { command, agent, rows, cols: 80 }, { platform: 'win32', spawn: () => pty });
+  const session = new Session('s1', { command, agent, rows, cols: 80, shell: true }, { platform, spawn: () => pty });
   sessions.push(session);
   return { session, writes, pty, output,
     paint: async (value: string) => { output(value); await session['renderer'].flush(); } };
@@ -96,15 +96,47 @@ it('keeps an independently painted prompt after the shell echoes the body', asyn
   expect(f.writes).toEqual([body]);
 }, 10_000);
 
-it('recognises only the shell echo when an Enter hint wraps across rows', async () => {
+it('waits for the rest of a wrapped shell echo before sending Enter', async () => {
   const f = terminal('codex', 10);
   const body = 'echo ' + 'a'.repeat(780) + ' Press enter to continue';
   await f.paint('old output\r\nreview> ');
-  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => { f.writes.push(data); f.output(data); });
-  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  const screensAtEnter: string[] = [];
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === '\r') screensAtEnter.push(f.session.getScreen().replaceAll('\n', ''));
+    else f.output(data.slice(0, 320));
+  });
+  const submitting = f.session.writeWithResult(body, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session.getScreen()).toContain('a'.repeat(70)));
+  await f.paint(body.slice(320));
+  const result = await submitting;
   expect(submitOutcome(result, true)).toEqual({ outcome: 'submitted' });
+  expect(screensAtEnter).toEqual([expect.stringContaining(' Press enter to continue')]);
   expect(f.writes).toEqual([body, '\r']);
 });
+
+it('withholds Enter when only a prefix ever echoes at the shell caret', async () => {
+  const f = terminal('codex');
+  await f.paint('review> ');
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => { f.writes.push(data); f.output('lau'); });
+  const result = await f.session.writeWithResult('launch', { submitMode: 'on' });
+  expect(f.session.getScreen()).toBe('review> lau');
+  expect(f.writes).toEqual(['launch']);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'shell-echo-timeout' });
+});
+
+it('rechecks the foreground agent when the shell echo completes', async () => {
+  const f = terminal('codex', 24, 'pwsh', 'linux');
+  f.pty.process = 'pwsh';
+  await f.paint('review> ');
+  vi.spyOn(f.pty, 'write').mockImplementationOnce(data => { f.writes.push(data); f.output('lau'); });
+  const submitting = f.session.writeWithResult('launch', { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session.getScreen()).toBe('review> lau'));
+  f.pty.process = '/usr/bin/codex';
+  await f.paint('nch');
+  expect(submitOutcome(await submitting, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual(['launch']);
+}, 10_000);
 
 it('withholds a shell Enter if an unrecognised screen replaces the prompt', async () => {
   const f = terminal('codex');

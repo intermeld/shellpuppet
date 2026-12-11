@@ -185,7 +185,7 @@ export class ScreenRenderer {
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
   /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
-  trackInputEcho(body: string): { prompt: string; matches: () => boolean } | undefined {
+  trackInputEcho(body: string): { prompt: string; read: () => 'partial' | 'complete' | 'changed' } | undefined {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
@@ -197,24 +197,25 @@ export class ScreenRenderer {
     const rows = this.plainViewport();
     if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
     const expected = prompt + body;
-    return { prompt, matches: () => {
+    return { prompt, read: () => {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
-      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return false;
+      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return 'changed';
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
         if (y >= start && y <= end) continue;
-        if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return false;
+        if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return 'changed';
       }
       let offset = 0;
       for (let y = start; y <= end; y++) {
         const row = current.getLine(y);
-        if (!row || (y === end && row.translateToString(true, current.cursorX).trim())) return false;
+        if (!row || (y === end && row.translateToString(true, current.cursorX).trim())) return 'changed';
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
-        if (!expected.startsWith(piece, offset)) return false;
+        if (!expected.startsWith(piece, offset)) return 'changed';
         offset += piece.length;
       }
-      return offset >= prompt.length;
+      if (offset < prompt.length) return 'changed';
+      return offset === expected.length ? 'complete' : 'partial';
     } };
   }
 
