@@ -1893,7 +1893,8 @@ export class Session implements WaitTarget {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
       }
     } finally {
-      if (result !== 'sent' && !attempt.cancelled && !attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.queuedLine) {
+      if (result !== 'sent' && !attempt.cancelled && !attempt.lastKey &&
+        ((attempt.startedQueued && this.agentModule.nudge.queuedLine) || this.mailSubmitInterrupted(attempt))) {
         await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
       } else if (result !== 'sent' && attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
         await this.flushMailBefore(performance.now() + settleMs) === this.outputVersion &&
@@ -1998,6 +1999,10 @@ export class Session implements WaitTarget {
     }
   }
 
+  private mailSubmitInterrupted(attempt: MailAttempt): boolean {
+    return this.agentModule?.nudge?.requireIdleMailEcho === true && this.queuedPersonInputSince(attempt.queuedInputVersion);
+  }
+
   private async submitMailNudge(attempt: MailAttempt, deadline: number, settleMs: number,
     mayQueue: () => boolean, onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
     const staged = attempt.startedQueued && !attempt.lastKey && this.agentModule?.nudge?.stagedDraft !== undefined;
@@ -2011,6 +2016,7 @@ export class Session implements WaitTarget {
       before = this.mailComposer(attempt);
       if (this.cancelStaleMail(attempt, before)) return 'wait';
       if (this.mailDraftCleared(attempt, before)) return 'sent';
+      if (this.mailSubmitInterrupted(attempt)) return 'wait';
       if (!before.safe || this.answerablePrompt(this.renderer.snapshot().screen)) return 'wait';
       if ((before.queued && !mayQueue()) || (staged && !before.exact && performance.now() >= deadline)) {
         return 'wait';
@@ -2294,12 +2300,13 @@ export class Session implements WaitTarget {
     return this.nudgeReadyWithLine(body);
   }
 
-  /** A paste is ready only after its draft has appeared and output has settled. */
+  /** A viewer edit can be waiting behind the current input slot before the PTY sees it. */
+  private queuedPersonInputSince(version: number): boolean {
+    return this.queuedHumanInputFrames > 0 && this.inputQueueVersion !== version;
+  }
+
   private typedSubmitInterrupted(bodyInputVersion: number, queuedInputVersion: number): boolean {
-    // A later tool write remains in the chain after this Enter. Queued human
-    // input must cancel it now; a terminal report only keeps its FIFO place.
-    return this.inputVersion !== bodyInputVersion ||
-      (this.queuedHumanInputFrames > 0 && this.inputQueueVersion !== queuedInputVersion);
+    return this.inputVersion !== bodyInputVersion || this.queuedPersonInputSince(queuedInputVersion);
   }
 
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,

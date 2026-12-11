@@ -194,7 +194,7 @@ export interface AgentModule {
     blocked?(view: NudgeView): boolean;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
-    /** Wait for a painted mailbox draft before sending the idle submit key. */
+    /** Require the idle mailbox echo and let queued viewer edits interrupt mailbox submission. */
     requireIdleMailEcho?: boolean;
     queueKey?: string;
     /** The queue key can leave its body in the idle composer when the turn finishes. */

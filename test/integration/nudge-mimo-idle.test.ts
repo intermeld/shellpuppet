@@ -86,21 +86,64 @@ it('waits for the exact draft and withholds Enter if a menu takes focus after pa
   expect(f.writes).toEqual([batch.line]);
 });
 
-it('preserves viewer input arriving while the idle mailbox paste is being submitted', async () => {
+it.each([
+  ['text', 'x'], ['bracketed paste', '\x1b[200~pasted text\x1b[201~'], ['Enter', '\r'],
+  ['Escape', '\x1b'], ['Ctrl+C', '\x03'],
+])('yields the idle mailbox draft to viewer %s before Enter', async (_name, first) => {
   const f = recordedSession('mimo', { cols: 200, rows: 70 });
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
   f.bytes(frame(200, 70));
   await f.session.snapshot();
-  const viewer = ['x', '\x1b[200~pasted text\x1b[201~', '\r', '\x1b', '\x03'];
+  const viewer = [first, 'next'];
   const pending: Promise<void>[] = [];
   f.observed.write = data => {
     if (data === batch.line) {
       f.bytes(frame(200, 70, [typed(data)], 5 + data.length));
       for (const input of viewer) pending.push(f.session.writeBinary(Buffer.from(input)));
+    } else if (data === '\r' || data === '\x15') f.bytes(frame(200, 70, ['']));
+  };
+  await mail.tick();
+  await Promise.all(pending);
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\x15', ...viewer]);
+  expect(mail.audits.some(row => row.action === 'nudge-submitted')).toBe(false);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+});
+
+it('leaves a changed draft alone when a viewer edit is queued', async () => {
+  const f = recordedSession('mimo', { cols: 200, rows: 70 });
+  f.bytes(frame(200, 70));
+  await f.session.snapshot();
+  let viewer: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data === batch.line) {
+      const edited = data + ' personal';
+      f.bytes(frame(200, 70, [typed(edited)], 5 + edited.length));
+      viewer = f.session.write('x', { humanInput: true });
+    }
+  };
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  await viewer;
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line, 'x']);
+});
+
+it('keeps a terminal report and a later tool write in order after the mailbox Enter', async () => {
+  const f = recordedSession('mimo', { cols: 200, rows: 70 });
+  f.bytes(frame(200, 70));
+  await f.session.snapshot();
+  const report = '\x1b[<0;1;3M';
+  const pending: Promise<unknown>[] = [];
+  f.observed.write = data => {
+    if (data === batch.line) {
+      f.bytes(frame(200, 70, [typed(data)], 5 + data.length));
+      pending.push(f.session.writeBinary(Buffer.from(report), { terminalReport: true }), f.session.write('next'));
     } else if (data === '\r') f.bytes(frame(200, 70, ['']));
   };
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent', queued: false });
+  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
   await Promise.all(pending);
-  expect(f.writes).toEqual([batch.line, '\r', ...viewer]);
+  expect(f.writes).toEqual([batch.line, '\r', report, 'next']);
 });
 
 it('repeats the audit five minutes after each waiting message was last reported', async () => {
