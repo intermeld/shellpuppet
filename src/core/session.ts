@@ -315,6 +315,7 @@ export interface TypedWriteResult {
 
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
 const shellEchoTimeout = 'Timed out waiting for the complete shell echo. Enter was withheld.';
+const interruptedBeforeBody = 'Viewer input arrived before the typed text was written. The write was withheld.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
@@ -325,7 +326,9 @@ export function submitOutcome(written: TypedWriteResult, honest = false) {
   if (written.submitted === false && !written.submitRetried) {
     if (written.message === lineNotSeen) return { outcome: 'withheld', reason: 'line-not-seen' } as const;
     if (written.message === shellEchoTimeout) return { outcome: 'withheld', reason: 'shell-echo-timeout' } as const;
-    if (written.message === otherInputArrived) return { outcome: 'withheld', reason: 'other-input-arrived' } as const;
+    if (written.message === interruptedBeforeBody || written.message === otherInputArrived) {
+      return { outcome: 'withheld', reason: 'other-input-arrived' } as const;
+    }
   }
   return { outcome: 'unconfirmed' } as const;
 }
@@ -1583,7 +1586,8 @@ export class Session implements WaitTarget {
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
-        result.message = otherInputArrived;
+        result.before = this.renderer.snapshot().screen;
+        result.message = interruptedBeforeBody;
       }
       if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
         (options.kind === undefined || options.humanInput) && effective.length > 0 && !effective.endsWith(submit.key)) {
@@ -1993,6 +1997,13 @@ export class Session implements WaitTarget {
 
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
   private async flushOutputBefore(deadline: number, interruptible = true): Promise<number | undefined> {
+    const output = await this.renderedBefore(deadline, interruptible);
+    this.refuseIfEnded();
+    this.refuseIfInputFailed();
+    return output;
+  }
+
+  private async renderedBefore(deadline: number, interruptible = true): Promise<number | undefined> {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -2003,8 +2014,6 @@ export class Session implements WaitTarget {
         output = this.outputVersion;
         const pending = Promise.race([this.renderer.flush().then(() => true), timeout]);
         const flushed = interruptible ? await this.waitForSubmit(pending) : await pending;
-        this.refuseIfEnded();
-        this.refuseIfInputFailed();
         if (!flushed || performance.now() >= deadline) return undefined;
       } while (this.outputVersion !== output || this.renderer.hasPendingWrites);
       return output;
@@ -2385,6 +2394,7 @@ export class Session implements WaitTarget {
     return this.inputVersion !== bodyInputVersion || this.queuedPersonInputSince(queuedInputVersion);
   }
 
+  /** A paste is ready only after its draft has appeared and output has settled. */
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
     startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number): Promise<boolean> {
     const submit = this.agentModule?.input?.submit;
@@ -2393,12 +2403,11 @@ export class Session implements WaitTarget {
       (submit?.maxWaitMs ?? TYPED_SUBMIT_WAIT_MS);
     let visibleSince: number | null = null;
     for (;;) {
-      await this.waitForSubmit(this.renderer.flush());
-      this.refuseIfInputFailed();
-      this.refuseIfEnded();
-      if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
+      const drained = await this.flushOutputBefore(deadline);
+      if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
+      if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
       const visible = this.typedDraftVisible(body, placeholdersBefore);
-      const now = Date.now();
+      const now = performance.now();
       // A status footer or transcript can repaint indefinitely while the exact
       // composer draft stays put. Only loss of that draft restarts its settle time.
       visibleSince = visible ? (visibleSince ?? now) : null;
@@ -2441,13 +2450,18 @@ export class Session implements WaitTarget {
     this.refuseIfInputFailed();
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
-    if (ready !== undefined) await this.waitForSubmit(this.renderer.flush());
-    const currentBefore = !explicitModule ||
-      await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS) === this.outputVersion && !this.renderer.hasPendingWrites;
-    // A pending mailbox body already had its bounded renderer drain. Let the
-    // person's next key through even if optional stall discovery cannot read yet.
+    const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
+    let currentBefore = true;
+    if (typedSubmit && (module?.nudge || ready)) {
+      const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
+      const drained = explicitModule ? await this.flushOutputBefore(deadline)
+        : await this.renderedBefore(deadline);
+      currentBefore = drained === this.outputVersion && !this.renderer.hasPendingWrites;
+      if (nudge && !currentBefore) { onNudgeAbort?.(failedCheck()); return null; }
+    }
+    // Optional stall discovery can use an applied frame. It must not hold a viewer key.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
-      if (!this.unconfirmedNudge && !explicitModule) await this.waitForSubmit(this.renderer.flush());
+      if (!humanInput && !this.unconfirmedNudge && !typedSubmit) await this.waitForSubmit(this.renderer.flush());
       if (!this.renderer.hasPendingWrites && this.stallInk?.possible) this.refreshStall();
     }
     if (ready !== undefined) {
@@ -2483,7 +2497,7 @@ export class Session implements WaitTarget {
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
     if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
 
-    if (!humanInput && (explicitModule || nudge || this.delayedSubmission(data))) {
+    if (typedSubmit) {
       const submit = this.agentModule?.input?.submit;
       const key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
@@ -2491,7 +2505,6 @@ export class Session implements WaitTarget {
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
-      if (!explicitModule && !nudge && module?.nudge) await this.waitForSubmit(this.renderer.flush());
       let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
       const shell = explicitModule && currentBefore && !readableComposer &&
@@ -2521,7 +2534,8 @@ export class Session implements WaitTarget {
           onAccepted(chunk);
         });
         bodyComplete = true;
-        if (explicitModule && !currentBefore) {
+        const bodyWrittenAt = performance.now();
+        if (!currentBefore) {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
@@ -2557,7 +2571,6 @@ export class Session implements WaitTarget {
           // A newly opened agent must show the body we already sent.
           readableComposer = true;
         }
-        const bodyWrittenAt = Date.now();
         let typedDraftSeen = false;
         if (readableComposer) {
           typedDraftSeen = await this.waitForTypedDraft(body, placeholdersBefore, bodyWrittenAt,
@@ -2574,17 +2587,17 @@ export class Session implements WaitTarget {
           // A program may paint a pasted line some time after it arrives, so
           // the check repeats until the screen holds the line or the wait ends.
           // Any other input during the wait still abandons the submit.
-          const deadline = Date.now() + (nudge ? NUDGE_SUBMIT_WAIT_MS : 0);
+          const deadline = performance.now() + NUDGE_SUBMIT_WAIT_MS;
           for (;;) {
-            await this.waitForSubmit(this.renderer.flush());
+            const drained = await this.flushOutputBefore(deadline);
             this.submitGuard?.signal.throwIfAborted();
             this.refuseIfEnded();
             if (suggestionBeforePaste === undefined && this.inputQueueVersion !== queuedInputVersion) {
               onNudgeAbort?.('other-input-arrived');
               return null;
             }
-            if (ready(this.renderer.snapshot().screen, 'submit')) break;
-            if (Date.now() >= deadline) {
+            if (drained === this.outputVersion && !this.renderer.hasPendingWrites && ready(this.renderer.snapshot().screen, 'submit')) break;
+            if (performance.now() >= deadline) {
               onNudgeAbort?.(failedCheck());
               return null;
             }
@@ -2592,20 +2605,19 @@ export class Session implements WaitTarget {
             this.refuseIfInputFailed();
           }
         }
-        if (readableComposer) {
-          await this.waitForSubmit(this.renderer.flush());
-          this.refuseIfInputFailed();
-          this.refuseIfEnded();
+        if (readableComposer && typedDraftSeen) {
+          const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+          typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites;
         }
         const beforeSubmitScreen = !nudge ? this.renderer.snapshot().screen : '';
         const beforeSubmitVerdict = !nudge ? this.pendingComposerVerdict() : null;
         const wasBusy = beforeSubmitVerdict?.ready === false && beforeSubmitVerdict.reason === 'busy';
+        if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
+          onNudgeAbort?.('other-input-arrived');
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
+          return screen;
+        }
         if (readableComposer) {
-          if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
-            onTypedSubmit?.({ submitted: false, submitRetried: false,
-              message: otherInputArrived });
-            return screen;
-          }
           if (!typedDraftSeen || !this.typedDraftVisible(body, placeholdersBefore)) {
             onTypedSubmit?.({ submitted: false, submitRetried: false,
               message: lineNotSeen });
@@ -2676,14 +2688,16 @@ export class Session implements WaitTarget {
     return after.includes(body) && !transcript(beforeScreen).includes(body);
   }
 
-  private async settleTypedSubmit(ms: number): Promise<void> {
+  private async waitForSubmitRepaint(ms: number): Promise<boolean> {
     try {
       await this.pauseSubmit(ms);
-      await this.waitForSubmit(this.renderer.flush());
+      const drained = await this.renderedBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+      return drained === this.outputVersion && !this.renderer.hasPendingWrites;
     } catch (error) {
       // Enter was already written. The caller checks the queue revision before
       // confirming or retrying it.
       if (!(error instanceof PersonInputQueued)) throw error;
+      return false;
     }
   }
 
@@ -2696,11 +2710,12 @@ export class Session implements WaitTarget {
         message: 'Submit key sent; this programme has no readable composer.' };
     }
     const settleMs = this.agentModule.input?.submit?.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
-    await this.settleTypedSubmit(settleMs);
+    const repainted = await this.waitForSubmitRepaint(settleMs);
     if (this.writeQueueVersion !== queuedWriteVersion) {
       return { submitRetried: false,
         message: 'Submit key sent; later input arrived before the composer check.' };
     }
+    if (!repainted) return { submitRetried: false, message: 'Submit key sent; the composer repaint timed out.' };
     if (!this.typedDraftVisible(body, placeholdersBefore)) {
       const verdict = this.pendingComposerVerdict();
       if ((draftSeen && verdict.ready) || (!wasBusy && !verdict.ready && verdict.reason === 'busy') ||
@@ -2720,11 +2735,12 @@ export class Session implements WaitTarget {
     }
     this.writePty(key);
     this.reportInputRevision++;
-    await this.settleTypedSubmit(settleMs);
+    const retryRepainted = await this.waitForSubmitRepaint(settleMs);
     if (this.writeQueueVersion !== queuedWriteVersion) {
       return { submitRetried: true,
         message: 'Submit key retried; later input arrived before confirmation.' };
     }
+    if (!retryRepainted) return { submitRetried: true, message: 'Submit key retried; the composer repaint timed out.' };
     if (this.typedDraftVisible(body, placeholdersBefore)) {
       return { submitted: false, submitRetried: true,
         message: 'The typed text is still in the composer after one submit retry.' };

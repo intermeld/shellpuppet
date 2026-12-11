@@ -729,7 +729,12 @@ daemon instance after preflight.
 
 Typed text is checked against the composer only when the agent's own composer is
 readable on screen before the body is written. A launch line typed at a shell prompt
-before the agent starts is written with its Enter as for any other program.
+before the agent starts receives an explicit Enter once the shell echoes the
+complete line at the original caret and the session rechecks ownership.
+Viewer input interrupts the renderer wait before the body and the echo wait
+after it. In the first case the daemon withholds the whole write. In the
+second it leaves the body in place and withholds Enter. Both cases record
+`other-input-arrived`. The viewer writer delivers the person's frames in order.
 For a single typed line with Enter, the resolved agent module supplies a
 submit key and timing. The session writes the body first, then waits for a
 readable composer to paint the exact line or a recognised paste placeholder
