@@ -100,7 +100,7 @@ it.each([
   f.observed.write = data => {
     if (data === batch.line) {
       f.bytes(frame(200, 70, [typed(data)], 5 + data.length));
-      for (const input of viewer) pending.push(f.session.writeBinary(Buffer.from(input)));
+      for (const input of viewer) pending.push(f.session['renderer'].flush().then(() => f.session.writeBinary(Buffer.from(input))));
     } else if (data === '\r' || data === '\x15') f.bytes(frame(200, 70, ['']));
   };
   await mail.tick();

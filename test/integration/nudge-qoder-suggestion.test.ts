@@ -131,7 +131,7 @@ it.each([['suggestion', suggestion(hint)], ['placeholder', placeholder]])(
 it.each([
   ['placeholder', false], ['placeholder', true], ['suggestion', false], ['suggestion', true],
   ['suggestion spelling the body', true], ['scheduled suggestion', true],
-] as const)('separates viewer input without a repaint over a %s (viewer Enter: %s)', async (kind, viewerEnter) => {
+] as const)('withholds Enter and preserves viewer input without a repaint over a %s (viewer Enter: %s)', async (kind, viewerEnter) => {
   const f = recordedSession('qoder', size);
   const mail = recordedMailbox(f.session);
   const scheduled = kind === 'scheduled suggestion';
@@ -157,11 +157,11 @@ it.each([
   };
   const delivery = scheduled ? await mail.due() : await mail.tick();
   await Promise.all(people);
-  expect(f.writes).toEqual([body, '\r', ...keys]);
-  expect(submitted).toEqual(viewerEnter ? [body, 'm'] : [body]);
-  expect(editor).toBe(viewerEnter ? '' : 'm');
+  expect(f.writes).toEqual([body, ...keys]);
+  expect(submitted).toEqual(viewerEnter ? [body + 'm'] : []);
+  expect(editor).toBe(viewerEnter ? '' : body + 'm');
   if (scheduled) {
-    expect(delivery).toMatchObject({ outcome: 'sent' });
+    expect(delivery).toMatchObject({ outcome: 'aborted', reason: 'other-input-arrived' });
     expect(mail.audits).toEqual([]);
   } else {
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
@@ -278,7 +278,7 @@ it.each([
 });
 
 it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a suggestion'])(
-  'keeps viewer keys after Enter for %s', async path => {
+  'clears the exact echoed body before viewer keys for %s', async path => {
     const f = recordedSession('qoder', size);
     const mail = recordedMailbox(f.session);
     const isPlaceholder = path === 'mail over a placeholder';
@@ -295,7 +295,9 @@ it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a s
         editor = body;
         f.bytes(isPlaceholder ? frame(normal + body + reset, body.length + 4) :
           frame(normal + body + draftCaret + reset, size.cols, { hidden: true }));
-        for (const key of keys) people.push(f.session.write(key, { humanInput: true }));
+        for (const key of keys) people.push(f.session['renderer'].flush().then(() => f.session.write(key, { humanInput: true })));
+      } else if (data === '\x15') {
+        editor = '';
       } else if (data === '\r') {
         submitted.push(editor);
         editor = '';
@@ -304,13 +306,12 @@ it.each(['mail over a placeholder', 'mail over a suggestion', 'schedule over a s
         editor += data;
       }
     };
-    // All four viewer writes were requested synchronously during the body's PTY write.
     const delivery = scheduled ? await mail.due() : await f.deliver();
     await Promise.all(people);
     expect(people).toHaveLength(keys.length);
-    expect(f.writes).toEqual([body, '\r', ...keys]);
-    expect(submitted).toEqual([body, 'm']);
-    expect(delivery).toMatchObject({ outcome: 'sent' });
+    expect(f.writes).toEqual([body, '\x15', ...keys]);
+    expect(submitted).toEqual(['m']);
+    expect(delivery).toMatchObject({ outcome: scheduled ? 'aborted' : 'wait', reason: 'other-input-arrived' });
   },
 );
 

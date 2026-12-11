@@ -3411,7 +3411,8 @@ export class Daemon {
           : session.lastChangeAt() !== outputAt || screen !== snapshot.screen))) {
         failedCheck = 'screen-changed'; return false;
       }
-      // A viewer write queued behind this paste runs after its submit key.
+      // A suggestion can persist through a paste. The session separately
+      // interrupts this delivery as soon as a viewer queues input.
       if (((phase === 'before' || !state.suggestion) && session.nudgeQueuedInputVersion() !== queuedInputVersion) ||
         session.nudgeInputVersion() !== inputVersion + (phase === 'submit' ? 1 : 0)) {
         failedCheck = 'other-input-arrived'; return false;
@@ -3426,7 +3427,7 @@ export class Daemon {
     };
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
-        () => failedCheck, schedule, queued, state.suggestion !== undefined);
+        () => failedCheck, schedule, queued, state.suggestion);
       if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
       if (result.startsWith('aborted-')) {
         const reason = result.slice('aborted-'.length);
@@ -6497,8 +6498,8 @@ export class Daemon {
       // write() is async, so a failure arrives as a rejection and never as a
       // synchronous throw: a try/catch here would be dead code. Not awaited:
       // this is the viewer's data handler and must stay responsive, and
-      // ordering is guaranteed by write(), which passes a viewer key through
-      // an agent's pending submit check once its complete body has been written.
+      // the session interrupts a pending daemon submit and writes viewer
+      // frames in the order they arrived.
       // (xterm hands us multi-character strings for pastes and escape
       // sequences, so this is not always one keystroke.) .catch keeps the exit
       // race, the session dying mid-write, from escaping as an unhandled
