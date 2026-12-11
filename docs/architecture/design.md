@@ -487,6 +487,16 @@ message whom, and a clock.
   record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
+  Claude Code can retain a queued body with an extra cursor row or a trailing
+  invisible character after Enter. Recovery requires the exact body seen before
+  Enter and the same body in the framed editor, with the cursor at its end.
+  Backspace removes one proved suffix character. Each further edit requires a
+  repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
+  per visual row clears the draft. An empty repaint allows fresh delivery.
+  If the daemon cannot prove ownership or confirm the clear, it leaves the
+  editor alone. Ten minutes after expiry, the next scan records `nudge-released`
+  and forgets the old attempt. Waiting messages keep their ordinary delivery
+  gates, including the occupied-composer hold and its five-minute audit repeat.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private
