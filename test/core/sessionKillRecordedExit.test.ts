@@ -25,7 +25,7 @@ class FakePty implements IPty {
   readonly process = 'true';
   handleFlowControl = false;
   /** What `recordedExitCode` reads. Set when node-pty has seen the program end. */
-  _agent?: { exitCode?: number };
+  _agent?: { exitCode?: number; _inSocket?: { destroy(): void }; _conoutSocketWorker?: { dispose(): void } };
   readonly exitListeners: ExitListener[] = [];
 
   constructor(readonly pid: number) {}
@@ -186,6 +186,47 @@ describe('a kill once node-pty has recorded the program end', () => {
       expect(errors.some((message) => message.includes('SURVIVED'))).toBe(false);
       expect(alive(program.pid)).toBe(true);
     } finally {
+      program.stop();
+    }
+  });
+
+  it('finishes the tree walk before releasing either pipe after an output failure', async () => {
+    expect(releaseFailedStarts()).toBe(true);
+    const program = stayingProgram();
+    const pty = new FakePty(program.pid);
+    const events: string[] = [];
+    const roots: number[] = [];
+    pty._agent = {
+      _inSocket: { destroy: () => { events.push('input closed'); } },
+      _conoutSocketWorker: { dispose: () => { events.push('output disposed'); } },
+    };
+    let entered!: () => void;
+    let finish!: () => void;
+    const walking = new Promise<void>(resolve => { entered = resolve; });
+    const walked = new Promise<void>(resolve => { finish = resolve; });
+    const session = new Session('broken-output', { command: 'cmd.exe', shell: true }, {
+      platform: 'win32', logger: quiet, spawn: () => pty,
+      registerConsoleHostWindow: ignore, queueConsoleHostEnd: () => { events.push('check queued'); },
+      treeKiller: async pids => {
+        roots.push(...pids);
+        entered();
+        await walked;
+        events.push('tree walked');
+        return null;
+      },
+    });
+    try {
+      pty.exitListeners[0]?.({ exitCode: undefined as unknown as number });
+      await walking;
+      expect(roots).toEqual([program.pid]);
+      expect(events).toEqual([]);
+      const stopping = session.kill();
+      finish();
+      await stopping;
+      expect(events).toEqual(['tree walked', 'input closed', 'output disposed', 'check queued']);
+    } finally {
+      finish();
+      await session.kill();
       program.stop();
     }
   });

@@ -155,7 +155,7 @@ describe('createConsoleHostQueue', () => {
       listed.stdout = `91 ${String(process.pid)} conhost.exe 3004`;
       queueConsoleHostEnd({ id: 's2', window: neighbour, log });
       await vi.advanceTimersByTimeAsync(3 * CONSOLE_HOST_COALESCE_MS);
-      expect(log).toHaveBeenCalledWith('warn', 'console host not ended',
+      expect(log).toHaveBeenCalledWith('warn', 'console host release unconfirmed',
         { id: 's2', pid: 91, reason: 'host near another session window' });
       expect(listed.endScripts).toEqual([]);
     } finally {
@@ -769,14 +769,12 @@ describe('createConsoleHostQueue', () => {
         expect(kills).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(listed.timeout).toBe(CONSOLE_HOST_QUERY_TIMEOUT_MS);
-        // The host is ended by a handle opened for that pid, not process.kill,
-        // which would follow the pid if Windows had reused it. The call is
-        // asynchronous: one PowerShell for the batch, via execFile.
+        // Even a console host created exactly at the edge can belong to
+        // another process. The daemon may only observe it.
         expect(kills).not.toHaveBeenCalled();
-        expect(listed.endScripts).toHaveLength(1);
-        expect(listed.endScripts[0]).toContain('$targetId = 70');
-        expect(listed.endScripts[0]).toContain(`$expected = ${String(edge)}`);
-        expect(listed.endScripts[0]).toContain('$proc.Kill()');
+        expect(listed.endScripts).toEqual([]);
+        listed.stdout = '';
+        await vi.advanceTimersByTimeAsync(CONSOLE_HOST_COALESCE_MS);
 
         const other: SpawnWindow = { t0: 2_000, t1: 2_100 };
         listed.stdout = [
@@ -784,13 +782,15 @@ describe('createConsoleHostQueue', () => {
           `71 ${String(process.pid)} conhost.exe ${String(other.t1)}`,
         ].join('\n');
         listed.endScripts = [];
-        queueConsoleHostEnd({ id: 'batch-a', window, log: () => undefined });
-        queueConsoleHostEnd({ id: 'batch-b', window: other, log: () => undefined });
-        await vi.advanceTimersByTimeAsync(CONSOLE_HOST_COALESCE_MS);
-        expect(listed.endScripts).toHaveLength(1);
-        expect(listed.endScripts[0]).toContain('$targetId = 70');
-        expect(listed.endScripts[0]).toContain('$targetId = 71');
-        expect(listed.endScripts[0]).toContain(`$expected = ${String(other.t1)}`);
+        const first = vi.fn();
+        const second = vi.fn();
+        queueConsoleHostEnd({ id: 'batch-a', window, log: () => undefined, onSettled: first });
+        queueConsoleHostEnd({ id: 'batch-b', window: other, log: () => undefined, onSettled: second });
+        await vi.advanceTimersByTimeAsync(3 * CONSOLE_HOST_COALESCE_MS);
+        expect(first).toHaveBeenCalledWith(false);
+        expect(second).toHaveBeenCalledWith(false);
+        expect(listed.endScripts).toEqual([]);
+        expect(kills).not.toHaveBeenCalled();
       }
     } finally {
       kills.mockRestore();

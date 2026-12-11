@@ -60,6 +60,7 @@ export interface HalfBuiltAgent {
   _inSocket?: { destroy(): void };
   _outSocket?: { on(event: 'error', listener: () => void): unknown; destroy(): void };
   _conoutSocketWorker?: {
+    dispose?(): void;
     _worker?: { on(event: 'error', listener: () => void): unknown; terminate(): unknown };
   };
   /** node-pty's deferred `connect`; undefined once it has run, failed or been cancelled. */
@@ -199,6 +200,19 @@ export function releaseFailedStarts(): boolean {
 }
 
 type ErrorSource = { on(event: 'error', listener: (error: Error) => void): unknown };
+
+/**
+ * beta.18 erases the native PTY baton when the program exits. Its later
+ * kill can no longer close the pseudoconsole, and its output cleanup leaves
+ * the input writer open. Close the writer and let the output worker finish
+ * draining its pipe. Both endpoints belong to this terminal.
+ */
+export function releaseWindowsPtyPipes(pty: unknown): void {
+  if (!wrapped) return;
+  const agent = (pty as { _agent?: HalfBuiltAgent })._agent;
+  agent?._inSocket?.destroy();
+  agent?._conoutSocketWorker?.dispose?.();
+}
 
 /**
  * Take the errors of the streams of a live Windows terminal that node-pty
