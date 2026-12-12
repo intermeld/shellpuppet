@@ -3,7 +3,7 @@
  * The module's own reading, prompt detection and a stall the caller has
  * already settled each have to agree. This module types nothing.
  */
-import type { AgentModule, NudgeView } from '../agents/types.js';
+import type { AgentModule, NudgeReadiness, NudgeView } from '../agents/types.js';
 import { hasNudgePrompt } from './promptDetector.js';
 import type { StyledLine } from './renderer.js';
 import type { StallState } from './types.js';
@@ -49,7 +49,8 @@ function viewport(observation: NudgeObservation): { rows: readonly string[]; sty
  * A module with no nudge judgement is unknown even if a prompt is showing.
  * The quiet period applies only once everything else says ready.
  */
-export function nudgeVerdict(module: AgentModule | undefined, observation: NudgeObservation): NudgeVerdict {
+export function nudgeVerdict(module: AgentModule | undefined, observation: NudgeObservation,
+  boxReading?: NudgeReadiness): NudgeVerdict {
   if (module?.nudge === undefined) return { ready: false, reason: 'unknown' };
   const screen = viewport(observation);
   if (screen === null) return { ready: false, reason: 'unknown' };
@@ -58,7 +59,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     return { ready: false, reason: 'stalled' };
   }
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
-  const reading = module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
+  const reading = boxReading ?? module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
     expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,

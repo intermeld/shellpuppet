@@ -1605,7 +1605,8 @@ export class Session implements WaitTarget {
         if (ordinary) this.submitGuard?.signal.throwIfAborted();
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on',
+          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on' ||
+            (submitMode === 'auto' && result.submitApplied && submit?.matchBox !== undefined && /[\r\n]/u.test(data)),
             humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
@@ -2248,7 +2249,7 @@ export class Session implements WaitTarget {
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
         requireDraftEnd: attempt.startedQueued && module.queuedLine !== undefined }) === 'ready';
     const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
-      this.typedDraftVisible(attempt.line, attempt.placeholdersBefore));
+      this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && module.confirmQueued?.(view) === true;
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // After an idle Enter, the original composer can visibly clear or start a
@@ -2447,8 +2448,18 @@ export class Session implements WaitTarget {
   }
 
   /** The exact draft or a new, length-matched paste placeholder. */
-  private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null): boolean {
+  private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true): boolean | 'box' {
     const submit = this.agentModule?.input?.submit;
+    if (direct && submit?.matchBox) {
+      const view = this.nudgeView();
+      const exact = submit.matchBox(view, body, placeholdersBefore);
+      if (exact !== undefined) {
+        if (!exact || this.renderer.hasPendingWrites) return false;
+        const verdict = nudgeVerdict(this.agentModule,
+          { ...view, stall: this.getStalled(), expectedDraft: body, unchangedMs: 0 }, 'ready');
+        return verdict.ready ? 'box' : false;
+      }
+    }
     if (submit?.pastePlaceholder !== undefined && placeholdersBefore !== null &&
       submit.pastePlaceholderBody?.test(body) !== false) {
       for (const line of this.renderer.styledLines().lines) {
@@ -2474,7 +2485,7 @@ export class Session implements WaitTarget {
 
   /** A paste is ready only after its draft has appeared and output has settled. */
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
-    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number): Promise<boolean> {
+    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true): Promise<boolean> {
     const submit = this.agentModule?.input?.submit;
     const quietMs = submit?.quietMs ?? 150;
     const deadline = startedAt + minimumMs +
@@ -2484,7 +2495,7 @@ export class Session implements WaitTarget {
       const drained = await this.flushOutputBefore(deadline);
       if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
       if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
-      const visible = this.typedDraftVisible(body, placeholdersBefore);
+      const visible = this.typedDraftVisible(body, placeholdersBefore, direct);
       const now = performance.now();
       // A status footer or transcript can repaint indefinitely while the exact
       // composer draft stays put. Only loss of that draft restarts its settle time.
@@ -2573,7 +2584,7 @@ export class Session implements WaitTarget {
     const { screen, lines } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const settledBefore = this.pasteBaselineSettled();
+    const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd);
     if (!terminalReport) {
       this.lastInputAt = Date.now();
       this.inputVersion++;
@@ -2607,16 +2618,24 @@ export class Session implements WaitTarget {
         (nudge || (readableComposer && this.pendingComposerVerdict().ready));
       const outputBeforeBody = this.outputVersion;
       const bodyInputVersion = this.inputVersion;
+      const readBox = !nudge && readableComposer ? submit?.matchBox : undefined;
+      const boxBefore = readBox?.(this.nudgeView(), body, null);
       let acceptedChars = 0;
       let bodyComplete = false;
       try {
+        // Without paste framing a literal line ending could submit a partial draft.
+        if (readBox && !this.bracketedPaste && /[\r\n]/u.test(body)) {
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+          return screen;
+        }
         await this.writeData(body, chunk => {
           acceptedChars += chunk.length;
           onAccepted(chunk);
-        });
+        }, undefined, false, readBox !== undefined);
         bodyComplete = true;
         const bodyWrittenAt = performance.now();
-        if (!currentBefore) {
+        // A copy present before typing cannot establish that the new body has arrived.
+        if (!currentBefore || boxBefore === true) {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
@@ -2658,7 +2677,7 @@ export class Session implements WaitTarget {
         let typedDraftSeen = false;
         if (readableComposer) {
           typedDraftSeen = await this.waitForTypedDraft(body, placeholdersBefore, bodyWrittenAt,
-            delayMs, bodyInputVersion, queuedInputVersion);
+            delayMs, bodyInputVersion, queuedInputVersion, !nudge);
         } else {
           await this.pauseSubmit(delayMs);
         }
@@ -2701,12 +2720,10 @@ export class Session implements WaitTarget {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
           return screen;
         }
-        if (readableComposer) {
-          if (!typedDraftSeen || !this.typedDraftVisible(body, placeholdersBefore)) {
-            onTypedSubmit?.({ submitted: false, submitRetried: false,
-              message: lineNotSeen });
-            return screen;
-          }
+        const proof = typedDraftSeen && this.typedDraftVisible(body, placeholdersBefore, !nudge);
+        if (readableComposer && !proof) {
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+          return screen;
         }
         // On Windows the program can end before its exit event; never send Enter after it.
         if (this.agentModule?.nudge !== undefined && this.programEnded) {
@@ -2719,7 +2736,7 @@ export class Session implements WaitTarget {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(body, key, queuedWriteVersion,
-              typedDraftSeen, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted)
+              proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted)
             : { submitRetried: false,
               message: "Submit key sent; the agent's composer was not on screen when the text was typed." });
         }
@@ -2787,7 +2804,7 @@ export class Session implements WaitTarget {
   }
 
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
-    draftSeen: boolean, beforeSubmitScreen: string, wasBusy: boolean,
+    draftSeen: boolean | 'box', beforeSubmitScreen: string, wasBusy: boolean,
     placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
@@ -2812,6 +2829,7 @@ export class Session implements WaitTarget {
     }
     this.refuseIfInputFailed();
     this.refuseIfEnded();
+    if (draftSeen === 'box') return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     // A prompt or changed composer can appear while the first Enter settles.
     if (this.writeQueueVersion !== queuedWriteVersion ||
       !this.typedDraftVisible(body, placeholdersBefore)) {
@@ -2846,10 +2864,12 @@ export class Session implements WaitTarget {
     if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
   }
 
-  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, humanInput = false): Promise<void> {
+  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, humanInput = false,
+    literalBody = false): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     // The viewer's terminal has already encoded its paste, including any bracket markers.
-    if (data.length <= WRITE_CHUNK_CHARS || (humanInput && this.bracketedPaste)) {
+    if ((data.length <= WRITE_CHUNK_CHARS && !(literalBody && this.bracketedPaste && /[\r\n]/u.test(data))) ||
+      (humanInput && this.bracketedPaste)) {
       if (data !== '' && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       this.writePty(data, mail);
       onAccepted?.(data);
@@ -2862,7 +2882,9 @@ export class Session implements WaitTarget {
     // literal text in the pasted block and the prompt is composed but never
     // sent, which looks identical to input being ignored.
     if (this.bracketedPaste) {
-      const newlineAt = data.search(/[\r\n]+$/);
+      // A guarded input box has already separated the submit key. Line endings
+      // left in its body belong inside the paste, including a final CRLF.
+      const newlineAt = literalBody ? -1 : data.search(/[\r\n]+$/);
       const body = newlineAt === -1 ? data : data.slice(0, newlineAt);
       const trailer = newlineAt === -1 ? '' : data.slice(newlineAt);
       this.lastWriteWrapped = true;
