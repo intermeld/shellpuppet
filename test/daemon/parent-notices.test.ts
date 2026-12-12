@@ -1099,18 +1099,20 @@ it.each([
   } finally { await renderer.dispose(); }
 });
 
-it('requires an equal detector signature even when the private decision fields are identical', () => {
+it('requires an equal detector signature across widths even when the decision fields are identical', () => {
   const f = fixture(), c = f.child();
   const child = f.daemon['manager'].get(c.session.id)!;
   const prompt = detectPrompt('Apply change?\n[Y] Yes\n[N] No')!;
   f.daemon['updatePromptState'](child, prompt);
   f.time(10000);
+  c.session.cols = 90;
+  c.session.reportResizeRevision++;
   f.daemon['updatePromptState'](child, { ...prompt, signature: prompt.signature + ' changed' });
   expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
   expect(c.age()).toBe(0);
 });
 
-it('distinguishes an addressed hard break from a genuine wrap with identical full-width cells', async () => {
+it('compares identical cells at one width and checks their break origins after a width change', async () => {
   const cols = 55, f = fixture(), child = renderedChild(f, 'muse', cols), renderer = child['renderer'];
   const heading = 'Would you like to run the following command?';
   const command = '$ cat '.padEnd(cols, 'x');
@@ -1129,6 +1131,77 @@ it('distinguishes an addressed hard break from a genuine wrap with identical ful
     const continuous = child.answerablePrompt(child.getScreen())!;
     expect(continuous.signature).toBe(split.signature);
     f.daemon['updatePromptState'](child, continuous);
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+    await child.resize(cols + 1, 24);
+    await renderer.write('\x1b[2J\x1b[H' + heading + '\r\n' + command + '\r\nnotes.txt\r\n' + tail);
+    expect(renderer.promptRows().map(row => row.text)).toEqual(after.map(row => row.text));
+    f.daemon['updatePromptState'](child, child.answerablePrompt(child.getScreen()));
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+  } finally { await renderer.dispose(); }
+});
+
+it.each([
+  { agent: 'generic', wrappedRow: 1, rows: ['Target folder: /example/very-long-target-name',
+    'Apply changes?', '❯ Yes', '  No', 'Enter to confirm'] },
+  { agent: 'opencode', wrappedRow: 2, rows: ['  ┃  △ Permission required', '  ┃  $ cat "/project/release-notes.txt"',
+    '  ┃   Allow once   Reject', '  ┃', '    ⠙ Waiting'] },
+])('keeps one $agent first notice through ten identical fixed-width repaints', async ({ agent, rows, wrappedRow }) => {
+  const f = fixture(), child = renderedChild(f, agent, 34), renderer = child['renderer'];
+  const draw = async (clear: boolean) => {
+    await renderer.write((clear ? '\x1b[2J\x1b[H' : '\x1b[H') + rows.join('\r\n'));
+    const prompt = child.answerablePrompt(child.getScreen());
+    expect(prompt).toBeTruthy();
+    f.daemon['updatePromptState'](child, prompt);
+    return renderer.promptRows();
+  };
+  try {
+    let first: string[] | undefined;
+    for (let scan = 0; scan < 10; scan++) {
+      f.time(5000 + scan * 1000);
+      const clear = scan % 2 === 0;
+      const cells = await draw(clear);
+      const text = cells.map(row => row.text);
+      first ??= text;
+      expect(text).toEqual(first);
+      expect(cells[wrappedRow]?.confirmedWrap === true).toBe(clear);
+      expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+      expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(scan * 1000);
+    }
+    // The tenth scan left the wrap unconfirmed. Widening now removes a
+    // physical row boundary that this last observation could not join.
+    await child.resize(80, 24);
+    await draw(true);
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+    await child.resize(34, 24);
+    await draw(true);
+    await draw(false);
+    await draw(true);
+    await child.resize(80, 24);
+    await draw(true);
+    expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+  } finally { await renderer.dispose(); }
+});
+
+it('keeps a wrapped Grok clock outside the decision and the entire wrapped option inside it', async () => {
+  const f = fixture(), child = renderedChild(f, 'grok', 34), renderer = child['renderer'];
+  const frame = ['   ♦ Run filtered tests… 15s 36m13s ↓172k [↓][stop]', '  │', '  │  > Allow?', '  │  │ inspect sample',
+    '  │', '  │  1 (●) Allow this very long first option', '  │  2 (○) Deny', '  │', '  1/2:select'];
+  const observe = async (paint: string) => {
+    await renderer.write(paint);
+    const prompt = child.answerablePrompt(child.getScreen());
+    expect(prompt?.notice?.kind).toBe('permission');
+    f.daemon['updatePromptState'](child, prompt);
+  };
+  try {
+    await observe('\x1b[2J\x1b[H' + frame.join('\r\n'));
+    const hardRows = renderer.promptRows().slice(0, renderer.snapshot().lines.length).map(row => row.text);
+    for (let scan = 1; scan < 10; scan++) {
+      const hard = scan % 2 === 0;
+      const rows = hard ? hardRows : frame;
+      await observe((hard ? '\x1b[2J\x1b[H' : '\x1b[H') + rows.join('\r\n').replace('15s', '16s'));
+    }
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+    await observe('\x1b[H' + frame.join('\r\n').replace('first option', 'first choice'));
     expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
   } finally { await renderer.dispose(); }
 });

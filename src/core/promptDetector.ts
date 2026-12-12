@@ -201,7 +201,7 @@ function isYesNo(text: string): boolean {
  * Returns null when the screen looks busy or shows no prompt shape.
  */
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
-  readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
+  readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null {
   const original = screen.split('\n');
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   let captured: readonly PromptCellRow[] | undefined;
@@ -211,7 +211,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
-    const preview = moduleFor(agent)?.permissionPreview?.(plain, prompt, cells, styled);
+    const preview = moduleFor(agent)?.permissionPreview?.(plain, prompt, cells, cols);
     if (preview) {
       prompt.notice ??= { kind: 'permission' };
       identifyPermissionPreview(prompt.options, preview);
@@ -740,11 +740,11 @@ function firstMatch(patterns: (RegExp | undefined)[], text: string): RegExpExecA
 }
 
 /** Each session owns its own settling clocks. A bare wait target retains the shared fallback. */
-export function createPromptReader(agent = 'generic', settleAll = false): (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number, observe?: boolean, readCells?: () => readonly PromptCellRow[] | undefined) => DetectedPrompt | null {
+export function createPromptReader(agent = 'generic', settleAll = false): (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number, observe?: boolean, readCells?: () => readonly PromptCellRow[] | undefined, cols?: number) => DetectedPrompt | null {
   const modules = settleAll ? AGENT_MODULES : [moduleFor(agent)];
   const settlers = modules.flatMap(module => module?.createPromptSettler === undefined ? [] : [module.createPromptSettler()]);
-  return (screen, now = Date.now(), styled, viewportRows, observe = true, readCells) => {
-    let prompt = detectPrompt(screen, agent, viewportRows, styled, observe, readCells);
+  return (screen, now = Date.now(), styled, viewportRows, observe = true, readCells, cols) => {
+    let prompt = detectPrompt(screen, agent, viewportRows, styled, observe, readCells, cols);
     for (const settler of settlers) prompt = settler.settle(prompt, screen, now, styled, observe);
     return prompt;
   };

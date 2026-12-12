@@ -769,9 +769,14 @@ joining terminal-confirmed soft wraps. Every character, each remaining row
 boundary, the choice roles, the prompt family and the detector signature must
 still agree. A new option or panel gutter starts a row. A cursor-addressed
 repaint can leave an old wrap flag, so the renderer requires forward output
-on a clean viewport before confirming a continuation. At a fixed width the
-daemon compares the physical drawing, including wrap evidence. A height-only
-resize uses the same comparison.
+on a clean viewport before confirming a continuation. The latest observation
+supplies the wrap evidence and detector signature for the next width change.
+
+At a fixed width the daemon compares the displayed decision one physical row
+at a time. Clearing the screen and moving the cursor home can produce identical
+cells with different wrap flags and detector signatures. Those repaints keep
+one episode and its original waiting age. A height-only resize uses the same
+physical comparison.
 
 A Claude Code trust question keeps its waiting age when the terminal wraps
 the text. If Claude redraws the question with a different hard break at the
@@ -779,7 +784,10 @@ new width, the parent receives one new first notice and the waiting age starts
 again (#322).
 
 A recognised permission carries the fixed notice kind `permission`. Other
-answerable prompts carry `prompt`. A fold or reveal that changes the visible
+answerable prompts carry `prompt`. Grok uses the box bars and the painted
+right margin to locate radio labels that spill onto another row. The label
+continuation stays inside the decision and the activity clock stays outside.
+A fold or reveal that changes the visible
 Grok command starts a new episode, including after Ctrl+F or resize. Each
 episode's parent notice and waiting age start together.
 An arrow key that moves focus within a chooser keeps its age. Other accepted

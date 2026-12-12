@@ -738,7 +738,7 @@ export class ScreenRenderer {
     // Muse's staged menus use their visible text to identify the question;
     // marking the selected option still needs the styled rows.
     const styled = this.promptStyles(lines);
-    const prompt = detectPrompt(lines.join('\n'), this.agent, this.term.rows, styled, observe, () => promptRows);
+    const prompt = detectPrompt(lines.join('\n'), this.agent, this.term.rows, styled, observe, () => promptRows, this.term.cols);
     const styledHeading = promptShapesFor(this.agent).some(shape => shape.kind === 'rows' && shape.styledHeading !== undefined && lines.some(line => shape.styledHeading!.test(line)));
     const marked = prompt?.optionRows === undefined && !styledHeading
       ? lines

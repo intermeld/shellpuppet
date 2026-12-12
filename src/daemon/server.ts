@@ -5449,15 +5449,16 @@ export class Daemon {
       session.onlyReportViewInput?.(old.input, input);
     const sameInput = old && (old.input === input || viewInput ||
       (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)));
-    const sameDrawing = decision && old?.decision?.exact === decision.exact;
-    const reflow = old?.decision && decision && old.cols > 0 && cols > 0 && old.cols !== cols &&
-      !sameDrawing && decisionAtNewWidth(old.decision, decision);
-    if (old && sameInput && old.kind === kind && old.signature === prompt.signature &&
-        (!old.missing || now < old.carryUntil) && (sameDrawing || reflow)) {
+    const sameDecision = old?.decision && decision && (old.cols === cols
+      ? old.decision.exact === decision.exact
+      : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision));
+    if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
       old.resize = resize;
       old.input = input;
-      if (reflow) old.decision = reflow;
+      // The next resize must use the evidence from the most recent repaint.
+      old.decision = decision;
+      old.signature = prompt.signature;
       old.preview = preview;
       old.missing = false;
       old.carryUntil = 0;

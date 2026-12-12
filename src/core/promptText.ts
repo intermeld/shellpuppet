@@ -115,7 +115,7 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   const choices = new Set(prompt.optionRows);
   let previousPhysical = false;
   const fields: Field[] = [];
-  const physicalRows: [Field['kind'], boolean, string][] = [];
+  const physicalRows: string[] = [];
   for (let row = first; row <= last; row++) {
     const choice = choices.has(row);
     const cell = cells?.[row];
@@ -131,13 +131,12 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     previousPhysical = !!physical;
     if (choice) text = choiceText(text, drawing, choices.size !== prompt.optionRows?.length);
     const previous = fields.at(-1);
-    const kind = choice ? 'choice' : soft && previous ? previous.kind : 'data';
     // A style-only count cannot distinguish ASCII spaces from other written
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
-    physicalRows.push([kind, soft, text]);
+    physicalRows.push(text);
     if (soft && previous) previous.text += text;
-    else fields.push({ kind, text });
+    else fields.push({ kind: choice ? 'choice' : 'data', text });
   }
   const family = JSON.stringify([agent, drawing, region?.rule]);
   decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields });
