@@ -35,6 +35,7 @@ export class ParentTransfers {
     now(): number;
     liveSession(id: string): Edge | undefined;
     session(id: string): Edge | undefined;
+    earlierRunError?(id: string): string | undefined;
     audit: Auditor['record'];
     committed(child: string, former: string | null, requestId: string): void;
   }) {}
@@ -43,7 +44,7 @@ export class ParentTransfers {
     if (!actor) return refusal(403, 'A verified participant is required.');
     if (!sessionIdPattern.test(id)) return refusal(400, 'Invalid child session id.');
     const child = this.hooks.liveSession(id);
-    if (!child) return refusal(409, 'The child session has ended or is unavailable.');
+    if (!child) return refusal(409, this.hooks.earlierRunError?.(id) ?? 'The child session has ended or is unavailable.');
     return { status: 200, body: { instanceId: this.hooks.instanceId, parentRevision: child.parentRevision } };
   }
 
@@ -65,7 +66,9 @@ export class ParentTransfers {
     if (args.requestId !== undefined && (instanceId === undefined || expectedParentRevision === undefined)) {
       return refusal(400, 'A request id requires the original daemon instance and parent revision.');
     }
-    if (instanceId !== undefined && instanceId !== this.hooks.instanceId) return refusal(409, 'The daemon instance has changed.');
+    if (instanceId !== undefined && instanceId !== this.hooks.instanceId) {
+      return refusal(409, this.hooks.earlierRunError?.(id) ?? 'The daemon instance has changed.');
+    }
     const child = this.hooks.liveSession(id);
     const revision = expectedParentRevision ?? child?.parentRevision;
     const argumentDigest = createHash('sha256').update(JSON.stringify([operation, id, parent, this.hooks.instanceId, revision])).digest('hex');
@@ -78,14 +81,15 @@ export class ParentTransfers {
       }
       if (receipt) return receipt.result;
     }
-    if (!child) return refusal(409, 'The child session has ended or is unavailable.');
+    if (!child) return refusal(409, this.hooks.earlierRunError?.(id) ?? 'The child session has ended or is unavailable.');
     if (operation === 'reassign' && (child.parent !== actor.id || child.parentKind !== actor.kind)) {
       return refusal(403, 'Only the current parent can reassign this child.');
     }
     if (operation === 'adopt' && child.parent !== undefined) return refusal(409, 'The child already has a parent. Use reassign.');
     if (revision !== child.parentRevision) return refusal(409, 'The parent revision has changed.');
-    const destination = this.hooks.liveSession(typeof parent === 'string' ? parent : actor.id);
-    if (!destination) return refusal(409, 'The new parent session has ended or is unavailable.');
+    const destinationId = typeof parent === 'string' ? parent : actor.id;
+    const destination = this.hooks.liveSession(destinationId);
+    if (!destination) return refusal(409, this.hooks.earlierRunError?.(destinationId) ?? 'The new parent session has ended or is unavailable.');
     if (destination.id === child.parent) return refusal(409, 'That session is already the parent.');
     let ancestor: Edge | undefined = destination;
     while (ancestor) {

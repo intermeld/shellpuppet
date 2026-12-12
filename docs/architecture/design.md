@@ -231,6 +231,24 @@ discovery name aside.
 - **Shutdown kills all session process trees** (§3.1). The daemon must never exit and
   strand running agent CLIs.
 
+**Session ids.** Each ShellPuppet home has one sequence, starting at `s1`.
+The daemon holds the home ownership marker while it allocates an id. Before
+starting the terminal, it writes the new number to `session-sequence.json`
+and an independent copy, `session-sequence.backup.json`. Each write flushes
+a private temporary file and atomically renames it into place. POSIX also
+flushes the directory. Both files use mode 0600 on POSIX and an explicit
+owner-only ACL on Windows. A failed start can leave a gap.
+
+On takeover the daemon takes the highest number from both copies, session ids
+and generated names in `previous-sessions.json`, and the session, caller,
+mail participant and parent ids in `audit.log` and its plain numbered rotations
+(`audit.log.1`, `audit.log.2`, etc.). It scans the logs in chunks because an
+older daemon could restart at `s1` halfway through a file. It repairs the
+copies before issuing another number. If a file is temporarily unreadable,
+session creation retries recovery. Existing snapshot and resume formats keep
+their meaning. A request for a session from before takeover reports that the
+session belonged to an earlier daemon run and has ended.
+
 **Relaunch after restart.** A restart or a stop with a restart hold asks for
 a snapshot in the authenticated shutdown request (`restart: true`). The
 daemon first checks the force requirement. Before killing any session it

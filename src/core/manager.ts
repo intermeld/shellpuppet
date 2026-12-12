@@ -59,6 +59,7 @@ export class SessionManager {
     logger: Logger = NULL_LOGGER,
     deps: SessionDeps = {},
     private readonly onRemoved: (id: string) => void = () => undefined,
+    private readonly allocateId: () => string = () => 's' + String(++this.seq),
   ) {
     this.policy = policy;
     this.logger = logger;
@@ -92,7 +93,7 @@ export class SessionManager {
       throw new PolicyViolationError(capacity.reason ?? 'Session limit reached.');
     }
 
-    const id = `s${String(++this.seq)}`;
+    const id = this.allocateId();
     const identity = this.sessionDeps.identity === undefined ? undefined : {
       ...this.sessionDeps.identity,
       token: randomBytes(32).toString('base64url'),

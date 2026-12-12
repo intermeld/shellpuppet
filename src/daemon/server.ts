@@ -98,6 +98,7 @@ import {
 } from './screenshot.js';
 import type { ViewerLaunchConfig } from './viewerLauncher.js';
 import type { Auditor } from './audit.js';
+import { SessionIds } from './sessionIds.js';
 import {
   claimDaemonState,
   hasRestartEvidence,
@@ -681,6 +682,7 @@ export class Daemon {
   };
   private readonly tokens = new TokenStore();
   private readonly manager: SessionManager;
+  private sessionIds?: SessionIds;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
   private typedNudge?: { id: string; done: Promise<'sent' | 'wait' | 'done'> };
@@ -896,7 +898,7 @@ export class Daemon {
     }, (id) => {
       this.endMailboxParticipant(id);
       this.sessionFeed.remove(id);
-    });
+    }, () => this.sessionIds!.next());
     this.mailbox = new Mailbox({
       onWithdraw: ({ child, ...record }) => this.notices.auditMessage(record.messageId, child, {
         ...record, instance: this.instanceId, outcome: 'withdrawn',
@@ -969,6 +971,7 @@ export class Daemon {
     });
     this.transfers = new ParentTransfers({
       instanceId: this.instanceId,
+      earlierRunError: id => this.sessionIds?.earlierRunError(id),
       now: () => this.now(),
       liveSession: id => this.liveParent(id)?.kind === 'session' ? this.manager.get(id) : undefined,
       session: id => this.manager.get(id),
@@ -1275,6 +1278,12 @@ export class Daemon {
         this.server.off('connection', refusePending);
       }
       this.publishedState = state;
+      this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner());
+      try { this.sessionIds.recover(); } catch (error) {
+        // A locked snapshot must not withhold the dashboard or restart recovery.
+        // Session creation retries the read before it can issue a number.
+        this.logger.warn('Session id recovery pending.', { error: String(error) });
+      }
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');
@@ -1983,8 +1992,9 @@ export class Daemon {
       return;
     }
     const requested = url.searchParams.getAll('session');
-    if (requested.some((id) => id === '' || this.manager.get(id) === undefined)) {
-      json(res, 404, { error: 'No such session in session list.' });
+    const missing = requested.find(id => this.manager.get(id) === undefined);
+    if (missing !== undefined) {
+      json(res, 404, { error: this.sessionIds?.earlierRunError(missing) ?? 'No such session in session list.' });
       return;
     }
     const ids = requested.length === 0 ? undefined : new Set(requested);
@@ -2713,7 +2723,7 @@ export class Daemon {
       throw error;
     }
     if (this.manager.get(id) === undefined) {
-      json(res, 404, { error: `No such session: ${id}` });
+      json(res, 404, { error: this.missingSession(id) });
       return;
     }
     this.lastActivity = Date.now();
@@ -2760,7 +2770,7 @@ export class Daemon {
       return;
     }
     const session = this.manager.get(id);
-    if (session === undefined) { json(res, 404, { error: `No such session: ${id}` }); return; }
+    if (session === undefined) { json(res, 404, { error: this.missingSession(id) }); return; }
     if (session.exited) { json(res, 409, { error: `Session ${id} has ended and cannot be renamed.` }); return; }
     const previous = this.mailbox.participant(id)?.name;
     if (previous === undefined) { json(res, 409, { error: 'The session has ended.' }); return; }
@@ -3592,6 +3602,8 @@ export class Daemon {
           json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim }); return;
         }
       }
+      const earlier = this.sessionIds?.earlierRunError(body['to']);
+      if (earlier) { json(res, 404, { error: earlier }); return; }
       const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
       json(res, 201, result);
       return;
@@ -3829,7 +3841,8 @@ export class Daemon {
         const participant = caller ? this.liveParent(caller) : undefined;
         const expected = req.headers['x-shellpuppet-expected-instance'];
         if (expected !== undefined && expected !== this.instanceId) {
-          json(res, 409, { error: 'The daemon instance has changed.' });
+          const earlier = participant && this.sessionIds?.earlierRunError(id);
+          json(res, 409, { error: earlier ?? 'The daemon instance has changed.' });
           return;
         }
         if (observeParent && participant && url.searchParams.has('requestId')) {
@@ -3844,7 +3857,7 @@ export class Daemon {
       }
       const session = this.manager.get(id);
       if (session === undefined) {
-        json(res, 404, { error: `No such session: ${id}` });
+        json(res, 404, { error: this.missingSession(id) });
         return;
       }
 
@@ -4566,6 +4579,10 @@ export class Daemon {
     }
   }
 
+  private missingSession(id: string): string {
+    return this.sessionIds?.earlierRunError(id) ?? `No such session: ${id}`;
+  }
+
   private liveParent(id: string) {
     const participant = this.mailbox.participant(id);
     if (participant?.kind !== 'session') return participant;
@@ -4578,7 +4595,7 @@ export class Daemon {
     role: 'delegate' | 'chair', origin: 'agent' | 'dashboard') {
     const expected = req.headers['x-shellpuppet-expected-instance'];
     if (expected !== undefined && expected !== this.instanceId) {
-      json(res, 409, { error: START_PARENT_REFUSAL });
+      json(res, 409, { error: this.sessionIds?.earlierRunError(requested) ?? START_PARENT_REFUSAL });
       return;
     }
     this.lapseIdleClaims();
@@ -4601,7 +4618,7 @@ export class Daemon {
     const id = requested ?? (role !== 'chair' ? starter : undefined);
     const participant = typeof id === 'string' ? this.liveParent(id) : undefined;
     if (id !== undefined && (!participant || (requested !== undefined && !ownClaim && participant.kind !== 'session'))) {
-      json(res, 409, { error: START_PARENT_REFUSAL });
+      json(res, 409, { error: this.sessionIds?.earlierRunError(id) ?? START_PARENT_REFUSAL });
       return;
     }
     const launchOrigin: SessionOptions['launchOrigin'] = origin === 'agent' && !starter && role === 'delegate' ? 'unattributed' : origin;
@@ -5706,7 +5723,7 @@ export class Daemon {
 
     const session = this.manager.get(sessionId);
     if (session === undefined) {
-      reject(404, 'Not Found');
+      reject(404, this.sessionIds?.earlierRunError(sessionId) ?? 'Not Found');
       return;
     }
 
