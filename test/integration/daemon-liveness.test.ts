@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverDaemon, ensureDaemon, request, type DaemonConnection } from '../../src/client/http.js';
@@ -341,7 +342,10 @@ describe('a daemon starting beside a file that holds no record', () => {
 });
 
 describe('a daemon starting during discovery cleanup', () => {
-  it('holds a publisher until the removal marker is released', async () => {
+  it.each([
+    { end: 'the removal marker is released', release: true },
+    { end: 'the abandoned removal marker\'s port becomes free', release: false },
+  ])('holds a publisher until $end', async ({ release }) => {
     const home = tempHome();
     const cleanupPort = createServer(socket => socket.destroy());
     const daemonPort = createServer(socket => socket.destroy());
@@ -353,20 +357,19 @@ describe('a daemon starting during discovery cleanup', () => {
         daemonAddress === null || typeof daemonAddress === 'string') throw new Error('No owner port.');
     const verified = { homePath: home, verifiedHome: () => home };
     const removal = await acquireHomeOwner(verified, cleanupAddress.port, randomUUID(), 'removal');
-    let contender: Awaited<ReturnType<typeof acquireHomeOwner>> | undefined;
+    const pending = acquireHomeOwner(verified, daemonAddress.port, randomUUID());
     try {
-      let settled = false;
-      const pending = acquireHomeOwner(verified, daemonAddress.port, randomUUID())
-        .then(value => { settled = true; return value; }, error => { settled = true; throw error; });
-      await new Promise(resolve => setTimeout(resolve, 100));
-      expect(settled).toBe(false);
-      removal.release();
-      contender = await pending;
-      expect(contender.held()).toBe(true);
+      // Keep cleanup live past the former one-second acquisition deadline.
+      expect(await Promise.race([pending, delay(1_100, 'waiting')])).toBe('waiting');
+      expect(removal.held()).toBe(true);
+      if (release) removal.release();
+      else await new Promise<void>(resolve => cleanupPort.close(() => resolve()));
+      expect((await pending).held()).toBe(true);
+      expect(removal.held()).toBe(false);
     } finally {
-      contender?.release();
       if (removal.held()) removal.release();
-      await Promise.all([cleanupPort, daemonPort].map(server =>
+      (await pending.catch(() => undefined))?.release();
+      await Promise.all([cleanupPort, daemonPort].filter(server => server.listening).map(server =>
         new Promise<void>(resolve => server.close(() => resolve()))));
     }
   }, 30_000);

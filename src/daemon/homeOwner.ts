@@ -57,7 +57,6 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
   const directory = join(base, 'daemon-owner');
   const staging = join(base, 'daemon-owner.' + instanceId);
   const marker = [process.pid, port, instanceId, ...(purpose === 'removal' ? ['removal'] : [])].join('.');
-  const waitUntil = Date.now() + 1_000;
   mkdirSync(staging, { mode: 0o700 });
   try {
     writeFileSync(join(staging, marker), '', { flag: 'wx', mode: 0o600 });
@@ -109,9 +108,9 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
         const live = port !== oldPort && processExists(Number(fields[1])) && !(await portIsFree(oldPort));
         home.verifiedHome();
         if (live) {
-          // A removal owns the marker only for a synchronous check and unlink.
-          // A starter waits for that short critical section instead of failing.
-          if (fields[4] && purpose === 'daemon' && Date.now() < waitUntil) {
+          // Cleanup can be descheduled while it owns the home. Recheck the
+          // marker, pid and port on each pass so a crashed cleaner is reclaimable.
+          if (fields[4] && purpose === 'daemon') {
             await new Promise(resolve => setTimeout(resolve, 20));
             continue;
           }
