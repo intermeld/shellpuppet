@@ -274,7 +274,7 @@ it('reports the existing refusal after the supplied text failed to appear', asyn
 
 it('reports unconfirmed when the draft remains after both Enters', async () => {
   const { result, writes } = await museTurn({ submit: true }, running);
-  expect(result).toMatchObject({ submitted: false, submitRetried: true, outcome: 'unconfirmed' });
+  expect(result).toMatchObject({ submitted: false, submitRetried: true, outcome: 'unconfirmed', inputBytes: line.length + 2 });
   expect(result).not.toHaveProperty('reason');
   expect(writes).toEqual([line, '\r', '\r']);
 });

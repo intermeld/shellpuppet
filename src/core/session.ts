@@ -73,7 +73,9 @@ interface PromptFrame {
 
 // Only the serialised daemon writer observes this cancellation. The viewer's
 // bytes still use the same FIFO as every other PTY write.
-export class PersonInputQueued extends Error {}
+export class PersonInputQueued extends Error {
+  constructor(message?: string, readonly acceptedChars = 0) { super(message); }
+}
 
 type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pending' |
   'nudge-expired' | 'nudge-pending-stale' | 'nudge-clear-sent' | 'nudge-released';
@@ -123,7 +125,7 @@ function withoutExpiredInvisible(line: StyledLine): StyledLine {
     spans: line.spans.map(span => ({ ...span, from: visibleTo(span.from), to: visibleTo(span.to) }))
       .filter(span => span.to > span.from) };
 }
-type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string } | { outcome: 'done' } |
+type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string; acceptedChars?: number } | { outcome: 'done' } |
   { outcome: 'sent' | 'unconfirmed'; ids: string[]; queued: boolean };
 
 export class MailNudgeWriteError extends Error {
@@ -134,6 +136,7 @@ export class MailNudgeWriteError extends Error {
 
 export type NudgeAbortReason = 'line-not-seen' | 'other-input-arrived' | 'screen-changed' |
   'prompt-showing' | 'stalled' | 'schedule-changed' | 'session-ended';
+type NudgeAbort = { reason: NudgeAbortReason; acceptedChars: number };
 import type {
   Logger,
   ScreenSnapshot,
@@ -310,6 +313,7 @@ export interface TypedWriteResult {
   /** Internal accounting for a marked request. */
   submitApplied?: boolean;
   plainSubmitSent?: boolean;
+  /** Accepted input in UTF-16 code units, including any submit keys actually written. */
   inputBytes?: number;
   /** An ordinary daemon write yielded before all its characters reached the PTY. */
   writeWithheld?: 'other-input-arrived';
@@ -318,7 +322,7 @@ export interface TypedWriteResult {
 
 /** Raw and key callers have no structured result in which to report a withheld write. */
 function requireCompleteWrite(result: TypedWriteResult): TypedWriteResult {
-  if (result.writeWithheld) throw new PersonInputQueued(result.message);
+  if (result.writeWithheld) throw new PersonInputQueued(result.message, result.inputBytes);
   return result;
 }
 
@@ -963,7 +967,7 @@ export class Session implements WaitTarget {
   /** A scheduled prompt whose guarded write has yet to clear. */
   private scheduleDraft: string | null = null;
   private scheduleName?: string;
-  private deliveryAbort?: { source: 'schedule' | 'nudge'; name?: string; reason: NudgeAbortReason };
+  private deliveryAbort?: { source: 'schedule' | 'nudge'; name?: string } & NudgeAbort;
   private writingSchedule = false;
   private pendingTurnSubmitted = false;
   private pendingTurnBusy = false;
@@ -1591,7 +1595,6 @@ export class Session implements WaitTarget {
       const effective = data + (submitMode === 'on' ||
         (submitMode === 'auto' && this.autoSubmitEligible()) ? '\r' : '');
       result.submitApplied = effective !== data;
-      result.inputBytes = effective.length;
       let pasteText = effective;
       const submit = this.agentModule?.input?.submit;
       if (options.kind === 'enter' && performance.now() < this.pasteWindowEnd) {
@@ -1610,12 +1613,12 @@ export class Session implements WaitTarget {
         result.before = this.renderer.snapshot().screen;
         if (ordinary) {
           result.writeWithheld = 'other-input-arrived';
-          result.inputBytes = acceptedChars;
           pasteText = effective.slice(0, acceptedChars);
           result.message = acceptedChars === 0 ? interruptedBeforeBody :
             `Viewer input arrived after ${String(acceptedChars)} characters were written. The remaining text was withheld.`;
         } else result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
       }
+      result.inputBytes = acceptedChars;
       if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
         (options.kind === undefined || options.humanInput) && pasteText.length > 0 && !pasteText.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(pasteText));
@@ -1762,8 +1765,10 @@ export class Session implements WaitTarget {
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
       let result: MailNudgeResult;
+      // A scan that only inspects an earlier draft has accepted no new body text.
+      const body = { acceptedChars: 0 };
       try {
-        result = await this.withSubmitGuard(() => this.deliverMailInQueue(batch, now, mayQueue, onWrite, onCleanupTimeout));
+        result = await this.withSubmitGuard(() => this.deliverMailInQueue(batch, now, mayQueue, body, onWrite, onCleanupTimeout));
       } catch (error) {
         if (error instanceof PersonInputQueued) result = this.yieldMailToPerson();
         else {
@@ -1776,6 +1781,7 @@ export class Session implements WaitTarget {
         try { onConfirmed?.(result.ids, result.queued); }
         finally { this.confirmedMailVersion++; }
       }
+      if (result.outcome === 'wait' && result.reason === 'other-input-arrived') result.acceptedChars = body.acceptedChars;
       return result;
     });
     this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
@@ -1783,7 +1789,8 @@ export class Session implements WaitTarget {
   }
 
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
-    onWrite?: () => void, onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
+    body: { acceptedChars: number }, onWrite?: () => void,
+    onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
     if (this.expiredMail && performance.now() >= this.expiredMail.releaseAt) {
       this.expiredMail.report?.('nudge-released', this.expiredMail.queued, 'expired-line-timeout');
@@ -1954,12 +1961,11 @@ export class Session implements WaitTarget {
         queuedInputVersion: this.inputQueueVersion,
         typedAtOutput: this.outputVersion, expiresAt: performance.now() + MAIL_PENDING_MS,
         placeholdersBefore, needsDraft, suggestionBeforePaste: state.suggestion, audited: false };
-      let typedChars = 0;
       try {
         await this.writeData(batch.line, chunk => {
           if (chunk.length) this.reportInputRevision++;
-          const first = typedChars === 0;
-          typedChars += chunk.length;
+          const first = body.acceptedChars === 0;
+          body.acceptedChars += chunk.length;
           if (first) {
             this.lastMail = attempt;
             batch.report?.('nudge-typed', state.queued);
@@ -1967,6 +1973,7 @@ export class Session implements WaitTarget {
           }
         }, attempt);
       } catch (error) {
+        const typedChars = body.acceptedChars;
         if (error instanceof PersonInputQueued) {
           this.unconfirmedNudge = attempt;
           return this.yieldMailToPerson(typedChars);
@@ -2267,30 +2274,30 @@ export class Session implements WaitTarget {
   writeNudgeWithReason(data: string, ready: (screen: string, phase: 'before' | 'submit') => boolean,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
     schedule?: string, queuedDelivery = false, suggestionBeforePaste?: string):
-    Promise<'sent' | 'wait' | `aborted-${NudgeAbortReason}`> {
+    Promise<'sent' | 'wait' | ({ outcome: 'aborted' } & NudgeAbort)> {
     let abortReason: NudgeAbortReason | null = null;
+    let acceptedChars = 0;
+    const aborted = (reason: NudgeAbortReason) => {
+      if (this.scheduleDraft !== null) this.deliveryAbort = {
+        source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason, acceptedChars,
+      };
+      return { outcome: 'aborted', reason, acceptedChars } as const;
+    };
     const queued = this.writeChain.then(async () => {
       try {
         if (this.scheduleDraft !== null || this.hasUnconfirmedMail) return 'wait' as const;
         this.scheduleName = schedule;
         this.writingSchedule = true;
         const result = await this.withSubmitGuard(() => this.writeInput(data, false, ready,
-          reason => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery), failedCheck, { suggestionBeforePaste }));
-        if (abortReason !== null && this.scheduleDraft !== null) {
-          this.deliveryAbort = { source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason: abortReason };
-        } else if (result !== null) {
-          this.deliveryAbort = undefined;
-        }
-        return abortReason !== null ? `aborted-${abortReason}` as const
-          : result === null ? 'wait' as const : 'sent' as const;
+          reason => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery), failedCheck, {
+            suggestionBeforePaste, onInputAccepted: chars => { acceptedChars += chars; },
+          }));
+        if (result !== null) this.deliveryAbort = undefined;
+        if (abortReason !== null) return aborted(abortReason);
+        return result === null ? 'wait' as const : 'sent' as const;
       } catch (error) {
         if (error instanceof PersonInputQueued) abortReason = 'other-input-arrived';
-        if (abortReason !== null) {
-          if (this.scheduleDraft !== null) this.deliveryAbort = {
-            source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason: abortReason,
-          };
-          return `aborted-${abortReason}` as const;
-        }
+        if (abortReason !== null) return aborted(abortReason);
         throw error;
       } finally {
         this.writingSchedule = false;
@@ -2699,7 +2706,7 @@ export class Session implements WaitTarget {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(body, key, queuedWriteVersion,
-              typedDraftSeen, beforeSubmitScreen, wasBusy, placeholdersBefore)
+              typedDraftSeen, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted)
             : { submitRetried: false,
               message: "Submit key sent; the agent's composer was not on screen when the text was typed." });
         }
@@ -2768,7 +2775,7 @@ export class Session implements WaitTarget {
 
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
     draftSeen: boolean, beforeSubmitScreen: string, wasBusy: boolean,
-    placeholdersBefore: ReadonlySet<string> | null):
+    placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
       return { submitRetried: false,
@@ -2799,6 +2806,7 @@ export class Session implements WaitTarget {
         message: 'Submit key sent; the composer changed before a retry.' };
     }
     this.writePty(key);
+    onInputAccepted?.(key.length);
     this.reportInputRevision++;
     const retryRepainted = await this.waitForSubmitRepaint(settleMs);
     if (this.writeQueueVersion !== queuedWriteVersion) {

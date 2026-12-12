@@ -178,7 +178,7 @@ it.each(agents)('%s releases person input and audits once when the editor stays 
     await vi.advanceTimersByTimeAsync(6000);
     expect.soft(f.writes).toEqual([batch.line, 'x']);
     expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { reason: 'other-input-arrived',
-      messageIds: [id], count: 1 } });
+      messageIds: [id], count: 1, acceptedChars: batch.line.length } });
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
     await delivery;
     await person;

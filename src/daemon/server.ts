@@ -1004,8 +1004,9 @@ export class Daemon {
     });
     this.promptScheduler = new PromptScheduler(() => this.schedules, () => this.now(),
       (schedule, current) => this.deliverScheduled(schedule, current),
-      (schedule, { sessionId, outcome, reason }) => this.audit.record('daemon', 'input', sessionId, {
+      (schedule, { sessionId, outcome, reason, acceptedChars }) => this.audit.record('daemon', 'input', sessionId, {
         source: 'schedule', name: schedule.name, session: schedule.session, outcome, reason,
+        ...(acceptedChars !== undefined && { acceptedChars }),
       }));
     this.mailbox.on('message', (event) => {
       const entry = this.mailbox.log().find((item) => item.id === event.id);
@@ -3246,9 +3247,10 @@ export class Daemon {
     this.audit.record('daemon', 'msg-lapse', id);
   }
 
-  private recordNudgeHold(id: string, reason: string): 'wait' {
+  private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number }): 'wait' {
     for (const messageId of this.mailbox.observeNudgeHold(id, reason)) {
-      this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1 });
+      this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
+        ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
     return 'wait';
   }
@@ -3343,7 +3345,13 @@ export class Daemon {
       return hold('pending-confirmation');
     }
     if (result.outcome === 'unknown') return hold('unknown-composer');
-    if (result.outcome === 'wait') return hold(result.reason ?? session.pendingMailReason ?? 'delivery-deferred');
+    if (result.outcome === 'wait') {
+      const reason = result.reason ?? session.pendingMailReason ?? 'delivery-deferred';
+      if (batch && result.acceptedChars !== undefined) {
+        return this.recordNudgeHold(id, reason, { ids: batch.ids, acceptedChars: result.acceptedChars });
+      }
+      return hold(reason);
+    }
     if (result.outcome === 'sent' && !confirmOnly) this.recordNudgeHold(id, 'batch-limit');
     return result.outcome;
   }
@@ -3428,11 +3436,11 @@ export class Daemon {
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
         () => failedCheck, schedule, queued, state.suggestion);
-      if (result === 'wait') return { outcome: 'skipped', reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
-      if (result.startsWith('aborted-')) {
-        const reason = result.slice('aborted-'.length);
+      if (result === 'wait') return { outcome: 'skipped', acceptedChars: 0,
+        reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
+      if (result !== 'sent') {
         if (this.sessionFeed) this.updateFeedSession(session.id);
-        return { outcome: 'aborted', reason };
+        return result;
       }
     } catch (error) {
       if (this.sessionFeed && session.summary().deliveryAbort) this.updateFeedSession(session.id);
@@ -4283,7 +4291,7 @@ export class Daemon {
           else await session.write(bytes);
         } catch (error) {
           if (error instanceof PersonInputQueued) {
-            const reporting = { outcome: 'withheld', reason: 'other-input-arrived' };
+            const reporting = { outcome: 'withheld', reason: 'other-input-arrived', acceptedChars: error.acceptedChars };
             this.audit.record(actor, 'key', id, { key, ...reporting });
             json(res, 409, { error: error.message, ...reporting });
             return;

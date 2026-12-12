@@ -101,10 +101,11 @@ export class ScheduleStore {
 export interface ScheduleOutcome {
   outcome: 'sent' | 'queued' | 'skipped' | 'aborted';
   reason?: string;
+  acceptedChars?: number;
   sessionId?: string;
 }
 
-type LastOutcome = Pick<ScheduleOutcome, 'outcome' | 'reason'> & { at: string };
+type LastOutcome = Pick<ScheduleOutcome, 'outcome' | 'reason' | 'acceptedChars'> & { at: string };
 export interface ListedSchedule extends Omit<Schedule, 'message'> {
   nextRunUtc: string | null;
   lastOutcome: LastOutcome | null;
@@ -152,9 +153,10 @@ export class PromptScheduler {
         catch { result = { outcome: 'aborted', reason: 'delivery-failed' }; }
         finally { this.running.delete(schedule.name); }
       }
-      const { outcome, reason } = result;
+      const { outcome, reason, acceptedChars } = result;
       const at = time.toISOString();
-      if ((this.last.get(schedule)?.at ?? '') <= at) this.last.set(schedule, { at, outcome, reason });
+      if ((this.last.get(schedule)?.at ?? '') <= at) this.last.set(schedule, { at, outcome, reason,
+        ...(acceptedChars !== undefined && { acceptedChars }) });
       this.audit(schedule, result);
     }));
   }
