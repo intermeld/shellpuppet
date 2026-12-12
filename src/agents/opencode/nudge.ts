@@ -1,6 +1,7 @@
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
 import { barFrame, composerTop } from '../barNudge.js';
+import { isSlashDraft } from '../input.js';
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 import { cursorTail, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
@@ -154,7 +155,7 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
 
 /** The editor can also wrap a path after a slash or hyphen, before the next part overflows. */
 export function matchBox(view: NudgeView, expectedDraft: string): boolean | undefined {
-  if (expectedDraft.startsWith('/')) return undefined;
+  if (isSlashDraft(expectedDraft)) return undefined;
   const bar = barFrame(view);
   if (!bar || bar.foot - composerTop(view.rows, bar.foot, bar.gutter) <= 4) return undefined;
   return readiness({ ...view, expectedDraft }, true) === 'ready';

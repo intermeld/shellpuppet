@@ -208,8 +208,8 @@ empty; words in typed ink are a draft. Claude Code, Qoder CLI and Muse Code read
 draft that continues on later rows and stop at the frame. Codex 0.174.0
 draws full-width grey rules above and below its input box. For plain text,
 typing with submit checks the entire box and the cursor on its last row.
-Drafts beginning with `/` use the ordinary composer checks in both Codex
-layouts. A long plain-text paste can appear as
+Drafts whose first non-whitespace character is `/` use the ordinary composer
+checks in both Codex layouts. A long plain-text paste can appear as
 a single coloured placeholder giving its character count. ShellPuppet waits
 for the new placeholder to settle and sends Enter once. The older unframed
 composer ends at its shortcuts hint or model status. Before sending Enter
@@ -249,9 +249,9 @@ The agent decides when to read its queue. The wake-up only choice
 OpenCode reads the Build or Plan composer up to its right edge, including when
 the standard sidebar shares those rows. In OpenCode 2.4.5, a path in a typed
 plain-text prompt can wrap after a slash, backslash or hyphen when the next
-part would overflow. Drafts beginning with `/` use OpenCode's ordinary
-composer checks. Its long-paste label gives only a line count, so it cannot confirm
-the character count. On the welcome screen, the entire
+part would overflow. Drafts whose first non-whitespace character is `/` use
+OpenCode's ordinary composer checks. Its long-paste label gives only a line
+count, so it cannot confirm the character count. On the welcome screen, the entire
 `Ask anything… "<suggestion>"` hint must use the default grey (`#808080`).
 A theme that changes the hint colour keeps the welcome nudge waiting. A custom theme
 that draws ordinary text in the default hint grey defeats the hint check, so the

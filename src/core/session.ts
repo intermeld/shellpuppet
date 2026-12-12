@@ -15,7 +15,7 @@
  */
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
-import { framedComposerVisible } from '../agents/input.js';
+import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
@@ -2450,7 +2450,7 @@ export class Session implements WaitTarget {
 
   /** Slash-prefixed input keeps the ordinary composer, paste framing and guarded retry. */
   private plainTextBoxReader(body: string) {
-    return body.startsWith('/') ? undefined : this.agentModule?.input?.submit?.matchBox;
+    return isSlashDraft(body) ? undefined : this.agentModule?.input?.submit?.matchBox;
   }
 
   /** The exact draft or a new, length-matched paste placeholder. */
@@ -2592,7 +2592,7 @@ export class Session implements WaitTarget {
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
     const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
-    const settledBefore = this.pasteBaselineSettled() && (nudge || data.startsWith('/') || performance.now() >= this.pasteWindowEnd);
+    const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
     if (!terminalReport) {
       this.lastInputAt = Date.now();
       this.inputVersion++;

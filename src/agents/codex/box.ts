@@ -1,4 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { isSlashDraft } from '../input.js';
 import { bodyStyles, turnIsBusy } from '../nudgeReading.js';
 import type { NudgeView } from '../types.js';
 import { matchesDraft } from './draft.js';
@@ -35,7 +36,7 @@ export function boxVisible(view: NudgeView): boolean {
 
 /** Match all the rows between the two rules, including the insertion point on the last row. */
 export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | undefined {
-  if (body.startsWith('/')) return undefined;
+  if (isSlashDraft(body)) return undefined;
   const frame = box(view);
   if (!frame) return undefined;
   const { at, end, focused } = frame;

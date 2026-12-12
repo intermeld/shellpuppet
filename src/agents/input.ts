@@ -2,6 +2,11 @@ import type { AgentSignature } from '../core/reasoning.js';
 import type { StyledLine } from '../core/renderer.js';
 import type { NudgeView } from './types.js';
 
+/** Slash drafts use the ordinary composer even when the slash follows whitespace. */
+export function isSlashDraft(body: string): boolean {
+  return body.trimStart().startsWith('/');
+}
+
 /** A framed input row can span several physical rows before the lower rule. */
 export function framedComposerVisible(reading: AgentSignature, view: NudgeView, footer?: RegExp,
   titledRule?: (line: StyledLine) => boolean): boolean {

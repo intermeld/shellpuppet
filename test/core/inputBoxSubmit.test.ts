@@ -29,6 +29,13 @@ function codex(cols: number, pieces: string[], choices: string[] = [], cursorRow
     at(input + cursorRow, 2 + (pieces[cursorRow]?.length ?? 0));
 }
 
+function unframedCodex(value: string, suggestion?: string) {
+  const text = value.startsWith('[Pasted Content') ? '\x1b[36m' + value + '\x1b[0m' : value;
+  return clear + (suggestion ? at(18) + '\x1b[7m› ' + suggestion + '  command suggestion\x1b[0m' : '') +
+    at(20) + '\x1b[1m›\x1b[0m ' + text + at(22) + '  GPT-X high fast · Context 99% left · weekly 76% left · active' +
+    at(20, value.length + 2);
+}
+
 function opencode(cols: number, pieces: string[], choices: string[] = [], above?: string[]) {
   // The welcome bar stays 75 cells wide and is centred in both captures.
   const pad = ' '.repeat((cols - 80) / 2 + 3);
@@ -234,9 +241,7 @@ it('withholds an OpenCode command when the selected border and background disagr
 
 for (const popup of [true, false]) {
   it.each(['/quit', '/compact'])('sends one Enter in unframed Codex for %s (popup ' + String(popup) + ')', async body => {
-    const frame = (value: string) => clear + (popup ? at(18) + '\x1b[7m› ' + body + '  command suggestion\x1b[0m' : '') +
-      at(20) + '\x1b[1m›\x1b[0m ' + value + at(22) + '  GPT-X high fast · Context 99% left · weekly 76% left · active' +
-      at(20, value.length + 2);
+    const frame = (value: string) => unframedCodex(value, popup ? body : undefined);
     const f = await terminal('codex', 80, frame(''), 24, data => frame(data === '\r' ? '' : data));
     f.clock(() => {});
     await f.session.writeWithResult(body, { submitMode: 'on' });
@@ -257,11 +262,51 @@ it.each(['codex', 'opencode'])('defers every slash prefix in the %s box, includi
   const frame = agent === 'codex' ? codex : opencode;
   const match = agent === 'codex' ? codexBox : openCodeBox;
   const f = await terminal(agent, 80, frame(80, ['']));
-  for (const body of ['/', '/model example', '/home/example/file']) {
+  for (const body of ['/', '/model example', '/home/example/file', ' /quit', '  /quit', '  /quit\nsecond']) {
     f.paint(frame(80, [body]));
     await f.session['renderer'].flush();
     expect(match(f.session['nudgeView'](), body, new Set())).toBeUndefined();
   }
+});
+
+it.each(['on', 'auto'] as const)('withholds Enter for an indented slash command in ruled Codex with %s submit', async submitMode => {
+  const body = ' /quit';
+  const f = await terminal('codex', 80, codex(80, ['']));
+  f.clock(() => f.paint(codex(80, [body])));
+  const result = await f.session.writeWithResult(body, { submitMode });
+  expect(f.writes).toEqual([body]);
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+});
+
+it('uses the ordinary retry for an indented slash path wrapped across two OpenCode rows', async () => {
+  const body = '  /' + 'a'.repeat(90);
+  const pieces = [body.slice(0, 70), body.slice(70)];
+  const f = await terminal('opencode', 80, opencode(80, ['']));
+  f.clock(() => f.paint(opencode(80, pieces)));
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body, '\r', '\r']);
+  expect(result.submitRetried).toBe(true);
+  expect(submitOutcome(result)).toEqual({ outcome: 'unconfirmed' });
+  expect(openCodeBox(f.session['nudgeView'](), body)).toBeUndefined();
+});
+
+it('checks the first non-whitespace character before using a counted Codex paste label', async () => {
+  const f = await terminal('codex', 80, codex(80, ['[Pasted Content 1,002 chars]']));
+  const view = f.session['nudgeView']();
+  for (const prefix of [' /', '\t/', '\n/', '\r/', ' \t\r\n  /']) {
+    expect(codexBox(view, prefix.padEnd(1002, 'a'), new Set())).toBeUndefined();
+  }
+  expect(codexBox(view, ' see /path'.padEnd(1002, 'a'), new Set())).toBe(true);
+});
+
+it('keeps the ordinary Codex paste check for an indented slash while the paste window is open', async () => {
+  const body = ' /' + 'a'.repeat(1000);
+  const f = await terminal('codex', 80, unframedCodex(''), 24,
+    data => unframedCodex(data === body ? '[Pasted Content 1,002 chars]' : ''));
+  f.clock(() => {});
+  f.session['pasteWindowEnd'] = 1_000;
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body, '\r']);
 });
 
 it.each(['codex', 'opencode'])('ignores a copied %s welcome boundary between two selected rows', async agent => {
@@ -284,13 +329,14 @@ it.each(['codex', 'opencode'])('ignores a copied %s welcome boundary between two
   expect(f.writes).toEqual([body]);
 });
 
-it.each(['on', 'auto'] as const)('writes a slash-prefixed multiline body with ordinary %s framing', async submitMode => {
-  const f = await terminal('codex', 80, codex(80, ['']));
-  f.clock(() => {});
-  const body = '/model\nexample';
-  await f.session.writeWithResult(body, { submitMode });
-  expect(f.writes).toEqual([submitMode === 'auto' ? body + '\r' : body]);
-});
+for (const body of ['/model\nexample', ' \t\r\n  /model\nexample']) {
+  it.each(['on', 'auto'] as const)('writes ' + JSON.stringify(body) + ' with ordinary %s framing', async submitMode => {
+    const f = await terminal('codex', 80, codex(80, ['']));
+    f.clock(() => {});
+    await f.session.writeWithResult(body, { submitMode });
+    expect(f.writes).toEqual([submitMode === 'auto' ? body + '\r' : body]);
+  });
+}
 
 const paste = 'a'.repeat(1300) + '\r\n' + 'b'.repeat(1305);
 
