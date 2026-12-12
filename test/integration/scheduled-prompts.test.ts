@@ -2,13 +2,42 @@ import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { recordedSession } from './recorded-nudge.js';
 
 const schedule = { name: 'daily-check', session: 'worker', message: 'Check the pear harvest.',
   cron: '* * * * *', whenBusy: 'skip', enabled: true };
+
+it('reports the accepted prefix of an interrupted scheduled prompt in the list and audit', async () => {
+  const home = makeTempHome();
+  const prefix = 'x'.repeat(1023);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ schedules: [{ ...schedule, message: prefix + '🌱rest' }] }));
+  let now = Math.floor(Date.now() / 60_000) * 60_000;
+  const td = await startTestDaemon({ home, now: () => now, audit: createAuditor(home) });
+  try {
+    const f = recordedSession();
+    await f.prepare();
+    vi.spyOn(td.daemon['manager'], 'get').mockReturnValue(f.session);
+    td.daemon['mailbox'].register({ id: f.session.id, name: schedule.session, kind: 'session' });
+    let viewer: Promise<string> | undefined;
+    f.observed.write = data => {
+      if (data === prefix) viewer = f.session.write('v', { humanInput: true });
+    };
+    now += 120_000;
+    await td.daemon['promptScheduler'].tick();
+    await viewer;
+    expect(f.writes).toEqual([prefix, 'v']);
+    const interrupted = { outcome: 'aborted', reason: 'other-input-arrived', acceptedChars: prefix.length };
+    const list = (await api(td.port, td.token, '/schedules')).body;
+    expect.soft(list['schedules']).toMatchObject([{ name: schedule.name, lastOutcome: interrupted }]);
+    const records = fs.readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
+    expect(records).toContainEqual(expect.objectContaining({ action: 'input', session: f.session.id,
+      meta: { source: 'schedule', name: schedule.name, session: schedule.session, ...interrupted } }));
+  } finally { await td.stop(); }
+});
 
 it('reloads additions, edits and removals and retains the last readable section', async () => {
   const home = makeTempHome();

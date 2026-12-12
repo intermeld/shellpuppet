@@ -31,7 +31,8 @@ export function changedFields(before: FeedSummary, after: FeedSummary): string[]
   return trackedFields.filter((field) => {
     if (field === 'stalled') return before.stalled?.reason !== after.stalled?.reason || before.stalled?.since !== after.stalled?.since;
     if (field === 'deliveryAbort') return before.deliveryAbort?.source !== after.deliveryAbort?.source ||
-      before.deliveryAbort?.name !== after.deliveryAbort?.name || before.deliveryAbort?.reason !== after.deliveryAbort?.reason;
+      before.deliveryAbort?.name !== after.deliveryAbort?.name || before.deliveryAbort?.reason !== after.deliveryAbort?.reason ||
+      before.deliveryAbort?.acceptedChars !== after.deliveryAbort?.acceptedChars;
     if (field !== 'waitingOnPrompt') return before[field] !== after[field];
     const left = before.waitingOnPrompt;
     const right = after.waitingOnPrompt;

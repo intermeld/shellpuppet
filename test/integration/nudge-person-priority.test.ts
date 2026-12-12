@@ -38,7 +38,7 @@ describe.each(modules)('%s mailbox', agent => {
     await viewer;
     expect(f.writes).toEqual([batch.line, '\x15', first, 'next']);
     expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: {
-      reason: 'other-input-arrived', messageIds: [id], count: 1,
+      reason: 'other-input-arrived', messageIds: [id], count: 1, acceptedChars: batch.line.length,
     } });
     expect(mail.audits.some(row => row.action === 'nudge-submitted')).toBe(false);
     expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
@@ -54,6 +54,48 @@ describe.each(modules)('%s mailbox', agent => {
   });
 });
 
+it.each(['mailbox', 'parent notice'])('counts the accepted prefix of a partly written %s nudge', async path => {
+  const f = recordedSession('claude', { cols: 128, rows: 24 });
+  const mail = recordedMailbox(f.session);
+  let ids: string[];
+  if (path === 'parent notice') {
+    mail.mailbox.register({ kind: 'session', id: 'child', name: 'child' });
+    const notice = mail.mailbox.send('child', f.session.id, 'notice', undefined, { recipient: f.session.id,
+      notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
+    ids = [notice.id];
+    mail.queue();
+  } else ids = Array.from({ length: 4 }, () => mail.send());
+  f.bytes(frame('claude', 128, 'word', ''));
+  const settled = f.settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await settled;
+
+  // Enlarge the generated reminder to exercise the real chunk writer and hold audit.
+  // Its first chunk ends before the surrogate pair at the ordinary 1024-unit boundary.
+  const prefix = 'x'.repeat(1023);
+  const line = prefix + '🌱rest';
+  const deliver = f.session.deliverMailNudge.bind(f.session);
+  const delivery = vi.spyOn(f.session, 'deliverMailNudge').mockImplementation((batch, ...args) =>
+    deliver(batch && { ...batch, line }, ...args));
+  let viewer: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data === prefix) viewer = f.session.write('v', { humanInput: true });
+  };
+  const scan = mail.tick();
+  await vi.advanceTimersByTimeAsync(3000);
+  await scan;
+  await viewer;
+  expect(f.writes).toEqual([prefix, 'v']);
+  const interrupted = { reason: 'other-input-arrived', acceptedChars: prefix.length };
+  expect.soft(await delivery.mock.results[0]!.value).toMatchObject({ outcome: 'wait', ...interrupted });
+  const selected = delivery.mock.calls[0]![0]!.ids;
+  expect(selected).toEqual(ids.slice(0, 3));
+  for (const id of ids) {
+    expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [id], count: 1,
+      reason: interrupted.reason, acceptedChars: selected.includes(id) ? prefix.length : 0 } });
+  }
+});
+
 it('withholds the separate Enter chunk of a multiline terminal_type and forwards the raw viewer paste', async () => {
   const f = recordedSession('claude', { cols: 128, rows: 24 });
   const body = 'a'.repeat(1022) + '\nb';
@@ -65,6 +107,7 @@ it('withholds the separate Enter chunk of a multiline terminal_type and forwards
   const delivery = f.session.writeWithResult(body, { submitMode: 'on' });
   await vi.advanceTimersByTimeAsync(1);
   expect(submitOutcome(await delivery, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect((await delivery).inputBytes).toBe(body.length);
   await viewer;
   expect(f.writes).toEqual([body, paste]);
 });
@@ -124,10 +167,10 @@ describe.each(['mailbox', 'parent notice', 'schedule', 'terminal_type'] as const
       const inbox = mail.mailbox.inbox(f.session.id, { markRead: false });
       expect(inbox).toMatchObject([{ state: 'waiting' }]);
       expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: {
-        reason: 'other-input-arrived', messageIds: [inbox[0]!.id], count: 1,
+        reason: 'other-input-arrived', messageIds: [inbox[0]!.id], count: 1, acceptedChars: body.length,
       } });
     }
     if (path === 'terminal_type') expect(result).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
-    if (path === 'schedule') expect(result).toMatchObject({ outcome: 'aborted', reason: 'other-input-arrived' });
+    if (path === 'schedule') expect(result).toMatchObject({ outcome: 'aborted', reason: 'other-input-arrived', acceptedChars: body.length });
   });
 });

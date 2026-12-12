@@ -90,33 +90,42 @@ it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter b
   });
 });
 
-it.runIf(process.platform === 'win32')('audits a shell write withheld before its body when a viewer interrupts', async () => {
-  await withPowerShell('review> ', async (td, session) => {
+it.runIf(process.platform === 'win32').each(['before', 'after'] as const)(
+  'counts accepted shell input when a viewer interrupts %s the body', phase => withPowerShell('review> ', async (td, session) => {
     const viewer = await connectWs(td.port, session.id, td.token);
     let release!: () => void;
     const stalled = new Promise<void>(resolve => { release = resolve; });
+    const renderer = session['renderer'];
+    const flush = renderer.flush.bind(renderer);
+    const drain = vi.spyOn(renderer, 'flush');
     try {
       await viewer.waitForData('review>');
       const writes = vi.spyOn(session['pty'], 'write').mockImplementation(() => {});
-      const drain = vi.spyOn(session['renderer'], 'flush').mockReturnValueOnce(stalled);
+      let inDrain = false;
+      drain.mockImplementation(() => {
+        if (phase === 'after' && writes.mock.calls.length === 0) return flush();
+        inDrain = true;
+        return stalled;
+      });
       const request = api(td.port, td.token, '/sessions/' + session.id + '/input', {
         body: { data: 'launch' }, headers: { 'x-shellpuppet-submit': 'on' },
       });
-      await eventually(() => drain.mock.calls.length > 0);
+      await eventually(() => inDrain);
       viewer.ws.send('\x03');
       const reply = await request;
       await eventually(() => writes.mock.calls.some(([data]) => data === '\x03'));
-      expect(writes.mock.calls).toEqual([['\x03']]);
+      const bodyWrites = phase === 'before' ? [] : ['launch'];
+      expect(writes.mock.calls.map(([data]) => data)).toEqual([...bodyWrites, '\x03']);
+      const accepted = bodyWrites.join('').length;
       const withheld = { outcome: 'withheld', reason: 'other-input-arrived' };
       expect(reply.status).toBe(200);
-      expect(reply.body).toMatchObject(withheld);
+      expect.soft(reply.body).toMatchObject({ ...withheld, bytes: accepted });
       const audit = readFileSync(auditLogPath(td.home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
       expect(audit).toContainEqual(expect.objectContaining({
-        action: 'input', session: session.id, meta: { chars: 7, submitMode: 'on', ...withheld },
+        action: 'input', session: session.id, meta: { chars: accepted, submitMode: 'on', ...withheld },
       }));
-    } finally { release(); viewer.close(); }
-  });
-});
+    } finally { release(); drain.mockRestore(); viewer.close(); }
+  }));
 
 it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the Codex glyph', async () => {
   await withPowerShell('› work ', async (td, session) => {
@@ -152,12 +161,12 @@ it.runIf(process.platform === 'win32')('reports and audits ordinary input and ke
       expect(first.body).toMatchObject({ bytes: 0, verified: false, ...withheld });
       expect(second.body).toMatchObject({ bytes: 0, ...withheld });
       expect(escape.status).toBe(409);
-      expect(escape.body).toMatchObject(withheld);
+      expect.soft(escape.body).toMatchObject({ ...withheld, acceptedChars: 0 });
       const audit = readFileSync(auditLogPath(td.home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
       for (const [action, meta] of [
         ['input', { chars: 0, submitMode: 'off', ...withheld }],
         ['input', { chars: 0, ...withheld }],
-        ['key', { key: 'escape', ...withheld }],
+        ['key', { key: 'escape', ...withheld, acceptedChars: 0 }],
       ]) expect(audit).toContainEqual(expect.objectContaining({ session: session.id, action, meta }));
       expect(writes.mock.calls).toEqual([['\x03']]);
     } finally { release(); viewer.close(); }

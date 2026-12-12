@@ -28,10 +28,21 @@ legacy `submitted` field is true. An empty composer, busy hint,
 transcript echo or title change does not prove acceptance. Check the session
 before resending an unconfirmed line. `verified` describes text visibility.
 
-Viewer input can also interrupt `terminal_type` with submit off. The reply
-reports `withheld` with reason `other-input-arrived`. Its `bytes` field uses
-the usual character count and covers only the prefix already written. A queued
-write reports zero. The daemon discards the remaining text.
+When viewer input interrupts `terminal_type` before the full request reaches
+the PTY, the reply reports `withheld` with reason `other-input-arrived`.
+The reply's `bytes` and the input audit's
+`chars` count accepted input in UTF-16 code units. An interruption before
+typing reports zero. After a partial write, only the accepted prefix counts.
+Each Enter counts when the PTY accepts it, including a guarded retry. The
+daemon discards any unwritten suffix of an interrupted request.
+
+A withheld `terminal_key` reports `acceptedChars: 0` in its HTTP 409 reply
+and key audit. An interrupted scheduled prompt reports its accepted body count
+as `acceptedChars` in the schedule's `lastOutcome` and input audit. Mailbox
+nudges and parent notices report the same field in the interrupted delivery
+result and `nudge-held` audit. For a shared reminder, each selected message's
+record carries the count for the shared body. Unselected messages report zero.
+Viewer frames, paste framing and editor cleanup are excluded from these counts.
 
 An older daemon refuses omitted submit before writing anything. Explicit true
 uses the old encoded carriage return and reporting marker, including the

@@ -45,7 +45,7 @@ it('still aborts for a mixed report and keyboard write', async () => {
   while (pty.writes.length === 0) await new Promise(resolve => setTimeout(resolve, 1));
   const mixed = '\x1b[<35;12;7Mx';
   const forwarded = live.write(mixed);
-  expect(await nudge).toBe('aborted-other-input-arrived');
+  expect(await nudge).toEqual({ outcome: 'aborted', reason: 'other-input-arrived', acceptedChars: 'notice'.length });
   await forwarded;
   expect(pty.writes).toEqual(['notice', mixed]);
   expect(live.recentInput).toBe(true);
@@ -69,7 +69,7 @@ it('counts non-report binary input as typing: it aborts a nudge and starts the i
   const nudge = live.writeNudgeWithReason('notice\r', () => true);
   while (pty.writes.length === 0) await new Promise(resolve => setTimeout(resolve, 1));
   const typed = live.writeBinary(Buffer.from('x'));
-  expect(await nudge).toBe('aborted-other-input-arrived');
+  expect(await nudge).toEqual({ outcome: 'aborted', reason: 'other-input-arrived', acceptedChars: 'notice'.length });
   await typed;
   expect(live.recentInput).toBe(true);
 });
