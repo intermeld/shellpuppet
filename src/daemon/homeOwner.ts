@@ -7,8 +7,19 @@ import { existsSync, lstatSync, mkdirSync, opendirSync, realpathSync, renameSync
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { ensureRemovalHome, type VerifiedHome } from './paths.js';
+import { ensureRemovalHome, readHomeRecord, type VerifiedHome } from './paths.js';
 import { processExists } from './liveness.js';
+import { removalIdentity } from './removalIdentity.js';
+
+const CLEANUP_WAIT_MS = 5_000;
+
+export class DiscoveryCleanupError extends Error {
+  constructor(home: string, readonly pid: number, readonly port: number) {
+    super(`Discovery cleanup still holds the ShellPuppet home "${home}" (pid ${String(pid)}, port ${String(port)}). ` +
+      'Check that process. If it is not ShellPuppet cleanup, stop it, then start again.');
+    this.name = 'DiscoveryCleanupError';
+  }
+}
 
 export class AlreadyRunningError extends Error {
   constructor(readonly state: { pid: number; port: number }) {
@@ -46,6 +57,33 @@ function portIsFree(port: number): Promise<boolean> {
   });
 }
 
+/** Return when this exact cleanup marker can be retired. A probe failure alone
+ * cannot prove that a process which is still holding its port has exited. */
+async function waitForCleanup(home: VerifiedHome, marker: string, pid: number, port: number,
+  deadline: number, wait: boolean): Promise<void> {
+  const entry = join('daemon-owner', marker);
+  let recorded: string;
+  try { recorded = readHomeRecord(home, entry); }
+  catch (error) { if (codeOf(error) === 'ENOENT') return; throw error; }
+  if (recorded && !/^start-v1:[a-f0-9]{64}$/.test(recorded)) throw new Error('Unrecognised cleanup owner identity.');
+  let nextLookup = 0;
+  for (;;) {
+    if (recorded && performance.now() >= nextLookup) {
+      const budget = Math.max(1, Math.ceil(deadline - performance.now()));
+      const current = await removalIdentity(pid, budget).catch(() => null);
+      if (current !== null && current !== recorded) return;
+      nextLookup = performance.now() + 1_000;
+    }
+    try { lstatSync(join(home.verifiedHome(), entry)); }
+    catch (error) { if (codeOf(error) === 'ENOENT') return; throw error; }
+    if (!wait) throw new AlreadyRunningError({ pid, port });
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new DiscoveryCleanupError(home.homePath, pid, port);
+    await new Promise(resolve => setTimeout(resolve, Math.min(20, remaining)));
+    if (!processExists(pid) || await portIsFree(port)) return;
+  }
+}
+
 export interface HomeOwner {
   held: () => boolean;
   release: () => void;
@@ -57,9 +95,12 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
   const directory = join(base, 'daemon-owner');
   const staging = join(base, 'daemon-owner.' + instanceId);
   const marker = [process.pid, port, instanceId, ...(purpose === 'removal' ? ['removal'] : [])].join('.');
+  const identity = purpose === 'removal' ? await removalIdentity(process.pid, CLEANUP_WAIT_MS) : '';
+  let cleanupDeadline: number | undefined;
+  home.verifiedHome();
   mkdirSync(staging, { mode: 0o700 });
   try {
-    writeFileSync(join(staging, marker), '', { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(staging, marker), identity, { flag: 'wx', mode: 0o600 });
     for (;;) {
       home.verifiedHome();
       try {
@@ -103,18 +144,16 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
         }
         const fields = /^(\d+)\.(\d+)\.([a-f0-9-]{36})(\.removal)?$/.exec(incumbent);
         if (markers.length !== 1 || !fields) throw new Error('Unrecognised daemon-owner record.', { cause: error });
+        const pid = Number(fields[1]);
         const oldPort = Number(fields[2]);
         // Our own successful bind may already prove this old port was free.
-        const live = port !== oldPort && processExists(Number(fields[1])) && !(await portIsFree(oldPort));
+        const live = port !== oldPort && processExists(pid) && !(await portIsFree(oldPort));
         home.verifiedHome();
         if (live) {
-          // Cleanup can be descheduled while it owns the home. Recheck the
-          // marker, pid and port on each pass so a crashed cleaner is reclaimable.
-          if (fields[4] && purpose === 'daemon') {
-            await new Promise(resolve => setTimeout(resolve, 20));
-            continue;
-          }
-          throw new AlreadyRunningError({ pid: Number(fields[1]), port: oldPort });
+          if (!fields[4]) throw new AlreadyRunningError({ pid, port: oldPort });
+          cleanupDeadline ??= performance.now() + CLEANUP_WAIT_MS;
+          await waitForCleanup(home, incumbent, pid, oldPort, cleanupDeadline, purpose === 'daemon');
+          home.verifiedHome();
         }
         retire(directory, incumbent);
       }

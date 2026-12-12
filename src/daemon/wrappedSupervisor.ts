@@ -3,12 +3,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as net from 'node:net';
 import { createInterface } from 'node:readline';
 import { handoffPipe, WRAPPED_START_ID, WRAPPED_START_IPC } from './wrappedStart.js';
+import { CLEANUP_REPORT, cleanupReportId } from './cleanupReport.js';
 
 const id = process.env[WRAPPED_START_ID];
 delete process.env[WRAPPED_START_ID];
 const entry = process.argv[2];
 if (id && entry) {
   const [proof, permission] = id.split('.');
+  const reportId = cleanupReportId(id);
   const socket = net.createConnection({ path: handoffPipe(id), allowHalfOpen: true });
   let daemon: ChildProcess | undefined;
   let cancelled = false;
@@ -27,6 +29,7 @@ if (id && entry) {
   control.on('line', (line: string) => {
     if (line === permission && !daemon && !cancelled) {
       process.env[WRAPPED_START_IPC] = '1';
+      process.env[CLEANUP_REPORT] = reportId;
       daemon = spawn(process.execPath, [entry], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
       daemon.once('spawn', () => process.send?.('started', () => undefined));
       daemon.once('error', () => socket.end());
