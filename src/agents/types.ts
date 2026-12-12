@@ -105,6 +105,11 @@ export interface StallSignature {
 /** A suggestion is replaceable text in a positively identified idle composer. */
 export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
 
+/** A single edit and the length that its next repaint must reduce. */
+export type RetainedDraftEdit =
+  | { key: '\x7f'; suffixLength: number }
+  | { key: '\x15'; bodyLength: number };
+
 /**
  * One visible viewport. Plain rows are enough for a recorded transcript.
  * When styled rows are set, their text is that same viewport: the ink tells
@@ -207,8 +212,8 @@ export interface AgentModule {
     queuedLine?(view: NudgeView, line: string): boolean;
     /** Which key a focused, exact mailbox draft staged during a turn can take. */
     stagedDraft?: (view: NudgeView, line: string) => 'idle' | 'queue' | 'clear' | undefined;
-    /** Editing keys for a proved post-Enter draft. Each repaint must have a shorter suffix. */
-    retainedDraft?(view: NudgeView, line: string): { suffixLength: number; erase: string } | undefined;
+    /** Prove one editing key for the retained draft in this frame. */
+    retainedDraft?(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */

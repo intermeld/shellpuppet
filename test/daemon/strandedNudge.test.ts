@@ -5,20 +5,26 @@ import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.
 beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
 afterEach(() => vi.useRealTimers());
 
-async function stranded(suffix: string, onBackspace?: () => void) {
-  const cols = 80;
+async function stranded(suffix: string, options: { onBackspace?: () => void; restoredPeer?: 'idle' | 'busy'; cols?: number } = {}) {
+  const cols = options.cols ?? 80;
   const f = recordedSession('claude', { cols, rows: 16 });
   const m = recordedMailbox(f.session, Date.now);
   const grey = (text: string) => '\x1b[38;2;136;136;136m' + text + '\x1b[0m';
   const rule = grey('─'.repeat(cols));
   let draft = '';
-  let busy = true;
+  let busy = options.restoredPeer !== 'idle';
+  const wrap = (line: string) => {
+    const rows: string[] = [];
+    while (line.trimEnd().length > cols - 4) {
+      const cut = line.lastIndexOf(' ', cols - 4);
+      expect(cut).toBeGreaterThan(0); // Each synthetic word fits in a row.
+      rows.push(line.slice(0, cut));
+      line = line.slice(cut + 1);
+    }
+    return [...rows, line];
+  };
   const paint = () => {
-    const parts = draft.split('\n');
-    const first = parts.shift()!;
-    const cut = first.length > cols - 4 ? first.lastIndexOf(' ', cols - 4) : -1;
-    const rows = cut < 0 ? [first] : [first.slice(0, cut), first.slice(cut + 1)];
-    rows.push(...parts);
+    const rows = draft.split('\n').flatMap(wrap);
     const editor = rows.map((row, i) => (i ? '  ' : '❯\u00a0') + row);
     const x = 2 + rows.at(-1)!.replace(/\u200b/gu, '').length;
     f.bytes('\x1b[2J\x1b[H' + ['❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
@@ -37,36 +43,41 @@ async function stranded(suffix: string, onBackspace?: () => void) {
   await vi.advanceTimersByTimeAsync(2000);
   const child = 'example-child-reviewer';
   m.mailbox.register({ kind: 'session', id: child, name: child });
-  const { id } = m.mailbox.send(child, 'recipient', 'notice', undefined, { recipient: 'recipient',
+  const { id } = m.mailbox.send(child, 'recipient', 'notice', undefined, options.restoredPeer ? undefined : { recipient: 'recipient',
     notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
   m.queue();
   const original = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
   expect(original.length).toBeGreaterThan(cols);
   f.observed.write = data => {
-    if (data === '\r') draft = busy ? draft + suffix : '';
-    else if (data === '\x7f') { draft = draft.slice(0, -1); onBackspace?.(); }
+    if (data === '\r') draft = busy && !options.restoredPeer ? draft + suffix : '';
+    else if (data === '\x7f') { draft = draft.slice(0, -1); options.onBackspace?.(); }
     else if (data === '\x15'.repeat(data.length)) {
       for (let i = 0; i < data.length; i++) {
-        const cut = draft.lastIndexOf('\n');
-        if (cut >= 0) draft = draft.slice(0, cut + 1);
-        else if (draft.trimEnd().length > cols - 4) draft = draft.slice(0, draft.lastIndexOf(' ', cols - 4) + 1);
-        else draft = '';
+        const lastRow = wrap(draft.split('\n').at(-1)!).at(-1)!;
+        draft = draft.slice(0, draft.length - lastRow.length);
       }
     } else draft += data;
     paint();
   };
   await tick();
   expect(f.writes).toEqual([original, '\r']);
-  expect(m.audits).toContainEqual({ action: 'nudge-submitted', meta: { messageIds: [id], count: 1, queued: true } });
-  expect(f.session.hasUnconfirmedMail).toBe(true);
-  m.mailbox.end(child);
+  if (options.restoredPeer) {
+    expect(m.mailbox.log().find(entry => entry.id === id)?.state).toBe('nudged');
+    m.mailbox.inbox(f.session.id);
+    draft = original;
+  } else {
+    expect(m.audits).toContainEqual({ action: 'nudge-submitted', meta: { messageIds: [id], count: 1, queued: true } });
+    expect(f.session.hasUnconfirmedMail).toBe(true);
+    m.mailbox.end(child);
+  }
   busy = false;
   paint();
   await vi.advanceTimersByTimeAsync(31_000);
   const later = m.send();
   const fresh = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
-  return { ...f, ...m, tick, original, later, fresh, draft: () => draft,
-    empty: () => { draft = ''; paint(); } };
+  const prefix = original.slice(0, original.lastIndexOf(' ', cols - 4) + 1);
+  return { ...f, ...m, tick, original, later, fresh, prefix, draft: () => draft,
+    show: (text: string) => { draft = text; paint(); } };
 }
 
 it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
@@ -74,7 +85,7 @@ it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
   'clears a withdrawn wrapped notice with a %s, then delivers fresh mail', async (_shape, suffix, backspaces) => {
     const s = await stranded(suffix);
     for (let i = 0; i < 7; i++) await s.tick();
-    expect(s.writes).toEqual([s.original, '\r', ...Array<string>(backspaces).fill('\x7f'), '\x15\x15', s.fresh, '\r']);
+    expect(s.writes).toEqual([s.original, '\r', ...Array<string>(backspaces).fill('\x7f'), '\x15', '\x15', s.fresh, '\r']);
     expect(s.draft()).toBe('');
     expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
     expect(s.audits.filter(a => a.action === 'nudge-retried')).toEqual([]);
@@ -82,7 +93,7 @@ it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
 
 it('yields between the editing keys when the person starts typing', async () => {
   let viewer: Promise<string> | undefined;
-  const s = await stranded('\n', () => { viewer = s.session.write('my edit', { humanInput: true }); });
+  const s = await stranded('\n', { onBackspace: () => { viewer = s.session.write('my edit', { humanInput: true }); } });
   for (let i = 0; i < 4; i++) await s.tick();
   await viewer;
   expect(s.writes).toEqual([s.original, '\r', '\x7f', 'my edit']);
@@ -106,8 +117,85 @@ it('reports a continuing hold, relinquishes the unproved draft, and delivers at 
   expect(s.writes).toEqual([s.original, '\r']);
   expect(s.draft()).toBe(s.original + '\nmy draft');
   expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
-  s.empty();
+  s.show('');
   for (let i = 0; i < 3; i++) await s.tick();
   expect(s.writes).toEqual([s.original, '\r', s.fresh, '\r']);
   expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
+});
+
+it.each(['busy', 'idle'] as const)('rechecks the remaining wrapped prefix of a restored %s peer nudge', async phase => {
+  const s = await stranded('', { restoredPeer: phase });
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x15']);
+  expect(s.draft()).toBe(s.prefix);
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x15', '\x15']);
+  expect(s.draft()).toBe('');
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x15', '\x15', s.fresh, '\r']);
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
+});
+
+it('holds when a personal row appears above the remaining body after Ctrl+U', async () => {
+  const s = await stranded('\n');
+  await s.tick(); // Backspace joins the trailing newline.
+  await s.tick(); // Ctrl+U removes the last visual row.
+  const personal = 'my own row\n' + s.prefix;
+  s.show(personal);
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15']);
+  expect(s.draft()).toBe(personal);
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
+});
+
+it('forwards a person’s keystroke between Ctrl+U scans and ends the clear', async () => {
+  const s = await stranded('\n');
+  await s.tick();
+  await s.tick();
+  await s.session.write('x', { humanInput: true });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15', 'x']);
+  expect(s.draft()).toBe(s.prefix + 'x');
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
+});
+
+it('sends no further key without a repaint before the recovery deadline', async () => {
+  const s = await stranded('\n');
+  await s.tick();
+  s.observed.write = () => {}; // The PTY accepts the clear but its screen never changes.
+  await s.tick();
+  await s.tick();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await s.tick();
+  expect(s.session.hasOwnedExpiredMail).toBe(false);
+  s.show(s.prefix);
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15']);
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
+});
+
+it('proves the whole remaining prefix when it still spans two rows', async () => {
+  const s = await stranded('\n', { cols: 46 });
+  await s.tick();
+  await s.tick();
+  const twoRows = s.draft();
+  expect(twoRows.length).toBeGreaterThan(46);
+  expect(s.original.startsWith(twoRows)).toBe(true);
+  await s.tick();
+  expect(s.draft()).toBe(s.prefix);
+  await s.tick();
+  expect(s.draft()).toBe('');
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15', '\x15', '\x15', s.fresh, '\r']);
+});
+
+it('withholds another Ctrl+U when a repaint still shows the full body', async () => {
+  const s = await stranded('\n');
+  await s.tick();
+  await s.tick();
+  s.show(s.original);
+  await s.tick();
+  expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15']);
+  expect(s.draft()).toBe(s.original);
 });

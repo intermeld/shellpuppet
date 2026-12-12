@@ -20,7 +20,7 @@ import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
-import type { AgentModule, AgentSource } from '../agents/types.js';
+import type { AgentModule, AgentSource, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -104,7 +104,7 @@ interface MailAttempt extends MailNudge {
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
-  cancelled?: { clearOutput?: number };
+  cancelled?: { clearOutput?: number; restored?: true };
   pendingReason?: string;
   audited: boolean;
 }
@@ -934,7 +934,8 @@ export class Session implements WaitTarget {
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
   /** A timed-out attempt may still own the untouched editor until it is cleared. */
-  private expiredMail?: MailAttempt & { releaseAt: number; clearOutput?: number; suffixLength?: number };
+  private expiredMail?: MailAttempt & { releaseAt: number; clearOutput?: number;
+    lastEdit?: RetainedDraftEdit & { ptyWriteRevision: number } };
   /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
   private mailSlotTimedOut = false;
   /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
@@ -1781,7 +1782,7 @@ export class Session implements WaitTarget {
       this.lastMail.cancelled?.clearOutput !== this.outputVersion && this.mailComposer(this.lastMail).exact) {
       previous = this.unconfirmedNudge = this.lastMail;
       if (!previous.cancelled) previous.report?.('nudge-pending-stale', previous.queued, 'batch-finished');
-      previous.cancelled ??= {};
+      (previous.cancelled ??= {}).restored = true;
       previous.expiresAt = performance.now() + MAIL_PENDING_MS;
     }
     const composer = previous && this.mailComposer(previous);
@@ -1800,10 +1801,11 @@ export class Session implements WaitTarget {
           owned.cancelled = {};
           owned.report?.('nudge-pending-stale', owned.queued, 'notice-no-longer-waiting');
         }
-        const retained = owned.startedQueued && owned.lastKey !== undefined && this.agentModule.nudge.retainedDraft !== undefined;
-        const composer = this.mailComposer(owned, retained ? 'retained' : undefined);
+        const retained = (owned.startedQueued || owned.cancelled?.restored) && owned.lastKey !== undefined &&
+          this.agentModule.nudge.retainedDraft !== undefined;
+        const composer = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
         const shape = composer.retained;
-        const editing = retained && (owned.cancelled !== undefined || owned.suffixLength !== undefined || (shape?.suffixLength ?? 0) > 0);
+        const editing = retained && (owned.cancelled !== undefined || owned.lastEdit !== undefined || shape?.key === '\x7f');
         const checked = retained || composer.exact || !composer.safe ? composer : this.mailComposer(owned, 'ignore-invisible');
         const retry = owned.expiredRetry;
         if (!editing && !owned.cancelled && retry && owned.clearOutput === undefined &&
@@ -1819,13 +1821,13 @@ export class Session implements WaitTarget {
           this.expiredMail = undefined;
           this.lastMail = undefined;
         } else if (editing) {
-          if (!shape || shape.suffixLength >= (owned.suffixLength ?? Infinity) ||
+          if (!shape || (owned.lastEdit?.key === '\x15' && owned.lastEdit.ptyWriteRevision !== this.ptyWriteRevision) ||
             this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: 'expired-line' };
           this.submitGuard?.signal.throwIfAborted();
           const output = this.outputVersion;
-          this.writePty(shape.erase, owned);
+          this.writePty(shape.key, owned);
           owned.clearOutput = output;
-          owned.suffixLength = shape.suffixLength;
+          owned.lastEdit = { ...shape, ptyWriteRevision: this.ptyWriteRevision };
           this.reportInputRevision++;
           owned.report?.('nudge-clear-sent', owned.queued, owned.cancelled ? 'stale-line' : 'expired-line');
           return { outcome: 'wait', reason: 'expired-line-clearing' };
@@ -2008,7 +2010,7 @@ export class Session implements WaitTarget {
     if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
       (output !== (cancelled.clearOutput ?? attempt.typedAtOutput) && composer.empty && !composer.ownDraft)) {
       this.expireMail('stale-line-gone');
-    } else if (attempt.startedQueued && attempt.lastKey && this.agentModule?.nudge?.retainedDraft) {
+    } else if ((attempt.startedQueued || cancelled.restored) && attempt.lastKey && this.agentModule?.nudge?.retainedDraft) {
       this.expireMail(performance.now() >= attempt.expiresAt ? 'stale-cleanup-timeout' : 'stale-line');
     } else if (performance.now() >= attempt.expiresAt && (!composer.exact || cancelled.clearOutput !== undefined)) {
       cancelled.clearOutput = output;
@@ -2179,7 +2181,7 @@ export class Session implements WaitTarget {
     return observed === this.outputVersion && exact ? 'exact' : 'wait';
   }
 
-  private mailComposer(attempt: MailAttempt, recovery?: 'ignore-invisible' | 'retained') {
+  private mailComposer(attempt: MailAttempt, recovery?: 'ignore-invisible' | 'retained', lastEdit?: RetainedDraftEdit) {
     const raw = this.nudgeView();
     const ignoreInvisible = recovery === 'ignore-invisible';
     const styled = ignoreInvisible ? raw.styled.map(withoutExpiredInvisible) : raw.styled;
@@ -2215,7 +2217,7 @@ export class Session implements WaitTarget {
     const empty = safe && (observed === 'ready' || typeof observed === 'object' || observed === 'queue' || acknowledged);
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
     const retained = recovery === 'retained' && safe && attempt.lastKey?.exact && this.outputVersion !== attempt.lastKey.output
-      ? module.retainedDraft?.(view, attempt.line) : undefined;
+      ? module.retainedDraft?.(view, attempt.line, lastEdit) : undefined;
     return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained };
   }
 
