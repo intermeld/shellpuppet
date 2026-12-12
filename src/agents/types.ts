@@ -161,7 +161,7 @@ export interface AgentModule {
   prompts: PromptShape[];
   /** Stable command and controls of a framed permission prompt with a changing preview. */
   permissionPreview?: (rows: readonly string[], prompt: DetectedPrompt, cells?: readonly PromptCellRow[],
-    styled?: readonly StyledLine[]) => PermissionPreview | undefined;
+    cols?: number) => PermissionPreview | undefined;
   permissionViewKey?: string;
   /** A recognisable but incomplete menu whose text could fool the shared row heuristics. */
   incompleteMenu?: (rows: readonly string[]) => boolean;

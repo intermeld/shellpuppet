@@ -70,6 +70,7 @@ interface PromptFrame {
   resizeRevision: number;
   cells: readonly PromptCellRow[];
   styles?: readonly StyledLine[];
+  width: number;
   height: number;
 }
 
@@ -3386,7 +3387,8 @@ export class Session implements WaitTarget {
     if (this.stallState?.reason === 'server-lost') return null;
     const styled = frame ? frame.styles : visibleStyles ?? (this.agentModule?.createPromptSettler !== undefined
       ? this.renderer.styledLines().lines : this.renderer.promptStyles(screen.split('\n')));
-    return this.promptReader(screen, now, styled, frame?.height ?? this.renderer.rows, observe, () => frame?.cells ?? this.renderer.promptRows());
+    return this.promptReader(screen, now, styled, frame?.height ?? this.renderer.rows, observe,
+      () => frame?.cells ?? this.renderer.promptRows(), frame?.width ?? this.renderer.cols);
   }
 
   // ----------------------------------------------------------------- output
@@ -3703,7 +3705,7 @@ export class Session implements WaitTarget {
     // take.
     const styled = this.renderer.promptStyles(rendered.lines);
     this.stalePrompts.observe(this.stallState?.reason === 'server-lost' ? null :
-      detectPrompt(rendered.screen, this.agent, rendered.rows, styled, true, () => rendered.promptRows)?.signature ?? null);
+      detectPrompt(rendered.screen, this.agent, rendered.rows, styled, true, () => rendered.promptRows, rendered.cols)?.signature ?? null);
     return {
       id: this.id,
       label: this.label,
@@ -3714,7 +3716,7 @@ export class Session implements WaitTarget {
       exitCode: this.exitCode,
       screen: rendered.screen,
       ...(includePromptFrame ? { promptFrame: {
-        inputRevision, resizeRevision, cells: rendered.promptRows, height: rendered.rows,
+        inputRevision, resizeRevision, cells: rendered.promptRows, width: rendered.cols, height: rendered.rows,
         styles: styled ?? (this.agentModule?.createPromptSettler ? this.renderer.styledLines().lines : undefined),
       } } : {}),
     };
