@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 - ShellPuppet now reports a waiting Claude Code question and notifies the session's parent when the input box holds a draft, even when the question footer wraps. (Fixes #419)
 - Daemon startup waits up to five seconds for discovery cleanup, even if the operating system stops answering a process identity query. The client names the affected home and tells you how to check for ShellPuppet cleanup. A cleanup marker records the process start time so a reused process ID and busy port cannot keep an abandoned home locked.
 - On Windows, typing with `--enter` as PowerShell starts now submits the command when it reaches the caret, including when the command or the default prompt wraps before the declared agent starts. (Fixes #422)
+- On Windows, `--enter` waits through PowerShell startup messages and submits the command at the shell's own prompt, including when the command or prompt wraps before the declared agent starts. It withholds Enter while another console program has the input. (Fixes #422)
 
 ## [0.5.18] - 2026-12-12
 

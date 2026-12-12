@@ -1,0 +1,57 @@
+import { execFile, fork } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const require = createRequire(import.meta.url);
+const run = promisify(execFile);
+
+/** Inspect only the clients attached to this PTY. The helper detaches its own
+ * console, so it must run in a child. It never reads or writes console input. */
+async function consoleClients(root: number, deadline: number, signal?: AbortSignal): Promise<number[]> {
+  const timeout = Math.ceil(deadline - performance.now());
+  if (root <= 0 || timeout <= 0 || signal?.aborted) return [];
+  const file = require.resolve('node-pty/lib/conpty_console_list_agent.js');
+  const child = fork(file, [String(root)], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, timeout, signal,
+  });
+  return new Promise(resolve => {
+    child.once('error', () => resolve([]));
+    child.once('exit', () => resolve([]));
+    child.once('message', (message: { consoleProcessList?: number[] }) => {
+      const clients = message?.consoleProcessList;
+      resolve(Array.isArray(clients) && clients.every(pid => Number.isSafeInteger(pid) && pid > 0)
+        ? clients.filter(pid => pid !== child.pid) : []);
+    });
+  });
+}
+
+/** Take the candidate PID before typing. On confirmation, identify a wrapped
+ * executable and take a fresh console snapshot after that lookup. */
+export async function powerShellInputOwner(root: number, shell: string, wrapped: boolean,
+  deadline: number, signal?: AbortSignal, knownShell?: number): Promise<number | undefined> {
+  try {
+    if (wrapped && knownShell !== undefined && !await isShellProcess(knownShell, shell, deadline, signal)) return undefined;
+    const clients = await consoleClients(root, deadline, signal);
+    if (!clients.includes(root) || clients.length !== (wrapped ? 2 : 1)) return undefined;
+    const pid = wrapped ? clients.find(client => client !== root) : root;
+    return knownShell === undefined || pid === knownShell ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function isShellProcess(pid: number, shell: string, deadline: number, signal?: AbortSignal): Promise<boolean> {
+  const timeout = Math.ceil(deadline - performance.now());
+  if (timeout <= 0 || signal?.aborted) return false;
+  // Use the installed inspector, independently of the session's working
+  // directory, PATH and profile. ProcessName needs no CIM enumeration.
+  const modern = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
+  const legacy = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const inspector = existsSync(modern) ? modern : legacy;
+  const script = `[Console]::Write([Diagnostics.Process]::GetProcessById(${String(pid)}).ProcessName)`;
+  const { stdout } = await run(inspector, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    { windowsHide: true, encoding: 'utf8', timeout, signal });
+  return stdout.trim().toLowerCase() === shell;
+}

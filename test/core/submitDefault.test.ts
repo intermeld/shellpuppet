@@ -14,7 +14,7 @@ function fixture(command: string, agent: string, shell = false, echo: boolean | 
   let output!: (data: string) => void;
   const writes: string[] = [];
   const pty = {
-    pid: 0, cols: 80, rows: 24, process: 'fixture', handleFlowControl: false,
+    pid: 0, cols: 80, rows: 24, process: command === 'pwsh' ? 'pwsh' : 'fixture', handleFlowControl: false,
     onData(listener) { output = listener; return { dispose() {} }; },
     onExit(listener) { exit = listener; return { dispose() {} }; },
     write(data: string) { writes.push(data); if (echo === true || echo === data) output(data); },

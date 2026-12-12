@@ -83,4 +83,44 @@ describe.runIf(process.platform === 'win32')('the first visible PowerShell promp
       'Set-PSReadLineOption -HistorySavePath $env:TEST_HISTORY_PATH -PredictionSource History'],
     6_000, { TEST_HISTORY_PATH: history });
   });
+
+  it('anchors after a visible startup banner before writing the command', async () => {
+    const start = await api(td.port, td.token, '/sessions', { body: {
+      command: 'pwsh', args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command',
+        "Write-Output 'Welcome to this shell'; Start-Sleep -Milliseconds 600"],
+      shell: false, agent: 'codex', cwd: repoRoot, cols: 80, rows: 24, openViewer: false,
+    } });
+    expect(start.status).toBe(200);
+    const session = td.daemon['manager'].get(String(start.body.id))!;
+    await eventually(() => session.getScreen().includes('Welcome to this shell'), 15_000, 10);
+    const prompt = 'PS ' + repoRoot + '>';
+    expect(session.getScreen()).not.toContain(prompt);
+    const command = "Write-Output 'short'";
+    const typed = await api(td.port, td.token, '/sessions/' + session.id + '/input', {
+      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
+    });
+    expect(typed.body).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+    await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === 'short') &&
+      session.getScreen().replaceAll('\n', '').trimEnd().endsWith(prompt));
+  });
+
+  it('withholds Enter at the identical prompt of a foreground child PowerShell', async () => {
+    const start = await api(td.port, td.token, '/sessions', { body: {
+      command: 'pwsh', args: ['-NoLogo', '-NoProfile'], agent: 'codex', cwd: repoRoot,
+      cols: 80, rows: 24, openViewer: false,
+    } });
+    expect(start.status).toBe(200);
+    const session = td.daemon['manager'].get(String(start.body.id))!;
+    const atPrompt = () => session.getScreen().replaceAll('\n', '').trimEnd().endsWith('PS ' + repoRoot + '>');
+    await eventually(atPrompt);
+    await session.writeWithResult('pwsh -NoLogo -NoProfile -NoExit -Command "Write-Output 7391"', { submitMode: 'off' });
+    await session.writeEnter();
+    await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === '7391') && atPrompt());
+    const command = 'Write-Output 7357';
+    const typed = await api(td.port, td.token, '/sessions/' + session.id + '/input', {
+      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
+    });
+    expect(typed.body).toMatchObject({ outcome: 'withheld', reason: 'line-not-seen', bytes: command.length });
+    expect(session.getScreen().split('\n').map(row => row.trimEnd())).not.toContain('7357');
+  });
 });
