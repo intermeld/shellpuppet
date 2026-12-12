@@ -18,7 +18,7 @@ const TAB_HINT = '  tab to queue message';
 const WORKING = /^• Working \([^)]*esc to interrupt\)/u;
 const COMPLETED = /^ {2}Worked for \d+[a-z]+(?: \d+[a-z]+)* • \d{2}:\d{2}$/u;
 const QUOTA = /^ +⚠ weekly limit: \d+% left · \/status$/u;
-const WELCOME = /^ {2}>_ OpenAI Codex \(v[\d.]+\)$/u;
+export const WELCOME = /^ {2}>_ OpenAI Codex \(v[\d.]+\)$/u;
 const QUOTA_NOTICE = /^⚠ Heads up, you have less than \d+% of your weekly limit left\. Run \/status for a breakdown\.$/u;
 
 export function composerBlock(rows: readonly string[]): string {

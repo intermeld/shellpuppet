@@ -1,5 +1,7 @@
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
+import { matchBox as codexBox } from '../../src/agents/codex/box.js';
+import { matchBox as openCodeBox } from '../../src/agents/opencode/nudge.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 
 const first = 'An idle canvas holds samples of amber violet silver and jade.';
@@ -12,32 +14,38 @@ const wrapped: Record<number, string[]> = {
 const clear = '\x1b[2J\x1b[H';
 const at = (y: number, x = 0) => '\x1b[' + (y + 1) + ';' + (x + 1) + 'H';
 
-function codex(cols: number, pieces: string[], choices: string[] = [], cursorRow = pieces.length - 1) {
+const codexWelcome = ['  \x1b[38;2;99;168;248m>_ \x1b[0;1mOpenAI Codex\x1b[0;2m (v0.174.0)\x1b[0m', '     D:\\scratch', ''];
+
+function codex(cols: number, pieces: string[], choices: string[] = [], cursorRow = pieces.length - 1,
+  above = codexWelcome) {
   const rule = '\x1b[38;2;128;128;128m' + '─'.repeat(cols) + '\x1b[0m';
   // Continuing immediately after the full rule reproduces ConPTY's wrap flag on the marker.
   const text = pieces.map((piece, i) => (i ? '  ' : '\x1b[1m›\x1b[0m ') +
     (piece.startsWith('[Pasted Content') ? '\x1b[36m' + piece + '\x1b[0m' : piece));
   const menu = choices.map(row => row.startsWith('› ') ? '\x1b[7m' + row + '\x1b[0m' : row);
-  const input = choices.length + 2;
-  return clear + at(1) + menu.join('\r\n') + at(input - 1) + rule + text.join('\r\n') + '\r\n' + rule +
+  const input = above.length + choices.length + 1;
+  return clear + [...above, ...menu].join('\r\n') + at(input - 1) + rule + text.join('\r\n') + '\r\n' + rule +
     at(input + pieces.length + 1) + '  GPT-6.2-Sol default · D:\\scratch' +
     at(input + cursorRow, 2 + (pieces[cursorRow]?.length ?? 0));
 }
 
-function opencode(cols: number, pieces: string[], choices: string[] = []) {
+function opencode(cols: number, pieces: string[], choices: string[] = [], above?: string[]) {
   // The welcome bar stays 75 cells wide and is centred in both captures.
   const pad = ' '.repeat((cols - 80) / 2 + 3);
   const gutter = pad + '┃';
+  const logo = pad + ' '.repeat(18) + '\x1b[38;2;128;128;128m▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ \x1b[0;1;38;2;255;255;255m▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀\x1b[0m';
+  const header = above ?? [logo, ''];
   const menu = choices.map(row => {
+    if (!row.trim() || row.startsWith('\x1b')) return row;
     const selected = row.startsWith('› ');
     const border = selected ? '\x1b[38;2;118;153;254m' : '\x1b[38;2;72;72;72m';
     const fill = selected ? '\x1b[48;2;35;52;75m' : '\x1b[48;2;32;32;32m';
     return pad + border + '┃\x1b[0m' + fill + (' ' + row.slice(2)).padEnd(73) + '\x1b[0m┃';
   });
-  return clear + [...menu, gutter, ...pieces.map(piece => gutter + '  ' + piece), gutter,
+  return clear + [...header, ...menu, gutter, ...pieces.map(piece => gutter + '  ' + piece), gutter,
     gutter + '  Build · Example', pad + '╹' + '▀'.repeat(74),
-    pad + 'D:\\scratch  shift+tab agents  ctrl+p commands', '', pad + '2.4.5'].join('\r\n') +
-    at(menu.length + pieces.length, gutter.length + 2 + pieces.at(-1)!.length);
+    pad + 'D:\\scratch  shift+tab agents  ctrl+p commands', pad + '2.4.5'].join('\r\n') +
+    at(header.length + menu.length + pieces.length, gutter.length + 2 + pieces.at(-1)!.length);
 }
 
 const sessions: Session[] = [];
@@ -46,17 +54,17 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
-async function terminal(agent: string, cols: number, initial: string) {
+async function terminal(agent: string, cols: number, initial: string, rows = 24) {
   const writes: string[] = [];
   let paint!: (frame: string) => void;
   const pty = {
-    pid: 0, cols, rows: 24, process: agent, handleFlowControl: false,
+    pid: 0, cols, rows, process: agent, handleFlowControl: false,
     onData(listener) { paint = listener; return { dispose() {} }; },
     onExit() { return { dispose() {} }; },
     write(data) { writes.push(data.toString()); },
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('compose', { agent, command: agent, shell: false, cols, rows: 24 },
+  const session = new Session('compose', { agent, command: agent, shell: false, cols, rows },
     { platform: 'linux', spawn: () => pty });
   sessions.push(session);
   paint(initial);
@@ -113,6 +121,10 @@ for (const [agent, frame] of [['codex', codex], ['opencode', opencode]] as const
     { name: 'different highlight two rows away', body: '/mcp', menu: ['› /model  choose model', '  /mcp  list servers'], enter: false },
     { name: 'two highlights', body: '/mcp', menu: ['› /model  choose model', '› /mcp  list servers'], enter: false },
     { name: 'no highlight', body: '/mcp', menu: ['  /model  choose model', '  /mcp  list servers'], enter: false },
+    { name: 'two highlights separated by a blank row', body: '/mcp', menu: ['› /model  choose model', '', '› /mcp  list servers'], enter: false },
+    { name: 'one exact highlight separated from another choice by a blank', body: '/model', menu: ['› /model  choose model', '', '  /mcp  list servers'], enter: true },
+    { name: 'inverse description above a blank', body: '/mcp', menu: ['\x1b[7m         list tools\x1b[0m', '', '› /mcp  list servers'], enter: false },
+    { name: 'inverse spaces above the selected row', body: '/mcp', menu: ['\x1b[7m    \x1b[0m', '› /mcp  list servers'], enter: false },
   ])(agent + ' slash menu with $name', async ({ body, menu, enter }) => {
     const f = await terminal(agent, 80, frame(80, ['']));
     f.clock(() => f.paint(frame(80, [body], menu)));
@@ -121,6 +133,55 @@ for (const [agent, frame] of [['codex', codex], ['opencode', opencode]] as const
     if (!enter) expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   });
 }
+
+for (const above of [[], [''], ['arbitrary transcript', '']]) {
+  it.each(['codex', 'opencode'])('withholds %s Enter when the menu boundary is missing above ' + JSON.stringify(above), async agent => {
+    const isCodex = agent === 'codex';
+    const body = isCodex ? '/memories' : '/automation';
+    const menu = isCodex ? ['› /memories  configure memory use', '  /mcp  list servers'] : ['› /automation   Create an automation'];
+    const frame = (text: string, choices: string[]) => isCodex
+      ? codex(80, [text], choices, 0, above) : opencode(80, [text], choices, above);
+    const f = await terminal(agent, 80, frame('', []), 8 + above.length);
+    f.clock(() => f.paint(frame(body, menu)));
+    const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+    expect(f.writes).toEqual([body]);
+    expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  });
+}
+
+it('withholds OpenCode Enter when a selected background only paints blank cells above the menu', async () => {
+  const body = '/models';
+  const f = await terminal('opencode', 80, opencode(80, ['']));
+  f.clock(() => f.paint(opencode(80, [body], ['\x1b[48;2;35;52;75m    \x1b[0m', '› /models       Switch model'])));
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body]);
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+});
+
+it.each(['codex', 'opencode'])('keeps the %s menu unproven after cropping its first highlight', async agent => {
+  const isCodex = agent === 'codex';
+  const body = isCodex ? '/memories' : '/automation';
+  const menu = ['› /model  choose model', '› ' + body + '  second choice'];
+  const frame = isCodex ? codex : opencode;
+  const match = isCodex ? codexBox : openCodeBox;
+  const f = await terminal(agent, 80, frame(80, [body], menu));
+  const view = f.session['nudgeView']();
+  expect(match(view, body, new Set())).toBe(false);
+  const start = view.rows.findIndex(row => row.includes('second choice'));
+  expect(start).toBeGreaterThan(0);
+  const cropped = { ...view, rows: view.rows.slice(start), styled: view.styled?.slice(start),
+    viewportRows: view.rows.length - start, cursor: { x: view.cursor.x, y: view.cursor.y - start },
+    untrimmedRow: (y: number) => view.untrimmedRow?.(y + start) };
+  expect(match(cropped, body, new Set())).toBe(false);
+});
+
+it('withholds OpenCode Enter when the entire menu is cropped away', async () => {
+  const f = await terminal('opencode', 80, opencode(80, [''], [], []), 8);
+  f.clock(() => f.paint(opencode(80, ['/models'], [], [])));
+  const result = await f.session.writeWithResult('/models', { submitMode: 'on' });
+  expect(f.writes).toEqual(['/models']);
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+});
 
 it('checks the Codex highlight above a wrapped command description', async () => {
   const f = await terminal('codex', 80, codex(80, ['']));
