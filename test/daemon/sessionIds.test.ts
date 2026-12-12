@@ -8,6 +8,8 @@ import { SessionIds } from '../../src/daemon/sessionIds.js';
 import { scanSessionAudit } from '../../src/daemon/sessionAudit.js';
 
 vi.mock('../../src/daemon/sessionAudit.js', { spy: true });
+// These fixtures exercise the real Windows ACL helper for each private home.
+if (process.platform === 'win32') vi.setConfig({ testTimeout: 30_000 });
 
 let home: string;
 const warn = vi.fn();
