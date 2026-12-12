@@ -103,6 +103,20 @@ function inputText(view: NudgeView, y: number, row: string, start: number, end: 
   return physical.text.slice(start, last);
 }
 
+/** The menu paints the same background from the left inset through the padding after the description. */
+function menuBackground(row: StyledLine | undefined, from: number, to: number): string | undefined {
+  if (!row) return undefined;
+  const fill = row.spans.find(span => span.from <= from && span.to > from)?.bg;
+  if (!fill) return undefined;
+  for (const span of row.spans) {
+    if (span.to <= from) continue;
+    if (span.from > from || span.bg !== fill || span.inverse) return undefined;
+    if (span.to >= to) return fill;
+    from = span.to;
+  }
+  return undefined;
+}
+
 export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   const bar = barFrame(view);
   if (bar === null) return 'unknown';
@@ -129,12 +143,21 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   if (rows[foot]!.trimEnd().length !== end) return 'unknown';
 
   let top = composerTop(rows, foot, gutter);
-  // The sole command suggestion shares the left gutter. Its right border and
-  // one-cell inset distinguish it from text inside the editor's two-cell inset.
-  if (typedBox && view.expectedDraft?.startsWith('/')) {
-    const popup = rows[top]!.slice(gutter.length);
-    const command = /^ (\/\S+) {2,}\S.* +┃$/u.exec(popup);
-    if (command?.[1] === view.expectedDraft && stringWidth(rows[top]!) === end) top++;
+  if (typedBox && rows[top]!.trimEnd() !== gutter) {
+    let selected = false;
+    while (top < foot - 4 && rows[top]!.trimEnd() !== gutter) {
+      const row = rows[top]!;
+      const choice = /^ (\/\S+) {2,}\S.* +┃$/u.exec(row.slice(gutter.length));
+      if (!choice || stringWidth(row) !== end) return 'unknown';
+      const line = view.styled?.[top];
+      const fill = menuBackground(line, gutter.length, row.length - 1);
+      if (fill === '#23344b') {
+        if (selected || choice[1] !== view.expectedDraft || !inInk(line, gutter.length - 1, 1, '#7699fe')) return 'unknown';
+        selected = true;
+      } else if (fill !== '#202020' || !inInk(line, gutter.length - 1, 1, '#484848')) return 'unknown';
+      top++;
+    }
+    if (!selected) return 'unknown';
   }
   if (foot - top < 4 || rows[top]!.trimEnd() !== gutter || rows[foot - 2]!.trimEnd() !== gutter) return 'unknown';
   const pieces: string[] = [];
