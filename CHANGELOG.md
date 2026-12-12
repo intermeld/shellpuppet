@@ -18,6 +18,7 @@ A mailbox nudge that Claude Code keeps in its input box after Enter is cleared s
 
 ### Fixed
 
+- A daemon starting during discovery cleanup now waits for cleanup to release the home, even if it takes longer than a second. It can still reclaim the home if cleanup exits early.
 - A mailbox nudge that Claude Code kept in its input box after Enter, on an extra newline row or with an invisible character, no longer holds later mail for that session indefinitely. The daemon clears the line only when it can prove the text is its own, checking after each key; otherwise it leaves the input box to the person typing and releases the old attempt after ten minutes. (Fixes #408)
 - A person's input now reaches the terminal before ordinary daemon writes. A daemon write waiting for the screen to settle waits at most two seconds and stops as soon as a person types; daemon text queued ahead of the person is withheld, never written after them. Replies and audits for a withheld write give its reason and how much input the terminal accepted. (Fixes #409)
 - On Windows, typing a command with `--enter` at a PowerShell prompt now waits for the history suggestion to clear and sends Enter when the complete command reaches the caret. If the suggestion persists, the command reports `line-not-seen` and withholds Enter.

@@ -142,10 +142,12 @@ slot or by atomic replacement of the observed stale record or restart handoff.
 Client discovery and stop cleanup also take this ownership before checking and
 unlinking a stale record. Their short-lived marker uses a separate bound loopback
 port, so a starter cannot retire it while cleanup is in progress. A starter
-waits briefly for that marker to be released. The daemon keeps its HTTP port
-bound until its final discovery write and ownership release; normal start,
-republication, restart evidence updates and shutdown handoffs all publish while
-holding the owner marker. Cleanup never renames the live discovery name aside.
+waits while that removal owner is live, rechecking its marker, pid and port
+so it can take over if cleanup exits before releasing the home. The daemon
+keeps its HTTP port bound until its final discovery write and ownership release.
+Normal start, republication, restart evidence updates and shutdown handoffs
+all publish while holding the owner marker. Cleanup never renames the live
+discovery name aside.
 
 ### 2.3 Daemon lifecycle and discovery
 
