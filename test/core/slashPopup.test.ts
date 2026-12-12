@@ -96,7 +96,7 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
-it.each([true, false])('checks the menu boundary before Enter in the legacy composer (visible %s)', async visible => {
+it.each([true, false])('writes the slash body and Enter in unframed Codex (welcome heading visible %s)', async visible => {
   let output!: (data: string) => void;
   const writes: string[] = [];
   const frame = (body: string) => '\x1b[2J\x1b[H' +
@@ -116,7 +116,6 @@ it.each([true, false])('checks the menu boundary before Enter in the legacy comp
   sessions.push(session);
   output(frame(''));
   await session['renderer'].flush();
-  const result = await session.writeWithResult('/mcp', { submitMode: 'on' });
-  expect(writes).toEqual(visible ? ['/mcp', '\r'] : ['/mcp']);
-  if (!visible) expect(result.submitted).toBe(false);
+  await session.writeWithResult('/mcp', { submitMode: 'on' });
+  expect(writes).toEqual(['/mcp', '\r']);
 }, 10_000);

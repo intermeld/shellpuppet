@@ -2,7 +2,6 @@ import type { StyledLine } from '../../core/renderer.js';
 import { bodyStyles, turnIsBusy } from '../nudgeReading.js';
 import type { NudgeView } from '../types.js';
 import { matchesDraft } from './draft.js';
-import { WELCOME } from './nudge.js';
 import { reading } from './reading.js';
 
 export const pastePlaceholder = /^› (\[Pasted Content (?<chars>\d+(?:,\d{3})*) chars\])\s*$/u;
@@ -34,61 +33,19 @@ export function boxVisible(view: NudgeView): boolean {
   return box(view)?.focused === true;
 }
 
-/** The welcome heading paints the product name in bold and the version in dim ink. */
-function welcomeHeading(row: StyledLine): boolean {
-  return WELCOME.test(row.text) && !row.spans.some(span => span.inverse) &&
-    row.spans.some(span => span.from === 5 && span.to === 17 && span.bold) &&
-    row.spans.some(span => span.from === 17 && span.to === row.text.length && span.dim);
-}
-
-/** A selected choice also starts with the turn glyph. Keep it above the busy check. */
-function slashMenuTop(view: NudgeView, end: number, body: string): number | undefined {
-  const lines = view.styled!;
-  if (!body.startsWith('/')) {
-    for (let i = end - 1; i >= 0 && lines[i]!.text.trim(); i--) {
-      if (/^(?:› | {2})\/\S/u.test(lines[i]!.text)) return undefined;
-    }
-    return end;
-  }
-  const boundary = lines.findIndex(welcomeHeading);
-  if (boundary < 0 || boundary >= end) return undefined;
-  let selected = false;
-  for (let i = boundary + 1; i < end; i++) {
-    const row = lines[i]!;
-    // Untrimmed cells retain the selection ink even when the whole row is spaces.
-    const inverse = (view.untrimmedRow?.(i) ?? row).spans.some(span => span.inverse);
-    const choice = /^(› | {2})(\/\S+) {2,}\S/u.exec(row.text);
-    if (!choice) {
-      // The folder and wrapped descriptions are indented. Any other content makes the menu uncertain.
-      if (inverse || (row.text.trim() && !/^ {3,}\S/u.test(row.text))) return undefined;
-      continue;
-    }
-    if (choice[1] === '› ') {
-      if (selected || choice[2] !== body || !row.spans.length || !row.spans.every(span => span.inverse)) return undefined;
-      selected = true;
-    } else if (inverse) return undefined;
-  }
-  return selected ? boundary + 1 : undefined;
-}
-
 /** Match all the rows between the two rules, including the insertion point on the last row. */
 export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | undefined {
+  if (body.startsWith('/')) return undefined;
   const frame = box(view);
-  if (!frame) {
-    // The legacy composer can check the draft once the slash menu has proved its selection.
-    const cursor = view.cursor;
-    if (body.startsWith('/') && (!view.styled || !cursor || view.rows[cursor.y] !== '› ' + body ||
-      slashMenuTop(view, cursor.y, body) === undefined)) return false;
-    return undefined;
-  }
+  if (!frame) return undefined;
   const { at, end, focused } = frame;
   const lines = view.styled!;
   const cursor = view.cursor;
   if (!focused || cursor?.y !== end - 1) return false;
   const input = lines.slice(at, end);
   const first = input[0]!;
-  const menuTop = slashMenuTop(view, at - 1, body);
-  if (menuTop === undefined || turnIsBusy(lines, reading, menuTop)) return false;
+  const above = lines[at - 2];
+  if ((above?.text.startsWith('› /') && above.spans.some(span => span.inverse)) || turnIsBusy(lines, reading, at)) return false;
   const ink = bodyStyles(first);
   if (ink.some(style => style.dim || style.inverse)) return false;
   const placeholder = pastePlaceholder.exec(first.text);

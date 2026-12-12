@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- Typing with Enter now submits wrapped prompts in Codex and OpenCode, including paths that wrap inside a word. ShellPuppet recognises an exact slash command beneath its menu and waits for Codex to show the matching character count for a long paste before sending Enter. (Fixes #423)
+- Typing with Enter now submits wrapped plain-text prompts in Codex and OpenCode, including paths and hyphenated words that OpenCode splits across rows. For a long Codex paste, ShellPuppet waits for the matching character count before sending Enter. (Fixes #423)
 
 ## [0.5.18] - 2026-12-12
 

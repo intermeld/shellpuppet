@@ -54,14 +54,17 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
-async function terminal(agent: string, cols: number, initial: string, rows = 24) {
+async function terminal(agent: string, cols: number, initial: string, rows = 24, afterWrite?: (data: string) => string) {
   const writes: string[] = [];
   let paint!: (frame: string) => void;
   const pty = {
     pid: 0, cols, rows, process: agent, handleFlowControl: false,
     onData(listener) { paint = listener; return { dispose() {} }; },
     onExit() { return { dispose() {} }; },
-    write(data) { writes.push(data.toString()); },
+    write(data) {
+      writes.push(data.toString());
+      if (afterWrite) paint(afterWrite(data.toString()));
+    },
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
   const session = new Session('compose', { agent, command: agent, shell: false, cols, rows },
@@ -90,11 +93,11 @@ it.each([80, 120])('sends one Enter in the ruled Codex box at %i columns', async
   expect(f.session['typedDraftVisible'](line, new Set(), false)).toBe(false);
 });
 
-it.each([true, false])('checks which Codex field owns the slash command (focused %s)', async focused => {
+it.each([true, false])('withholds Enter in the ruled Codex slash frame (input focused %s)', async focused => {
   const f = await terminal('codex', 80, codex(80, ['']));
   f.clock(() => f.paint(codex(80, ['/quit'], ['› /quit  exit Codex'], focused ? 0 : -2)));
   await f.session.writeWithResult('/quit', { submitMode: 'on' });
-  expect(f.writes).toEqual(focused ? ['/quit', '\r'] : ['/quit']);
+  expect(f.writes).toEqual(['/quit']);
 });
 
 it.each([80, 120])('submits a path split inside a word in the OpenCode box at %i columns', async cols => {
@@ -105,32 +108,43 @@ it.each([80, 120])('submits a path split inside a word in the OpenCode box at %i
   expect(f.writes).toEqual([pathLine, '\r']);
 });
 
-it.each(['/quit', '/qu'])('checks the selected OpenCode command against %s', async body => {
+it('submits plain text wrapped after a hyphen in the OpenCode box', async () => {
+  const pieces = ['Colours '.repeat(5) + 'jade-amber-silver-violet-', 'marigold-cyan-ivory-amber-silver-violet-cinnabar-amber-red.'];
+  const body = pieces.join('');
+  const f = await terminal('opencode', 80, opencode(80, ['']));
+  f.clock(() => f.paint(opencode(80, pieces)));
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body, '\r']);
+});
+
+it.each(['/quit', '/qu'])('withholds Enter with a single OpenCode suggestion for %s', async body => {
   const f = await terminal('opencode', 80, opencode(80, ['']));
   f.clock(() => f.paint(opencode(80, [body], ['› /quit         Exit the app'])));
   await f.session.writeWithResult(body, { submitMode: 'on' });
-  expect(f.writes).toEqual(body === '/quit' ? [body, '\r'] : [body]);
+  expect(f.writes).toEqual([body]);
 });
 
 for (const [agent, frame] of [['codex', codex], ['opencode', opencode]] as const) {
   it.each([
-    { name: 'exact first choice', body: '/model', menu: ['› /model  choose model', '  /mcp  list servers'], enter: true },
-    { name: 'exact last choice', body: '/mcp', menu: ['  /model  choose model', '› /mcp  list servers'], enter: true },
-    { name: 'prefix of highlighted command', body: '/m', menu: ['› /model  choose model', '  /mcp  list servers'], enter: false },
-    { name: 'different highlight next to box', body: '/model', menu: ['  /model  choose model', '› /mcp  list servers'], enter: false },
-    { name: 'different highlight two rows away', body: '/mcp', menu: ['› /model  choose model', '  /mcp  list servers'], enter: false },
-    { name: 'two highlights', body: '/mcp', menu: ['› /model  choose model', '› /mcp  list servers'], enter: false },
-    { name: 'no highlight', body: '/mcp', menu: ['  /model  choose model', '  /mcp  list servers'], enter: false },
-    { name: 'two highlights separated by a blank row', body: '/mcp', menu: ['› /model  choose model', '', '› /mcp  list servers'], enter: false },
-    { name: 'one exact highlight separated from another choice by a blank', body: '/model', menu: ['› /model  choose model', '', '  /mcp  list servers'], enter: true },
-    { name: 'inverse description above a blank', body: '/mcp', menu: ['\x1b[7m         list tools\x1b[0m', '', '› /mcp  list servers'], enter: false },
-    { name: 'inverse spaces above the selected row', body: '/mcp', menu: ['\x1b[7m    \x1b[0m', '› /mcp  list servers'], enter: false },
-  ])(agent + ' slash menu with $name', async ({ body, menu, enter }) => {
+    { name: 'exact first choice', body: '/model', menu: ['› /model  choose model', '  /mcp  list servers'] },
+    { name: 'exact last choice', body: '/mcp', menu: ['  /model  choose model', '› /mcp  list servers'] },
+    { name: 'prefix of highlighted command', body: '/m', menu: ['› /model  choose model', '  /mcp  list servers'] },
+    { name: 'different highlight next to box', body: '/model', menu: ['  /model  choose model', '› /mcp  list servers'] },
+    { name: 'different highlight two rows away', body: '/mcp', menu: ['› /model  choose model', '  /mcp  list servers'] },
+    { name: 'two highlights', body: '/mcp', menu: ['› /model  choose model', '› /mcp  list servers'] },
+    { name: 'no highlight', body: '/mcp', menu: ['  /model  choose model', '  /mcp  list servers'] },
+    { name: 'two highlights separated by a blank row', body: '/mcp', menu: ['› /model  choose model', '', '› /mcp  list servers'] },
+    { name: 'one exact highlight separated from another choice by a blank', body: '/model', menu: ['› /model  choose model', '', '  /mcp  list servers'] },
+    { name: 'inverse description above a blank', body: '/mcp', menu: ['\x1b[7m         list tools\x1b[0m', '', '› /mcp  list servers'] },
+    { name: 'inverse spaces above the selected row', body: '/mcp', menu: ['\x1b[7m    \x1b[0m', '› /mcp  list servers'] },
+  ])(agent + ' slash menu with $name', async ({ body, menu }) => {
     const f = await terminal(agent, 80, frame(80, ['']));
     f.clock(() => f.paint(frame(80, [body], menu)));
     const result = await f.session.writeWithResult(body, { submitMode: 'on' });
-    expect(f.writes).toEqual(enter ? [body, '\r'] : [body]);
-    if (!enter) expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    const match = agent === 'codex' ? codexBox : openCodeBox;
+    expect(match(f.session['nudgeView'](), body, new Set())).toBeUndefined();
+    expect(f.writes).toEqual([body]);
+    expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   });
 }
 
@@ -166,21 +180,21 @@ it.each(['codex', 'opencode'])('keeps the %s menu unproven after cropping its fi
   const match = isCodex ? codexBox : openCodeBox;
   const f = await terminal(agent, 80, frame(80, [body], menu));
   const view = f.session['nudgeView']();
-  expect(match(view, body, new Set())).toBe(false);
+  expect(match(view, body, new Set())).toBeUndefined();
   const start = view.rows.findIndex(row => row.includes('second choice'));
   expect(start).toBeGreaterThan(0);
   const cropped = { ...view, rows: view.rows.slice(start), styled: view.styled?.slice(start),
     viewportRows: view.rows.length - start, cursor: { x: view.cursor.x, y: view.cursor.y - start },
     untrimmedRow: (y: number) => view.untrimmedRow?.(y + start) };
-  expect(match(cropped, body, new Set())).toBe(false);
+  expect(match(cropped, body, new Set())).toBeUndefined();
 });
 
-it('withholds OpenCode Enter when the entire menu is cropped away', async () => {
+it('uses the ordinary OpenCode submit and retry when the entire menu is cropped away', async () => {
   const f = await terminal('opencode', 80, opencode(80, [''], [], []), 8);
   f.clock(() => f.paint(opencode(80, ['/models'], [], [])));
   const result = await f.session.writeWithResult('/models', { submitMode: 'on' });
-  expect(f.writes).toEqual(['/models']);
-  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual(['/models', '\r', '\r']);
+  expect(result.submitRetried).toBe(true);
 });
 
 it('checks the Codex highlight above a wrapped command description', async () => {
@@ -216,6 +230,66 @@ it('withholds an OpenCode command when the selected border and background disagr
   f.clock(() => f.paint(partial));
   await f.session.writeWithResult('/models', { submitMode: 'on' });
   expect(f.writes).toEqual(['/models']);
+});
+
+for (const popup of [true, false]) {
+  it.each(['/quit', '/compact'])('sends one Enter in unframed Codex for %s (popup ' + String(popup) + ')', async body => {
+    const frame = (value: string) => clear + (popup ? at(18) + '\x1b[7m› ' + body + '  command suggestion\x1b[0m' : '') +
+      at(20) + '\x1b[1m›\x1b[0m ' + value + at(22) + '  GPT-X high fast · Context 99% left · weekly 76% left · active' +
+      at(20, value.length + 2);
+    const f = await terminal('codex', 80, frame(''), 24, data => frame(data === '\r' ? '' : data));
+    f.clock(() => {});
+    await f.session.writeWithResult(body, { submitMode: 'on' });
+    expect(f.writes).toEqual([body, '\r']);
+  });
+}
+
+it.each(['/quit', '/compact'])('retains the ordinary retry for %s on a bare OpenCode session bar', async body => {
+  const frame = (value: string) => opencode(80, [value], [], []).replace('   2.4.5', '');
+  const f = await terminal('opencode', 80, frame(''));
+  f.clock(() => f.paint(frame(body)));
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body, '\r', '\r']);
+  expect(result.submitRetried).toBe(true);
+});
+
+it.each(['codex', 'opencode'])('defers every slash prefix in the %s box, including paths and arguments', async agent => {
+  const frame = agent === 'codex' ? codex : opencode;
+  const match = agent === 'codex' ? codexBox : openCodeBox;
+  const f = await terminal(agent, 80, frame(80, ['']));
+  for (const body of ['/', '/model example', '/home/example/file']) {
+    f.paint(frame(80, [body]));
+    await f.session['renderer'].flush();
+    expect(match(f.session['nudgeView'](), body, new Set())).toBeUndefined();
+  }
+});
+
+it.each(['codex', 'opencode'])('ignores a copied %s welcome boundary between two selected rows', async agent => {
+  const isCodex = agent === 'codex';
+  const frame = isCodex ? codex : opencode;
+  const body = isCodex ? '/model' : '/models';
+  const f = await terminal(agent, 80, frame(80, ['']));
+  const menu = ['› ' + body + '  choose model'];
+  const earlier = '› /mcp  list servers';
+  // Borrow the heading or logo from the same renderer and place it below a choice in the transcript.
+  const [logo, , earlierChoice] = opencode(80, [''], ['› /other  earlier selection']).slice(clear.length).split('\r\n');
+  const painted = isCodex
+    ? codex(80, [body], menu, 0, ['\x1b[7m' + earlier + '\x1b[0m', ...codexWelcome])
+    : opencode(80, [body], menu, [earlierChoice!, logo!, '']);
+  f.clock(() => f.paint(painted));
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  const match = isCodex ? codexBox : openCodeBox;
+  expect(match(f.session['nudgeView'](), body, new Set())).toBeUndefined();
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual([body]);
+});
+
+it.each(['on', 'auto'] as const)('writes a slash-prefixed multiline body with ordinary %s framing', async submitMode => {
+  const f = await terminal('codex', 80, codex(80, ['']));
+  f.clock(() => {});
+  const body = '/model\nexample';
+  await f.session.writeWithResult(body, { submitMode });
+  expect(f.writes).toEqual([submitMode === 'auto' ? body + '\r' : body]);
 });
 
 const paste = 'a'.repeat(1300) + '\r\n' + 'b'.repeat(1305);
