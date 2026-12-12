@@ -383,10 +383,8 @@ it('reconciles live permission and interval edits and reports the effective inte
   } finally { pending.mockRestore(); screen.mockRestore(); await apply(['parent-child'], 15); }
 }, 90000);
 
-it('rejects the original selection after a private restart reuses the same session number', async () => {
-  const selected = 's4';
-  const chairSession = await parentSession();
-  for (let i = 0; i < 4 && !td.daemon['manager'].get(selected); i++) expect((await start(chairSession)).status).toBe(200);
+it('refuses an earlier parent after restart with either the old or the current instance', async () => {
+  const selected = await parentSession();
   const previous = await api(td.port, td.token, '/sessions');
   expect(previous.body.sessions).toEqual(expect.arrayContaining([expect.objectContaining({ id: selected, exited: false })]));
   const expected = String(previous.body.instanceId);
@@ -400,14 +398,17 @@ it('rejects the original selection after a private restart reuses the same sessi
     expect(claim.status).toBe(201);
     const headers = { 'x-shellpuppet-claim': String(claim.body.claimId), 'x-shellpuppet-claim-secret': String(claim.body.secret) };
     const body = { command: process.execPath, args: ['-e', program, stopNext], shell: false, openViewer: false, cwd: home };
-    for (let i = 0; i < 4; i++) expect((await api(td.port, td.token, '/sessions', { headers, body })).status).toBe(200);
+    const live = await api(td.port, td.token, '/sessions', { headers, body });
+    expect(live.status).toBe(200);
+    expect(live.body.id).not.toBe(selected);
     const next = await api(td.port, td.token, '/sessions');
     expect(next.body.instanceId).not.toBe(expected);
-    expect(next.body.sessions).toEqual(expect.arrayContaining([expect.objectContaining({ id: selected, exited: false })]));
-    const reply = await api(td.port, td.token, '/v1/supervised/sessions', { body: { ...body, parent: selected },
-      headers: { ...headers, 'x-shellpuppet-expected-instance': expected } });
-    expect(reply.status).toBe(409);
-    expect(td.daemon.liveSessions).toBe(4);
+    for (const instance of [expected, String(next.body.instanceId)]) {
+      const reply = await api(td.port, td.token, '/v1/supervised/sessions', { body: { ...body, parent: selected },
+        headers: { ...headers, 'x-shellpuppet-expected-instance': instance } });
+      expect(reply).toEqual({ status: 409, body: { error: `Session ${selected} belonged to an earlier daemon run and has ended.` } });
+    }
+    expect(td.daemon.liveSessions).toBe(1);
   } finally { writeFileSync(stopNext, ''); }
 }, 120000);
 

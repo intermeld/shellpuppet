@@ -11,6 +11,7 @@ version may change behaviour, and every such change is listed here.
 
 - Typing with Enter now submits wrapped plain-text prompts in Codex and OpenCode, including paths and hyphenated words that OpenCode splits across rows. For a long Codex paste, ShellPuppet waits for the matching character count before sending Enter. (Fixes #423)
 - ShellPuppet now reports a waiting Claude Code question and notifies the session's parent when the input box holds a draft, even when the question footer wraps. (Fixes #419)
+- Session ids keep counting up across daemon restarts. Using an earlier id tells you that the session has ended and leaves live sessions untouched. (Fixes #426)
 
 ## [0.5.18] - 2026-12-12
 
