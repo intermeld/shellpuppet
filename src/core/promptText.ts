@@ -12,7 +12,8 @@ export interface PromptCellRow {
 }
 
 type Region = readonly [number, number];
-type Drawing = 'rows' | 'chooser' | 'pointer' | 'buttons' | 'panel' | 'grok' | 'hermes' | 'clack' | 'muse';
+type Drawing = 'rows' | 'chooser' | 'pointer' | 'buttons' | 'panel' | 'grok' | 'hermes' | 'muse'
+  | 'clack' | 'clack-select' | 'clack-confirm';
 type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'confirmedWrap' | 'wrapPadding'>;
 
 interface DecisionRegion {
@@ -45,17 +46,31 @@ export interface VisibleDecision {
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
 
-function choiceText(text: string, drawing: Drawing, multiple: boolean): string {
+// Grok can leave the shortcut column blank inside an action box.
+const GROK_RADIO = /^((?: *(?:│ *)?\d+ +| {2}│ {4})\()([○•●])(?=\) )/u;
+
+function hasRadioCursor(rows: readonly string[], choices: ReadonlySet<number>): boolean {
+  if (choices.size < 2) return false;
+  let filled = 0;
+  for (const index of choices) {
+    const radio = GROK_RADIO.exec(rows[index] ?? '');
+    if (!radio) return false;
+    if (radio[2] !== '○') filled++;
+  }
+  return filled === 1;
+}
+
+function choiceText(text: string, drawing: Drawing, radioCursor: boolean): string {
   if (drawing === 'muse') return text.replace(/^⟩ /u, '  ');
-  if (drawing === 'clack') {
-    const row = text.replace(/^(│ {2})●(?= )/u, '$1○').replace(/^(│ {2})◼(?= )/u, '$1◻');
-    return multiple ? row.replace(/( \/ )[●○](?= )/gu, '$1○') : row;
+  if (drawing === 'clack-select' || drawing === 'clack-confirm') {
+    const row = text.replace(/^(│ {2})●(?= )/u, '$1○');
+    return drawing === 'clack-confirm' ? row.replace(/( \/ )●(?= )/u, '$1○') : row;
   }
   if (drawing === 'pointer') return text.replace(/^( *)[❯>](?= )/u, '$1 ');
-  if (drawing === 'buttons' || drawing === 'rows' || drawing === 'panel') return text;
+  if (drawing === 'buttons' || drawing === 'rows' || drawing === 'panel' || drawing === 'clack') return text;
   // Only the focus cell is replaced. Spaces on either side belong to the row.
-  return text.replace(/^( *(?:│ *)?)[❯›>](?= *(?:\d+\.|\d+ +\([○•●]\)|[[(][a-zA-Z][\])]))/u, '$1 ')
-    .replace(/^( *(?:│ *)?\d+ +)\([•●]\)(?= )/u, '$1(○)');
+  if (radioCursor) return text.replace(GROK_RADIO, '$1○');
+  return text.replace(/^( *(?:│ *)?)[❯›>](?= *(?:\d+\.|\d+ +\([○•●]\)|[[(][a-zA-Z][\])]))/u, '$1 ');
 }
 
 /** A filtered screen can have other physical row numbers. An annotated or
@@ -113,6 +128,7 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   }
   const drawing = region?.drawing ?? 'rows';
   const choices = new Set(prompt.optionRows);
+  const radioCursor = (drawing === 'grok' || (drawing === 'chooser' && agent === 'grok')) && hasRadioCursor(rows, choices);
   let previousPhysical = false;
   const fields: Field[] = [];
   const physicalRows: string[] = [];
@@ -129,7 +145,7 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     const soft = !choice && !gutter && !bar && (physical ? previousPhysical && physical.confirmedWrap === true :
       confirmedBreak(row, first, rows, wraps));
     previousPhysical = !!physical;
-    if (choice) text = choiceText(text, drawing, choices.size !== prompt.optionRows?.length);
+    if (choice) text = choiceText(text, drawing, radioCursor);
     const previous = fields.at(-1);
     // A style-only count cannot distinguish ASCII spaces from other written
     // whitespace. Without the original characters there is no reusable identity.
@@ -138,7 +154,8 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     if (soft && previous) previous.text += text;
     else fields.push({ kind: choice ? 'choice' : 'data', text });
   }
-  const family = JSON.stringify([agent, drawing, region?.rule]);
+  // An all-empty answer group must stay distinct from a normalised cursor.
+  const family = JSON.stringify([agent, drawing, region?.rule, radioCursor]);
   decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields });
 }
 

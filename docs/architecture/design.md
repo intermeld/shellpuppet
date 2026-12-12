@@ -755,7 +755,9 @@ and mail share a monotonic reporting age. The detector records the private decis
 painted cells before producing display labels. The identity includes the
 ordered fields, their physical row boundaries and every written character,
 including leading, internal, trailing and Unicode spaces. Only a recognised
-control cell can represent focus. An unclassified row is literal data.
+control cell can represent focus. Checking or clearing a Clack box starts a
+new episode, even if the cursor stays on that box. Moving focus between
+unchanged choices keeps the original waiting age. An unclassified row is literal data.
 
 Hard line breaks belong to the decision in every prompt family. This includes
 the question, explanation, every target, command and operand, and all option

@@ -1620,6 +1620,15 @@ C:\\projects\\demo>
     expect(flipped.signature).toBe(prompt!.signature);
   });
 
+  it.each(['◻', '◼', '●'])('keeps a slash and circle inside a vertical Clack option labelled with %s', glyph => {
+    for (const literal of ['○', '●']) {
+      const label = 'prettier / ' + literal + ' format';
+      const other = glyph === '●' ? '○' : '◻';
+      const prompt = detectPrompt(['◆  Which add-ons?', '│  ' + glyph + ' ' + label, '│  ' + other + ' eslint', '└'].join('\n'));
+      expect(prompt?.options).toEqual([label, 'eslint']);
+    }
+  });
+
   it('reads a step whose message, rows and footer wrap on a narrow screen', () => {
     // Clack wraps the message and the rows inside the gutter; the terminal
     // wraps the end of the footer onto a line of its own. A wrapped option is
