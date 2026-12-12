@@ -54,6 +54,31 @@ async function openFeed(td: TestDaemon, mode: 'hold' | 'channel', headers?: Reco
   return { socket, ticket: ready.ticket };
 }
 
+it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge still refers to it', async route => {
+  const f = await mailFixture('ready', { messageIdLimit: 2 });
+  const box = f.td.daemon['mailbox'];
+  const sender = f.headers['x-shellpuppet-claim'];
+  const socket = route === 'channel' ? (await openFeed(f.td, 'channel', f.recipient)).socket : undefined;
+  const frame = socket && nextFrame(socket, nudgeFrame);
+  const original = await f.send();
+  if (socket) await f.tick(); // Timeout leaves the offer open for a late receipt.
+  else { echoBeforeSubmit(f.session); await f.confirmed(original.id); }
+  expect(original.id).toBe('m1');
+  box.inbox(f.session.id);
+  box.end(f.session.id);
+  expect(box.log()).toEqual([]);
+  box.register({ kind: 'session', id: 'another', name: 'another', role: 'chair' });
+  const send = () => box.send(sender, 'another', 'later').id;
+  expect(send()).toBe('m2');
+  expect(() => send()).toThrow(/all message ids are held/i);
+  if (socket && frame) {
+    socket.send((await frame).delivery);
+    await eventually(() => f.td.daemon['mailboxFeeds'].channel(f.session.id));
+    expect(send()).toBe('m1');
+    expect(box.inbox('another', { markRead: false }).map(entry => entry.state)).toEqual(['waiting', 'waiting']);
+  }
+});
+
 it('delivers channel mail eight seconds apart and holds the third notification at the per-minute limit', async () => {
   const f = await mailFixture();
   const scheduler = f.td.daemon['nudges'];

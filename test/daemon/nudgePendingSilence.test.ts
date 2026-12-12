@@ -71,7 +71,7 @@ for (const [label, sequence] of [
   ] as const)(`submits a 105-column idle %s notice in %s phase from ${label}`, async (kind, phase) => {
     const s = station({}, 105, true);
     await s.settle(false);
-    s.mailbox['seq'] = sequence;
+    s.mailbox.useIdAllocator(() => 'm' + String(sequence + 1));
     const id = s.notice(label, kind, phase);
     s.accepts(false);
     await s.tick();

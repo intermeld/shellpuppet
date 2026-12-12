@@ -85,11 +85,11 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
 }
 
 /** One private recipient and an outside sender. Tests drive individual scans explicitly. */
-export async function mailFixture(mode = 'ready', options: { now?: () => number; channelProfile?: boolean } = {}) {
+export async function mailFixture(mode = 'ready', options: { now?: () => number; channelProfile?: boolean; messageIdLimit?: number } = {}) {
   const home = makeTempHome('mail-delivery-');
   const messaging = { enabled: true, allow: [{ group: 'peers', members: ['sender'], roles: ['chair' as const] }],
     nudgeIntervalMs: 1, nudgesPerMinute: 20 };
-  const td = await startNudgeDaemon({ home, messaging, now: options.now, audit: createAuditor(home),
+  const td = await startNudgeDaemon({ home, messaging, now: options.now, messageIdLimit: options.messageIdLimit, audit: createAuditor(home),
     promptScanIntervalMs: 120_000 }, { recipient: mode }, options.channelProfile ? 'recipient' : undefined);
   onTestFinished(() => td.stop());
   const launched = await td.launch('recipient');

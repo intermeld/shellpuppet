@@ -51,6 +51,7 @@ export class SessionManager {
   private readonly identities = new Map<string, SessionDeps['identity']>();
   private readonly logger: Logger;
   private readonly sessionDeps: SessionDeps;
+  private readonly activeMailIds = new Set<ReadonlySet<string>>();
   private policy: CompiledPolicy;
   private seq = 0;
   private readonly starting = new Map<string, AbortController>();
@@ -64,7 +65,7 @@ export class SessionManager {
   ) {
     this.policy = policy;
     this.logger = logger;
-    this.sessionDeps = { logger, ...deps };
+    this.sessionDeps = { logger, ...deps, activeMailIds: this.activeMailIds };
   }
 
   setSessionEnv(mode: SessionDeps['sessionEnv']): void {
@@ -220,6 +221,11 @@ export class SessionManager {
 
   get(id: string): Session | undefined {
     return this.sessions.get(id);
+  }
+
+  collectMailIds(held: Set<string>): void {
+    for (const ids of this.activeMailIds) for (const id of ids) held.add(id);
+    for (const session of this.sessions.values()) session.collectMailIds(held);
   }
 
   list(): SessionSummary[] {

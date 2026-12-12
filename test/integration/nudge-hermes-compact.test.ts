@@ -57,7 +57,8 @@ it.each([
   const mail = recordedMailbox(f.session, Date.now);
   const name = 'synthetic-hermes-mailbox-sender1';
   const sender = mail.mailbox.claim(name);
-  mail.mailbox['seq'] = 3245;
+  let lastId = 3245;
+  mail.mailbox.useIdAllocator(() => 'm' + String(++lastId));
   let width = cols - 1;
   const draw = (body?: string) => f.bytes(paint(width, welcome, body));
   f.observed.write = data => draw(data === '\r' ? undefined : data);
@@ -194,7 +195,8 @@ it.each([
 ])('delivers the exact full notice for $scenario', async ({ start, cols, painted, editor, seq, count }) => {
   const f = recordedSession('hermes', { cols: start, rows: 26 });
   const mail = recordedMailbox(f.session, Date.now);
-  mail.mailbox['seq'] = seq;
+  let lastId = seq;
+  mail.mailbox.useIdAllocator(() => 'm' + String(++lastId));
   const ids = Array.from({ length: count }, () => mail.send());
   const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));
   f.bytes(paint(painted, true));
