@@ -1669,6 +1669,13 @@ export class Session implements WaitTarget {
     return module.input?.composerVisible?.(view) ?? framedComposerVisible(module.reading, view);
   }
 
+  private shellInputEcho(body: string) {
+    let shell = programName(this.command);
+    if (!SHELL_PROGRAMS.has(shell) && this.platform !== 'win32') shell = programName(this.pty.process);
+    if (!SHELL_PROGRAMS.has(shell)) return undefined;
+    return this.renderer.trackInputEcho(body, shell === 'pwsh' || shell === 'powershell');
+  }
+
   get hasUnconfirmedMail(): boolean {
     const attempt = this.unconfirmedNudge;
     return attempt !== undefined && (attempt.receiptOnly === true || attempt.editRevision === this.promptInputRevision);
@@ -2544,10 +2551,7 @@ export class Session implements WaitTarget {
       const queuedWriteVersion = this.writeQueueVersion;
       let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
-      const shell = explicitModule && currentBefore && !readableComposer &&
-        (SHELL_PROGRAMS.has(programName(this.command)) ||
-          (this.platform !== 'win32' && SHELL_PROGRAMS.has(programName(this.pty.process))));
-      const echo = shell ? this.renderer.trackInputEcho(body) : undefined;
+      const echo = explicitModule && currentBefore && !readableComposer ? this.shellInputEcho(body) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
       const placeholdersBefore = readableComposer && settledBefore

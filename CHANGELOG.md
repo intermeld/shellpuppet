@@ -10,6 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - A mailbox nudge that Claude Code kept in its input box after Enter, on an extra newline row or with an invisible character, no longer holds later mail for that session indefinitely. The daemon clears the line only when it can prove the text is its own, checking after each key; otherwise it leaves the input box to the person typing and releases the old attempt after ten minutes. (Fixes #408)
+- On Windows, typing a command with `--enter` at a PowerShell prompt now waits for the history suggestion to clear and sends Enter when the complete command reaches the caret.
 - On Windows, a session's console host now exits when the program finishes, the session is killed or the daemon stops. Each session closes its own terminal pipes, so the daemon never chooses a process to end by its start time.
 - Typing with `--enter` at a shell prompt now sends Enter and reports `submitted` before the declared agent starts, including for commands that wrap. (Fixes #398)
 - Viewer pastes retain their final Enter and reach the terminal in order before the next command. (Fixes #399)

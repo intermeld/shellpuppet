@@ -206,6 +206,43 @@ it('waits for the caret to reach the end of an already painted shell echo', asyn
   expect(echo.read()).toBe('changed');
 });
 
+it('waits for PowerShell to replace its history suggestion and finish painting the command', async () => {
+  const f = terminal('codex');
+  await f.paint('› work ');
+  const body = "Set-Content glyph.txt 'ok'";
+  // PSReadLine suggests the previous command after the first S. ConPTY can
+  // deliver the suggestion, its erasure and the final quote in separate frames.
+  const frames = [
+    "S\x1b[2;3met-Content paste.txt 'ok'\x1b[1;9H",
+    // Even an exact suggestion is still a prediction while the caret is being repositioned.
+    "\x1b[1;9Het-Content glyph.txt 'ok'",
+    "\x1b[m\x1b[1;8HSet-Content glyph.txt 'ok \x1b[?25l",
+    '\x1b[1;8H' + body + '\x1b[?25h',
+  ];
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) f.output(frames[0]!);
+  });
+  const renderer = f.session['renderer'];
+  const track = renderer.trackInputEcho.bind(renderer);
+  const states: string[] = [];
+  vi.spyOn(renderer, 'trackInputEcho').mockImplementation((...args) => {
+    const echo = track(...args)!;
+    return { prompt: echo.prompt, read: () => {
+      const state = echo.read();
+      states.push(state);
+      // Release each repaint only after the submit loop has examined its predecessor.
+      const next = frames[states.length];
+      if (next !== undefined) f.output(next);
+      return state;
+    } };
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect({ states, writes: f.writes, outcome: submitOutcome(result, true) }).toEqual({
+    states: ['partial', 'partial', 'partial', 'complete'], writes: [body, '\r'], outcome: { outcome: 'submitted' },
+  });
+}, 10_000);
+
 it('rechecks the foreground agent when the shell echo completes', async () => {
   const f = terminal('codex', 24, 'pwsh', 'linux');
   f.pty.process = 'pwsh';
