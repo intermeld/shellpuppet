@@ -185,7 +185,7 @@ export class ScreenRenderer {
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
   /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
-  trackInputEcho(body: string, powerShell = false): { prompt: string; read: () => 'partial' | 'complete' | 'changed' } | undefined {
+  trackInputEcho(body: string, powerShell = false): { prompt: string; read: () => 'partial' | 'suggestion' | 'complete' | 'changed' } | undefined {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
@@ -218,8 +218,10 @@ export class ScreenRenderer {
           const tail = line.spans.at(-1);
           const suggestion = tail?.dim && tail.italic;
           const ink = suggestion ? line.text.slice(0, tail.from) : line.text;
-          if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset) &&
-            (suggestion || !expected.startsWith(piece, offset))) return 'partial';
+          if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset)) {
+            if (suggestion) return 'suggestion';
+            if (!expected.startsWith(piece, offset)) return 'partial';
+          }
         }
         if (!expected.startsWith(piece, offset)) return 'changed';
         offset += piece.length;
