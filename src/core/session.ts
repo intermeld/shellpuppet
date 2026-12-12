@@ -30,7 +30,7 @@ import { childEnv, setEnvValue } from './environment.js';
 import type { IPty } from 'node-pty';
 import type { QueuedConsoleHost, SlowConsoleHostQuery, SpawnWindow } from './windowsConsoleHost.js';
 import { ensureSpawnHelperExecutable, explainSpawnFailure, loadNodePty } from './nativePty.js';
-import { ScreenRenderer } from './renderer.js';
+import { POWERSHELL_PROMPT, ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
 import { decisionForReport, REPORT_REPAINT_GRACE_MS, type PromptCellRow } from './promptText.js';
@@ -292,10 +292,11 @@ function composerBlockKey(rows: readonly string[]): string {
 /** Let the program repaint its composer before deciding whether Enter landed. */
 const TYPED_SUBMIT_SETTLE_MS = 300;
 const TYPED_SUBMIT_WAIT_MS = 2_000;
-const SHELL_PROGRAMS = new Set(['pwsh', 'powershell', 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
+const POWERSHELL_PROGRAMS = new Set(['pwsh', 'powershell']);
+const SHELL_PROGRAMS = new Set([...POWERSHELL_PROGRAMS, 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
 /** Shell prompts a launch command is typed at before an agent starts. */
 const SHELL_PROMPTS: readonly RegExp[] = [
-  /^PS [^>]+>$/u, // PowerShell: PS D:\work>
+  POWERSHELL_PROMPT,
   /^[A-Za-z]:\\[^>]*>$/u, // cmd.exe: D:\work>
   /^\S*[@:~/]\S*[$#%]$/u, // POSIX: user@host:~/work$
 ];
@@ -1700,7 +1701,7 @@ export class Session implements WaitTarget {
     let shell = programName(this.command);
     if (!SHELL_PROGRAMS.has(shell) && this.platform !== 'win32') shell = programName(this.pty.process);
     if (!SHELL_PROGRAMS.has(shell)) return undefined;
-    return this.renderer.trackInputEcho(body, shell === 'pwsh' || shell === 'powershell');
+    return this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell));
   }
 
   get hasUnconfirmedMail(): boolean {
@@ -2553,8 +2554,16 @@ export class Session implements WaitTarget {
     let currentBefore = true;
     if (typedSubmit && (module?.nudge || ready)) {
       const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
-      const drained = explicitModule ? await this.flushOutputBefore(deadline)
+      let drained = explicitModule ? await this.flushOutputBefore(deadline)
         : await this.renderedBefore(deadline);
+      // A freshly started ConPTY can drain its mode switches before PowerShell
+      // draws anything. Take the anchor before writing the body, on its first paint.
+      if (explicitModule && this.platform === 'win32' && POWERSHELL_PROGRAMS.has(programName(this.command))) {
+        while (drained !== undefined && !this.painted) {
+          await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, deadline - performance.now()));
+          drained = await this.flushOutputBefore(deadline);
+        }
+      }
       currentBefore = drained === this.outputVersion && !this.renderer.hasPendingWrites;
       if (nudge && !currentBefore) { onNudgeAbort?.(failedCheck()); return null; }
     }

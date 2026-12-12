@@ -32,6 +32,8 @@ import { hasActionBoxFooter } from '../agents/grok/actionBox.js';
 const { Terminal } = xterm;
 const { SerializeAddon } = serializeAddon;
 
+export const POWERSHELL_PROMPT = /^PS [^>]+>$/u;
+
 export interface RendererOptions {
   agent?: string;
   cols?: number;
@@ -189,11 +191,22 @@ export class ScreenRenderer {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
-    const start = baseY + cursorY;
+    const caretRow = baseY + cursorY;
+    let start = caretRow;
     const cols = this.term.cols;
-    const first = buffer.getLine(start);
-    if (!first || first.isWrapped || first.translateToString(true, cursorX).trim()) return undefined;
-    const prompt = first.translateToString(false, 0, cursorX);
+    let row = buffer.getLine(start);
+    if (!row || row.translateToString(true, cursorX).trim()) return undefined;
+    let prompt = row.translateToString(false, 0, cursorX);
+    while (row.isWrapped) {
+      if (!powerShell || start === baseY) return undefined;
+      start--;
+      row = buffer.getLine(start);
+      if (!row) return undefined;
+      prompt = row.translateToString(false) + prompt;
+    }
+    // A continuation ending in '>' can also belong to an agent draft. Require
+    // the whole default PowerShell prompt, and keep its first row in the proof.
+    if (start < caretRow && !POWERSHELL_PROMPT.test(prompt.trimEnd())) return undefined;
     const rows = this.plainViewport();
     if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
     const expected = prompt + body;
@@ -201,17 +214,32 @@ export class ScreenRenderer {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
       if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return 'changed';
+      // A PowerShell prediction can soft-wrap past the caret. Include its
+      // continuation rows in the comparison, even after it is erased.
+      let last = end;
+      if (powerShell) while (current.getLine(last + 1)?.isWrapped) last++;
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
-        if (y >= start && y <= end) continue;
+        if (y >= start && y <= last) continue;
         if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return 'changed';
       }
       let offset = 0;
-      for (let y = start; y <= end; y++) {
+      let repaint: 'suggestion' | 'partial' | undefined;
+      for (let y = start; y <= last; y++) {
         const row = current.getLine(y);
-        if (!row) return 'changed';
+        if (!row || (y > start && y <= caretRow && !row.isWrapped)) return 'changed';
+        if (repaint || y > end) {
+          if (/^ *$/u.test(row.translateToString(true))) continue;
+          const continuesPrediction = repaint === 'suggestion' || (y === end + 1 && current.cursorX === cols);
+          const tail = this.styledRow(row, current.getNullCell(), true, undefined);
+          if (row.isWrapped && continuesPrediction && tail.spans.length && tail.spans.every(span => span.dim && span.italic)) {
+            repaint = 'suggestion';
+            continue;
+          }
+          return 'changed';
+        }
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
-        if (powerShell && y === end && offset + piece.length >= prompt.length) {
+        if (powerShell && y >= caretRow && offset + piece.length >= prompt.length) {
           // PSReadLine paints a history suggestion in dim italics, then clears
           // it with spaces. The caret can still be at the end of either paint.
           const line = this.styledRow(row, current.getNullCell(), true, undefined);
@@ -219,8 +247,10 @@ export class ScreenRenderer {
           const suggestion = tail?.dim && tail.italic;
           const ink = suggestion ? line.text.slice(0, tail.from) : line.text;
           if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset)) {
-            if (suggestion) return 'suggestion';
-            if (!expected.startsWith(piece, offset)) return 'partial';
+            if (suggestion || !expected.startsWith(piece, offset)) {
+              repaint = suggestion ? 'suggestion' : 'partial';
+              continue;
+            }
           }
         }
         if (!expected.startsWith(piece, offset)) return 'changed';
@@ -231,6 +261,7 @@ export class ScreenRenderer {
           if (afterCaret.trim() && afterCaret !== expected.slice(offset)) return 'changed';
         }
       }
+      if (repaint) return repaint;
       if (offset < prompt.length) return 'changed';
       return offset === expected.length ? 'complete' : 'partial';
     } };

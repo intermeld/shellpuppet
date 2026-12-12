@@ -257,6 +257,87 @@ it('waits for the rest of a wrapped shell echo before sending Enter', async () =
   expect(f.writes).toEqual([body, '\r']);
 });
 
+it.each([
+  ['short command', 'D:\\Temp\\rp', 'short'],
+  ['wrapped command', 'D:\\Temp\\rp', 'x'.repeat(134)],
+  ['wrapped prompt', 'D:\\Temp\\' + 'long-folder-'.repeat(7), 'short'],
+])('submits a %s at the default PowerShell prompt', async (_, cwd, value) => {
+  const f = terminal('codex');
+  const prompt = 'PS ' + cwd + '> ';
+  const body = "Write-Output '" + value + "'";
+  const paintedPrompt = '\x1b[?25l\x1b[2J\x1b[m\x1b[H' + prompt.trimEnd() + '\x1b[1C\x1b[?25h';
+  // ConPTY enables its modes before drawing anything. A wrapped prompt also
+  // needs a valid anchor when the client arrives after the first paint.
+  await f.paint('\x1b[?9001h\x1b[?1004h');
+  if (prompt.length > 80) await f.paint(paintedPrompt);
+  // PSReadLine repaints from the prompt's '>' when it recolours a string.
+  const marker = prompt.length - 2;
+  const repaint = `\x1b[${Math.floor(marker / 80) + 1};${marker % 80 + 1}H> \x1b[93mWrite-Output \x1b[36m`;
+  const atBody: string[] = [];
+  const atEnter: string[] = [];
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) {
+      atBody.push(f.session.getScreen().replaceAll('\n', '').trimEnd());
+      f.output(repaint + "'" + value + '\x1b[?25h');
+    } else if (data === '\r') atEnter.push(f.session.getScreen().replaceAll('\n', ''));
+  });
+  const submitting = f.session.writeWithResult(body, { submitMode: 'on' });
+  if (prompt.length <= 80) {
+    await new Promise(resolve => setImmediate(resolve));
+    await f.paint(paintedPrompt);
+  }
+  await vi.waitFor(() => expect(f.writes).toContain(body));
+  await f.paint('\x1b[m' + repaint + "'" + value + "'\x1b[?25h");
+  const result = await submitting;
+  expect({ atBody, atEnter, writes: f.writes, outcome: submitOutcome(result, true) }).toEqual({
+    atBody: [prompt.trimEnd()], atEnter: [prompt + body], writes: [body, '\r'], outcome: { outcome: 'submitted' },
+  });
+}, 10_000);
+
+it('yields to Escape and Ctrl+C while waiting for the first PowerShell prompt', async () => {
+  const f = terminal('codex');
+  await f.paint('\x1b[?9001h\x1b[?1004h');
+  const submitting = f.session.writeWithResult('example', { submitMode: 'on' });
+  await new Promise(resolve => setImmediate(resolve));
+  const keys = ['\x1b', '\x03'].map(key => f.session.write(key, { humanInput: true }));
+  await Promise.all(keys);
+  await f.paint('PS D:\\Temp\\rp> ');
+  const result = await submitting;
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect(f.writes).toEqual(['\x1b', '\x03']);
+});
+
+it('requires the head of a wrapped PowerShell prompt to stay intact', async () => {
+  const f = terminal('codex');
+  const renderer = f.session['renderer'];
+  const path = 'D:\\' + 'directory\\'.repeat(9);
+  await f.paint(path + '> ');
+  expect(renderer.trackInputEcho('example', true)).toBeUndefined();
+  await f.paint(clear + 'PS ' + path + '> ');
+  const echo = renderer.trackInputEcho('example', true)!;
+  await f.paint('example\x1b[s\x1b[HXX\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('waits for a wrapped PowerShell history suggestion and its erasure', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\' + 'p'.repeat(106) + '> ';
+  await f.paint(prompt);
+  const echo = f.session['renderer'].trackInputEcho("Write-Output 'short'", true)!;
+  // The suggestion occupies two rows below the caret. ConPTY then paints
+  // spaces across its previous extent and restores the final input caret.
+  await f.paint("\x1b[93mWrite-Output\x1b[2;3m '" + 'x'.repeat(134) + "'\x1b[2;47H");
+  expect(echo.read()).toBe('suggestion');
+  const repaint = '\x1b[m\x1b[2;33H> \x1b[93mWrite-Output \x1b[36m';
+  await f.paint(repaint + "'sho\x1b[2;3mrt'\x1b[m" + ' '.repeat(106) + '\r\n\x1b[23X\x1b[23C');
+  expect(echo.read()).toBe('suggestion');
+  await f.paint(repaint + "'short'");
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[s\x1b[3;1Hmenu\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
 it('withholds Enter when only a prefix ever echoes at the shell caret', async () => {
   const f = terminal('codex');
   await f.paint('review> ');
