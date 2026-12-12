@@ -185,7 +185,7 @@ export class ScreenRenderer {
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
   /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
-  trackInputEcho(body: string): { prompt: string; read: () => 'partial' | 'complete' | 'changed' } | undefined {
+  trackInputEcho(body: string, powerShell = false): { prompt: string; read: () => 'partial' | 'complete' | 'changed' } | undefined {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
@@ -211,6 +211,16 @@ export class ScreenRenderer {
         const row = current.getLine(y);
         if (!row) return 'changed';
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
+        if (powerShell && y === end && offset + piece.length >= prompt.length) {
+          // PSReadLine paints a history suggestion in dim italics, then clears
+          // it with spaces. The caret can still be at the end of either paint.
+          const line = this.styledRow(row, current.getNullCell(), true, undefined);
+          const tail = line.spans.at(-1);
+          const suggestion = tail?.dim && tail.italic;
+          const ink = suggestion ? line.text.slice(0, tail.from) : line.text;
+          if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset) &&
+            (suggestion || !expected.startsWith(piece, offset))) return 'partial';
+        }
         if (!expected.startsWith(piece, offset)) return 'changed';
         offset += piece.length;
         if (y === end) {
