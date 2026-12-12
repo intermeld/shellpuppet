@@ -11,6 +11,33 @@ import { recordedSession } from './recorded-nudge.js';
 const schedule = { name: 'daily-check', session: 'worker', message: 'Check the pear harvest.',
   cron: '* * * * *', whenBusy: 'skip', enabled: true };
 
+it('omits acceptedChars from the schedule list and audit when a pending delivery causes an ordinary wait', async () => {
+  const home = makeTempHome();
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ schedules: [schedule] }));
+  let now = Math.floor(Date.now() / 60_000) * 60_000;
+  const td = await startTestDaemon({ home, now: () => now, audit: createAuditor(home) });
+  try {
+    const f = recordedSession();
+    await f.prepare();
+    vi.spyOn(td.daemon['manager'], 'get').mockReturnValue(f.session);
+    td.daemon['mailbox'].register({ id: f.session.id, name: schedule.session, kind: 'session' });
+    // The preflight saw no pending line. An earlier delivery owns the input slot by the time this write runs.
+    vi.spyOn(f.session, 'nudgePendingLine').mockReturnValueOnce(null);
+    f.session['scheduleDraft'] = 'earlier prompt';
+    const write = vi.spyOn(f.session, 'writeNudgeWithReason');
+    now += 120_000;
+    await td.daemon['promptScheduler'].tick();
+    expect(await write.mock.results[0]!.value).toBe('wait');
+    expect(f.writes).toEqual([]);
+    const skipped = { outcome: 'skipped', reason: 'pending' };
+    const list = (await api(td.port, td.token, '/schedules')).body;
+    expect.soft(list['schedules']).toEqual([expect.objectContaining({ lastOutcome: { ...skipped, at: new Date(now).toISOString() } })]);
+    const records = fs.readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
+    expect(records).toContainEqual(expect.objectContaining({ action: 'input', session: f.session.id,
+      meta: { source: 'schedule', name: schedule.name, session: schedule.session, ...skipped } }));
+  } finally { await td.stop(); }
+});
+
 it('reports the accepted prefix of an interrupted scheduled prompt in the list and audit', async () => {
   const home = makeTempHome();
   const prefix = 'x'.repeat(1023);

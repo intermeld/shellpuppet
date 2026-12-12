@@ -102,7 +102,7 @@ it('passes the schedule busy policy to the submit-phase check', async () => {
       if (!ready(renderer.snapshot().screen, 'before')) return Promise.resolve('wait');
       inputVersion = 1; // the body was written
       return Promise.resolve(ready(renderer.snapshot().screen, 'submit') ? 'sent' :
-        { outcome: 'aborted', reason: 'line-not-seen', acceptedChars: schedule.message.length });
+        { outcome: 'aborted', reason: 'line-not-seen' });
     });
     Object.assign(session, { renderer, id: 's1', recentInputUntil: 0, agentModule: claude, agent: 'claude',
       snapshot: () => Promise.resolve(renderer.snapshot()), hasPainted: () => true, lastChangeAt: () => 500,

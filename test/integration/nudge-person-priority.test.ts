@@ -54,6 +54,61 @@ describe.each(modules)('%s mailbox', agent => {
   });
 });
 
+it.each([
+  ['mailbox', 1], ['mailbox', 2], ['parent notice', 1],
+] as const)('counts every accepted %s Enter when the viewer interrupts after key %i', async (path, interruptAt) => {
+  const f = recordedSession('claude', { cols: 128, rows: 24 });
+  const paint = (body: string) => f.bytes(frame('claude', 128, 'word', body));
+  const mail = recordedMailbox(f.session);
+  if (path === 'mailbox') mail.send();
+  else {
+    mail.mailbox.register({ kind: 'session', id: 'child', name: 'child' });
+    mail.mailbox.send('child', f.session.id, 'notice', undefined, { recipient: f.session.id,
+      notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
+    mail.queue();
+  }
+  const waiting = buildNudgeBatch(mail.mailbox.waitingNudges(f.session.id, 'typed'));
+  const delivery = vi.spyOn(f.session, 'deliverMailNudge');
+  paint('');
+  const settled = f.settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await settled;
+  let keys = 0;
+  let viewer: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data === waiting.line) paint(data);
+    if (data === '\r' && ++keys === interruptAt) viewer = f.session.write('v', { humanInput: true });
+  };
+  const scan = mail.tick();
+  await vi.advanceTimersByTimeAsync(5000);
+  await scan;
+  await viewer;
+  expect(f.writes).toEqual([waiting.line, ...Array<string>(interruptAt).fill('\r'), 'v']);
+  const interrupted = { reason: 'other-input-arrived', acceptedChars: waiting.line.length + interruptAt };
+  expect.soft(await delivery.mock.results[0]!.value).toMatchObject({ outcome: 'wait', ...interrupted });
+  expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { ...interrupted, messageIds: waiting.ids, count: 1 } });
+});
+
+it('finishes a scheduled prompt when viewer input follows its accepted Enter', async () => {
+  const f = recordedSession('claude', { cols: 128, rows: 24 });
+  const paint = (body: string) => f.bytes(frame('claude', 128, 'word', body));
+  const mail = recordedMailbox(f.session);
+  paint('');
+  const settled = f.settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await settled;
+  let viewer: Promise<string> | undefined;
+  f.observed.write = data => {
+    if (data === 'scheduled reminder') paint(data);
+    if (data === '\r') viewer = f.session.write('v', { humanInput: true });
+  };
+  const delivery = mail.due();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await delivery).toEqual({ sessionId: f.session.id, outcome: 'sent' });
+  await viewer;
+  expect(f.writes).toEqual(['scheduled reminder', '\r', 'v']);
+});
+
 it.each(['mailbox', 'parent notice'])('counts the accepted prefix of a partly written %s nudge', async path => {
   const f = recordedSession('claude', { cols: 128, rows: 24 });
   const mail = recordedMailbox(f.session);
