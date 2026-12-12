@@ -137,10 +137,9 @@ it('refuses incomplete and stale CLI and MCP retries across private daemon repla
     td = await startTestDaemon(options);
     expect(td.daemon['instanceId']).not.toBe(originalInstance);
     expect((await api(td.port, td.token, '/messages/inbox', { headers: proof })).status).toBe(200);
-    expect(await start()).toBe(first);
-    await start(); await start();
-    expect(await start(proof)).toBe(cliChild);
-    expect(await start(proof)).toBe(mcpChild);
+    const replacementParent = await start();
+    const replacementChildren = [await start(proof), await start(proof)];
+    expect(Number(replacementParent.slice(1))).toBeGreaterThan(Number(mcpChild.slice(1)));
     const before = readFileSync(join(home, 'audit.log'), 'utf8').length;
     const requests: { path: string; expected: string | string[] | undefined }[] = [];
     td.daemon['server'].on('request', req => {
@@ -155,15 +154,15 @@ it('refuses incomplete and stale CLI and MCP retries across private daemon repla
       expect(incomplete.isError).toBe(true);
       expect(JSON.stringify(incomplete.content)).toMatch(/instance.*revision/i);
       expect(requests).toEqual([]);
-      await expect(cli()).rejects.toThrow(/instance/i);
+      await expect(cli()).rejects.toThrow(`Session ${cliChild} belonged to an earlier daemon run and has ended.`);
       const reply = await mcp(replacement.client);
       expect(reply.isError).toBe(true);
-      expect(JSON.stringify(reply.content)).toMatch(/instance/i);
+      expect(JSON.stringify(reply.content)).toContain(`Session ${mcpChild} belonged to an earlier daemon run and has ended.`);
     } finally { await replacement.close(); }
     expect(requests).toEqual([cliChild, mcpChild].map(id => ({ path: '/sessions/' + id + '/reassign', expected: originalInstance })));
-    for (const id of [cliChild, mcpChild]) expect(td.daemon['manager'].get(id)).toMatchObject({ parent: claim.body.claimId, parentRevision: 1 });
+    for (const id of replacementChildren) expect(td.daemon['manager'].get(id)).toMatchObject({ parent: claim.body.claimId, parentRevision: 1 });
     expect(readFileSync(join(home, 'audit.log'), 'utf8').slice(before)).not.toMatch(/parent-reassigned|parent-notice/);
-    expect(td.daemon['mailbox'].inbox(first)).toEqual([]);
+    expect(td.daemon['mailbox'].inbox(replacementParent)).toEqual([]);
   } finally { vi.unstubAllEnvs(); }
 }, 180000);
 
@@ -203,14 +202,14 @@ it('recovers a CLI adoption at the audit limit with the flags and JSON fields it
 }, 120000);
 
 it('recovers an MCP reassignment at the audit limit with the fields returned by the tool', async () => {
-  const actor = await start(), session = await start(proof(actor));
-  const args = { session, parent: first };
+  const actor = await start(), session = await start(proof(actor)), parent = await start();
+  const args = { session, parent };
   for (const [key, value] of Object.entries(identity(actor))) vi.stubEnv(key, value);
   vi.stubEnv('SHELLPUPPET_CLAIM', undefined);
   const { client, close } = await connectMcp();
   const move = (retry = {}) => client.callTool({ name: 'terminal_reassign', arguments: { ...args, ...retry } });
   try {
-    const failure = await atAuditLimit(actor, session, first, () => move());
+    const failure = await atAuditLimit(actor, session, parent, () => move());
     expect(failure.isError).toBe(true);
     const result = failure.structuredContent as AuditFailure;
     expect(result).toMatchObject({ status: 503, error: 'Could not write the parent change audit record.',
@@ -226,7 +225,7 @@ it('recovers an MCP reassignment at the audit limit with the fields returned by 
     expect(td.daemon['manager'].get(session)).toMatchObject({ parent: actor, parentRevision: 1 });
     const accepted = await move(retry);
     expect(accepted.isError).not.toBe(true);
-    expect(td.daemon['manager'].get(session)).toMatchObject({ parent: first, parentRevision: 2 });
+    expect(td.daemon['manager'].get(session)).toMatchObject({ parent, parentRevision: 2 });
     expect(await move(retry)).toEqual(accepted);
   } finally { await close(); vi.unstubAllEnvs(); }
 }, 120000);
