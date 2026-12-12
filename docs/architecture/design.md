@@ -752,11 +752,15 @@ The final native start registers its mailbox and reconciles the current
 answerable prompt and settled stall before the first public feed entry.
 The transition inserts ordinary mail or records its disposition. The list
 and mail share a monotonic reporting age. The detector owns the private
-decision identity. It compares the raw terminal cells of every attributed row,
-including a question the module reads above its frame. An unbounded chooser
-uses the whole visible context. The comparison discards unused terminal
-padding and joins rows at recorded soft wraps, preserving the characters
-written there, including Unicode spaces. A confirmed reflow of the same decision keeps its age.
+decision identity. It compares the question, request and ordered choices inside
+the recognised prompt. OpenCode and MiMo permission buttons close the request.
+When OpenCode redraws a command at a different width, compare the complete
+operands across line breaks that fit the panel's word wrap. Short hard lines
+and spaces within an operand remain significant.
+Claude Code's folder question includes the workspace and its wrapped explanation.
+Unbounded choosers and custom dialog rules retain visible context that can name
+the target. Recorded soft wraps preserve the characters written at the break,
+including Unicode spaces. A repaint or resize of the same decision keeps its age.
 A recognised permission is labelled `permission`. Other answerable prompts carry the neutral kind `prompt`.
 Grok's framed approval compares its headline, command and choices across repaints.
 The elapsed time above it and the status beneath its closing bar belong to the surrounding display.
@@ -765,7 +769,9 @@ A reveal based on a matching prefix keeps the episode only after an accepted vie
 or a confirmed resize since the last observation, or when the full command was
 already seen and agrees. A conflicting operand starts a new episode even after Ctrl+F.
 Hermes' approval clock sits below its decision box.
-Other accepted keyboard, paste or mouse input starts a new age at the next observation.
+An arrow key that moves focus within a chooser keeps its age. Other accepted
+keyboard, paste or mouse input starts a new age at the next observation, so
+an identical request asked again between scans still reaches the parent.
 A scan captures the accepted-input revision with
 its terminal cells, so input accepted before the scan finishes installing its
 observation belongs to the next decision. It captures the grid revision with the

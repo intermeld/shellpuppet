@@ -53,7 +53,7 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
-import { decisionForReport, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
+import { decisionForReport, matchingButtonReflow, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, heldMailNoticeBody, heldMailSummary, noticeBody } from './parentNotices.js';
@@ -697,7 +697,7 @@ export class Daemon {
   private serial = 0;
   private readonly waitingReports = new Map<string, {
     serial: number; identity?: string; preview?: PermissionPreview; fullCommand?: string; kind: PauseKind; since: number; originalTime: number;
-    input: number; resize: number; gapResize?: number; missing: boolean; carryUntil: number;
+    input: number; resize: number; cols: number; options: readonly string[]; missing: boolean; carryUntil: number;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
   private reload?: ConfigReload;
@@ -787,7 +787,7 @@ export class Daemon {
       signature: string;
       inputVersion: number;
       since: number;
-      reportSince: number;
+      report: { readonly since: number };
       observedAt: number;
       alerted: boolean;
       prompt: DetectedPrompt;
@@ -5265,7 +5265,7 @@ export class Daemon {
         question: state.prompt.question,
         options: state.prompt.options,
         ...(state.prompt.selectedOption === undefined ? {} : { selectedOption: state.prompt.selectedOption }),
-        waitingMs: Math.max(0, Math.floor(this.monotonic() - state.reportSince)),
+        waitingMs: Math.max(0, Math.floor(this.monotonic() - state.report.since)),
         detectorMs: (state.missingSince === null ? now : state.observedAt) - state.since,
         alerted: state.alerted,
       },
@@ -5437,32 +5437,38 @@ export class Daemon {
     this.waitingReports.delete(id);
   }
 
-  private reportWaiting(session: Session, prompt: DetectedPrompt, input: number, resize = session.reportResizeRevision): number {
+  private reportWaiting(session: Session, prompt: DetectedPrompt, input: number, resize = session.reportResizeRevision): { readonly since: number } {
     const old = this.waitingReports.get(session.id);
     const kind = prompt.notice?.kind ?? 'prompt';
     const identity = decisionForReport(prompt.options);
+    const cols = session.cols;
     const preview = previewForReport(prompt.options);
     const now = this.monotonic();
     const viewInput = old?.preview?.canToggle && preview?.canToggle && old.input !== input &&
       session.onlyReportViewInput?.(old.input, input);
-    const sameInput = old && (old.input === input || viewInput);
+    const sameInput = old && (old.input === input || viewInput ||
+      (old.options.length > 1 && session.onlyReportNavigation?.(old.input, input)));
     // A folded prefix can belong to several approvals. A changed preview needs
     // a view action since the last observation or an agreeing full command.
     const samePreview = old?.preview && preview && matchingPreviews(old.preview, preview, old.resize !== resize) &&
       (old.fullCommand !== undefined ? showsCommand(preview, old.fullCommand)
         : old.identity === identity || viewInput || old.resize !== resize);
-    const sameDecision = old && sameInput && old.kind === kind &&
-      identity !== undefined && (old.identity === identity || samePreview);
-    const inGrace = old && now < old.carryUntil && (old.gapResize === resize ||
-      (samePreview && old.gapResize === old.resize && old.resize + 1 === resize));
-    const continuous = old && old.resize === resize && (!old.missing || (samePreview && inGrace));
-    const reflow = old && identity !== undefined && old.resize + 1 === resize &&
-      (!old.missing || inGrace) && (session.canCarryResize?.(old.resize, identity) === true ||
-        (samePreview && old.identity !== undefined && session.canCarryResize?.(old.resize, old.identity) === true));
-    if (sameDecision && (continuous || reflow)) {
+    // Equal decisions survive any number of resizes between scans. Only a
+    // partial command reveal needs corroboration from the first resize frame.
+    const previewContinues = samePreview && (old.resize === resize || viewInput ||
+      (old.identity !== undefined && session.canCarryResize?.(old.resize, old.identity)) ||
+      (identity !== undefined && session.canCarryResize?.(old.resize, identity)));
+    const rewrapped = old && old.cols !== cols && matchingButtonReflow(old.options, old.cols, prompt.options, cols);
+    if (old && sameInput && old.kind === kind && identity !== undefined &&
+        (!old.missing || now < old.carryUntil) && (old.identity === identity || rewrapped || previewContinues)) {
       // The detector can hold the decision while its focus marker moves.
       old.resize = resize;
       old.input = input;
+      // A scan can see the old drawing at the new width before the native repaint.
+      if (old.identity !== identity) {
+        old.cols = cols;
+        old.options = prompt.options;
+      }
       old.identity = identity;
       old.preview = preview;
       // A collapse must not forget an operand that was visible in the full command.
@@ -5470,28 +5476,28 @@ export class Daemon {
       old.missing = false;
       old.carryUntil = 0;
       this.notices.suspend(old.serial, false);
-      return old.since;
+      return old;
     }
     this.clearWaitingReport(session.id, 'episode-replaced');
     const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, preview,
       fullCommand: preview?.clipped ? undefined : preview?.command, kind,
-      input, resize, missing: false, carryUntil: 0 } as const;
+      input, resize, cols, options: prompt.options, missing: false, carryUntil: 0 } as const;
     this.waitingReports.set(session.id, report);
-    session.trackReport?.(identity !== undefined);
+    session.trackReport?.(preview !== undefined);
     this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
-    return now;
+    return report;
   }
 
   private missingWaitingReport(session: Session): void {
     const report = this.waitingReports.get(session.id);
     if (report) {
       if (!report.missing) {
-        report.gapResize = session.reportResizeRevision;
         report.carryUntil = this.monotonic() + REPORT_REPAINT_GRACE_MS;
       }
       report.missing = true;
       const edited = report.input !== session.reportInputRevision && !(report.preview?.canToggle &&
-        session.onlyReportViewInput?.(report.input, session.reportInputRevision));
+        session.onlyReportViewInput?.(report.input, session.reportInputRevision)) &&
+        !(report.options.length > 1 && session.onlyReportNavigation?.(report.input, session.reportInputRevision));
       if (edited || this.monotonic() >= report.carryUntil) {
         this.clearWaitingReport(session.id);
       } else {
@@ -5557,13 +5563,14 @@ export class Daemon {
       previous.missingSince !== null;
     if (previous !== undefined) this.clearPromptGraceCheck(session.id);
     const observedAt = this.now();
+    const report = this.reportWaiting(session, detected, input, resize);
+    const reportRestarted = previous?.report !== report;
 
     // A dialog can redraw at another width, or alongside changing sidebar
     // text, without changing its question or choices. Its rendered signature
     // then changes although the person still faces the same decision.
     // A stable signature also covers focus markers moving among options.
-    const sameContent = previous !== undefined && !promptChanged;
-    if (previous === undefined || answered || (previous.signature !== detected.signature && !sameContent)) {
+    if (previous === undefined || answered || (reportRestarted && previous.signature !== detected.signature && promptChanged)) {
       // A new (or changed) prompt starts its stall clock; it has not
       // alerted yet, so a prompt answered promptly stays silent.
       if (previous?.alerted === true) {
@@ -5588,7 +5595,7 @@ export class Daemon {
         signature: detected.signature,
         inputVersion,
         since: observedAt,
-        reportSince: this.reportWaiting(session, detected, input, resize),
+        report,
         observedAt,
         alerted: false,
         prompt: detected,
@@ -5599,14 +5606,13 @@ export class Daemon {
       return;
     }
 
-    const reportSince = this.reportWaiting(session, detected, input, resize);
     previous.prompt = detected;
-    previous.reportSince = reportSince;
+    previous.report = report;
     previous.observedAt = observedAt;
     previous.missingSince = null;
     previous.signature = detected.signature;
 
-    if (promptChanged) this.updateFeedSession(session.id);
+    if (promptChanged || reportRestarted) this.updateFeedSession(session.id, reportRestarted);
 
     if (!previous.alerted && this.now() - previous.since >= stallMs) {
       previous.alerted = true;

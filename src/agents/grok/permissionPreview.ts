@@ -1,5 +1,6 @@
 import type { AgentModule } from '../types.js';
 import { actionBoxFooter } from './actionBox.js';
+import { choiceText } from '../../core/promptText.js';
 
 const BAR = /^ {2}│(?: {2}| *$)/u;
 const RADIO = /^ {2}│ {2}(?:[1-9]\d*| ) \([○•●]\) \S/u;
@@ -72,6 +73,6 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   if (foldedRows) cursor++;
   const toggle = footer.split('  │  ').find(field => TOGGLE.test(field));
   const title = body.slice(heading, contentAt);
-  const controls = JSON.stringify([title, body.slice(cursor), choices]);
+  const controls = JSON.stringify([title, body.slice(cursor), choices.map(choiceText)]);
   return { controls, command: command.join('\n'), clipped: foldedRows || /:expand$/iu.test(toggle ?? ''), canToggle: !!toggle };
 };

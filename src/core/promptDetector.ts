@@ -212,7 +212,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
     if (preview) {
       prompt.notice ??= { kind: 'permission' };
       identifyPermissionPreview(prompt.options, preview);
-    } else identifyVisibleDecision(prompt.options, original, prompt.rows, styled, cells);
+    } else identifyVisibleDecision(prompt, original, styled, cells);
   }
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>
@@ -608,8 +608,30 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   if (question === null) start = Math.min(start, commandStart);
   const stableOptions = options.map(radioLabel);
   const notice = command?.notice;
-  if (notice) reportRegion(options, Math.min(start, commandStart), raw.length - 1);
-  else reportRegion(options, 0, raw.length - 1);
+  // The folder named above Claude Code's trust question is part of the
+  // decision. Its rule, confirmation hint and the surrounding screen are not.
+  const workspace = kind === 'pointer' && hasPressEnter
+    ? raw.slice(0, blockStart).map(line => line.trim()).lastIndexOf('Accessing workspace:') : -1;
+  if (workspace >= 0) {
+    reportRegion(options, workspace, blockEnd, 'prose');
+  } else if (notice || rows.every(row => /^\d+ \([○•●]\)/u.test(row.option))) {
+    // Without a headline, a cropped command immediately above the choices
+    // can still distinguish two requests even though its notice is neutral.
+    reportRegion(options, question || notice ? Math.min(start, commandStart) : 0, blockEnd, 'chooser');
+  } else {
+    // A confirmation footer closes the menu. Keep any description between
+    // the choices and that footer, and any target above an unbounded chooser.
+    const footer = below.find(line => shapes.some(shape => shape.footer?.test(line.text)));
+    let end = footer ? footer.index - 1 : blockEnd;
+    if (!footer) {
+      while (end + 1 < raw.length && !RULE_LINE.test(raw[end + 1]!)) end++;
+    }
+    if (kind === 'pointer' && question) {
+      let first = question.index;
+      while (first > 0 && raw[first - 1]!.trim() !== '' && !RULE_LINE.test(raw[first - 1]!)) first--;
+      reportRegion(options, first, end, 'prose');
+    } else reportRegion(options, 0, end, 'chooser');
+  }
   return {
     question: command?.commandText ?? headline,
     options,

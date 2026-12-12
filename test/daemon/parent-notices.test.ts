@@ -286,7 +286,7 @@ it('delivers first, 15 and 30 minute notices through a claimed inbox even after 
   expect(f.inbox()).toEqual([]);
 });
 
-it('opens a fresh decision when a resize changes a visible radio marker', () => {
+it('keeps the decision when a resize repaint moves a Grok radio marker', () => {
   const f = fixture();
   const c = f.child();
   c.show(['Generated request?', '1 (•) Alpha', '2 (○) Beta'].join('\n'), 'grok');
@@ -295,12 +295,10 @@ it('opens a fresh decision when a resize changes a visible radio marker', () => 
   f.time(9000); c.session.reportResizeRevision++; c.clear();
   f.time(9600); c.clear();
   f.time(9800); c.show(['Generated request?', '1 (○) Alpha', '2 (•) Beta'].join('\n'), 'grok');
-  expect(c.age()).toBe(0);
-  const second = f.inbox()[0]?.notice?.episode;
-  expect(second).toBeDefined();
-  expect(second).not.toBe(serial);
+  expect(c.age()).toBe(4800);
+  expect(f.inbox()[0]?.notice?.episode).toBe(serial);
   f.time(909800); f.tick();
-  expect(f.history().map(m => m.notice?.episode)).toEqual([serial, second, second]);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([serial, serial]);
   expect(f.inbox().map(m => m.notice?.phase)).toEqual(['reminder']);
 });
 
@@ -1009,13 +1007,13 @@ it('keeps a possible continuation aligned with the title annotation', () => {
   expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
 });
 
-it('opens a new episode on resize when the session cannot confirm the reflow', () => {
+it('retains a complete identical decision across multiple resizes between scans', () => {
   const f = fixture(), c = f.child();
   c.prompt();
   Object.assign(c.session, { canCarryResize: undefined });
-  f.time(9000); c.session.reportResizeRevision++; c.prompt();
-  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
-  expect(c.age()).toBe(0);
+  f.time(9000); c.session.reportResizeRevision += 2; c.prompt();
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(c.age()).toBe(4000);
 });
 
 it('retains read mail and its sequence when notice admission refuses a planned eviction', () => {
@@ -1134,6 +1132,27 @@ it('keeps Grok command disclosure, repaint and resize in the original episode', 
   expect(age()).toBe(10000);
 });
 
+it('distinguishes navigating a Grok approval from replacement and answering', async () => {
+  const { f, child, frame, scan, age } = grokApproval();
+  const menu = frame(5, ['inspect sample.txt']);
+  await scan(5000, menu);
+  await child.write('\x1b[B', { humanInput: true });
+  const moved = menu.map(row => row.replace('2 (•)', '2 (○)').replace('3 (○)', '3 (•)'));
+  await scan(10000, moved);
+  expect(age()).toBe(5000);
+  const next = moved.map(row => row.replace('Compare the saved files', 'Compare the selected folders'));
+  await scan(15000, next);
+  const fewerPermissions = next.map(row => row.replace('Always allow', 'Allow this folder'));
+  await scan(20000, fewerPermissions);
+  await child.write('\r', { humanInput: true });
+  await scan(21000, ['Finished']);
+  await scan(22000, fewerPermissions);
+  expect(f.history().map(m => [m.notice?.phase, m.notice?.episode])).toEqual([
+    ['first', 1], ['first', 2], ['first', 3], ['first', 4],
+  ]);
+  expect(age()).toBe(0);
+});
+
 it.each([
   ['no input', ['inspect file', 'remove secrets'], false],
   ['no input', ['inspect file'], false],
@@ -1243,6 +1262,36 @@ it.each(['opencode', 'mimo'])('keeps the %s approval when activity above the dia
   }
   expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
   expect(child.age()).toBe(10000);
+});
+
+it('keeps a rewrapped OpenCode request and distinguishes a different operand or hard command break', () => {
+  const f = fixture(), child = f.child();
+  const frame = (cols: number, rows: string[]) => {
+    Object.assign(child.session, { cols });
+    child.show(['  ┃  △ Permission required', ...rows.map(row => '  ┃  ' + row),
+      '  ┃   Allow once   Reject'].join('\n'), 'opencode');
+  };
+  const first = '$ echo ' + 'x'.repeat(11) + '-';
+  frame(29, [first, 'suffix file.txt']);
+  f.time(10000); child.session.reportResizeRevision++;
+  frame(60, [first + 'suffix file.txt']);
+  expect(child.age()).toBe(5000);
+  frame(60, [first + 'suffix other.txt']);
+  expect(child.age()).toBe(0);
+  f.time(15000); child.session.reportResizeRevision++;
+  frame(55, [first + 'suffix', 'other.txt']);
+  expect(child.age()).toBe(0);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2, 3]);
+});
+
+it('recognises a repainted OpenCode gutter on a row previously used as a soft wrap', () => {
+  const rows = ['  ┃  △ Permission required', '  ┃  $ inspect', '  ┃  another operand', '  ┃   Allow once   Reject'];
+  const identity = (wrapped: boolean) => {
+    const cells = rows.map((text, i) => ({ text, wrapped: wrapped && i === 2 }));
+    const prompt = detectPrompt(rows.join('\n'), 'opencode', undefined, undefined, true, () => cells)!;
+    return decisionForReport(prompt.options);
+  };
+  expect(identity(true)).toBe(identity(false));
 });
 
 it('retains a custom rule after a budget fault during deferred mail and resize recognition', async () => {
