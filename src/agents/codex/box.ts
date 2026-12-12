@@ -33,6 +33,26 @@ export function boxVisible(view: NudgeView): boolean {
   return box(view)?.focused === true;
 }
 
+/** Return the first menu row for the busy check. A selected row also starts with the turn glyph. */
+function slashMenuTop(lines: readonly StyledLine[], at: number, body: string): number | undefined {
+  let top = at;
+  let selected = false;
+  for (let i = at - 2; i >= 0 && lines[i]!.text.trim(); i--) {
+    const row = lines[i]!;
+    // At 80 columns a description can fill an entire row between two choices or next to the rule.
+    const choice = /^(› | {2})(\/\S+)(?: +|$)/u.exec(row.text);
+    if (!choice) continue;
+    top = i;
+    if (choice[1] === '› ') {
+      if (selected || choice[2] !== body || !row.spans.length || !row.spans.every(span => span.inverse)) return undefined;
+      selected = true;
+    } else if (row.spans.some(span => span.inverse)) return undefined;
+  }
+  if (selected) return top;
+  // A clipped or half-painted menu cannot establish what Enter would select for a bare command.
+  return top === at && !/^\/\S*$/u.test(body) ? at : undefined;
+}
+
 /** Match all the rows between the two rules, including the insertion point on the last row. */
 export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | undefined {
   const frame = box(view);
@@ -43,9 +63,8 @@ export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<st
   if (!focused || cursor?.y !== end - 1) return false;
   const input = lines.slice(at, end);
   const first = input[0]!;
-  const choice = lines[at - 2];
-  const popup = choice !== undefined && choice.text.startsWith('› /') && choice.spans.some(span => span.inverse);
-  if ((popup && choice.text.split(/ +/u)[1] !== body) || turnIsBusy(lines, reading, popup ? at - 2 : at)) return false;
+  const menuTop = slashMenuTop(lines, at, body);
+  if (menuTop === undefined || turnIsBusy(lines, reading, menuTop)) return false;
   const ink = bodyStyles(first);
   if (ink.some(style => style.dim || style.inverse)) return false;
   const placeholder = pastePlaceholder.exec(first.text);
