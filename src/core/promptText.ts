@@ -18,7 +18,6 @@ type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'confirmedWrap' | 
 interface DecisionRegion {
   bounds: Region;
   drawing: Drawing;
-  prose?: Region;
   rule?: string;
 }
 const regions = new WeakMap<readonly string[], DecisionRegion>();
@@ -32,19 +31,17 @@ export function previewForReport(options: readonly string[]): PermissionPreview 
   return previews.get(options);
 }
 
-/** Everything outside an explicitly identified prose field has significant hard breaks. */
+/** Rows and controls that belong to the decision, excluding surrounding chrome. */
 export function reportRegion(options: readonly string[], first: number, last: number, drawing: Drawing = 'rows',
-  prose?: Region, rule?: string): void {
-  regions.set(options, { bounds: [first, last], drawing, prose, rule });
+  rule?: string): void {
+  regions.set(options, { bounds: [first, last], drawing, rule });
 }
 
-interface Field { kind: 'prose' | 'data' | 'choice'; text: string }
+interface Field { kind: 'data' | 'choice'; text: string }
 export interface VisibleDecision {
   family: string;
   exact: string;
   fields: Field[];
-  permitted?: Field[];
-  signature: string;
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
 
@@ -80,9 +77,11 @@ function confirmedBreak(row: number, first: number, rows: readonly string[], wra
     previous.length - previous.trimEnd().length >= (wraps[row - 1]?.wrapPadding ?? 0);
 }
 
-/** Public dialog signatures may be read from a filtered view. Use cell
- * evidence only when it agrees with the request actually shown there. */
-export function buttonRequestRows(rows: readonly string[], first: number, last: number, wraps?: readonly Wrap[],
+export type ReadPromptRows = (rows: readonly string[], first: number, last: number) => readonly string[];
+
+/** Reassemble terminal-confirmed continuations for the detector signature.
+ * A filtered view must agree with the original cells before using them. */
+export function logicalPromptRows(rows: readonly string[], first: number, last: number, wraps?: readonly Wrap[],
   cells?: readonly PromptCellRow[]): string[] {
   const request = rows.slice(first, last + 1);
   if (!cells && !wraps) return request;
@@ -132,51 +131,16 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     previousPhysical = !!physical;
     if (choice) text = choiceText(text, drawing, choices.size !== prompt.optionRows?.length);
     const previous = fields.at(-1);
-    const prose = region?.prose;
-    const kind = choice ? 'choice' : soft && previous ? previous.kind :
-      prose && row >= prose[0] && row <= prose[1] ? 'prose' : 'data';
+    const kind = choice ? 'choice' : soft && previous ? previous.kind : 'data';
     // A style-only count cannot distinguish ASCII spaces from other written
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
     physicalRows.push([kind, soft, text]);
-    // Only a known question panel repeats its fixed left margin on every
-    // application-wrapped prose row. Opaque data retains every painted cell.
-    if (kind === 'prose' && drawing === 'panel' && gutter) text = text.replace(/^ *┃ {2}/u, '');
     if (soft && previous) previous.text += text;
-    else if (kind === 'prose' && previous?.kind === 'prose') previous.text += '\n' + text;
     else fields.push({ kind, text });
   }
   const family = JSON.stringify([agent, drawing, region?.rule]);
-  decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields, signature: prompt.signature });
-}
-
-const OPERAND_SYNTAX = /[/\\`$|<>"“”]|(?:^|\s)['‘]|\b(?:command|path|target(?: folder)?|operand) *:|[\w-]\.[\w-]/iu;
-
-/** Intersect the two possible readings of each prose break (empty or one
- * space). Keep this intersection for the episode: a later ambiguous wrap
- * cannot turn an already observed space into no space, or vice versa. */
-function commonProse(a: string, b: string): string | undefined {
-  if (a === b) return a;
-  // A question can also quote a path or contain a labelled command. Without
-  // separate field boundaries the whole mixed field is literal. Confirmed
-  // terminal wraps have already been resolved when the fields were built.
-  if (OPERAND_SYNTAX.test(a) || OPERAND_SYNTAX.test(b)) return;
-  const common: string[] = [];
-  let i = 0, j = 0;
-  while (i < a.length || j < b.length) {
-    let spacesA = 0, breaksA = 0, spacesB = 0, breaksB = 0;
-    while (a[i] === ' ' || a[i] === '\n') { if (a[i++] === ' ') spacesA++; else breaksA++; }
-    while (b[j] === ' ' || b[j] === '\n') { if (b[j++] === ' ') spacesB++; else breaksB++; }
-    const min = Math.max(spacesA, spacesB);
-    const max = Math.min(spacesA + breaksA, spacesB + breaksB);
-    if (min > max || a[i] !== b[j] ||
-        spacesB - spacesA > Math.max(0, breaksA - breaksB) ||
-        spacesA - spacesB > Math.max(0, breaksB - breaksA)) return;
-    common.push(' '.repeat(min), '\n'.repeat(max - min), a[i] ?? '');
-    i++;
-    j++;
-  }
-  return common.join('');
+  decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields });
 }
 
 export function visibleDecision(options: readonly string[]): VisibleDecision | undefined {
@@ -187,22 +151,7 @@ export function decisionForReport(options: readonly string[]): string | undefine
 }
 export function decisionAtNewWidth(old: VisibleDecision, next: VisibleDecision): VisibleDecision | undefined {
   if (old.family !== next.family || old.fields.length !== next.fields.length) return;
-  const permitted: Field[] = [];
-  for (const [i, field] of next.fields.entries()) {
-    const previous = old.fields[i]!;
-    if (previous.kind !== field.kind) return;
-    if (field.kind !== 'prose') {
-      if (previous.text !== field.text) return;
-      permitted.push(field);
-      continue;
-    }
-    const common = commonProse(previous.text, field.text);
-    if (common === undefined) return;
-    const text = old.permitted ? commonProse(old.permitted[i]!.text, common) : common;
-    if (text === undefined) return;
-    permitted.push({ kind: 'prose', text });
-  }
-  return { ...next, permitted };
+  if (old.fields.every((field, i) => field.kind === next.fields[i]!.kind && field.text === next.fields[i]!.text)) return next;
 }
 
 export function matchingButtonReflow(before: readonly string[], oldCols: number, after: readonly string[], cols: number): boolean {

@@ -757,31 +757,26 @@ ordered fields, their physical row boundaries and every written character,
 including leading, internal, trailing and Unicode spaces. Only a recognised
 control cell can represent focus. An unclassified row is literal data.
 
-| Prompt family | Prose fields | Fields with significant hard breaks |
-| --- | --- | --- |
-| Generic choosers, including Codex and Qoder row shapes | The identified question row | Options, targets, key hints in labels and unclassified context. Single-line confirmation tails retain their complete context literally. |
-| Custom dialogs | The row matched by the title rule | The request, choices and visible context, including targets above the title or below the choices |
-| Claude Code | The identified trust question and its explanation after the workspace path. Other choosers use the generic rule. | The workspace path, all of its rows and all options |
-| OpenCode | The permission title or the question above the numbered menu divider | The complete permission request, buttons, numbered answers and their continuation or description rows |
-| MiMo Code | OpenCode panel questions and a clack step's own headline | Logged workspace and target rows, unknown clack continuations and all choices |
-| Grok | An identified box headline | The visible command with all operands, application continuation rows, action controls, choices and uncertain context. A changing clock outside the box is chrome. |
-| Hermes | The consent or question heading, or the approval title | Command, summary, options and ambiguous interior padding. The countdown below the frame is chrome. |
-| Muse | The recognised approval or workspace question | Stage, command or tool payload, workspace context inside the menu and numbered choices |
+Hard line breaks belong to the decision in every prompt family. This includes
+the question, explanation, every target, command and operand, and all option
+labels in their displayed order. Changing a written space or moving a hard
+break starts a new episode, even when the new drawing has a different width.
+Repeated scans of that drawing keep the episode and its original waiting age.
+A changing OpenCode footer lies outside the permission decision (#425).
 
-At the same column count, moving a break in a decision starts a new episode.
-A height change alone gives no reflow allowance. At a different column count,
-a terminal-confirmed soft wrap may move inside a field. A cursor-addressed
+When the captured column counts differ, the daemon can compare rows after
+joining terminal-confirmed soft wraps. Every character, each remaining row
+boundary, the choice roles, the prompt family and the detector signature must
+still agree. A new option or panel gutter starts a row. A cursor-addressed
 repaint can leave an old wrap flag, so the renderer requires forward output
-on a clean viewport before confirming one. An application-drawn break in
-known prose can also stand for zero characters or one ASCII space. The
-comparison retains every written space. Across several resizes it retains
-the common readings of previous prose breaks, so an ambiguous intermediate
-drawing cannot erase an earlier distinction. A question containing explicit
-path, quoted operand or command syntax is compared literally when its parts
-have no separate field boundaries. A fresh gutter or option starts
-a physical row. A hard break in a target, command, option or unknown field
-always counts. See the parent-notice and episode integration tests for
-examples including a trailing space in a folder name.
+on a clean viewport before confirming a continuation. At a fixed width the
+daemon compares the physical drawing, including wrap evidence. A height-only
+resize uses the same comparison.
+
+A Claude Code trust question keeps its waiting age when the terminal wraps
+the text. If Claude redraws the question with a different hard break at the
+new width, the parent receives one new first notice and the waiting age starts
+again (#322).
 
 A recognised permission carries the fixed notice kind `permission`. Other
 answerable prompts carry `prompt`. A fold or reveal that changes the visible

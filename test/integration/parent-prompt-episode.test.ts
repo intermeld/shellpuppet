@@ -27,21 +27,35 @@ async function start(agent: 'claude' | 'opencode') {
   return { id, session, scan, history, age };
 }
 
-it('keeps the original waiting start and reminder after a Claude Code trust prompt reflows on resize', async () => {
+it('opens one new Claude trust episode per width change that redraws a hard break', async () => {
   const { id, session, scan, history, age } = await start('claude');
-  const episode = history()[0]!.notice!.episode;
+  const first = history()[0]!.notice!.episode!;
+  const expected = [['first', first], ['reminder', first]];
+  const notices = () => history().map(m => [m.notice?.phase, m.notice?.episode]);
   time += 60_000;
   await scan();
   td.daemon['notices'].tick();
-  expect(history().map(m => m.notice?.phase)).toEqual(['first', 'reminder']);
-  const resize = await api(td.port, td.token, '/sessions/' + id + '/resize', { body: { cols: 83, rows: 26 } });
-  expect(resize.status).toBe(200);
-  await eventually(() => session.getScreen().includes('folder?\n Review the files'));
-  time += 5000;
-  await scan();
-  expect(td.daemon['promptStates'].get(id)).toMatchObject({ since: 1000, alerted: true });
-  expect({ age: await age(), history: history().map(m => [m.notice?.phase, m.notice?.episode]) })
-    .toEqual({ age: 65_000, history: [['first', episode], ['reminder', episode]] });
+  expect(notices()).toEqual(expected);
+  expect(await age()).toBe(60_000);
+
+  for (const [step, cols] of [83, 112].entries()) {
+    time += 5000;
+    const resize = await api(td.port, td.token, '/sessions/' + id + '/resize', { body: { cols, rows: 26 } });
+    expect(resize.status).toBe(200);
+    const text = cols === 83 ? 'folder?\n Review the files' : 'folder? Review the files';
+    await eventually(() => session.getScreen().includes(text));
+    await scan();
+    expect(td.daemon['promptStates'].get(id)).toMatchObject({ since: 1000, alerted: true });
+    expected.push(['first', first + step + 1]);
+    expect(notices()).toEqual(expected);
+    expect(await age()).toBe(0);
+
+    time += 5000;
+    await scan();
+    td.daemon['notices'].tick();
+    expect(notices()).toEqual(expected);
+    expect(await age()).toBe(5000);
+  }
 });
 
 it('keeps one OpenCode permission episode through a minute of changing footer frames', async () => {

@@ -111,5 +111,5 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
     row = start;
   }
   if (boxBody(lines[row - 1]) === '') row--;
-  return { top: row, bottom, questionRow: question === undefined ? undefined : start, question, firstOption, selectedRow };
+  return { top: row, bottom, question, firstOption, selectedRow };
 }
