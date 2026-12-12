@@ -3048,7 +3048,10 @@ export class Daemon {
     const starting = req.method === 'POST' && ['/sessions', '/launcher/launch'].includes(url.pathname);
     if (starting &&
       req.headers['x-shellpuppet-expected-instance'] !== undefined && req.headers['x-shellpuppet-expected-instance'] !== this.instanceId) {
-      json(res, 409, { error: START_PARENT_REFUSAL });
+      // The instance mismatch already refuses the start. A readable parent
+      // id tells the caller which earlier session ended.
+      const parent = await readBody(req).then(body => body['parent'], () => undefined);
+      json(res, 409, { error: this.sessionIds?.earlierRunError(parent) ?? START_PARENT_REFUSAL });
       return;
     }
     const actorHeader = req.headers['x-shellpuppet-actor'];
