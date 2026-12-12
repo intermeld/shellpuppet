@@ -150,11 +150,17 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields, signature: prompt.signature });
 }
 
+const OPERAND_SYNTAX = /[/\\`$|<>"“”]|(?:^|\s)['‘]|\b(?:command|path|target(?: folder)?|operand) *:|[\w-]\.[\w-]/iu;
+
 /** Intersect the two possible readings of each prose break (empty or one
  * space). Keep this intersection for the episode: a later ambiguous wrap
  * cannot turn an already observed space into no space, or vice versa. */
 function commonProse(a: string, b: string): string | undefined {
   if (a === b) return a;
+  // A question can also quote a path or contain a labelled command. Without
+  // separate field boundaries the whole mixed field is literal. Confirmed
+  // terminal wraps have already been resolved when the fields were built.
+  if (OPERAND_SYNTAX.test(a) || OPERAND_SYNTAX.test(b)) return;
   const common: string[] = [];
   let i = 0, j = 0;
   while (i < a.length || j < b.length) {

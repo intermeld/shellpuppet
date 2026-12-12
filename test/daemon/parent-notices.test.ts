@@ -1228,6 +1228,22 @@ it.each([
   }
 });
 
+it.each([
+  [' Do you trust /project/release-notes.txt?', [' Do you trust /project/release-', 'notes.txt?']],
+  [' Command: echo remove', [' Command: echo', 'remove']],
+])('preserves a hard break inside a mixed prose field containing %s', (one, split) => {
+  const f = fixture(), child = f.child();
+  const show = (cols: number, detail: readonly string[]) => {
+    child.session.cols = cols;
+    child.session.reportResizeRevision++;
+    child.show([' Accessing workspace:', ' /foo', '', ' Do you trust this folder?', ...detail,
+      '', ' ❯ No', '   Yes', ' Enter to confirm'].join('\n'), 'claude');
+  };
+  show(90, [one]);
+  show(60, split);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+});
+
 it('keeps the resolved reading of a prose break across successive widths', () => {
   const f = fixture(), child = f.child();
   const show = (cols: number, explanation: string[]) => {
