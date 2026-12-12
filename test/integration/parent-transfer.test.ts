@@ -23,6 +23,17 @@ const post = (id: string, op: string, proof: Record<string, string>, args: Recor
   api(td.port, td.token, '/sessions/' + id + '/' + op, { headers: proof, body: { instanceId: td.daemon['instanceId'], ...args } });
 const move = (id: string, op: string, actor: string, args: Record<string, unknown>) => post(id, op, headers(actor), args);
 const mail = (id: string) => td.daemon['mailbox'].inbox(id, { markRead: true });
+async function handover(recipient: string, child: string, parentRevision: number) {
+  await eventually(() => {
+    // A pending screen observation defers delivery beyond the edge commit.
+    // Advance the daemon's test clock so the notice can become due again.
+    now += 100;
+    td.daemon['notices'].tick();
+    return td.daemon['mailbox'].inbox(recipient, { markRead: false }).some(entry =>
+      entry.from.id === child && entry.notice?.phase === 'handover' && entry.notice.parentRevision === parentRevision);
+  }, 15_000, 100, `handover from ${child} to ${recipient} at revision ${parentRevision}`);
+  return mail(recipient);
+}
 const auditFor = (id: string) => readFileSync(join(home, 'audit.log'), 'utf8').trim().split('\n')
   .map(line => JSON.parse(line) as { session: string; action: string; meta?: Record<string, unknown> }).filter(row => row.session === id);
 const edges = (id: string) => auditFor(id).filter(row => ['parent-adopted', 'parent-reassigned', 'parent-ended'].includes(row.action));
@@ -50,14 +61,14 @@ it('adopts and moves a waiting session with one feed update and one handover per
   try {
     await eventually(() => td.daemon['manager'].get(child)!.getScreen().includes('[y/n]'), 30000);
     await td.daemon['scanForPromptStalls']();
-    const since = td.daemon['waitingReports'].get(child)!.since;
     now += 60000;
     const adopt = await move(child, 'adopt', first, { expectedParentRevision: 1, requestId: 'take' });
     const denied = await move(child, 'reassign', next, { parent: next });
     expect.soft(adopt.status).toBe(200);
     expect(denied.status).toBe(403);
     expect(adopt.body).toMatchObject({ session: child, parent: first, parentRevision: 2, instanceId });
-    const adoptionMail = mail(first);
+    const adoptionMail = await handover(first, child, 2);
+    const reminderDue = now + 15 * 60_000;
     expect(adoptionMail).toMatchObject([{ notice: { phase: 'handover', kind: 'prompt' } }]);
     expect(adoptionMail[0]?.text).toContain('waiting 1 min');
     expect((await move(first, 'adopt', child, {})).status).toBe(409);
@@ -75,13 +86,13 @@ it('adopts and moves a waiting session with one feed update and one handover per
       { type: 'session-parent', at: expect.any(String) as string, session: row },
     ]);
     expect((await api(td.port, td.token, '/sessions')).body.sessions).toContainEqual(expect.objectContaining(row));
-    const transferMail = mail(next);
+    const transferMail = await handover(next, child, 3);
     expect(transferMail).toMatchObject([{ notice: { phase: 'handover', kind: 'prompt' } }]);
     expect(transferMail[0]?.text).toContain('waiting 2 min');
     expect(transferMail[0]?.notice).not.toHaveProperty('requestId');
     expect(auditFor(child)).toContainEqual(expect.objectContaining({ action: 'parent-notice',
       meta: expect.objectContaining({ requestId: 'move', messageId: transferMail[0]?.id, outcome: 'accepted' }) as unknown }));
-    now = since + 16 * 60000;
+    now = reminderDue;
     td.daemon['notices'].tick();
     expect(mail(next)).toMatchObject([{ notice: { phase: 'reminder' } }]);
     expect(mail(first)).toEqual([]);
@@ -146,11 +157,7 @@ it('commits only the adoption when a reassignment races it at the same revision'
   expect([403, 409]).toContain(reassign.status);
   expect(await edge(child)).toMatchObject({ parent: actor, parentRevision: 2 });
   expect(edges(child)).toMatchObject([{ action: 'parent-adopted', meta: { requestId: 'race-adopt', afterRevision: 2 } }]);
-  // The handover can wait for the child's pending screen observation after the edge commits.
-  await eventually(() => td.daemon['mailbox'].inbox(actor, { markRead: false }).some(entry =>
-    entry.from.id === child && entry.notice?.phase === 'handover' && entry.notice.parentRevision === 2),
-  15000, 100, 'adoption handover');
-  expect(mail(actor)).toMatchObject([{ from: { id: child }, notice: { phase: 'handover', parentRevision: 2 } }]);
+  expect(await handover(actor, child, 2)).toMatchObject([{ from: { id: child }, notice: { phase: 'handover', parentRevision: 2 } }]);
   expect(mail(target)).toEqual([]);
 }, 90000);
 
@@ -165,7 +172,7 @@ it('rejects a replay from an ended parent and reserves its committed id against 
   expect((await move(child, 'reassign', target, { ...args, parent: other, expectedParentRevision: 2 })).status).toBe(409);
   expect(await edge(child)).toMatchObject({ parent: target, parentRevision: 2 });
   expect(edges(child)).toMatchObject([{ action: 'parent-reassigned', meta: { requestId: 'once', afterRevision: 2 } }]);
-  expect(mail(target)).toMatchObject([{ from: { id: child }, notice: { phase: 'handover', parentRevision: 2 } }]);
+  expect(await handover(target, child, 2)).toMatchObject([{ from: { id: child }, notice: { phase: 'handover', parentRevision: 2 } }]);
   expect(mail(other)).toEqual([]);
 }, 90000);
 
