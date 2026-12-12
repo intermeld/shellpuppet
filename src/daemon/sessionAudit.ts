@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { StringDecoder } from 'node:string_decoder';
-import { createGunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+
+const read = promisify(fs.read);
+const maxLineBytes = 1024 * 1024;
 
 export function sessionNumber(id: unknown): number {
   return typeof id === 'string' && /^s[1-9][0-9]*$/.test(id) ? Number(id.slice(1)) : 0;
@@ -12,52 +12,57 @@ export function fields(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
-/** The caller owns the verified descriptor, including during decompression. */
-function* chunks(fd: number): Generator<Buffer> {
-  for (;;) {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    const count = fs.readSync(fd, buffer);
-    if (!count) return;
-    yield buffer.subarray(0, count);
-  }
+function highestOnLine(line: string): number {
+  let row: unknown;
+  try { row = JSON.parse(line); } catch { return 0; }
+  const { session, callerSession, meta } = fields(row);
+  const { fromId, toId, actorId, former, parent, recipient } = fields(meta);
+  return Math.max(...[session, callerSession, fromId, toId, actorId, former, parent, recipient].map(sessionNumber));
 }
 
 /** Legacy runs could restart at s1 halfway through an archive. Check each JSON
- * line independently, including a final line without a trailing newline. */
-export async function scanSessionAudit(fd: number, name: string): Promise<number> {
-  let max = 0;
-  const observe = (line: string) => {
-    let row: unknown;
-    try { row = JSON.parse(line); } catch { return; }
-    const { session, callerSession, meta } = fields(row);
-    const { fromId, toId, actorId, former, parent, recipient } = fields(meta);
-    max = Math.max(max, ...[session, callerSession, fromId, toId, actorId, former, parent, recipient].map(sessionNumber));
-  };
-  const consume = async (source: AsyncIterable<Buffer> | Iterable<Buffer>) => {
-    const decoder = new StringDecoder('utf8');
-    let partial = '';
-    for await (const chunk of source) {
-      const lines = decoder.write(chunk).split('\n');
-      partial += lines[0];
-      if (lines.length === 1) continue;
-      observe(partial);
-      for (let i = 1; i < lines.length - 1; i++) observe(lines[i]!);
-      partial = lines[lines.length - 1]!;
-    }
-    observe(partial + decoder.end());
-  };
-
+ * line independently. The caller retains ownership of the verified descriptor. */
+export async function scanSessionAudit(fd: number) {
+  const result = { highest: 0, skippedLines: 0, peakLineBytes: 0 };
   const header = Buffer.alloc(6);
   const length = fs.readSync(fd, header, 0, header.length, 0);
   const magic = header.toString('hex', 0, length);
-  if (magic.startsWith('1f8b')) {
-    await pipeline(Readable.from(chunks(fd)), createGunzip(), consume);
-  } else {
-    // bzip2, xz, ZIP, Zstandard and 7-Zip containers need extraction first.
-    if (['425a68', 'fd377a585a00', '504b0304', '28b52ffd', '377abcaf271c'].some(prefix => magic.startsWith(prefix))) {
-      throw new Error(`Extract the audit history from ${name} before recovery.`);
+  // A compressed archive may have been renamed without its usual suffix.
+  if (!length || ['1f8b', '1f9d', '425a68', 'fd377a585a00', '504b0304', '504b0506', '504b0708',
+    '28b52ffd', '04224d18', '377abcaf271c'].some(prefix => magic.startsWith(prefix))) return result;
+
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  const line = Buffer.allocUnsafe(maxLineBytes);
+  let used = 0;
+  let discarding = false;
+  const finishLine = () => {
+    if (used) result.highest = Math.max(result.highest, highestOnLine(line.toString('utf8', 0, used)));
+    used = 0;
+    discarding = false;
+  };
+  for (;;) {
+    const { bytesRead } = await read(fd, chunk, 0, chunk.length, null);
+    if (!bytesRead) break;
+    const data = chunk.subarray(0, bytesRead);
+    let start = 0;
+    while (start < data.length) {
+      const newline = data.indexOf(0x0a, start);
+      const end = newline === -1 ? data.length : newline;
+      if (!discarding) {
+        if (used + end - start <= maxLineBytes) {
+          used += data.copy(line, used, start, end);
+          result.peakLineBytes = Math.max(result.peakLineBytes, used);
+        } else {
+          result.skippedLines++;
+          discarding = true;
+          used = 0;
+        }
+      }
+      if (newline === -1) break;
+      finishLine();
+      start = newline + 1;
     }
-    await consume(chunks(fd));
   }
-  return max;
+  finishLine();
+  return result;
 }

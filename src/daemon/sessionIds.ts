@@ -1,16 +1,14 @@
 import * as fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
 import { writePrivateRecord, HomeIdentityError, type VerifiedHome } from './paths.js';
 import { fields, scanSessionAudit, sessionNumber } from './sessionAudit.js';
 
 const records = ['session-sequence.json', 'session-sequence.backup.json'];
-const cacheName = 'session-audit-scan.json';
 const snapshotName = 'previous-sessions.json';
-const perRunState = [snapshotName, cacheName, 'restart-source.json', 'launcher-claims.json', 'parent-observations.json'];
+const perRunState = [snapshotName, 'restart-source.json', 'launcher-claims.json', 'parent-observations.json'];
 const auditName = /^audit\.log(?:[.-].+)?$/i;
-const cacheThreshold = 64n * 1024n;
+const compressedArchive = /\.(?:gz|gzip|bz2|xz|lzma|lz4|zst|zstd|br|zip|7z|z|tgz)$/i;
 const missing = Symbol('missing record');
 
 export class SessionIdUnavailableError extends Error {}
@@ -80,14 +78,6 @@ function savedSessionMax(snapshot: unknown): number {
   return max;
 }
 
-function fingerprint(stat: fs.BigIntStats): string {
-  return [stat.dev, stat.ino, stat.size, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs].join('/');
-}
-
-function scanChecksum(through: number, files: Record<string, unknown>): string {
-  return createHash('sha256').update(JSON.stringify([through, files])).digest('hex');
-}
-
 /** Only the daemon holding the home marker may recover or issue numbers. */
 export class SessionIds {
   private last?: number;
@@ -113,62 +103,51 @@ export class SessionIds {
 
   private async readHistory(): Promise<void> {
     this.checkOwner();
+    const marks = records.map(name => readJson(this.home, name));
+    const valid = marks.filter(validMark);
+    if (valid.length) this.observe(Math.max(...valid));
+    this.observe(savedSessionMax(readJson(this.home, snapshotName)));
+    if (!valid.length) await this.recoverFromAudit(marks.some(value => value !== missing));
+    this.checkOwner();
+    for (const [i, name] of records.entries()) {
+      if (marks[i] !== this.previous && (this.previous > 0 || valid.length)) this.save(name, this.previous);
+    }
+    this.last = this.previous;
+  }
+
+  private async recoverFromAudit(invalidCopy: boolean): Promise<void> {
     let names;
     try { names = fs.readdirSync(this.home.verifiedHome()); }
     catch (error) { throw readFailure('The ShellPuppet home directory', error); }
-    const marks = records.map(name => readJson(this.home, name));
-    const valid = marks.filter(validMark);
-    const highestCopy = Math.max(-1, ...valid);
-    this.observe(highestCopy);
-    this.observe(savedSessionMax(readJson(this.home, snapshotName)));
-
-    // A cache can only skip work already covered by a surviving sequence
-    // copy. It is never evidence for issuing an id, even if both copies vanish.
-    let covered: Record<string, unknown> = {};
-    if (highestCopy >= 0 && names.includes(cacheName)) {
-      try {
-        const cache = fields(readJson(this.home, cacheName));
-        const files = fields(cache.files);
-        if (validMark(cache.through) && highestCopy >= cache.through && cache.checksum === scanChecksum(cache.through, files)) {
-          covered = files;
-        }
-      } catch (error) { this.logger.warn('Ignoring the unreadable session audit scan cache.', { error: String(error) }); }
-    }
-    const checked: Record<string, string> = {};
-    const audits = names.filter(name => auditName.test(name));
-    let usedHome = this.boot.previousDaemon || perRunState.some(name => names.includes(name));
-    let scannedLargeFile = false;
-    for (const name of audits) {
+    let usedHome = invalidCopy || this.boot.previousDaemon || perRunState.some(name => names.includes(name));
+    for (const name of names) {
+      if (!auditName.test(name)) continue;
+      if (compressedArchive.test(name)) {
+        usedHome = true;
+        continue;
+      }
       const record = openRecord(this.home, name);
       if (!record) throw new SessionIdUnavailableError(`${name} moved during recovery. Finish rotating the audit history and retry.`);
       try {
         if (name !== 'audit.log' || record.stat.size > 0n || !this.boot.newAuditPlaceholder) usedHome = true;
-        const stamp = fingerprint(record.stat);
-        if (record.stat.size >= cacheThreshold) checked[name] = stamp;
-        if (checked[name] && covered[name] === stamp) continue;
-        this.observe(await scanSessionAudit(record.fd, name));
-        if (fingerprint(fs.fstatSync(record.fd, { bigint: true })) !== stamp) {
+        const scan = await scanSessionAudit(record.fd);
+        const current = ordinaryEntry(join(this.home.verifiedHome(), name), name);
+        if (!current || current.dev !== record.stat.dev || current.ino !== record.stat.ino ||
+          current.size !== record.stat.size || current.ctimeNs !== record.stat.ctimeNs || current.mtimeNs !== record.stat.mtimeNs) {
           throw new SessionIdUnavailableError(`${name} changed during recovery. Finish writing the audit history and retry.`);
         }
-        if (checked[name]) scannedLargeFile = true;
+        this.observe(scan.highest);
+        if (scan.skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during session id recovery.`, {
+          skippedLines: scan.skippedLines, peakLineBytes: scan.peakLineBytes,
+        });
       } catch (error) {
-        if (error instanceof SessionIdUnavailableError) throw error;
-        throw new SessionIdUnavailableError(`${name} is unreadable. Restore read access or extract an intact copy of its audit history as JSON lines in ${name}.archived. Preserve the original outside the audit filenames and retry.`, { cause: error });
+        throw readFailure(name, error);
       } finally { closeRecord(record.fd, name); }
     }
-    this.checkOwner();
-    if (usedHome && marks.every(value => value === missing)) {
-      this.logger.warn(`Both ${records.join(' and ')} are missing. Recovered session number ${String(this.previous)} from the surviving history.`);
+    if (usedHome) {
+      const reason = invalidCopy ? 'missing or invalid' : 'missing';
+      this.logger.warn(`Both ${records.join(' and ')} are ${reason}. Recovered session number ${String(this.previous)} from the surviving history.`);
     }
-    for (const [i, name] of records.entries()) {
-      if (marks[i] !== this.previous && (this.previous > 0 || valid.length)) this.save(name, this.previous);
-    }
-    if (scannedLargeFile) {
-      const cache = { through: this.previous, files: checked, checksum: scanChecksum(this.previous, checked) };
-      try { writePrivateRecord(join(this.home.verifiedHome(), cacheName), cache, this.checkOwner); }
-      catch (error) { this.logger.warn('Could not save the session audit scan cache. The next recovery will rescan the history.', { error: String(error) }); }
-    }
-    this.last = this.previous;
   }
 
   private observe(n: number): void {

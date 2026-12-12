@@ -33,8 +33,8 @@ it('continues counting across daemon runs and concurrent starts on the same home
 it.each([
   { record: undefined, name: 's74', audit: 's41', next: 's75' },
   { record: '{', name: 's19', audit: 's82', next: 's83' },
-  { record: '5', name: 's12', audit: 's48', next: 's49' },
-])('recovers from the saved sessions and audit with record $record', async ({ record, name, audit, next }) => {
+  { record: '5', name: 's12', audit: 's48', next: 's13' },
+])('uses the snapshot and consults the audit only without a valid copy (record $record)', async ({ record, name, audit, next }) => {
   const home = makeTempHome();
   if (record !== undefined) writeFileSync(join(home, 'session-sequence.json'), record);
   writeFileSync(join(home, 'previous-sessions.json'), JSON.stringify({ version: 1, sessions: [{ name, resumeId: 's999' }] }));
