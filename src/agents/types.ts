@@ -179,6 +179,8 @@ export interface AgentModule {
       pastePlaceholder?: RegExp;
       /** Input for which this module accepts a paste placeholder as proof. */
       pastePlaceholderBody?: RegExp;
+      /** A focused input box that takes one Enter. Undefined defers to the older composer reader. */
+      matchBox?: (view: NudgeView, body: string, previous: ReadonlySet<string> | null) => boolean | undefined;
     };
     resizeBehindSubmit?: boolean;
     verifyMs?: VerifyTiming;

@@ -103,7 +103,7 @@ function inputText(view: NudgeView, y: number, row: string, start: number, end: 
   return physical.text.slice(start, last);
 }
 
-export function readiness(view: NudgeView): NudgeReadiness {
+export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   const bar = barFrame(view);
   if (bar === null) return 'unknown';
   const { foot, gutter, end } = bar;
@@ -128,7 +128,14 @@ export function readiness(view: NudgeView): NudgeReadiness {
   }
   if (rows[foot]!.trimEnd().length !== end) return 'unknown';
 
-  const top = composerTop(rows, foot, gutter);
+  let top = composerTop(rows, foot, gutter);
+  // The sole command suggestion shares the left gutter. Its right border and
+  // one-cell inset distinguish it from text inside the editor's two-cell inset.
+  if (typedBox && view.expectedDraft?.startsWith('/')) {
+    const popup = rows[top]!.slice(gutter.length);
+    const command = /^ (\/\S+) {2,}\S.* +┃$/u.exec(popup);
+    if (command?.[1] === view.expectedDraft && stringWidth(rows[top]!) === end) top++;
+  }
   if (foot - top < 4 || rows[top]!.trimEnd() !== gutter || rows[foot - 2]!.trimEnd() !== gutter) return 'unknown';
   const pieces: string[] = [];
   for (let i = top + 1; i < foot - 2; i++) {
@@ -141,11 +148,20 @@ export function readiness(view: NudgeView): NudgeReadiness {
     if (busy && view.whenBusy === 'skip') return 'busy';
     const cursor = view.cursor;
     if (cursor && (cursor.y <= top || cursor.y >= foot - 2 || cursor.x < inset.length || cursor.x >= end)) return occupied;
-    return matchesWrappedDraft(pieces, view.expectedDraft, end - inset.length - 2) ? 'ready' : occupied;
+    const width = end - inset.length - 2;
+    if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
+    return matchesWrappedDraft(pieces, view.expectedDraft, width, width, typedBox ? 'paths' : 'cells-or-words') ? 'ready' : occupied;
   }
   if (pieces.length !== 1) return occupied;
   const text = pieces[0]!;
   if (welcome && SUGGESTION.test(text) && inInk(view.styled?.[top + 1], inset.length, text.length, '#808080')) return 'ready';
   if (welcome || text !== '' || view.cursor?.x !== inset.length || view.cursor.y !== top + 1) return occupied;
   return busy ? 'queue' : 'ready';
+}
+
+/** The editor can also wrap a path after a slash or hyphen, before the next part overflows. */
+export function matchBox(view: NudgeView, expectedDraft: string): boolean | undefined {
+  const bar = barFrame(view);
+  if (!bar || bar.foot - composerTop(view.rows, bar.foot, bar.gutter) <= 4) return undefined;
+  return readiness({ ...view, expectedDraft }, true) === 'ready';
 }

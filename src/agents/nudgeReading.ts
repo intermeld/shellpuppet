@@ -224,12 +224,13 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 /** Paint the expected line into the available cells. A word-wrapping editor
  * moves an overflowing word to a fresh row and drops its separator there.
  * Both layouts split oversized words at cell boundaries. */
-function* wrappedPieces(expected: string, room: number, width: number, wrapWords: boolean): Generator<string> {
+function* wrappedPieces(expected: string, room: number, width: number, wrapWords: boolean, pathBreaks = false): Generator<string> {
   let row = '';
   let cells = 0;
-  const tokens = wrapWords ? expected.match(/ *[^ ]+| +$/gu) ?? [] : [expected];
+  const words = wrapWords ? expected.match(/ *[^ ]+| +$/gu) ?? [] : [expected];
+  const tokens = pathBreaks ? words.flatMap(word => word.split(/(?<=[/\\-])(?=\S)/u)) : words;
   for (let token of tokens) {
-    if (row && wrapWords && token.startsWith(' ') && token.trimStart() && cells + stringWidth(token) > room) {
+    if (row && wrapWords && token.trimStart() && cells + stringWidth(token) > room) {
       yield row.trimEnd();
       row = '';
       cells = 0;
@@ -254,18 +255,18 @@ function* wrappedPieces(expected: string, room: number, width: number, wrapWords
 /** Only the right padding of a non-final row is lost to the viewport reader.
  * Compare complete rows, including leading input spaces and the final tail. */
 export function matchesWrappedDraft(pieces: readonly string[], expected: string, width: number, firstWidth = width,
-  layout: 'cells' | 'cells-or-words' = 'cells-or-words'): boolean {
+  layout: 'cells' | 'cells-or-words' | 'paths' = 'cells-or-words'): boolean {
   if (!expected || /[\r\n\t]/u.test(expected) || width <= 0 || firstWidth <= 0 || !pieces.length) return false;
   if (pieces.some((piece, i) => stringWidth(piece) > (i ? width : firstWidth))) return false;
   if (pieces.length === 1) return pieces[0] === expected;
-  const matches = (wrapWords: boolean) => {
+  const matches = (wrapWords: boolean, pathBreaks = false) => {
     let i = 0;
-    for (const piece of wrappedPieces(expected, firstWidth, width, wrapWords)) {
+    for (const piece of wrappedPieces(expected, firstWidth, width, wrapWords, pathBreaks)) {
       if (pieces[i++] !== piece) return false;
     }
     return i === pieces.length;
   };
-  return matches(false) || (layout === 'cells-or-words' && matches(true));
+  return matches(false) || (layout !== 'cells' && matches(true)) || (layout === 'paths' && matches(true, true));
 }
 
 /** Restore spaces beyond the visible text only as far as the insertion point. */

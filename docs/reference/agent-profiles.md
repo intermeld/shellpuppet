@@ -205,11 +205,14 @@ Code, any other words are a draft too, including words drawn in the
 placeholder's ink. Claude Code also offers a suggested next prompt in that
 same dim ink, so a Claude Code composer whose words are all dim counts as
 empty; words in typed ink are a draft. Claude Code, Qoder CLI and Muse Code read a
-draft that continues on later rows and stop at the frame, so the status line
-under that frame is not part of the draft. Codex has no captured frame around
-a second composer row. Its `? for shortcuts` row and the model line under the
-composer (the captured model, context and weekly line) are status, not a
-draft. Before sending Enter for a known line, ShellPuppet checks that every
+draft that continues on later rows and stop at the frame. Codex 0.174.0
+draws full-width grey rules above and below its input box. Typing with submit
+checks the entire box and the cursor on its last row, including when a slash
+command suggestion sits above the upper rule. A long paste can appear as
+a single coloured placeholder giving its character count. ShellPuppet waits
+for the new placeholder to settle and sends Enter once. The older unframed
+composer ends at its shortcuts hint or model status. Before sending Enter
+for a known line, ShellPuppet checks that every
 Codex composer row spells that line at the current input width. Codex 0.171.0
 leaves two cells for the prompt and one at the right edge. A Windows drive
 prefix or a directory ending in a slash can finish a row when the next piece
@@ -243,7 +246,10 @@ The agent decides when to read its queue. The wake-up only choice
 (`messaging.nudgeWhenBusy` set to `"hold"`) keeps a nudge waiting until idle.
 
 OpenCode reads the Build or Plan composer up to its right edge, including when
-the standard sidebar shares those rows. On the welcome screen, the entire
+the standard sidebar shares those rows. In OpenCode 2.4.5, a path in a typed
+prompt can wrap after a slash, backslash or hyphen when the next part would
+overflow. Its long-paste label gives only a line count, so it cannot confirm
+the character count. On the welcome screen, the entire
 `Ask anything… "<suggestion>"` hint must use the default grey (`#808080`).
 A theme that changes the hint colour keeps the welcome nudge waiting. A custom theme
 that draws ordinary text in the default hint grey defeats the hint check, so the
