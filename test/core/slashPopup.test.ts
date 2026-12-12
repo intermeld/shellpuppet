@@ -96,10 +96,11 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
-it('writes the slash body and Enter through the recording PTY', async () => {
+it.each([true, false])('checks the menu boundary before Enter in the legacy composer (visible %s)', async visible => {
   let output!: (data: string) => void;
   const writes: string[] = [];
   const frame = (body: string) => '\x1b[2J\x1b[H' +
+    (visible ? '  \x1b[38;2;99;168;248m>_ \x1b[0;1mOpenAI Codex\x1b[0;2m (v0.174.0)\x1b[0m' : '') +
     '\x1b[19;1H\x1b[7m› /mcp  list tools and connections\x1b[0m' +
     '\x1b[21;1H\x1b[1m›\x1b[0m ' + body +
     '\x1b[23;1H' + footer + '\x1b[21;' + String(body.length + 3) + 'H';
@@ -115,6 +116,7 @@ it('writes the slash body and Enter through the recording PTY', async () => {
   sessions.push(session);
   output(frame(''));
   await session['renderer'].flush();
-  await session.writeWithResult('/mcp', { submitMode: 'on' });
-  expect(writes).toEqual(['/mcp', '\r']);
+  const result = await session.writeWithResult('/mcp', { submitMode: 'on' });
+  expect(writes).toEqual(visible ? ['/mcp', '\r'] : ['/mcp']);
+  if (!visible) expect(result.submitted).toBe(false);
 }, 10_000);
