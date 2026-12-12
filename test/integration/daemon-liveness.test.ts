@@ -342,6 +342,87 @@ describe('a daemon starting beside a file that holds no record', () => {
 });
 
 describe('a daemon starting during discovery cleanup', () => {
+  it.each(['live', 'legacy', 'reused'] as const)('bounds discovery cleanup contention for a %s owner', async kind => {
+    const home = tempHome();
+    const verified = { homePath: home, verifiedHome: () => home };
+    const cleanup = createServer(socket => socket.destroy());
+    const starter = createServer(socket => socket.destroy());
+    await Promise.all([cleanup, starter].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+    const address = cleanup.address();
+    const rival = starter.address();
+    if (!address || typeof address === 'string' || !rival || typeof rival === 'string') throw new Error('No owner port.');
+    const id = randomUUID();
+    const directory = path.join(home, 'daemon-owner');
+    const marker = path.join(directory, [process.pid, address.port, id, 'removal'].join('.'));
+    const owner = kind === 'live' ? await acquireHomeOwner(verified, address.port, id, 'removal') : undefined;
+    if (!owner) {
+      fs.mkdirSync(directory);
+      fs.writeFileSync(marker, kind === 'legacy' ? '' : 'start-v1:' + '0'.repeat(64));
+    }
+    const pending = acquireHomeOwner(verified, rival.port, randomUUID());
+    const guard = new AbortController();
+    try {
+      const result = await Promise.race([pending.catch((e: unknown) => e), delay(9_000, 'still pending', { signal: guard.signal })]);
+      if (kind === 'reused') {
+        expect(result).toHaveProperty('held');
+        expect((await pending).held()).toBe(true);
+        expect(fs.existsSync(marker)).toBe(false);
+      } else {
+        expect(result).toBeInstanceOf(Error);
+        expect((result as Error).message).toContain('Discovery cleanup still holds');
+        expect((result as Error).message).toContain(home);
+        expect((result as Error).message).toContain(`pid ${String(process.pid)}, port ${String(address.port)}`);
+        expect(fs.existsSync(marker)).toBe(true);
+        if (owner) {
+          expect(owner.held()).toBe(true);
+          expect(fs.readFileSync(marker, 'utf8')).toMatch(/^start-v1:[a-f0-9]{64}$/);
+        }
+      }
+    } finally {
+      guard.abort();
+      if (owner) owner.release();
+      else if (fs.existsSync(marker)) { fs.unlinkSync(marker); fs.rmdirSync(directory); }
+      (await pending.catch(() => undefined))?.release();
+      await Promise.all([cleanup, starter].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    }
+  }, 30_000);
+
+  const modes = process.platform === 'win32' ? ['direct', 'filtered wrapper'] : ['direct'];
+  it.each(modes)('reports the discovery cleanup owner to the %s start client', async mode => {
+    const home = tempHome();
+    if (mode === 'filtered wrapper') {
+      const wrapper = path.join(repoRoot, 'test', 'fixtures', 'daemon-start-filtered.mjs');
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+        viewer: { launchMode: 'no-window' }, daemon: { startWith: [process.execPath, wrapper] },
+      }));
+    }
+    const listener = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('No cleanup port.');
+    const owner = await acquireHomeOwner({ homePath: home, verifiedHome: () => home }, address.port, randomUUID(), 'removal');
+    try {
+      // The cleanup process cannot service a user-space handshake during this call.
+      const args = [path.join(repoRoot, 'dist/cli/index.js'), 'daemon', 'start'];
+      if (mode === 'direct') args.push('--direct');
+      const result = spawnSync(process.execPath, args, {
+        env: { ...process.env, SHELLPUPPET_HOME: home }, encoding: 'utf8', timeout: 60_000, windowsHide: true,
+      });
+      if (result.error) throw result.error;
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Discovery cleanup still holds');
+      expect(result.stderr).toContain(home);
+      expect(result.stderr).toContain(`pid ${String(process.pid)}, port ${String(address.port)}`);
+      expect(result.stderr).toContain('start again');
+      expect(owner.held()).toBe(true);
+      expect(readDaemonState(home)).toBeNull();
+      expect(fs.readdirSync(home).filter(name => /^daemon-start\.[a-f0-9]{64}$/.test(name))).toEqual([]);
+    } finally {
+      owner.release();
+      await new Promise<void>(resolve => listener.close(() => resolve()));
+    }
+  }, 70_000);
+
   it.each([
     { end: 'the removal marker is released', release: true },
     { end: 'the abandoned removal marker\'s port becomes free', release: false },
@@ -366,6 +447,8 @@ describe('a daemon starting during discovery cleanup', () => {
       else await new Promise<void>(resolve => cleanupPort.close(() => resolve()));
       expect((await pending).held()).toBe(true);
       expect(removal.held()).toBe(false);
+      removal.release();
+      expect((await pending).held()).toBe(true);
     } finally {
       if (removal.held()) removal.release();
       (await pending.catch(() => undefined))?.release();

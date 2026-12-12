@@ -40,6 +40,7 @@ import {
 } from '../daemon/paths.js';
 import { daemonRunning } from '../daemon/liveness.js';
 import { withRemovalOwner } from '../daemon/homeOwner.js';
+import { CLEANUP_REPORT, cleanupReportId, openCleanupReport } from '../daemon/cleanupReport.js';
 import { packageVersion } from '../daemon/meta.js';
 import { readRestartHold, restartHoldError } from '../daemon/restartHold.js';
 import { openWrappedStart, WRAPPED_START_ID } from '../daemon/wrappedStart.js';
@@ -610,9 +611,7 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
 
 /**
  * Return a healthy daemon connection, auto-starting the daemon if needed.
- * Every client invocation must return promptly, always. It fails in two ways
- * only: a running daemon that does not answer (`DaemonNotAnsweringError`), and
- * a started daemon that does not become healthy within the polling cap.
+ * A busy incumbent, a blocked cleanup and a health timeout have distinct errors.
  */
 export async function ensureDaemon(options: ClientOptions = {}, heldLock?: Exclude<StartLockClaim, null>): Promise<DaemonConnection> {
   const home = options.home ?? shellpuppetHome();
@@ -666,6 +665,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
   let spawnedWrapper: ChildProcess | undefined;
   let directChild: ChildProcess | undefined;
   let previousInstance: string | undefined;
+  let cleanupReport: ReturnType<typeof openCleanupReport> | undefined;
   let healthy = false;
   try {
     if (heldLock === undefined) {
@@ -740,6 +740,9 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     let startError = false;
     let childExitAt: number | null = null;
     let child: ChildProcess;
+    const reportId = cleanupReportId(handoff?.id);
+    cleanupReport = openCleanupReport(home, reportId);
+    setEnvValue(env, process.platform, CLEANUP_REPORT, reportId);
     try {
       if (!wrapped) previousInstance = readDaemonState(home)?.instanceId;
       child = spawn(command, args, {
@@ -771,7 +774,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     const spawnedAt = Date.now();
 
     // A healthy /health response is success regardless of what happened to the
-    // child we spawned (§2.2). Only the poll timing out is failure.
+    // child we spawned (§2.2). Check health before consuming a cleanup refusal.
     const timeoutMs = wrapped ? (options.wrappedStartTimeoutMs ?? WRAPPED_START_TIMEOUT_MS) :
       process.platform === 'win32' ? (options.directStartTimeoutMs ?? WINDOWS_POST_CHECK_TIMEOUT_MS) : AUTO_START_TIMEOUT_MS;
     const deadline = Math.min(Date.now() + timeoutMs, postCheckDeadline);
@@ -792,9 +795,13 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
           };
         }
       }
+      const cleanup = cleanupReport.read();
+      if (cleanup) throw cleanup;
       if (wrapped && !handoff?.launched && childExitAt !== null && Date.now() - childExitAt >= EARLY_WRAPPER_EXIT_GRACE_MS) break;
       await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
     }
+    const cleanup = cleanupReport.read();
+    if (cleanup) throw cleanup;
     if (!wrapped && process.platform === 'win32' && Date.now() >= deadline) {
       throw stageTimeout('waiting for the daemon to become healthy', spawnedAt);
     }
@@ -831,7 +838,9 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
       } catch {
         logger.warn('Could not remove the expired private Windows daemon launcher.');
       } finally {
-        if (heldLock === undefined && lock !== UNCOORDINATED_START) await releaseStartLock(lock);
+        try { cleanupReport?.close(); }
+        catch { logger.warn('Could not close the private daemon start report.'); }
+        finally { if (heldLock === undefined && lock !== UNCOORDINATED_START) await releaseStartLock(lock); }
       }
     }
   }

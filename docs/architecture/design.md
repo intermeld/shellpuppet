@@ -124,15 +124,16 @@ in parallel; two clients may both find no daemon. Only the lock holder spawns.
 The other waits for a healthy daemon rather than starting another wrapper. The rule:
 
 > After spawning, poll `GET /health` (on Windows, a 20 s client permission check and up to 30 s from that check to health, within a 60 s direct-start cap; elsewhere, about 10 s direct; two minutes overall for a wrapped start). **A healthy `/health` response is
-> success regardless of what happened to the process you spawned.** Only report failure
-> when the poll times out.
+> success regardless of what happened to the process you spawned.** A starting
+> daemon can report a discovery cleanup refusal to its client. Otherwise the
+> health poll runs to its existing deadline.
 
 Windows timeout messages name the client's last observable stage: its home
 permission check, waiting to spawn, or waiting for health. The daemon logs
 completion of its independent home permission check in `daemon.log`.
 
 After binding its HTTP listener, the daemon claims the private home by renaming
-a non-empty directory to `daemon-owner`. Its single empty file identifies the
+a non-empty directory to `daemon-owner`. Its single file name identifies the
 pid, port and random instance. A rename cannot replace another non-empty
 directory. A contender can retire the observed marker if its process has gone
 or it can bind the recorded port itself. The owner holds this directory until
@@ -141,10 +142,23 @@ those rights. Discovery itself is published by exclusive link into an empty
 slot or by atomic replacement of the observed stale record or restart handoff.
 Client discovery and stop cleanup also take this ownership before checking and
 unlinking a stale record. Their short-lived marker uses a separate bound loopback
-port, so a starter cannot retire it while cleanup is in progress. A starter
-waits while that removal owner is live, rechecking its marker, pid and port
-so it can take over if cleanup exits before releasing the home. The daemon
-keeps its HTTP port bound until its final discovery write and ownership release.
+port. Before publishing its marker, cleanup writes a fingerprint of its OS
+process start time into the file. A contender can check this identity even
+while the cleanup process is suspended. A different start time proves that
+the PID was reused. A missing PID or a free port also permits takeover.
+
+A starter waits up to five seconds for live cleanup from the first observation
+of contention. This leaves time for permission checks and health polling
+within the startup budgets above. If cleanup still holds the home, the client
+reports the folder, PID and port with instructions for checking the process.
+The detached daemon returns the PID and port through a private file opened
+for that launch. A legacy cleanup marker has an empty file. A live PID and
+busy port keep that marker protected through the deadline, so a starter
+cannot take the home from an older cleaner during an upgrade. A failed OS
+identity query also preserves the marker.
+
+The daemon keeps its HTTP port bound until its final discovery write and
+ownership release.
 Normal start, republication, restart evidence updates and shutdown handoffs
 all publish while holding the owner marker. Cleanup never renames the live
 discovery name aside.
