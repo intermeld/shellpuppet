@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.18] - 2026-12-12
+
+A mailbox nudge that Claude Code keeps in its input box after Enter is cleared safely instead of holding later mail, and a person's input reaches the terminal before ordinary daemon writes and before a nudge's Enter for every agent. Typing with Enter at a shell prompt works before the declared agent starts and while PowerShell paints a history suggestion, MiMo receives waiting mail after a long answer, and on Windows a session's console host exits with the session.
+
 ### Fixed
 
 - A mailbox nudge that Claude Code kept in its input box after Enter, on an extra newline row or with an invisible character, no longer holds later mail for that session indefinitely. The daemon clears the line only when it can prove the text is its own, checking after each key; otherwise it leaves the input box to the person typing and releases the old attempt after ten minutes. (Fixes #408)
