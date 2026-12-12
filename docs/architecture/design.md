@@ -214,29 +214,29 @@ a private temporary file and atomically renames it into place. POSIX also
 flushes the directory. Both files use mode 0600 on POSIX and an explicit
 owner-only ACL on Windows. A failed start can leave a gap.
 
-Session ids stay unique within a home while either up-to-date sequence copy
-survives, or while the retained audit history contains the highest issued id.
-On takeover the daemon also checks session ids and generated names in
-`previous-sessions.json`. When both copies are missing from a previously used
-home, it logs both filenames and the number recovered. If all evidence of an
-issued number has been lost, recovery can only continue from the surviving
-maximum, or from zero when none remains.
+Session ids stay unique within a home while either current sequence copy
+survives. On takeover the daemon takes the highest number from the valid
+copies and the session ids and generated names in `previous-sessions.json`.
+A valid copy is authoritative, so normal restarts skip the audit files
+entirely. Rolling back both sequence copies to earlier valid numbers is
+outside the guarantee and can cause an id to be issued again.
 
-ShellPuppet appends to `audit.log`. Recovery also reads archives named
-`audit.log.*` or `audit.log-*`, including numbered, dated and user-named
-files such as `audit.log.archived`. It reads JSON lines and gzip archives in
-chunks. Other compressed containers, such as ZIP files, need to be extracted
-as JSON lines. A malformed line leaves valid lines on either side available
-for recovery. The highest session, caller, mail participant or parent id can
-occur anywhere in the file because older daemons restarted at `s1`.
+If both copies are missing or invalid, ids stay unique while a valid plain
+audit line within the size limit below holds the highest issued id. The
+daemon scans `audit.log` and its dot or hyphen suffixed archives, including `audit.log.1`,
+`audit.log.archived` and dated rotations. It takes the highest session,
+caller, mail participant or parent id across those records and the saved
+snapshot. Recovery skips compressed archives. To include one, extract its
+JSON lines into a plain audit archive before starting the daemon.
 
-The first scan checks every archive. Later starts can skip the contents of
-files of at least 64 KiB when a surviving sequence copy covers the previous
-scan and the file's identity, size and change timestamps still match.
-`session-audit-scan.json` stores these checks. A new or changed file gets a
-full scan. Losing both sequence copies always triggers a full scan, even
-when the scan cache survives. Recovery repairs the sequence copies before
-another id can be issued.
+The scanner reads 64 KiB at a time and accepts lines up to 1 MiB, measured
+in bytes before the newline. It skips malformed lines, counts overlong lines
+once each and logs that count with the filename. Valid records after a
+skipped line and a final record without a newline still count. If recovery
+finds evidence of a previous run, it logs both missing or invalid sequence
+filenames and the recovered number. When the evidence contains no usable id,
+the sequence begins at `s1`. The daemon repairs the sequence copies before
+issuing another id.
 
 If a required file is unreadable or a reservation cannot be written, a start
 returns HTTP 503 with the filename and a repair step. After repair the next
