@@ -53,7 +53,7 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
-import { decisionForReport, matchingButtonReflow, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
+import { decisionForReport, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, heldMailNoticeBody, heldMailSummary, noticeBody } from './parentNotices.js';
@@ -697,7 +697,7 @@ export class Daemon {
   private serial = 0;
   private readonly waitingReports = new Map<string, {
     serial: number; identity?: string; preview?: PermissionPreview; fullCommand?: string; kind: PauseKind; since: number; originalTime: number;
-    input: number; resize: number; cols: number; options: readonly string[]; missing: boolean; carryUntil: number;
+    input: number; resize: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
   private reload?: ConfigReload;
@@ -5441,13 +5441,12 @@ export class Daemon {
     const old = this.waitingReports.get(session.id);
     const kind = prompt.notice?.kind ?? 'prompt';
     const identity = decisionForReport(prompt.options);
-    const cols = session.cols;
     const preview = previewForReport(prompt.options);
     const now = this.monotonic();
     const viewInput = old?.preview?.canToggle && preview?.canToggle && old.input !== input &&
       session.onlyReportViewInput?.(old.input, input);
     const sameInput = old && (old.input === input || viewInput ||
-      (old.options.length > 1 && session.onlyReportNavigation?.(old.input, input)));
+      (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)));
     // A folded prefix can belong to several approvals. A changed preview needs
     // a view action since the last observation or an agreeing full command.
     const samePreview = old?.preview && preview && matchingPreviews(old.preview, preview, old.resize !== resize) &&
@@ -5458,17 +5457,11 @@ export class Daemon {
     const previewContinues = samePreview && (old.resize === resize || viewInput ||
       (old.identity !== undefined && session.canCarryResize?.(old.resize, old.identity)) ||
       (identity !== undefined && session.canCarryResize?.(old.resize, identity)));
-    const rewrapped = old && old.cols !== cols && matchingButtonReflow(old.options, old.cols, prompt.options, cols);
     if (old && sameInput && old.kind === kind && identity !== undefined &&
-        (!old.missing || now < old.carryUntil) && (old.identity === identity || rewrapped || previewContinues)) {
+        (!old.missing || now < old.carryUntil) && (old.identity === identity || previewContinues)) {
       // The detector can hold the decision while its focus marker moves.
       old.resize = resize;
       old.input = input;
-      // A scan can see the old drawing at the new width before the native repaint.
-      if (old.identity !== identity) {
-        old.cols = cols;
-        old.options = prompt.options;
-      }
       old.identity = identity;
       old.preview = preview;
       // A collapse must not forget an operand that was visible in the full command.
@@ -5481,7 +5474,7 @@ export class Daemon {
     this.clearWaitingReport(session.id, 'episode-replaced');
     const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, preview,
       fullCommand: preview?.clipped ? undefined : preview?.command, kind,
-      input, resize, cols, options: prompt.options, missing: false, carryUntil: 0 } as const;
+      input, resize, multipleOptions: prompt.options.length > 1, missing: false, carryUntil: 0 } as const;
     this.waitingReports.set(session.id, report);
     session.trackReport?.(preview !== undefined);
     this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
@@ -5497,7 +5490,7 @@ export class Daemon {
       report.missing = true;
       const edited = report.input !== session.reportInputRevision && !(report.preview?.canToggle &&
         session.onlyReportViewInput?.(report.input, session.reportInputRevision)) &&
-        !(report.options.length > 1 && session.onlyReportNavigation?.(report.input, session.reportInputRevision));
+        !(report.multipleOptions && session.onlyReportNavigation?.(report.input, session.reportInputRevision));
       if (edited || this.monotonic() >= report.carryUntil) {
         this.clearWaitingReport(session.id);
       } else {

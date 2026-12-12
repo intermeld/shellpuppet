@@ -19,6 +19,10 @@ version may change behaviour, and every such change is listed here.
 - On Windows, `--enter` waits through PowerShell startup messages and submits the command at the shell's own prompt, including when the command or prompt wraps before the declared agent starts. It withholds Enter while another console program has the input. (Fixes #422)
 - At an idle Claude Code prompt, ShellPuppet sends one Enter for a mailbox nudge and leaves the editor alone. Only the recipient's inbox read confirms the returned messages, including a read during the paste. If no receipt arrives within 30 seconds, or up to three minutes during a running turn with an empty editor, ShellPuppet holds further nudges. After five minutes on hold, the parent or oldest waiting sender gets a notice. A matching read releases the hold immediately. After ten minutes on hold, the original mail stays available to read without another automatic nudge. (Fixes #449)
 
+### Fixed
+
+- An unanswered prompt keeps its waiting age and reminder schedule through footer animation and recognised line wrapping on resize. If a redrawn OpenCode permission could contain a different command, its parent receives a fresh notice. (Fixes #322, #425)
+
 - An unanswered prompt keeps its waiting age when a viewer resizes the terminal or the prompt's footer animates. Its parent receives one initial notice and reminders on the original schedule. (Fixes #322, #425)
 ## [0.5.19] - 2026-12-13
 

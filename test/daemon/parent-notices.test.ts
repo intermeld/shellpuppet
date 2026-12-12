@@ -6,7 +6,7 @@ import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
 import { compileDialogs, dialogPrompt } from '../../src/core/dialogs.js';
-import { decisionForReport } from '../../src/core/promptText.js';
+import { decisionForReport, matchingButtonReflow } from '../../src/core/promptText.js';
 import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
 import { RegexBudgetError } from '../../src/core/regexBudget.js';
 import { readingContext } from '../../src/core/readingContext.js';
@@ -1264,24 +1264,55 @@ it.each(['opencode', 'mimo'])('keeps the %s approval when activity above the dia
   expect(child.age()).toBe(10000);
 });
 
-it('keeps a rewrapped OpenCode request and distinguishes a different operand or hard command break', () => {
+it.each([
+  { cols: 29, before: '$ echo aaaaaaaaaaa', after: 'rm file.txt', join: ' ', reverse: false },
+  { cols: 40, before: '$ echo ' + 'a'.repeat(21), after: 'second command', join: ' ', reverse: false },
+  { cols: 34, before: '$ cat "/project/release-', after: 'notes.txt"', join: '', reverse: false },
+  { cols: 29, before: '$ echo aaaaaaaaaaa', after: 'rm file.txt', join: ' ', reverse: true },
+  { cols: 34, before: '$ cat "/project/release-', after: 'notes.txt"', join: '', reverse: true },
+])('separates an OpenCode command break on resize at $cols columns (join "$join", reverse $reverse)', ({
+  cols, before, after, join, reverse,
+}) => {
   const f = fixture(), child = f.child();
-  const frame = (cols: number, rows: string[]) => {
-    Object.assign(child.session, { cols });
+  const frame = (width: number, rows: string[]) => {
+    Object.assign(child.session, { cols: width });
     child.show(['  ┃  △ Permission required', ...rows.map(row => '  ┃  ' + row),
       '  ┃   Allow once   Reject'].join('\n'), 'opencode');
   };
-  const first = '$ echo ' + 'x'.repeat(11) + '-';
-  frame(29, [first, 'suffix file.txt']);
+  const separate = [before, after], together = [before + join + after];
+  frame(reverse ? 60 : cols, reverse ? together : separate);
   f.time(10000); child.session.reportResizeRevision++;
-  frame(60, [first + 'suffix file.txt']);
-  expect(child.age()).toBe(5000);
-  frame(60, [first + 'suffix other.txt']);
+  frame(reverse ? cols : 60, reverse ? separate : together);
+  expect(f.history()).toMatchObject([
+    { state: 'withdrawn', withdrawalReason: 'episode-replaced', notice: { phase: 'first', episode: 1 } },
+    { state: 'waiting', notice: { phase: 'first', episode: 2 } },
+  ]);
   expect(child.age()).toBe(0);
-  f.time(15000); child.session.reportResizeRevision++;
-  frame(55, [first + 'suffix', 'other.txt']);
-  expect(child.age()).toBe(0);
-  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2, 3]);
+});
+
+it.each([true, false])('compares the recorded OpenCode command break across a resize (soft %s)', async soft => {
+  const f = fixture(), child = renderedChild(f, 'opencode', 34);
+  const renderer = child['renderer'];
+  const first = '  ┃  $ cat "/project/' + 'a'.repeat(13);
+  const rest = 'notes.txt"';
+  const draw = async (command: string) => {
+    await renderer.write('\x1b[2J\x1b[H' +
+      ['  ┃  △ Permission required', command, '  ┃   Allow once   Reject'].join('\r\n'));
+    const prompt = child.answerablePrompt(child.getScreen())!;
+    f.daemon['updatePromptState'](child, prompt);
+    return prompt.options;
+  };
+  try {
+    const narrow = await draw(first + (soft ? '' : '\r\n') + rest);
+    expect(renderer.promptRows()[2]?.wrapped).toBe(soft);
+    f.time(10000); await child.resize(60, 24);
+    const wide = await draw(first + rest);
+    expect(matchingButtonReflow(narrow, 34, wide, 60)).toBe(soft);
+    expect(f.history().map(m => m.notice?.episode)).toEqual(soft ? [1] : [1, 2]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(soft ? 5000 : 0);
+    f.time(15000); await draw(first + 'other.txt"');
+    expect(f.history().at(-1)?.notice?.episode).toBe(soft ? 2 : 3);
+  } finally { await renderer.dispose(); }
 });
 
 it('recognises a repainted OpenCode gutter on a row previously used as a soft wrap', () => {
