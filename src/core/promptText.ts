@@ -7,11 +7,13 @@ export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
 export interface PromptCellRow {
   text: string;
   wrapped: boolean;
+  /** The row was drawn by forward output on a clean viewport. */
+  confirmedWrap?: boolean;
 }
 
 type Region = readonly [number, number];
 type Drawing = 'rows' | 'chooser' | 'buttons' | 'prose';
-type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'wrapped' | 'wrapPadding'>;
+type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'wrapped' | 'confirmedWrap' | 'wrapPadding'>;
 
 const regions = new WeakMap<readonly string[], { bounds: Region; drawing: Drawing }>();
 const decisions = new WeakMap<readonly string[], string>();
@@ -63,28 +65,43 @@ export function choiceText(line: string): string {
     .replace(/^(\d+ )\([•●]\)(?= )/u, '$1(○)');
 }
 
-export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly string[],
-  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[]): void {
-  const { options } = prompt;
-  if (decisions.has(options)) return;
-  const region = regions.get(options);
-  const [first, last] = region?.bounds ?? prompt.rows;
+function decisionRows(rows: readonly string[], [first, last]: Region, drawing: Drawing, choices: ReadonlySet<number> | undefined,
+  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[]): { row: number; text: string }[] {
   const logical: { row: number; text: string }[] = [];
-  const choices = new Set(prompt.optionRows);
   for (let row = first; row <= last; row++) {
     const physical = cells?.[row];
     const line = physical?.text ?? rows[row]!.replace(/ +$/u, '');
     const previous = wraps?.[row - 1];
     const current = wraps?.[row];
-    const wrapped = physical?.wrapped ?? (current?.wrapped && current.text === line &&
+    const wrapped = row > first && (physical ? physical.confirmedWrap : current?.confirmedWrap && current.text === line &&
       previous?.text === rows[row - 1]!.replace(/ +$/u, ''));
     // A freshly painted panel can retain xterm's wrap flag. Its left
     // gutter starts a new row even when the old drawing wrapped there.
-    const newGutter = region?.drawing === 'buttons' && /^ *┃/u.test(line);
-    if (row > first && wrapped && !newGutter && !choices.has(row)) {
+    const newGutter = drawing === 'buttons' && /^ *┃/u.test(line);
+    if (wrapped && !newGutter && !choices?.has(row)) {
       logical[logical.length - 1]!.text += (physical ? '' : ' '.repeat(previous?.wrapPadding ?? 0)) + line;
     } else logical.push({ row, text: line });
   }
+  return logical;
+}
+
+/** Public dialog signatures may be read from a filtered view. Use cell
+ * evidence only when it agrees with the request actually shown there. */
+export function buttonRequestRows(rows: readonly string[], first: number, last: number, wraps?: readonly Wrap[],
+  cells?: readonly PromptCellRow[]): string[] {
+  const request = rows.slice(first, last + 1);
+  if (!cells && !wraps) return request;
+  const aligned = cells && request.every((text, i) => cells[first + i]?.text.trimEnd() === text.trimEnd());
+  return decisionRows(rows, [first, last], 'buttons', undefined, wraps, aligned ? cells : undefined).map(line => line.text);
+}
+
+export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly string[],
+  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[]): void {
+  const { options } = prompt;
+  if (decisions.has(options)) return;
+  const region = regions.get(options);
+  const choices = new Set(prompt.optionRows);
+  const logical = decisionRows(rows, region?.bounds ?? prompt.rows, region?.drawing ?? 'rows', choices, wraps, cells);
   // Button captions and the headline come from the signature match. The
   // private request between them can distinguish identical sets of controls.
   if (region?.drawing === 'buttons') {
@@ -99,7 +116,8 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     // Preserve choice boundaries even if two adjacent labels read as one.
     const fields: string[][] = [[]];
     for (const line of logical) {
-      if (choices.has(line.row)) fields.push([]);
+      const source = cells?.[line.row] ?? wraps?.[line.row];
+      if (choices.has(line.row) || (source?.wrapped && !source.confirmedWrap)) fields.push([]);
       const words = line.text.replace(/^ *┃ {2}/u, '').trim();
       if (words && words !== '┃') fields.at(-1)!.push(choices.has(line.row) ? choiceText(words) : words);
     }

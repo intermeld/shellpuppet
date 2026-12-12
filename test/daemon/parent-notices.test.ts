@@ -1086,6 +1086,77 @@ function grokApproval() {
   return { f, child, frame, scan, age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
 }
 
+it.each([
+  { agent: 'generic', cols: 34, heading: 'Approve command', command: '$ cat /project/release-', tail: ['Yes  No'] },
+  { agent: 'claude', cols: 55, heading: 'Approve command?', command: '$ cat /project/release-',
+    tail: ['❯ Accept', '  Decline', 'Press enter to confirm'] },
+  { agent: 'hermes', cols: 55, heading: 'Approve command?', command: '$ cat /project/release-', tail: ['[Y] Yes', '[N] No'] },
+  { agent: 'muse', cols: 55, heading: 'Would you like to run the following command?', command: '$ cat /project/release-',
+    tail: ['⟩ 1. Approve', '  2. Always approve', '  3. Skip (esc)'] },
+  { agent: 'grok', cols: 55, heading: '  │  > Approve command?', command: '  │  │ cat /project/release-',
+    tail: ['  │  a Apply', '  │', '  │  1 (●) Once', '  │  2 (○) Deny', '  │', '  1/2:select  │  a:Apply'] },
+])('opens a new $agent episode when an addressed repaint leaves a stale wrap between operands', async ({
+  agent, cols, heading, command, tail,
+}) => {
+  const f = fixture(), child = renderedChild(f, agent, cols), renderer = child['renderer'];
+  const rules = compileDialogs([{ name: 'Approval', title: '^Approve command$', choices: '^Yes  No$' }]).dialogs;
+  const observe = () => {
+    const prompt = child.answerablePrompt(child.getScreen())!;
+    expect(prompt).toBeTruthy();
+    f.daemon['updatePromptState'](child, prompt);
+    return prompt;
+  };
+  try {
+    await readingContext.run({ dialogs: () => rules, agents: () => [], overBudget: vi.fn() }, async () => {
+      await renderer.write(heading + '\r\n' + 'x'.repeat(cols) + 'tail');
+      await renderer.write('\x1b[2;1H\x1b[2K' + command + '\x1b[3;1Hnotes.txt\x1b[4;1H' + tail.join('\r\n'));
+      expect(renderer.promptRows()[2]?.wrapped).toBe(true);
+      const separate = observe();
+      f.time(10000);
+      await renderer.write('\x1b[2J\x1b[H' + [heading, command + 'notes.txt', ...tail].join('\r\n'));
+      const together = observe();
+      if (agent === 'generic') expect(separate.signature).not.toBe(together.signature);
+      expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+      expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+      expect(decisionForReport(separate.options)).not.toBe(decisionForReport(together.options));
+    });
+  } finally { await renderer.dispose(); }
+});
+
+it('requires an equal detector signature even when the private decision fields are identical', () => {
+  const f = fixture(), c = f.child();
+  const child = f.daemon['manager'].get(c.session.id)!;
+  const prompt = detectPrompt('Apply change?\n[Y] Yes\n[N] No')!;
+  f.daemon['updatePromptState'](child, prompt);
+  f.time(10000);
+  f.daemon['updatePromptState'](child, { ...prompt, signature: prompt.signature + ' changed' });
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+  expect(c.age()).toBe(0);
+});
+
+it('distinguishes an addressed hard break from a genuine wrap with identical full-width cells', async () => {
+  const cols = 55, f = fixture(), child = renderedChild(f, 'muse', cols), renderer = child['renderer'];
+  const heading = 'Would you like to run the following command?';
+  const command = '$ cat '.padEnd(cols, 'x');
+  const tail = ['⟩ 1. Approve', '  2. Always approve', '  3. Skip (esc)'].join('\r\n');
+  try {
+    await renderer.write(heading + '\r\n' + 'x'.repeat(cols) + 'tail');
+    await renderer.write('\x1b[2;1H' + command + '\x1b[3;1Hnotes.txt\x1b[4;1H' + tail);
+    const before = renderer.promptRows();
+    const split = child.answerablePrompt(child.getScreen())!;
+    f.daemon['updatePromptState'](child, split);
+    f.time(10000);
+    await renderer.write('\x1b[2J\x1b[H' + heading + '\r\n' + command + 'notes.txt\r\n' + tail);
+    const after = renderer.promptRows();
+    expect(before[2]?.wrapped && after[2]?.wrapped).toBe(true);
+    expect(before.map(row => row.text)).toEqual(after.map(row => row.text));
+    const continuous = child.answerablePrompt(child.getScreen())!;
+    expect(continuous.signature).toBe(split.signature);
+    f.daemon['updatePromptState'](child, continuous);
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+  } finally { await renderer.dispose(); }
+});
+
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
   const { f, frame, scan, age } = grokApproval();
   // The command's first-row bars remain on screen when the headline scrolls away.
@@ -1427,8 +1498,9 @@ it('keeps cropped Grok prose out of the filtered screen and waiting headline', a
 
 it('joins only recorded soft wraps and preserves the exact padding and hard row breaks', () => {
   const first = 'Target: alpha', rest = 'beta', choices = ['Apply change?', '[Y] Yes', '[N] No'];
-  const identity = (rows: string[], wrapped: boolean, padding = 0) => {
+  const identity = (rows: string[], wrapped: boolean, padding = 0, confirmed = true) => {
     const styles = rows.map((text, row) => ({ text: text.trimEnd(), spans: [], wrapped: row === 1 && wrapped,
+      confirmedWrap: row === 1 && wrapped && confirmed,
       wrapPadding: row === 0 ? padding : 0 }));
     const prompt = detectPrompt(rows.join('\n'), 'generic', undefined, styles)!;
     return decisionForReport(prompt.options);
@@ -1437,6 +1509,7 @@ it('joins only recorded soft wraps and preserves the exact padding and hard row 
   expect(plain).toBeDefined();
   expect(identity([first, rest, ...choices], true, 2)).toBe(plain);
   expect(identity([first, rest, ...choices], true, 1)).not.toBe(plain);
+  expect(identity([first, rest, ...choices], true, 2, false)).not.toBe(plain);
   expect(identity([first, rest, ...choices], false)).not.toBe(plain);
   expect(identity([first + '  ' + rest + '   ', ...choices], false)).toBe(plain);
 });

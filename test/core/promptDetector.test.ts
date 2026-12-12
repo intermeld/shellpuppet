@@ -676,6 +676,22 @@ describe('detectPrompt: marker-only choosers', () => {
  Enter to confirm · Esc to cancel
 `;
 
+  it('keeps the complete Claude trust question across word wraps and distinguishes a new workspace', () => {
+    const wide = CLAUDE_CODE_TRUST_PROMPT.replace("in\n this folder first.", 'in this folder first.');
+    const signature = detectPrompt(wide, 'claude')!.signature;
+    expect(detectPrompt(CLAUDE_CODE_TRUST_PROMPT, 'claude')!.signature).toBe(signature);
+    expect(detectPrompt(wide.replace('projects\\demo', 'projects\\other'), 'claude')!.signature).not.toBe(signature);
+  });
+
+  it('uses the visible request for a button signature when the supplied cells describe another screen', () => {
+    const rows = ['  ┃  △ Permission required', '  ┃  $ cat visible.txt', '  ┃   Allow once   Reject'];
+    const other = rows.map(text => ({ text: text.replace('visible.txt', 'other.txt'), wrapped: false }));
+    const screen = rows.join('\n');
+    const prompt = detectPrompt(screen, 'opencode', undefined, undefined, true, () => other)!;
+    expect(prompt.signature).toBe(detectPrompt(screen, 'opencode')!.signature);
+    expect(prompt.signature).toContain('visible.txt');
+  });
+
   const INQUIRER_LIST = `
 ? Which package manager do you want to use? (Use arrow keys)
 ❯ npm

@@ -752,10 +752,13 @@ The final native start registers its mailbox and reconciles the current
 answerable prompt and settled stall before the first public feed entry.
 The transition inserts ordinary mail or records its disposition. The list
 and mail share a monotonic reporting age. The detector owns the private
-decision identity. It compares the question, request and ordered choices inside
-the recognised prompt. OpenCode and MiMo permission buttons close the request.
-OpenCode command rows join only at a recorded terminal soft wrap. A freshly
-drawn panel gutter starts a new row even if xterm retained an old wrap flag.
+decision identity. A different detector signature starts a new episode even
+when the private fields agree. With the same signature, the daemon compares
+the question, request and ordered choices inside the recognised prompt.
+OpenCode and MiMo permission buttons close the request. An addressed repaint
+can leave xterm's soft-wrap flag on a hard break. Prompt readers keep that
+boundary unless the renderer observed forward output on a clean screen.
+A freshly drawn panel gutter also starts a new row.
 OpenCode can draw a command newline and an application wrap with identical
 cells. If a resize changes such a boundary, the parent gets a new first
 notice. This also applies to a break inside a path.

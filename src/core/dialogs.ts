@@ -183,6 +183,12 @@ const LEADING_BORDER = /^[\s─-╿]+/u;
 
 const matchedRules = new WeakMap<DetectedPrompt, CompiledDialog>();
 
+export type ReadButtonRows = (rows: readonly string[], first: number, last: number) => readonly string[];
+interface DialogMatch {
+  prompt: Omit<DetectedPrompt, 'signature'>;
+  frame: string[];
+}
+
 /** A held prompt loses its repaint grace when its own dialog rule is replaced. */
 export function dialogRuleRemoved(prompt: DetectedPrompt, current: readonly CompiledDialog[]): boolean {
   const rule = matchedRules.get(prompt);
@@ -196,12 +202,13 @@ export function dialogPrompt(
   now: number = Date.now(),
   agent = 'generic',
   observe = true,
+  readButtons?: ReadButtonRows,
 ): DetectedPrompt | null {
   const allowed = new Set(promptShapesFor(agent).flatMap(shape => shape.kind === 'dialog' ? [shape.signature.name] : []));
   for (const dialog of dialogs) {
     if (dialog.builtIn && !allowed.has(dialog.name)) continue;
     if (dialog.overBudgetAt !== null && now - dialog.overBudgetAt < SET_ASIDE_MS) continue;
-    let found: DetectedPrompt | null = null;
+    let found: DialogMatch | null = null;
     try {
       found = withRegexBudget(dialog.source, () => matchDialog(raw, dialog));
     } catch (error) {
@@ -216,8 +223,13 @@ export function dialogPrompt(
       else reportOverBudget(dialog.name, dialog.builtIn);
     }
     if (found !== null) {
-      matchedRules.set(found, dialog);
-      return found;
+      const { question, options, rows: [title, choices] } = found.prompt;
+      const request = dialog.builtIn && dialog.safeOptions && readButtons
+        ? readButtons(raw, title + 1, choices - 1) : raw.slice(title + 1, choices);
+      const signature = [dialog.name, question, requestText(request, found.frame), ...options].join(' | ');
+      const prompt = { ...found.prompt, signature };
+      matchedRules.set(prompt, dialog);
+      return prompt;
     }
   }
   return null;
@@ -229,7 +241,7 @@ const TEXT = /[^\s─-╿]/u;
 /** How many rows of bare border, at most, may sit under the choices besides `below`. */
 const MAX_BORDER_ROWS = 10;
 
-function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPrompt | null {
+function matchDialog(raw: readonly string[], dialog: CompiledDialog): DialogMatch | null {
   const content: number[] = [];
   raw.forEach((line, index) => {
     if (line.trim() !== '') content.push(index);
@@ -271,8 +283,7 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
       // such boundary and can have a target above the title or below the choices.
       if (buttons) reportRegion(options, t + 1, c - 1, 'buttons');
       else reportRegion(options, 0, raw.length - 1);
-      const request = requestText(raw.slice(t + 1, c), frame);
-      return {
+      return { frame, prompt: {
         question,
         options,
         ...(buttons ? { optionRows: options.map(() => c) } : {}),
@@ -281,11 +292,10 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
           kind: 'permission' as const,
           options: options.filter(label => dialog.safeOptions!.includes(label)),
         } } : {}),
-        signature: [dialog.name, question, request, ...options].join(' | '),
         // The title down to the row of choices, the request between them included.
         rows: [t, c],
         basis: 'frame',
-      };
+      } };
     }
   }
   return null;

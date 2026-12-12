@@ -696,7 +696,7 @@ export class Daemon {
   private noticeSpacePending = false;
   private serial = 0;
   private readonly waitingReports = new Map<string, {
-    serial: number; identity?: string; preview?: PermissionPreview; fullCommand?: string; kind: PauseKind; since: number; originalTime: number;
+    serial: number; signature: string; identity?: string; preview?: PermissionPreview; fullCommand?: string; kind: PauseKind; since: number; originalTime: number;
     input: number; resize: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
@@ -5457,7 +5457,7 @@ export class Daemon {
     const previewContinues = samePreview && (old.resize === resize || viewInput ||
       (old.identity !== undefined && session.canCarryResize?.(old.resize, old.identity)) ||
       (identity !== undefined && session.canCarryResize?.(old.resize, identity)));
-    if (old && sameInput && old.kind === kind && identity !== undefined &&
+    if (old && sameInput && old.kind === kind && old.signature === prompt.signature && identity !== undefined &&
         (!old.missing || now < old.carryUntil) && (old.identity === identity || previewContinues)) {
       // The detector can hold the decision while its focus marker moves.
       old.resize = resize;
@@ -5472,7 +5472,7 @@ export class Daemon {
       return old;
     }
     this.clearWaitingReport(session.id, 'episode-replaced');
-    const report = { serial: ++this.serial, since: now, originalTime: this.now(), identity, preview,
+    const report = { serial: ++this.serial, since: now, originalTime: this.now(), signature: prompt.signature, identity, preview,
       fullCommand: preview?.clipped ? undefined : preview?.command, kind,
       input, resize, multipleOptions: prompt.options.length > 1, missing: false, carryUntil: 0 } as const;
     this.waitingReports.set(session.id, report);
