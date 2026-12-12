@@ -11,6 +11,7 @@ version may change behaviour, and every such change is listed here.
 
 - Typing with Enter now submits wrapped plain-text prompts in Codex and OpenCode, including paths and hyphenated words that OpenCode splits across rows. For a long Codex paste, ShellPuppet waits for the matching character count before sending Enter. (Fixes #423)
 - ShellPuppet now reports a waiting Claude Code question and notifies the session's parent when the input box holds a draft, even when the question footer wraps. (Fixes #419)
+- Daemon startup waits up to five seconds for discovery cleanup, even if the operating system stops answering a process identity query. The client names the affected home and tells you how to check for ShellPuppet cleanup. A cleanup marker records the process start time so a reused process ID and busy port cannot keep an abandoned home locked.
 
 ## [0.5.18] - 2026-12-12
 
@@ -18,7 +19,6 @@ A mailbox nudge that Claude Code keeps in its input box after Enter is cleared s
 
 ### Fixed
 
-- Daemon startup waits up to five seconds for discovery cleanup, even if the operating system stops answering a process identity query. The client names the affected home and tells you how to check for ShellPuppet cleanup. A cleanup marker records the process start time so a reused process ID and busy port cannot keep an abandoned home locked.
 - A mailbox nudge that Claude Code kept in its input box after Enter, on an extra newline row or with an invisible character, no longer holds later mail for that session indefinitely. The daemon clears the line only when it can prove the text is its own, checking after each key; otherwise it leaves the input box to the person typing and releases the old attempt after ten minutes. (Fixes #408)
 - A person's input now reaches the terminal before ordinary daemon writes. A daemon write waiting for the screen to settle waits at most two seconds and stops as soon as a person types; daemon text queued ahead of the person is withheld, never written after them. Replies and audits for a withheld write give its reason and how much input the terminal accepted. (Fixes #409)
 - On Windows, typing a command with `--enter` at a PowerShell prompt now waits for the history suggestion to clear and sends Enter when the complete command reaches the caret. If the suggestion persists, the command reports `line-not-seen` and withholds Enter.
