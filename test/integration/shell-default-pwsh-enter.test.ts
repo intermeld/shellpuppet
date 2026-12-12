@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
-import { api, eventually, repoRoot, startTestDaemon } from './helpers.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 it.runIf(process.platform === 'win32')('submits short and wrapped commands at the default PowerShell prompt', async () => {
   const td = await startTestDaemon();
@@ -39,4 +40,47 @@ it.runIf(process.platform === 'win32')('submits short and wrapped commands at th
     await submit("Write-Output 'wrapped prompt'");
     await eventually(() => hasOutput('wrapped prompt') && freshPrompt(cwd));
   } finally { await td.stop(); }
+});
+
+describe.runIf(process.platform === 'win32')('the first visible PowerShell prompt', () => {
+  let td: TestDaemon;
+  beforeAll(async () => { td = await startTestDaemon(); });
+  afterAll(async () => { await td?.stop(); });
+
+  async function submitAtPrompt(args: string[], waitMs: number, env?: Record<string, string>) {
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: 'pwsh', args, env, agent: 'codex', cwd: repoRoot, cols: 80, rows: 24, openViewer: false,
+    } });
+    expect(started.status).toBe(200);
+    const id = String(started.body.id);
+    const session = td.daemon['manager'].get(id)!;
+    const atPrompt = () => session.getScreen().replaceAll('\n', '').trimEnd().endsWith('PS ' + repoRoot + '>');
+    await eventually(atPrompt, 15_000, 10, 'initial PowerShell prompt');
+    if (waitMs) await delay(waitMs);
+    const command = "Write-Output 'short'";
+    const typed = await api(td.port, td.token, '/sessions/' + id + '/input', {
+      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
+    });
+    expect(typed.status).toBe(200);
+    expect(typed.body).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+    await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === 'short') && atPrompt());
+    await session.writeWithResult('exit', { submitMode: 'off' });
+    await session.writeEnter();
+    await eventually(() => session.exited);
+  }
+
+  describe.each([
+    { profile: 'with the user profile', args: ['-NoLogo'] },
+    { profile: 'with -NoProfile', args: ['-NoLogo', '-NoProfile'] },
+  ])('$profile', ({ args }) => {
+    it.each([0, 6_000])('submits %i ms after the prompt appears', waitMs => submitAtPrompt(args, waitMs));
+  });
+
+  it('submits after a delayed command repaints a wrapped history prediction', async () => {
+    const history = join(td.home, 'psreadline-history.txt');
+    writeFileSync(history, "Write-Output '" + 'x'.repeat(150) + "'\n");
+    await submitAtPrompt(['-NoLogo', '-NoExit', '-Command',
+      'Set-PSReadLineOption -HistorySavePath $env:TEST_HISTORY_PATH -PredictionSource History'],
+    6_000, { TEST_HISTORY_PATH: history });
+  });
 });

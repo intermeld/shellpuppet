@@ -221,7 +221,17 @@ export class ScreenRenderer {
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
         if (y >= start && y <= last) continue;
-        if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return 'changed';
+        const line = current.getLine(y);
+        const previous = rows[y - baseY] ?? '';
+        const text = line?.translateToString(true) ?? '';
+        if (text === previous) continue;
+        // A CRLF erasure removes the soft-wrap flag. Only plain padding
+        // on a previously empty row below the input can be that erasure.
+        if (!powerShell || y <= last || previous !== '' || !line || !/^ +$/u.test(text)) return 'changed';
+        const cell = current.getNullCell();
+        for (let x = 0; x < line.length; x++) {
+          if (!line.getCell(x, cell)?.isAttributeDefault()) return 'changed';
+        }
       }
       let offset = 0;
       let repaint: 'suggestion' | 'partial' | undefined;
@@ -230,7 +240,7 @@ export class ScreenRenderer {
         if (!row || (y > start && y <= caretRow && !row.isWrapped)) return 'changed';
         if (repaint || y > end) {
           if (/^ *$/u.test(row.translateToString(true))) continue;
-          const continuesPrediction = repaint === 'suggestion' || (y === end + 1 && current.cursorX === cols);
+          const continuesPrediction = repaint !== undefined || (y === end + 1 && current.cursorX === cols);
           const tail = this.styledRow(row, current.getNullCell(), true, undefined);
           if (row.isWrapped && continuesPrediction && tail.spans.length && tail.spans.every(span => span.dim && span.italic)) {
             repaint = 'suggestion';

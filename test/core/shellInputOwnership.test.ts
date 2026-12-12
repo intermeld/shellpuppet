@@ -338,6 +338,33 @@ it('waits for a wrapped PowerShell history suggestion and its erasure', async ()
   expect(echo.read()).toBe('changed');
 });
 
+it('waits for the caret to return after PowerShell clears a prediction below a short prompt', async () => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\Temp\\rp>\x1b[1C');
+  const echo = f.session['renderer'].trackInputEcho("Write-Output 'short'", true)!;
+  await f.paint("\x1b[93mWrite-Output \x1b[97;2;3m'" + 'x'.repeat(150) + "'\x1b[1;29H");
+  expect(echo.read()).toBe('suggestion');
+  // A partial erasure leaves the prediction only on the wrapped rows.
+  await f.paint("\x1b[m\x1b[91m\x1b[1;14H> \x1b[93mWrite-Output \x1b[36m's" + ' '.repeat(50) +
+    '\x1b[97;2;3m' + 'x'.repeat(99) + "'");
+  expect(echo.read()).toBe('suggestion');
+  // PSReadLine fills the rest of the first row in the string colour and
+  // the second row in the default colour before erasing the last 20 cells.
+  await f.paint("\x1b[m\x1b[1;14H> \x1b[93mWrite-Output \x1b[36m'short'" + ' '.repeat(45) +
+    '\x1b[m' + ' '.repeat(80) + '\r\n\x1b[20X\x1b[20C');
+  expect(f.session['renderer'].cursor).toEqual({ x: 20, y: 2 });
+  expect(echo.read()).toBe('partial');
+  await f.paint('\x1b[1;36H');
+  expect(echo.read()).toBe('complete');
+  // ConPTY can also erase with CRLF, removing the soft-wrap markers.
+  await f.paint('\x1b[m\r\n' + ' '.repeat(80) + '\r\n\x1b[20X\x1b[1;36H');
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[2;1H\x1b[7m \x1b[m\x1b[1;36H');
+  expect(echo.read()).toBe('changed');
+  await f.paint('\x1b[2;1Hmenu\x1b[1;36H');
+  expect(echo.read()).toBe('changed');
+});
+
 it('withholds Enter when only a prefix ever echoes at the shell caret', async () => {
   const f = terminal('codex');
   await f.paint('review> ');
