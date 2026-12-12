@@ -32,7 +32,7 @@ async function pending(settleMs: number): Promise<{
     (session as unknown as { pendingComposerVerdict: () => NudgeVerdict }).pendingComposerVerdict = () => verdict;
   };
   expect(await session.writeNudgeWithReason('fixed body\r', (_screen, phase) => phase === 'before'))
-    .toEqual({ outcome: 'aborted', reason: 'line-not-seen', acceptedChars: 'fixed body'.length });
+    .toEqual({ outcome: 'aborted', reason: 'line-not-seen' });
   expect(session.nudgePendingLine()).toBe('fixed body');
   expect(pty.writes).toEqual(['fixed body']);
   return { session, pty, read };

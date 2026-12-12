@@ -37,11 +37,13 @@ Each Enter counts when the PTY accepts it, including a guarded retry. The
 daemon discards any unwritten suffix of an interrupted request.
 
 A withheld `terminal_key` reports `acceptedChars: 0` in its HTTP 409 reply
-and key audit. An interrupted scheduled prompt reports its accepted body count
-as `acceptedChars` in the schedule's `lastOutcome` and input audit. Mailbox
-nudges and parent notices report the same field in the interrupted delivery
-result and `nudge-held` audit. For a shared reminder, each selected message's
-record carries the count for the shared body. Unselected messages report zero.
+and key audit. When other input interrupts a scheduled prompt, mailbox nudge
+or parent notice, `acceptedChars` counts every UTF-16 code unit the terminal
+accepted for that delivery, including each accepted submit key or retry.
+A schedule reports this field in its `lastOutcome` and input audit. An ordinary
+wait for a pending delivery omits it. Mailbox nudges and parent notices report
+it in the interrupted delivery result and `nudge-held` audit. Each selected
+message shares the reminder's count. Unselected messages report zero.
 Viewer frames, paste framing and editor cleanup are excluded from these counts.
 
 An older daemon refuses omitted submit before writing anything. Explicit true

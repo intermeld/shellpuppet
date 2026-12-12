@@ -3433,11 +3433,14 @@ export class Daemon {
       }
       return true;
     };
+    const failedReason = (): NudgeAbortReason => failedCheck;
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
-        () => failedCheck, schedule, queued, state.suggestion);
-      if (result === 'wait') return { outcome: 'skipped', acceptedChars: 0,
-        reason: session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedCheck };
+        failedReason, schedule, queued, state.suggestion);
+      if (result === 'wait') {
+        const reason = session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedReason();
+        return { outcome: 'skipped', reason, ...(reason === 'other-input-arrived' && { acceptedChars: 0 }) };
+      }
       if (result !== 'sent') {
         if (this.sessionFeed) this.updateFeedSession(session.id);
         return result;

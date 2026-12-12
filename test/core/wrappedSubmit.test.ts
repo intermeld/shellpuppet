@@ -136,11 +136,10 @@ it('surfaces a stopped delivery and never clears the person\'s adjacent text', a
   const before = f.session.summary();
   expect(await f.session.writeNudgeWithReason(line + '\r',
     (_screen, phase) => phase === 'before' || f.session.nudgeReadyWithLine(line),
-    undefined, 'hourly')).toEqual({ outcome: 'aborted', reason: 'line-not-seen', acceptedChars: line.length });
+    undefined, 'hourly')).toEqual({ outcome: 'aborted', reason: 'line-not-seen' });
   expect(f.writes).toEqual([line]);
   expect(f.session.nudgePendingLine()).toBe(line);
-  expect(f.session.summary().deliveryAbort).toEqual({ source: 'schedule', name: 'hourly', reason: 'line-not-seen',
-    acceptedChars: line.length });
+  expect(f.session.summary().deliveryAbort).toEqual({ source: 'schedule', name: 'hourly', reason: 'line-not-seen' });
   expect(changedFields(before, f.session.summary())).toContain('deliveryAbort');
   expect(f.session.nudgeReadyWithLine(line)).toBe(false);
 }, 10_000);

@@ -136,7 +136,7 @@ export class MailNudgeWriteError extends Error {
 
 export type NudgeAbortReason = 'line-not-seen' | 'other-input-arrived' | 'screen-changed' |
   'prompt-showing' | 'stalled' | 'schedule-changed' | 'session-ended';
-type NudgeAbort = { reason: NudgeAbortReason; acceptedChars: number };
+type NudgeAbort = { reason: NudgeAbortReason; acceptedChars?: number };
 import type {
   Logger,
   ScreenSnapshot,
@@ -1765,10 +1765,10 @@ export class Session implements WaitTarget {
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
       let result: MailNudgeResult;
-      // A scan that only inspects an earlier draft has accepted no new body text.
-      const body = { acceptedChars: 0 };
+      // A resumed delivery counts only the input it writes in this slot.
+      const input = { acceptedChars: 0 };
       try {
-        result = await this.withSubmitGuard(() => this.deliverMailInQueue(batch, now, mayQueue, body, onWrite, onCleanupTimeout));
+        result = await this.withSubmitGuard(() => this.deliverMailInQueue(batch, now, mayQueue, input, onWrite, onCleanupTimeout));
       } catch (error) {
         if (error instanceof PersonInputQueued) result = this.yieldMailToPerson();
         else {
@@ -1781,7 +1781,7 @@ export class Session implements WaitTarget {
         try { onConfirmed?.(result.ids, result.queued); }
         finally { this.confirmedMailVersion++; }
       }
-      if (result.outcome === 'wait' && result.reason === 'other-input-arrived') result.acceptedChars = body.acceptedChars;
+      if (result.outcome === 'wait' && result.reason === 'other-input-arrived') result.acceptedChars = input.acceptedChars;
       return result;
     });
     this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
@@ -1789,7 +1789,7 @@ export class Session implements WaitTarget {
   }
 
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
-    body: { acceptedChars: number }, onWrite?: () => void,
+    input: { acceptedChars: number }, onWrite?: () => void,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
     if (this.expiredMail && performance.now() >= this.expiredMail.releaseAt) {
@@ -1867,8 +1867,7 @@ export class Session implements WaitTarget {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
             const output = this.outputVersion;
-            this.writePty(this.nudgeSubmit(), owned);
-            this.reportInputRevision++;
+            input.acceptedChars += this.writeMailSubmitKey(owned, false);
             owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true };
             owned.expiredRetry = { output, until: performance.now() + settleMs };
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
@@ -1964,8 +1963,8 @@ export class Session implements WaitTarget {
       try {
         await this.writeData(batch.line, chunk => {
           if (chunk.length) this.reportInputRevision++;
-          const first = body.acceptedChars === 0;
-          body.acceptedChars += chunk.length;
+          const first = input.acceptedChars === 0;
+          input.acceptedChars += chunk.length;
           if (first) {
             this.lastMail = attempt;
             batch.report?.('nudge-typed', state.queued);
@@ -1973,7 +1972,7 @@ export class Session implements WaitTarget {
           }
         }, attempt);
       } catch (error) {
-        const typedChars = body.acceptedChars;
+        const typedChars = input.acceptedChars;
         if (error instanceof PersonInputQueued) {
           this.unconfirmedNudge = attempt;
           return this.yieldMailToPerson(typedChars);
@@ -1998,9 +1997,9 @@ export class Session implements WaitTarget {
     const firstKey = !attempt.lastKey;
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
-      result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, resume ? onWrite : undefined);
+      result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, input, resume ? onWrite : undefined);
       if (result === 'exact' && firstKey) {
-        result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue);
+        result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue, input);
       }
     } finally {
       if (result !== 'sent' && !attempt.cancelled && !attempt.lastKey &&
@@ -2145,8 +2144,15 @@ export class Session implements WaitTarget {
     return { outcome: 'wait', reason: 'other-input-arrived' };
   }
 
+  private writeMailSubmitKey(attempt: MailAttempt, queued: boolean): number {
+    const key = this.nudgeSubmit(queued);
+    this.writePty(key, attempt);
+    this.reportInputRevision++;
+    return key.length;
+  }
+
   private async submitMailNudge(attempt: MailAttempt, deadline: number, settleMs: number,
-    mayQueue: () => boolean, onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
+    mayQueue: () => boolean, input: { acceptedChars: number }, onWrite?: () => void): Promise<'sent' | 'exact' | 'wait'> {
     const staged = attempt.startedQueued && !attempt.lastKey && this.agentModule?.nudge?.stagedDraft !== undefined;
     // Give the final read its own drain budget. The key or clear must use
     // the current editor, including a repaint at the end of the paste window.
@@ -2181,8 +2187,7 @@ export class Session implements WaitTarget {
     if (performance.now() >= drainUntil) return 'wait';
     attempt.queued = before.queued;
     const output = this.outputVersion;
-    this.writePty(this.nudgeSubmit(attempt.queued), attempt);
-    this.reportInputRevision++;
+    input.acceptedChars += this.writeMailSubmitKey(attempt, attempt.queued);
     attempt.report?.(attempt.lastKey ? 'nudge-retried' : 'nudge-submitted', attempt.queued);
     const keyedAt = performance.now();
     const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
@@ -2278,10 +2283,11 @@ export class Session implements WaitTarget {
     let abortReason: NudgeAbortReason | null = null;
     let acceptedChars = 0;
     const aborted = (reason: NudgeAbortReason) => {
+      const abort = { reason, ...(reason === 'other-input-arrived' && { acceptedChars }) };
       if (this.scheduleDraft !== null) this.deliveryAbort = {
-        source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, reason, acceptedChars,
+        source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, ...abort,
       };
-      return { outcome: 'aborted', reason, acceptedChars } as const;
+      return { outcome: 'aborted', ...abort } as const;
     };
     const queued = this.writeChain.then(async () => {
       try {
