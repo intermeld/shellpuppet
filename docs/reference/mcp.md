@@ -72,6 +72,10 @@ use `session_send(to, text)` and read its own
 `session_wait_message(from?, timeoutMs?)` waits for the next unread message
 without marking it read. The timeout is capped at five minutes.
 `from` is a participant id or the name that participant holds now.
+A send returns a message id such as `m1`. Ids keep counting across daemon
+restarts in the same ShellPuppet home. At the limit the count starts again
+at `m1` and skips ids still held by the daemon. Use the order returned by
+the inbox and outbox for chronology.
 Inbox reads and waits select ordinary messages first, in send order, then live
 parent notices in send order. The inbox applies its limit after ordering. When
 notices are present, both results give the total number of unread notices in

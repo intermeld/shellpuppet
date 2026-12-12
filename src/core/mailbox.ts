@@ -290,7 +290,7 @@ interface StoredMessage {
   lastNudgeHold?: { reason: string; at: number };
   id: string;
   /** Send order, monotonic for the life of the module. */
-  seq: number;
+  order: bigint;
   from: ParticipantRef;
   fromGeneration: number;
   toId: string;
@@ -304,6 +304,7 @@ interface StoredMessage {
 
 interface Waiter {
   readerId: string;
+  heldId?: string;
   from?: string;
   settle: (message: StoredMessage | undefined) => void;
 }
@@ -327,7 +328,9 @@ export class Mailbox extends EventEmitter {
   private readonly byName = new Map<string, string>();
   private messages: StoredMessage[] = [];
   private readonly waiters = new Set<Waiter>();
-  private seq = 0;
+  private order = 0n;
+  private allocateId?: () => string;
+  private readonly publishing = new Set<readonly StoredMessage[]>();
   private generation = 0;
   private holdOrder = 0;
 
@@ -340,6 +343,22 @@ export class Mailbox extends EventEmitter {
     this.now = deps.now ?? Date.now;
     this.reservedNames = deps.reservedNames ?? new Set();
     this.claimIdleMs = (deps.claimIdleMinutes ?? 30) * 60_000;
+  }
+
+  /** Installed before the daemon listens. Standalone mailboxes use their local order. */
+  useIdAllocator(allocate: () => string): void { this.allocateId = allocate; }
+
+  heldMessageIds(): Set<string> {
+    const held = new Set(this.messages.map(message => message.id));
+    for (const batch of this.publishing) for (const message of batch) held.add(message.id);
+    for (const waiter of this.waiters) if (waiter.heldId) held.add(waiter.heldId);
+    return held;
+  }
+
+  /** A subscriber can re-enter the mailbox and evict an entry during publication. */
+  private publish<T>(batch: readonly StoredMessage[], notify: () => T): T {
+    this.publishing.add(batch);
+    try { return notify(); } finally { this.publishing.delete(batch); }
   }
 
   configure(enabled: boolean, policy: MessagingPolicy, reservedNames: ReadonlySet<string>, claimIdleMinutes?: number): void {
@@ -592,7 +611,7 @@ export class Mailbox extends EventEmitter {
     this.participants.delete(participantId);
     if (this.byName.get(record.name) === participantId) this.byName.delete(record.name);
     this.trimHistory();
-    for (const message of changed) this.publishDisposition(message);
+    this.publish(changed, () => { for (const message of changed) this.publishDisposition(message); });
   }
 
   // ------------------------------------------------------------------ sending
@@ -614,7 +633,7 @@ export class Mailbox extends EventEmitter {
         changed.push(message);
       }
     }
-    for (const message of changed) this.publishDisposition(message);
+    this.publish(changed, () => { for (const message of changed) this.publishDisposition(message); });
   }
 
   private publishDisposition(message: StoredMessage, updated = false): void {
@@ -847,12 +866,12 @@ export class Mailbox extends EventEmitter {
       throw new MailboxError('mailbox-full', reason);
     }
     // Finish the eviction work before sampling claim validity and committing
-    // the inbox. Refusal leaves the sequence and retained messages intact.
+    // the inbox. Reserve the id before the final claim check and publication.
     const retained = dropped.size ? this.messages.filter(item => !dropped.has(item)) : this.messages;
-    const sequence = this.seq + 1;
+    const order = ++this.order;
     const message: StoredMessage = {
-      id: `m${String(sequence)}`,
-      seq: sequence,
+      id: this.allocateId?.() ?? `m${String(order)}`,
+      order,
       from: { kind: from.kind, id: from.id, name: from.name, ...(from.role === 'chair' ? { role: from.role } : {}) },
       fromGeneration: from.generation,
       ...(admission ? { notice: { ...admission.notice } } : {}),
@@ -863,33 +882,39 @@ export class Mailbox extends EventEmitter {
       bytes,
       state: 'waiting',
     };
-    admission?.beforeInsert?.(message.time);
-    retained.push(message);
-    this.messages = retained;
-    this.seq = sequence;
-    const replaced = previous && unread(previous.state) ? previous : undefined;
-    if (replaced) {
-      replaced.state = 'withdrawn';
-      replaced.withdrawalReason = admission?.notice.phase === 'reminder' ? 'reminder-replaced' : 'episode-replaced';
-    }
-    admission?.inserted?.(message.id);
-    if (replaced) this.publishDisposition(replaced);
-    this.trimHistory();
-    const event = {
-      id: message.id,
-      from: { ...message.from },
-      to: { id: to.id, name: to.name },
-      state: 'waiting' as const,
-    };
-    // Publication is final. A failing observer cannot undo the send or strand a waiter.
-    for (const listener of this.rawListeners('message')) {
-      try { listener.call(this, event); } catch { /* Notify the remaining observers. */ }
-    }
-    // An observation can be superseded synchronously during the same scan.
-    // Let pending readers choose from the settled inbox before returning a notice.
-    if (message.notice) queueMicrotask(() => this.wake(message));
-    else this.wake(message);
-    return { id: message.id, to: { id: to.id, name: to.name }, state: 'waiting' };
+    return this.publish(previous ? [message, previous] : [message], () => {
+      admission?.beforeInsert?.(message.time);
+      retained.push(message);
+      this.messages = retained;
+      const replaced = previous && unread(previous.state) ? previous : undefined;
+      if (replaced) {
+        replaced.state = 'withdrawn';
+        replaced.withdrawalReason = admission?.notice.phase === 'reminder' ? 'reminder-replaced' : 'episode-replaced';
+      }
+      admission?.inserted?.(message.id);
+      if (replaced) this.publishDisposition(replaced);
+      this.trimHistory();
+      const event = {
+        id: message.id,
+        from: { ...message.from },
+        to: { id: to.id, name: to.name },
+        state: 'waiting' as const,
+      };
+      // Publication is final. A failing observer cannot undo the send or strand a waiter.
+      for (const listener of this.rawListeners('message')) {
+        try { listener.call(this, event); } catch { /* Notify the remaining observers. */ }
+      }
+      // An observation can be superseded synchronously during the same scan.
+      // Let pending readers choose from the settled inbox before returning a notice.
+      if (message.notice) {
+        const pending = [message];
+        this.publishing.add(pending);
+        queueMicrotask(() => {
+          try { this.wake(message); } finally { this.publishing.delete(pending); }
+        });
+      } else this.wake(message);
+      return { id: message.id, to: { id: to.id, name: to.name }, state: 'waiting' };
+    });
   }
 
   /** Wake every matching waiter; waiting does not mark the message read. */
@@ -905,16 +930,18 @@ export class Mailbox extends EventEmitter {
   /** Move messages from `waiting` to `nudged`. Other states are left alone. */
   markNudged(ids: readonly string[]): string[] {
     const wanted = new Set(ids);
-    const confirmed: string[] = [];
-    for (const message of this.messages) {
-      if (wanted.has(message.id) && message.state === 'waiting') {
+    const listed = this.messages.filter(message => wanted.has(message.id));
+    return this.publish(listed, () => {
+      const confirmed: string[] = [];
+      for (const message of listed) {
+        if (message.state !== 'waiting') continue;
         message.state = 'nudged';
         this.clearSettledHold(message.toId);
         confirmed.push(message.id);
         this.emit('state', { id: message.id, state: 'nudged' });
       }
-    }
-    return confirmed;
+      return confirmed;
+    });
   }
 
   assignNudge(ids: readonly string[], owner: StoredMessage['nudgeOwner']): void {
@@ -1033,11 +1060,12 @@ export class Mailbox extends EventEmitter {
   }
 
   /** The nudge can count notices beyond its listed ids. Retain their identities across eviction. */
-  noticeNudgeGuard(readerId: string): () => boolean {
+  noticeNudgeGuard(readerId: string) {
     const notices = this.messages.filter(m => m.notice && m.toId === readerId && m.state === 'waiting')
       .map(message => ({ message, sender: message.from.id, count: message.notice?.heldCount }));
-    return () => notices.every(({ message, sender, count }) =>
+    const valid = () => notices.every(({ message, sender, count }) =>
       message.state === 'waiting' && message.from.id === sender && message.notice?.heldCount === count);
+    return Object.assign(valid, { ids: notices.map(({ message }) => message.id) });
   }
 
   /** Keep the selected entries across eviction. An idle retry must still be valid for every listed ID. */
@@ -1072,20 +1100,22 @@ export class Mailbox extends EventEmitter {
     const reader = this.participants.get(readerId);
     const unread = reader ? this.refreshedUnreadFor(reader) : [];
     const chosen = limit === undefined ? unread : unread.slice(0, Math.max(0, limit));
-    if (markRead) {
-      const group = reader?.heldMail;
-      if (group?.open && chosen.includes(group.open)) {
-        group.readThrough = this.holdOrder;
-        group.open.bytes = Buffer.byteLength(group.open.text);
-        delete group.open;
+    return this.publish(chosen, () => {
+      if (markRead) {
+        const group = reader?.heldMail;
+        if (group?.open && chosen.includes(group.open)) {
+          group.readThrough = this.holdOrder;
+          group.open.bytes = Buffer.byteLength(group.open.text);
+          delete group.open;
+        }
+        for (const message of chosen) message.state = 'read';
+        this.clearSettledHold(readerId);
+        for (const message of chosen) {
+          this.emit('state', { id: message.id, state: 'read' });
+        }
       }
-      for (const message of chosen) message.state = 'read';
-      this.clearSettledHold(readerId);
-      for (const message of chosen) {
-        this.emit('state', { id: message.id, state: 'read' });
-      }
-    }
-    return chosen.map((message) => Mailbox.entry(message));
+      return chosen.map((message) => Mailbox.entry(message));
+    });
   }
 
   /** The live sender's recent messages, oldest first, with their states. */
@@ -1125,7 +1155,7 @@ export class Mailbox extends EventEmitter {
   unreadAge(at: number): UnreadAgeEntry[] {
     return this.messages
       .filter((message) => message.state === 'waiting' || message.state === 'nudged')
-      .sort((left, right) => left.time - right.time || left.seq - right.seq)
+      .sort((left, right) => left.time - right.time || Number(left.order - right.order))
       .map((message) => ({
         id: message.id,
         from: { id: message.from.id, name: message.from.name },
@@ -1167,12 +1197,12 @@ export class Mailbox extends EventEmitter {
     if (signal?.aborted) throw abortError();
 
     type Wake = MailboxEntry | undefined | 'notice' | 'aborted';
-    let wake!: (value: Wake) => void;
+    let wake: ((value: Wake) => void) | undefined;
     const waiter: Waiter = {
       readerId, from,
-      settle: message => wake(message?.notice ? 'notice' : message && Mailbox.entry(message)),
+      settle: message => wake?.(message?.notice ? 'notice' : message && Mailbox.entry(message)),
     };
-    const onAbort = () => wake('aborted');
+    const onAbort = () => wake?.('aborted');
     let timedOut = false;
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
       timedOut = true;
@@ -1183,7 +1213,13 @@ export class Mailbox extends EventEmitter {
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       for (;;) {
-        const received = await new Promise<Wake>(resolve => { wake = resolve; });
+        const received = await new Promise<Wake>(resolve => {
+          wake = value => {
+            wake = undefined;
+            if (typeof value === 'object') waiter.heldId = value.id;
+            resolve(value);
+          };
+        });
         if (received === 'aborted') throw abortError();
         if (received !== 'notice') return result(received);
         // A child can end after waking this reader. Keep the same claim, sender

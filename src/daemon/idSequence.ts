@@ -1,0 +1,198 @@
+import * as fs from 'node:fs';
+import { join } from 'node:path';
+import { NULL_LOGGER, type Logger } from '../core/types.js';
+import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type VerifiedHome } from './paths.js';
+import { fields, scanIdAudit, sessionNumber } from './sessionAudit.js';
+
+const snapshotName = 'previous-sessions.json';
+const perRunState = [snapshotName, 'restart-source.json', 'launcher-claims.json', 'parent-observations.json'];
+const auditName = /^audit\.log(?:[.-].+)?$/i;
+const compressedArchive = /\.(?:gz|gzip|bz2|xz|lzma|lz4|zst|zstd|br|zip|7z|z|tgz)$/i;
+const missing = Symbol('missing record');
+
+export class IdUnavailableError extends Error {}
+
+function readFailure(name: string, error: unknown): Error {
+  if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof IdUnavailableError) return error;
+  return new IdUnavailableError(`${name} is unreadable. Restore read access to ${name} in the ShellPuppet home and retry. Keep the sequence copies and audit history.`, { cause: error });
+}
+
+function ordinaryEntry(file: string, name: string) {
+  const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (entry && (!entry.isFile() || entry.nlink !== 1n)) {
+    const repair = auditName.test(name) ? 'restore its audit history as an ordinary file at this name' :
+      'restore an ordinary private copy from the surviving records';
+    throw new IdUnavailableError(`${name} is not an ordinary, singly linked file. Preserve the entry, move it aside and ${repair} before retrying.`);
+  }
+  return entry;
+}
+
+/** Keep a sharing or permissions failure distinct from a missing record. */
+function openRecord(home: VerifiedHome, name: string) {
+  try {
+    const file = join(home.verifiedHome(), name);
+    const entry = ordinaryEntry(file, name);
+    if (!entry) return;
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      home.verifiedHome();
+      if (stat.dev !== entry.dev || stat.ino !== entry.ino) {
+        throw new IdUnavailableError(`${name} changed during recovery. Finish restoring the file and retry.`);
+      }
+      return { fd, stat };
+    } catch (error) { fs.closeSync(fd); throw error; }
+  } catch (error) { throw readFailure(name, error); }
+}
+
+function closeRecord(fd: number, name: string): void {
+  try { fs.closeSync(fd); } catch (error) { throw readFailure(name, error); }
+}
+
+function readJson(home: VerifiedHome, name: string): unknown {
+  const record = openRecord(home, name);
+  if (!record) return missing;
+  try {
+    const text = fs.readFileSync(record.fd, 'utf8');
+    try { return JSON.parse(text); } catch { return undefined; }
+  } catch (error) { throw readFailure(name, error); }
+  finally { closeRecord(record.fd, name); }
+}
+
+function validMark(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function savedSessionMax(snapshot: unknown): number {
+  const rows = fields(snapshot).sessions;
+  let max = 0;
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const { id, sessionId, name } = fields(row);
+      max = Math.max(max, sessionNumber(id), sessionNumber(sessionId), sessionNumber(name));
+    }
+  }
+  return max;
+}
+
+/** Only the daemon holding the home marker may recover or issue numbers. */
+export abstract class IdSequence {
+  protected cycle = 0n;
+  protected last?: number;
+  private readonly records: string[];
+  protected previous = 0;
+  private pending?: Promise<void>;
+
+  constructor(private readonly kind: 'session' | 'message', private readonly maximum: number,
+    private readonly home: VerifiedHome, private readonly assertOwner: () => void,
+    private readonly logger: Logger = NULL_LOGGER,
+    private readonly boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean } = {}) {
+    this.records = [kind + '-sequence.json', kind + '-sequence.backup.json'];
+  }
+
+  get ready(): boolean { return this.last !== undefined; }
+
+  recover(): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    return this.pending ??= this.readHistory().finally(() => { this.pending = undefined; });
+  }
+
+  private async readHistory(): Promise<void> {
+    this.assertOwner();
+    const raw = this.records.map(name => readJson(this.home, name));
+    const marks = raw.map(value => this.decode(value));
+    let newest;
+    for (const mark of marks) {
+      if (mark && (!newest || mark.cycle > newest.cycle ||
+        (mark.cycle === newest.cycle && mark.value > newest.value))) newest = mark;
+    }
+    this.cycle = newest?.cycle ?? 0n;
+    this.previous = newest?.value ?? 0;
+    if (this.kind === 'session') this.observe(savedSessionMax(readJson(this.home, snapshotName)));
+    if (!newest) await this.recoverFromAudit(raw.some(value => value !== missing));
+    this.assertOwner();
+    for (const [i, name] of this.records.entries()) {
+      const mark = marks[i];
+      if ((this.previous > 0 || newest) && (mark?.value !== this.previous || mark.cycle !== this.cycle)) {
+        this.save(name, this.previous, this.cycle);
+      }
+    }
+    this.last = this.previous;
+  }
+
+  private decode(record: unknown): { cycle: bigint; value: number } | undefined {
+    if (validMark(record) && record <= this.maximum) return { cycle: 0n, value: record };
+    if (this.kind === 'message') {
+      const { cycle, value } = fields(record);
+      if (typeof cycle === 'string' && /^[1-9][0-9]*$/.test(cycle) &&
+        validMark(value) && value > 0 && value <= this.maximum) return { cycle: BigInt(cycle), value };
+    }
+  }
+
+  private async recoverFromAudit(invalidCopy: boolean): Promise<void> {
+    let names;
+    try { names = fs.readdirSync(this.home.verifiedHome()); }
+    catch (error) { throw readFailure('The ShellPuppet home directory', error); }
+    const other = this.kind === 'session' ? 'message' : 'session';
+    let usedHome = invalidCopy || this.boot.previousDaemon ||
+      [...perRunState, other + '-sequence.json', other + '-sequence.backup.json'].some(name => names.includes(name));
+    for (const name of names) {
+      if (!auditName.test(name)) continue;
+      if (compressedArchive.test(name)) {
+        usedHome = true;
+        continue;
+      }
+      const record = openRecord(this.home, name);
+      if (!record) throw new IdUnavailableError(`${name} moved during recovery. Finish rotating the audit history and retry.`);
+      try {
+        if (name !== 'audit.log' || record.stat.size > 0n || !this.boot.newAuditPlaceholder) usedHome = true;
+        const scan = await scanIdAudit(record.fd, this.kind, this.maximum);
+        const current = ordinaryEntry(join(this.home.verifiedHome(), name), name);
+        if (!current || current.dev !== record.stat.dev || current.ino !== record.stat.ino ||
+          current.size !== record.stat.size || current.ctimeNs !== record.stat.ctimeNs || current.mtimeNs !== record.stat.mtimeNs) {
+          throw new IdUnavailableError(`${name} changed during recovery. Finish writing the audit history and retry.`);
+        }
+        this.observe(scan.highest);
+        if (scan.skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during ${this.kind} id recovery.`, {
+          skippedLines: scan.skippedLines, peakLineBytes: scan.peakLineBytes,
+        });
+      } catch (error) {
+        throw readFailure(name, error);
+      } finally { closeRecord(record.fd, name); }
+    }
+    if (usedHome) {
+      const reason = invalidCopy ? 'missing or invalid' : 'missing';
+      this.logger.warn(`Both ${this.records.join(' and ')} are ${reason}. Recovered ${this.kind} number ${String(this.previous)} from the surviving history.`);
+    }
+  }
+
+  private observe(n: number): void {
+    this.previous = Math.max(this.previous, Math.min(n, this.maximum));
+  }
+
+  protected reserve(next: number, cycle = this.cycle): void {
+    for (const name of this.records) this.save(name, next, cycle);
+    this.cycle = cycle;
+    this.last = next;
+  }
+
+  private save(name: string, value: number, cycle: bigint): void {
+    try {
+      const file = join(this.home.verifiedHome(), name);
+      const entry = ordinaryEntry(file, name);
+      if (entry && (entry.mode & 0o222n) === 0n) {
+        throw new IdUnavailableError(`${name} is read-only. Restore write access to ${name} and retry. Keep both sequence copies.`);
+      }
+      // Both copies can be valid after a partial write or a restore. The
+      // wrap count orders them even when the newer message number is lower.
+      writePrivateRecord(file, cycle === 0n ? value : { cycle: String(cycle), value }, this.assertOwner, true);
+    } catch (error) {
+      if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof IdUnavailableError) throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      let repair = `Restore write access to ${name} and its directory, and release any file lock`;
+      if (code === 'ENOSPC' || code === 'EDQUOT') repair = 'The volume is full. Free space in the volume or quota';
+      if (code === 'EROFS') repair = 'The volume is read-only. Restore write access to the volume';
+      throw new IdUnavailableError(`Cannot write ${name} in the ShellPuppet home. ${repair} and retry. Keep both sequence copies and the audit history.`, { cause: error });
+    }
+  }
+}
