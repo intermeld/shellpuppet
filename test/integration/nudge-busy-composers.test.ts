@@ -518,17 +518,16 @@ it.each(agents)('%s gives a question or approval priority before typing and befo
 });
 
 it('holds a busy PTY in wake-up only mode and queues its waiting mail with Tab on reload', async () => {
-  const messaging = { enabled: true, allow: ['parent-child'], nudgeWhenBusy: 'hold' };
-  const home = makeTempHome('busy-mail-', { messaging });
+  const messaging = { enabled: true, allow: ['parent-child'], nudgeIntervalMs: 1 };
+  const home = makeTempHome('busy-mail-', { messaging: { ...messaging, nudgeWhenBusy: 'hold' } });
   const td = await startTestDaemon({ home, promptScanIntervalMs: 120_000 });
   try {
-    const fixture = join(td.home, 'frames.json');
-    writeFileSync(fixture, JSON.stringify([frame('codex'), frame('codex', batch.line), frame('codex', '', batch.line)]));
+    const input = join(td.home, 'recipient.input');
     const claim = await api(td.port, td.token, '/messages/claims', { body: { name: 'sender' } });
     expect(claim.status).toBe(201);
     const headers = { 'x-shellpuppet-claim': String(claim.body.claimId), 'x-shellpuppet-claim-secret': String(claim.body.secret) };
     const started = await api(td.port, td.token, '/sessions', { headers, body: { ...size, command: process.execPath,
-      args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures/busy-queue.mjs'), fixture],
+      args: [...nudgeExitArgs, join(repoRoot, 'test/fixtures/busy-queue.mjs'), input],
       label: 'recipient', agent: 'codex', shell: false, openViewer: false } });
     expect(started.status).toBe(200);
     const session = td.daemon['manager'].get(String(started.body['id']))!;
@@ -538,9 +537,8 @@ it('holds a busy PTY in wake-up only mode and queues its waiting mail with Tab o
     await eventually(() => session.nudgeState(Date.now()).queued);
     await td.daemon['nudges'].tick();
     expect(state()).toBe('waiting');
-    expect(existsSync(fixture + '.input')).toBe(false);
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ viewer: { launchMode: 'no-window' },
-      messaging: { enabled: true, allow: ['parent-child'] } }));
+    expect(existsSync(input)).toBe(false);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ viewer: { launchMode: 'no-window' }, messaging }));
     const reloadedAt = Date.now();
     await eventually(() => td.daemon['reload']?.state.messaging.nudgeWhenBusy === 'queue',
       25_000, 50, 'busy-mail configuration to reload',
@@ -552,7 +550,10 @@ it('holds a busy PTY in wake-up only mode and queues its waiting mail with Tab o
     }, 40_000, 50, 'waiting mail to queue after reload',
     () => ({ elapsedMs: Date.now() - reloadedAt, mail: state(),
       mode: td.daemon['reload']?.state.messaging.nudgeWhenBusy, status: td.daemon['reload']?.status,
-      input: existsSync(fixture + '.input') ? readFileSync(fixture + '.input', 'utf8') : null }));
-    expect(readFileSync(fixture + '.input', 'utf8')).toBe(batch.line + '\t');
+      input: existsSync(input) ? readFileSync(input, 'utf8') : null }));
+    // A late echo can cause the daemon to withdraw its own line before a later scan queues it.
+    const attempts = readFileSync(input, 'utf8').split('\x15');
+    expect(attempts.pop()).toBe(batch.line + '\t');
+    for (const withdrawn of attempts) expect(withdrawn).toBe(batch.line);
   } finally { await stopNudgeFixtures(td); }
 }, 120_000);
