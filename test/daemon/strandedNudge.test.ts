@@ -5,6 +5,8 @@ import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.
 beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
 afterEach(() => vi.useRealTimers());
 
+const mouseReport = '\x1b[M !!'; // Six-byte X10 mouse press from the viewer.
+
 async function stranded(suffix: string, options: { onBackspace?: () => void; restoredPeer?: 'idle' | 'busy'; cols?: number } = {}) {
   const cols = options.cols ?? 80;
   const f = recordedSession('claude', { cols, rows: 16 });
@@ -47,8 +49,8 @@ async function stranded(suffix: string, options: { onBackspace?: () => void; res
     notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
   m.queue();
   const original = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
-  expect(original.length).toBeGreaterThan(cols);
   f.observed.write = data => {
+    if (data === mouseReport) return; // The PTY receives the click without repainting.
     if (data === '\r') draft = busy && !options.restoredPeer ? draft + suffix : '';
     else if (data === '\x7f') { draft = draft.slice(0, -1); options.onBackspace?.(); }
     else if (data === '\x15'.repeat(data.length)) {
@@ -84,6 +86,7 @@ it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
   ['zero-width space on the cursor row', '\n\u200b', 2]] as const)(
   'clears a withdrawn wrapped notice with a %s, then delivers fresh mail', async (_shape, suffix, backspaces) => {
     const s = await stranded(suffix);
+    expect(s.original.length).toBeGreaterThan(80);
     for (let i = 0; i < 7; i++) await s.tick();
     expect(s.writes).toEqual([s.original, '\r', ...Array<string>(backspaces).fill('\x7f'), '\x15', '\x15', s.fresh, '\r']);
     expect(s.draft()).toBe('');
@@ -198,4 +201,32 @@ it('withholds another Ctrl+U when a repaint still shows the full body', async ()
   await s.tick();
   expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15']);
   expect(s.draft()).toBe(s.original);
+});
+
+it.each([
+  { previous: 'Backspace', next: 'Ctrl+U', cols: 182, suffix: '\n', edits: ['\x7f'] },
+  { previous: 'Backspace', next: 'Backspace', cols: 182, suffix: '\n\u200b', edits: ['\x7f'] },
+  { previous: 'Ctrl+U', next: 'Ctrl+U', cols: 80, suffix: '\n', edits: ['\x7f', '\x15'] },
+])('withholds $next when a mouse report follows $previous', async ({ previous, cols, suffix, edits }) => {
+  const s = await stranded(suffix, { cols });
+  for (let i = 0; i < edits.length; i++) await s.tick();
+  const remaining = previous === 'Ctrl+U' ? s.prefix : s.original + suffix.slice(0, -1);
+  expect(s.draft()).toBe(remaining);
+  expect(s.writes).toEqual([s.original, '\r', ...edits]);
+
+  await s.session.writeBinary(Buffer.from(mouseReport, 'latin1'), { terminalReport: true });
+  await s.tick();
+  const expectedWrites = [s.original, '\r', ...edits, mouseReport];
+  expect(s.writes).toEqual(expectedWrites);
+  expect(s.session.hasOwnedExpiredMail).toBe(true);
+
+  s.show(remaining);
+  await s.tick();
+  expect(s.writes).toEqual(expectedWrites);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await s.tick();
+  expect(s.session.hasOwnedExpiredMail).toBe(false);
+  expect(s.writes).toEqual(expectedWrites);
+  expect(s.draft()).toBe(remaining);
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
 });

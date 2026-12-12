@@ -1821,7 +1821,7 @@ export class Session implements WaitTarget {
           this.expiredMail = undefined;
           this.lastMail = undefined;
         } else if (editing) {
-          if (!shape || (owned.lastEdit?.key === '\x15' && owned.lastEdit.ptyWriteRevision !== this.ptyWriteRevision) ||
+          if (!shape || (owned.lastEdit && owned.lastEdit.ptyWriteRevision !== this.ptyWriteRevision) ||
             this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: 'expired-line' };
           this.submitGuard?.signal.throwIfAborted();
           const output = this.outputVersion;

@@ -494,8 +494,9 @@ message whom, and a clock.
   repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
   removes a visual row. Before another Ctrl+U, a later scan must see a new
   frame with the caret at the end of a strictly shorter, exact prefix of the
-  original body and verify that input ownership still holds. Restored peer
-  nudges use the same check. An empty repaint allows fresh delivery.
+  original body. Any intervening PTY write after Backspace or Ctrl+U, including
+  a viewer mouse report, stops further edits to that draft. Restored peer
+  nudges use the same checks. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
   editor alone. Ten minutes after expiry, the next scan records `nudge-released`
   and forgets the old attempt. Waiting messages keep their ordinary delivery
