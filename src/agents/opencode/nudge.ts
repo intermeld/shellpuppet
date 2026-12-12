@@ -103,55 +103,6 @@ function inputText(view: NudgeView, y: number, row: string, start: number, end: 
   return physical.text.slice(start, last);
 }
 
-/** The menu paints the same background from the left inset through the padding after the description. */
-function menuBackground(row: StyledLine | undefined, from: number, to: number): string | undefined {
-  if (!row) return undefined;
-  const fill = row.spans.find(span => span.from <= from && span.to > from)?.bg;
-  if (!fill) return undefined;
-  for (const span of row.spans) {
-    if (span.to <= from) continue;
-    if (span.from > from || span.bg !== fill || span.inverse) return undefined;
-    if (span.to >= to) return fill;
-    from = span.to;
-  }
-  return undefined;
-}
-
-/** The last row of the welcome logo stays above a fully visible command menu. */
-function welcomeLogoFoot(row: StyledLine): boolean {
-  return /^ +▀▀▀▀ █▀▀▀(?: ▀▀▀▀){6}$/u.test(row.text) && !row.spans.some(span => span.inverse) &&
-    row.spans.some(span => span.from === row.text.length - 19 && span.to === row.text.length &&
-      span.bold && span.fg === '#ffffff');
-}
-
-function commandMenuMatches(view: NudgeView, rows: readonly string[], editorTop: number, gutter: string, end: number): boolean {
-  const lines = view.styled;
-  const boundary = lines?.findIndex(welcomeLogoFoot) ?? -1;
-  if (!lines || boundary < 0 || boundary >= editorTop) return false;
-  let selected = false;
-  for (let i = boundary + 1; i < editorTop; i++) {
-    const row = rows[i]!;
-    const line = lines[i]!;
-    const ink = (view.untrimmedRow?.(i) ?? line).spans;
-    if (ink.some(span => span.inverse)) return false;
-    const highlighted = ink.some(span => span.bg === '#23344b' || span.fg === '#7699fe');
-    if (!row.trim()) {
-      if (highlighted) return false;
-      continue;
-    }
-    if (!row.startsWith(gutter) || stringWidth(row) !== end) return false;
-    const choice = /^ (\/\S+) {2,}\S.* +┃$/u.exec(row.slice(gutter.length));
-    if (!choice) return false;
-    const fill = menuBackground(line, gutter.length, row.length - 1);
-    if (highlighted) {
-      if (selected || choice[1] !== view.expectedDraft || fill !== '#23344b' ||
-        !inInk(line, gutter.length - 1, 1, '#7699fe')) return false;
-      selected = true;
-    } else if (fill !== '#202020' || !inInk(line, gutter.length - 1, 1, '#484848')) return false;
-  }
-  return selected;
-}
-
 export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   const bar = barFrame(view);
   if (bar === null) return 'unknown';
@@ -177,11 +128,7 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   }
   if (rows[foot]!.trimEnd().length !== end) return 'unknown';
 
-  let top = composerTop(rows, foot, gutter);
-  if (typedBox && (view.expectedDraft?.startsWith('/') || rows[top]!.trimEnd() !== gutter)) {
-    while (top < foot - 4 && rows[top]!.trimEnd() !== gutter) top++;
-    if (!welcome || !commandMenuMatches(view, rows, top, gutter, end)) return 'unknown';
-  }
+  const top = composerTop(rows, foot, gutter);
   if (foot - top < 4 || rows[top]!.trimEnd() !== gutter || rows[foot - 2]!.trimEnd() !== gutter) return 'unknown';
   const pieces: string[] = [];
   for (let i = top + 1; i < foot - 2; i++) {
@@ -207,8 +154,8 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
 
 /** The editor can also wrap a path after a slash or hyphen, before the next part overflows. */
 export function matchBox(view: NudgeView, expectedDraft: string): boolean | undefined {
+  if (expectedDraft.startsWith('/')) return undefined;
   const bar = barFrame(view);
-  if (!bar) return expectedDraft.startsWith('/') ? false : undefined;
-  if (!expectedDraft.startsWith('/') && bar.foot - composerTop(view.rows, bar.foot, bar.gutter) <= 4) return undefined;
+  if (!bar || bar.foot - composerTop(view.rows, bar.foot, bar.gutter) <= 4) return undefined;
   return readiness({ ...view, expectedDraft }, true) === 'ready';
 }

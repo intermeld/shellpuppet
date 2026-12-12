@@ -1606,7 +1606,7 @@ export class Session implements WaitTarget {
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on' ||
-            (submitMode === 'auto' && result.submitApplied && submit?.matchBox !== undefined && /[\r\n]/u.test(data)),
+            (submitMode === 'auto' && result.submitApplied && /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
             humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
@@ -1683,15 +1683,16 @@ export class Session implements WaitTarget {
     return module.programs.some(pattern => pattern === program || module.matchesProgram?.(pattern, program) === true);
   }
 
-  private agentOwnsInput(module: AgentModule, screen: string): boolean {
-    return this.agentInterfaceVisible(module) || this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
+  private agentOwnsInput(module: AgentModule, screen: string, includeBox: boolean): boolean {
+    return this.agentInterfaceVisible(module, includeBox) || this.answerablePrompt(screen, Date.now(), undefined, false) !== null;
   }
 
-  private agentInterfaceVisible(module: AgentModule): boolean {
+  private agentInterfaceVisible(module: AgentModule, includeBox: boolean): boolean {
     // Unix exposes the foreground child. ConPTY exposes the terminal name.
     if (this.agentProgramMatches(module, this.command) ||
       (this.platform !== 'win32' && this.agentProgramMatches(module, this.pty.process))) return true;
     const view = this.nudgeView();
+    if (includeBox && module.input?.submit?.boxVisible?.(view)) return true;
     return module.input?.composerVisible?.(view) ?? framedComposerVisible(module.reading, view);
   }
 
@@ -2447,12 +2448,18 @@ export class Session implements WaitTarget {
     return visible;
   }
 
+  /** Slash-prefixed input keeps the ordinary composer, paste framing and guarded retry. */
+  private plainTextBoxReader(body: string) {
+    return body.startsWith('/') ? undefined : this.agentModule?.input?.submit?.matchBox;
+  }
+
   /** The exact draft or a new, length-matched paste placeholder. */
   private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true): boolean | 'box' {
     const submit = this.agentModule?.input?.submit;
-    if (direct && submit?.matchBox) {
+    const readBox = direct ? this.plainTextBoxReader(body) : undefined;
+    if (readBox) {
       const view = this.nudgeView();
-      const exact = submit.matchBox(view, body, placeholdersBefore);
+      const exact = readBox(view, body, placeholdersBefore);
       if (exact !== undefined) {
         if (!exact || this.renderer.hasPendingWrites) return false;
         const verdict = nudgeVerdict(this.agentModule,
@@ -2584,7 +2591,8 @@ export class Session implements WaitTarget {
     const { screen, lines } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd);
+    const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
+    const settledBefore = this.pasteBaselineSettled() && (nudge || data.startsWith('/') || performance.now() >= this.pasteWindowEnd);
     if (!terminalReport) {
       this.lastInputAt = Date.now();
       this.inputVersion++;
@@ -2600,7 +2608,7 @@ export class Session implements WaitTarget {
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
-      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen) :
+      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen, matchBox !== undefined) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
       const echo = explicitModule && currentBefore && !readableComposer ? this.shellInputEcho(body) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
@@ -2618,7 +2626,7 @@ export class Session implements WaitTarget {
         (nudge || (readableComposer && this.pendingComposerVerdict().ready));
       const outputBeforeBody = this.outputVersion;
       const bodyInputVersion = this.inputVersion;
-      const readBox = !nudge && readableComposer ? submit?.matchBox : undefined;
+      const readBox = readableComposer ? matchBox : undefined;
       const boxBefore = readBox?.(this.nudgeView(), body, null);
       let acceptedChars = 0;
       let bodyComplete = false;
@@ -2656,7 +2664,7 @@ export class Session implements WaitTarget {
             if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
             // An independent repaint or a foreground agent needs its own draft proof.
             const state = shellEcho?.read();
-            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule)) break;
+            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, matchBox !== undefined)) break;
             // A prediction can still give way to the exact body before the deadline.
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {

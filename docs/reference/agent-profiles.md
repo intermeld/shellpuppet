@@ -206,13 +206,10 @@ placeholder's ink. Claude Code also offers a suggested next prompt in that
 same dim ink, so a Claude Code composer whose words are all dim counts as
 empty; words in typed ink are a draft. Claude Code, Qoder CLI and Muse Code read a
 draft that continues on later rows and stop at the frame. Codex 0.174.0
-draws full-width grey rules above and below its input box. Typing with submit
-checks the entire box and the cursor on its last row. To submit a slash
-command, ShellPuppet needs the styled Codex welcome heading above the menu.
-It checks every row down to the input for exactly one highlighted choice
-matching the whole draft, including across blank rows and wrapped descriptions.
-If the heading has scrolled away, a person can press Enter.
-A long paste can appear as
+draws full-width grey rules above and below its input box. For plain text,
+typing with submit checks the entire box and the cursor on its last row.
+Drafts beginning with `/` use the ordinary composer checks in both Codex
+layouts. A long plain-text paste can appear as
 a single coloured placeholder giving its character count. ShellPuppet waits
 for the new placeholder to settle and sends Enter once. The older unframed
 composer ends at its shortcuts hint or model status. Before sending Enter
@@ -251,13 +248,9 @@ The agent decides when to read its queue. The wake-up only choice
 
 OpenCode reads the Build or Plan composer up to its right edge, including when
 the standard sidebar shares those rows. In OpenCode 2.4.5, a path in a typed
-prompt can wrap after a slash, backslash or hyphen when the next part would
-overflow. Its slash menu shares the input box's left border. ShellPuppet
-reads from the visible bottom row of the welcome logo down to the editor,
-including blank rows. It sends Enter only when the default menu colours
-show one selected command that matches the typed command exactly. If the
-menu covers the logo or the viewport clips it, a person can press Enter.
-Its long-paste label gives only a line count, so it cannot confirm
+plain-text prompt can wrap after a slash, backslash or hyphen when the next
+part would overflow. Drafts beginning with `/` use OpenCode's ordinary
+composer checks. Its long-paste label gives only a line count, so it cannot confirm
 the character count. On the welcome screen, the entire
 `Ask anything… "<suggestion>"` hint must use the default grey (`#808080`).
 A theme that changes the hint colour keeps the welcome nudge waiting. A custom theme

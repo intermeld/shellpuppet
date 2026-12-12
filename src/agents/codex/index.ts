@@ -8,9 +8,9 @@ import { submittingText } from '../input.js';
 
 export const codex: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts,
-  input: { composerVisible: view => boxVisible(view) || composerVisible(view), submit: { key: '\r', auto: true, delayMs: 150, perCharacterMs: 3,
+  input: { composerVisible, submit: { key: '\r', auto: true, delayMs: 150, perCharacterMs: 3,
     quietMs: 350, settleMs: 800, maxWaitMs: 5_000,
-    pastePlaceholder, matchBox,
+    pastePlaceholder, boxVisible, matchBox,
     pastePlaceholderBody: draftRepertoire,
     matches: submittingText } },
   readiness: { readyText: ['Ask Codex'] },
