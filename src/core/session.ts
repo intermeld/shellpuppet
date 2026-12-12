@@ -85,12 +85,18 @@ type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pe
 
 interface MailNudge {
   /** Recheck the selected parent notices before typing or submitting this line. */
-  current?: () => boolean;
+  current?: (() => boolean) & { ids?: readonly string[] };
   finished?: (scope?: 'any' | 'all') => boolean;
   report?: (event: MailEvent, queued: boolean, reason?: string) => void;
   line: string;
   ids: string[];
 }
+function collectBatchIds(batch: MailNudge | null | undefined, held: Set<string>): void {
+  if (!batch) return;
+  for (const id of batch.ids) held.add(id);
+  for (const id of batch.current?.ids ?? []) held.add(id);
+}
+
 interface MailAttempt extends MailNudge {
   expiresAt: number;
   typedAtOutput: number;
@@ -651,6 +657,8 @@ function resolveExecutable(command: string, platform: NodeJS.Platform, cwd: stri
 export interface SessionDeps {
   /** Windows console ownership probe override for isolated PTY tests. */
   powerShellInputOwner?: typeof powerShellInputOwner;
+  /** Shared with the manager until each queued mail operation settles, even after session removal. */
+  activeMailIds?: Set<ReadonlySet<string>>;
   /** Pending-body quiet period override for tests. */
   pendingNudgeSettleMs?: number;
   /** Identity allocated by the daemon for this session. */
@@ -997,6 +1005,7 @@ export class Session implements WaitTarget {
   private releasedMailBody?: Pick<MailAttempt, 'line' | 'editRevision' | 'ptyWriteRevision'>;
   /** An observed inbox read survives editor cleanup until the serial delivery callback runs. */
   private inboxReceipt?: { attempt: MailAttempt; ids: Set<string>; readDuringPaste?: ReadonlySet<string> };
+  private readonly activeMailIds?: SessionDeps['activeMailIds'];
   private confirmedMailVersion = 0;
   /** Non-empty input from a person or nudge, excluding terminal reports. */
   private promptInputRevision = 0;
@@ -1099,6 +1108,7 @@ export class Session implements WaitTarget {
     this.treeKiller = deps.treeKiller ?? taskkillTrees;
     this.endConsoleHost = deps.queueConsoleHostEnd ?? queueConsoleHostEnd;
     this.registerConsoleHost = deps.registerConsoleHostWindow ?? registerConsoleHostWindow;
+    this.activeMailIds = deps.activeMailIds;
     this.spawnPty = deps.spawn;
     this.pidWaitMs = deps.pidWaitMs ?? PROGRAM_PID_WAIT_MS;
     this.pendingNudgeSettleMs = deps.pendingNudgeSettleMs ?? 30_000;
@@ -1837,6 +1847,13 @@ export class Session implements WaitTarget {
       ...(readDuringPaste?.size && { readDuringPaste }) };
   }
 
+  collectMailIds(held: Set<string>): void {
+    collectBatchIds(this.unconfirmedNudge, held);
+    collectBatchIds(this.expiredMail, held);
+    collectBatchIds(this.lastMail, held);
+    collectBatchIds(this.inboxReceipt?.attempt, held);
+  }
+
   get hasUnconfirmedMail(): boolean {
     const attempt = this.unconfirmedNudge;
     return !!this.inboxReceipt || (attempt !== undefined && (!!firstIdleTurn(attempt) ||
@@ -2007,6 +2024,10 @@ export class Session implements WaitTarget {
       if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason });
     }
     if (this.mailSlotTimedOut) return Promise.resolve({ outcome: 'wait', reason: 'input-queue' });
+    // The input queue and a resumed attempt can outlive the inbox entries.
+    const heldIds = new Set<string>();
+    collectBatchIds(batch, heldIds);
+    this.activeMailIds?.add(heldIds);
     const confirmed = this.confirmedMailVersion;
     let abandoned = false;
     let timer: NodeJS.Timeout;
@@ -2026,6 +2047,7 @@ export class Session implements WaitTarget {
       // A schedule and a mail scan can both select the same waiting IDs. If an
       // earlier slot confirmed mail, let the scheduler select a fresh batch.
       if (confirmed !== this.confirmedMailVersion) return { outcome: 'wait' };
+      this.collectMailIds(heldIds);
       let result: MailNudgeResult;
       // A resumed delivery counts only the input it writes in this slot.
       const input = { acceptedChars: 0 };
@@ -2046,7 +2068,8 @@ export class Session implements WaitTarget {
       if (result.outcome === 'wait' && result.reason === 'other-input-arrived') result.acceptedChars = input.acceptedChars;
       return result;
     });
-    this.writeChain = run.then(() => { this.submissionsQueued--; }, () => { this.submissionsQueued--; });
+    const finish = () => { this.submissionsQueued--; this.activeMailIds?.delete(heldIds); };
+    this.writeChain = run.then(finish, finish);
     return Promise.race([run, waitingForSlot]);
   }
 

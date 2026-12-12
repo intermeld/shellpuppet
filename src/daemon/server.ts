@@ -103,7 +103,9 @@ import {
 } from './screenshot.js';
 import type { ViewerLaunchConfig } from './viewerLauncher.js';
 import type { Auditor } from './audit.js';
-import { SessionIds, SessionIdUnavailableError } from './sessionIds.js';
+import { MessageIds } from './messageIds.js';
+import { IdUnavailableError } from './idSequence.js';
+import { SessionIds } from './sessionIds.js';
 import {
   claimDaemonState,
   hasRestartEvidence,
@@ -310,6 +312,8 @@ export interface DaemonOptions {
   home: string;
   logger: Logger;
   messaging?: MessagingConfig;
+  /** Internal wrap boundary for mailbox tests. */
+  messageIdLimit?: number;
   startedWrapped?: boolean;
   /** Release the pending Windows process after discovery, before any client can use it. */
   afterPublish?: () => Promise<void>;
@@ -698,6 +702,7 @@ export class Daemon {
   private readonly tokens = new TokenStore();
   private readonly manager: SessionManager;
   private sessionIds?: SessionIds;
+  private messageIds?: MessageIds;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
   private typedNudge?: { id: string; done: Promise<'sent' | 'wait' | 'done'> };
@@ -1067,7 +1072,7 @@ export class Daemon {
     );
     this.server = http.createServer((req, res) => {
       readingContext.run(this.readings, () => this.handleRequest(req, res)).catch((error: unknown) => {
-        if (error instanceof SessionIdUnavailableError) {
+        if (error instanceof IdUnavailableError) {
           json(res, 503, { error: error.message });
           return;
         }
@@ -1223,7 +1228,23 @@ export class Daemon {
     } catch (error) { this.configPermissions?.close(); this.configWatcher?.stop(); throw error; }
   }
 
+  private allocateMessageId(): string {
+    if (!this.messageIds) throw new IdUnavailableError('The daemon is starting. Retry the send.');
+    if (!this.messageIds.ready) {
+      // Parent notices send synchronously and retry on their existing timer.
+      void this.messageIds.recover().catch((error: unknown) => this.logger.warn('Message id recovery pending.', { error: String(error) }));
+    }
+    return this.messageIds.next(() => {
+      const held = this.mailbox.heldMessageIds();
+      this.manager.collectMailIds(held);
+      this.mailboxFeeds.collectMailIds(held);
+      this.notices.collectMailIds(held);
+      return held;
+    });
+  }
+
   private async startInHome(): Promise<{ port: number; token: string }> {
+    this.mailbox.useIdAllocator(() => this.allocateMessageId());
     const { diagnostics, newAuditPlaceholder } = await this.prepareConfig();
     // Defer to an incumbent that is running, even one too busy to answer its
     // health check; clear a record whose daemon has gone (design §2.3).
@@ -1310,8 +1331,13 @@ export class Daemon {
       this.publishedState = state;
       this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
+      this.messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
+        { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' }, this.options.messageIdLimit);
+      try { await this.messageIds.recover(); } catch (error) {
+        this.logger.warn('Message id recovery pending.', { error: String(error) });
+      }
       try { await this.sessionIds.recover(); } catch (error) {
-        if (!(error instanceof SessionIdUnavailableError)) throw error;
+        if (!(error instanceof IdUnavailableError)) throw error;
         // A locked snapshot must not withhold the dashboard or restart recovery.
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
@@ -2628,7 +2654,7 @@ export class Daemon {
       session = (this.options.dashboardSessionFactory ?? ((value) => this.manager.create(value)))(options);
     } catch (error) {
       if (this.refuseStartForHomeError(res, error)) return;
-      if (error instanceof SessionIdUnavailableError) throw error;
+      if (error instanceof IdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         this.auditDashboardRefusal(req, 'policy', launcher?.name);
         json(res, 403, { error: error.message });
@@ -3360,19 +3386,19 @@ export class Daemon {
     const waiting = this.mailbox.waitingNudges(id, 'channel');
     if (!waiting.length) return 'done';
     const { ids, line } = buildNudgeBatch(waiting);
-    const current = waiting.some(entry => entry.notice) ? this.mailbox.noticeNudgeGuard(id) : () => true;
-    if (!current()) return this.recordNudgeHold(id, 'notice-changed');
+    const guard = waiting.some(entry => entry.notice) ? this.mailbox.noticeNudgeGuard(id) : undefined;
+    if (guard?.() === false) return this.recordNudgeHold(id, 'notice-changed');
     this.audit.record('daemon', 'nudge-channel-pending', id, { messageIds: ids, count: ids.length });
     this.mailbox.assignNudge(ids, 'channel');
     const refund = reserve();
     const outcome = await this.mailboxFeeds.write(id, line, () => {
-      if (!current()) {
+      if (guard?.() === false) {
         this.audit.record('daemon', 'nudge-pending-stale', id, { messageIds: ids, count: ids.length, channel: true });
       }
       // Reads or withdrawals during the offer can settle individual members of a batch.
       const confirmed = this.mailbox.markNudged(ids);
       if (confirmed.length) this.audit.record('daemon', 'nudge', id, { messageIds: confirmed, count: confirmed.length, channel: true });
-    });
+    }, [...ids, ...(guard?.ids ?? [])]);
     if (outcome !== 'confirmed') {
       if (outcome === 'not-sent') {
         this.mailbox.assignNudge(ids, undefined);
@@ -3697,16 +3723,23 @@ export class Daemon {
     }
     if (req.method === 'POST' && route === undefined) {
       const body = await readBody(req);
-      if (claimId === caller) {
-        this.lapseIdleClaims();
-        if (this.presentedClaim(req).refused) {
-          json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim }); return;
+      const send = () => {
+        if (claimId === caller) {
+          this.lapseIdleClaims();
+          if (this.presentedClaim(req).refused) {
+            json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim }); return;
+          }
         }
+        const earlier = this.sessionIds?.earlierRunError(body['to']);
+        if (earlier) { json(res, 404, { error: earlier }); return; }
+        const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
+        json(res, 201, result);
+      };
+      try { send(); } catch (error) {
+        if (!(error instanceof IdUnavailableError) || !this.messageIds || this.messageIds.ready) throw error;
+        await this.messageIds.recover();
+        send();
       }
-      const earlier = this.sessionIds?.earlierRunError(body['to']);
-      if (earlier) { json(res, 404, { error: earlier }); return; }
-      const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
-      json(res, 201, result);
       return;
     }
     if (req.method === 'GET' && route === 'inbox') {
@@ -4780,7 +4813,7 @@ export class Daemon {
   }
 
   private async recoverSessionIds(res: http.ServerResponse): Promise<boolean> {
-    if (!this.sessionIds) throw new SessionIdUnavailableError('The daemon is starting. Retry the session start.');
+    if (!this.sessionIds) throw new IdUnavailableError('The daemon is starting. Retry the session start.');
     try { await this.sessionIds.recover(); return true; }
     catch (error) {
       if (this.refuseStartForHomeError(res, error)) return false;
@@ -4877,7 +4910,7 @@ export class Daemon {
       session = this.manager.create(options);
     } catch (error) {
       if (this.refuseStartForHomeError(res, error)) return;
-      if (error instanceof SessionIdUnavailableError) throw error;
+      if (error instanceof IdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         json(res, 403, { error: error.message });
         return;

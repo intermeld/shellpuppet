@@ -500,8 +500,26 @@ message whom, and a clock.
   at most 2,000 messages and 8 MiB of text are retained; the oldest
   not-delivered messages go first, then withdrawn notices, then read messages. Waiting and
   nudged messages for live recipients are never evicted.
-- **Memory only.** Messages live in memory; a daemon restart clears every
-  mailbox.
+- **Message ids.** A restart clears every mailbox. Message ids keep counting
+  in the same ShellPuppet home. Before publication the daemon reserves the
+  number in `message-sequence.json`, then in `message-sequence.backup.json`,
+  using the same private, durable writes as session ids. Separate files
+  allow the message sequence to wrap independently of the session sequence.
+  An interrupted reservation can leave a gap. From the first wrap onwards
+  each copy also records the wrap count as a decimal string. On restart the
+  daemon takes the newest valid reservation by wrap count, then by message
+  number, and repairs the other copy.
+- With both copies missing or invalid, the daemon uses the highest supported
+  `messageId` or member of `messageIds` in the metadata of surviving plain
+  audit records. The session id recovery rules for archives, line lengths
+  and warnings apply. Missing history or rolling back both copies can allow
+  reuse of an earlier id.
+- After `m4294967295` the search continues at `m1`. It skips ids held by
+  mailbox history, pending reads, typed nudges, channel offers and parent
+  notice audit retries. If every id is held, the send can be retried after
+  space becomes available. Inbox, outbox and nudge selection retain send
+  order across the wrap. A private per-run send order breaks ties in the
+  unread age list.
 - **The nudge.** The daemon types fixed wording with the message ID, the
   sender and how to read the mailbox. The line lists up to three entries, with the
   child and kind for parent notices. The inbox gives the full details.
