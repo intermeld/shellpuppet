@@ -492,7 +492,10 @@ message whom, and a clock.
   Enter and the same body in the framed editor, with the cursor at its end.
   Backspace removes one proved suffix character. Each further edit requires a
   repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
-  per visual row clears the draft. An empty repaint allows fresh delivery.
+  removes a visual row. Before another Ctrl+U, a later scan must see a new
+  frame with the caret at the end of a strictly shorter, exact prefix of the
+  original body and verify that input ownership still holds. Restored peer
+  nudges use the same check. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
   editor alone. Ten minutes after expiry, the next scan records `nudge-released`
   and forgets the old attempt. Waiting messages keep their ordinary delivery

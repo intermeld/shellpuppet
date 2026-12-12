@@ -1,7 +1,7 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import type { NudgeReadiness, NudgeView } from '../types.js';
+import type { NudgeReadiness, NudgeView, RetainedDraftEdit } from '../types.js';
 import { reading } from './reading.js';
 import { framedComposerVisible } from '../input.js';
 
@@ -39,8 +39,8 @@ function queueFooter(rows: readonly StyledLine[]): boolean {
     (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
 }
 
-/** Backspace joins the final newline. Ctrl+U then kills one visual row per key. */
-export function retainedDraft(view: NudgeView, line: string): { suffixLength: number; erase: string } | undefined {
+/** Backspace joins the final newline. Ctrl+U then kills one proved visual row per scan. */
+export function retainedDraft(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined {
   const { styled, cursor } = view;
   if (!cursor || !styled) return;
   const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
@@ -59,7 +59,25 @@ export function retainedDraft(view: NudgeView, line: string): { suffixLength: nu
   const visible = tail.text.replace(/\p{Default_Ignorable_Code_Point}$/u, '');
   const invisible = visible !== tail.text;
   const newline = last > first && cursor.x === 2 && (visible === '' || visible === '  ');
-  if (!newline && cursor.x !== stringWidth(visible)) return;
+  const tailWidth = stringWidth(visible);
+  if (!newline && (cursor.x < tailWidth || (previous?.key !== '\x15' && cursor.x !== tailWidth))) return;
+  if (previous?.key === '\x15') {
+    if (invisible || newline) return;
+    // Word wrap can hide a separator on earlier rows. The text at the caret
+    // locates candidate ends in the original body. Prove the entire framed
+    // composer for a candidate, including any spaces up to the cursor.
+    const atCaret = cursorTail(visible, cursor.x);
+    const end = first === last ? atCaret.replace(/^❯[ \u00a0]?/u, '') : atCaret.replace(/^ {2}/u, '');
+    if (!end) return;
+    for (let at = line.indexOf(end); at >= 0; at = line.indexOf(end, at + 1)) {
+      const length = at + end.length;
+      if (length >= previous.bodyLength) break;
+      if (readiness({ ...view, expectedDraft: line.slice(0, length) }) === 'ready') {
+        return { key: '\x15', bodyLength: length };
+      }
+    }
+    return;
+  }
   const body = [...styled];
   if (newline) body.splice(last, 1);
   else if (invisible) body[last] = { ...tail, text: visible };
@@ -67,7 +85,8 @@ export function retainedDraft(view: NudgeView, line: string): { suffixLength: nu
     cursor: newline ? undefined : cursor };
   if (readiness(proof) !== 'ready') return;
   const suffixLength = Number(invisible) + Number(newline);
-  return { suffixLength, erase: suffixLength ? '\x7f' : '\x15'.repeat(last - first + 1) };
+  if (!suffixLength) return { key: '\x15', bodyLength: line.length };
+  if (!previous || suffixLength < previous.suffixLength) return { key: '\x7f', suffixLength };
 }
 
 export function activeUsageLimit(view: NudgeView): boolean {
