@@ -364,6 +364,12 @@ export class ParentNotices {
     this.appendAudit(key, child, fields);
   }
 
+  collectMailIds(held: Set<string>): void {
+    for (const { fields } of this.pendingAudits.values()) {
+      if (typeof fields.messageId === 'string') held.add(fields.messageId);
+    }
+  }
+
   auditMessage(id: string, child: string, fields: Record<string, unknown> & { outcome: 'accepted' | 'withdrawn' }): void {
     this.appendAudit(id + '/' + fields.outcome, child, { ...fields, messageId: id });
   }

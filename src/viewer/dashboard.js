@@ -118,6 +118,7 @@
     }
     messagesFilter.value = messageFilter;
     if (messagesFilter.value !== messageFilter) messageFilter = '';
+    // History arrives in send order. Show the newest send first on a time tie.
     const filtered = messageEntries.filter((entry) => {
       if (!messageFilter) return true;
       if (messageFilter.startsWith('session:')) {
@@ -127,7 +128,7 @@
       const group = messageGroups.find((item) => item.group === messageFilter.slice(6));
       return group?.members.includes(entry.from.name) || group?.members.includes(entry.to.name) ||
         group?.roles?.includes(entry.from.role) || group?.roles?.includes(panes.get(entry.to.id)?.summary.role);
-    }).sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
+    }).reverse().sort((a, b) => b.time - a.time);
     messagesOff.hidden = messagingEnabled;
     messagesEmpty.hidden = !messagingEnabled || filtered.length > 0;
     messagesContent.hidden = filtered.length === 0;

@@ -13,6 +13,7 @@ type ChannelGap = { until: number; reason: 'profile-start' | 'feed-closed' | 'wr
 
 /** An outside feed starts anonymous. Only a successful claim creation can bind it. */
 export class MailboxFeeds {
+  private readonly offers = new Set<readonly string[]>();
   private readonly unbound = new Map<string, Feed>();
   private readonly bound = new Map<string, Feed>();
   private readonly gaps = new Map<string, ChannelGap>();
@@ -98,15 +99,21 @@ export class MailboxFeeds {
     return gap?.reason;
   }
 
+  collectMailIds(held: Set<string>): void {
+    for (const ids of this.offers) for (const id of ids) held.add(id);
+  }
+
   /** Only this socket can confirm its outstanding write. */
-  write(id: string, content: string, confirmed: () => void): Promise<'confirmed' | 'unknown' | 'not-sent'> {
+  write(id: string, content: string, confirmed: () => void, heldIds: readonly string[]): Promise<'confirmed' | 'unknown' | 'not-sent'> {
     const feed = this.bound.get(id);
     if (!feed?.channel || feed.socket.readyState !== feed.socket.OPEN) return Promise.resolve('not-sent');
     const ws = feed.socket;
     const delivery = randomUUID();
+    this.offers.add(heldIds);
     return new Promise(resolve => {
       let finished = false;
       const cleanup = () => {
+        this.offers.delete(heldIds);
         finished = true;
         clearTimeout(timer);
         ws.off('message', receive);
@@ -115,8 +122,7 @@ export class MailboxFeeds {
       const closed = () => { cleanup(); resolve('unknown'); };
       const receive = (data: Buffer, binary: boolean) => {
         if (binary || data.toString() !== delivery || this.bound.get(id) !== feed || ws.readyState !== ws.OPEN) return;
-        cleanup();
-        confirmed();
+        try { confirmed(); } finally { cleanup(); }
         if (!feed.channel) {
           feed.channel = true;
           this.gaps.delete(id);

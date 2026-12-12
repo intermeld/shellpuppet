@@ -13,8 +13,9 @@ import type { TestDaemon } from './helpers.js';
 
 type Fixture = TestDaemon & { urls: string[]; mailbox: Mailbox };
 const running: Fixture[] = [];
-async function fixture(enabled = true, members?: string[]): Promise<Fixture> {
+async function fixture(enabled = true, members?: string[], previousMessage?: number): Promise<Fixture> {
   const home = makeTempHome('dash-messages-');
+  if (previousMessage !== undefined) fs.writeFileSync(path.join(home, 'message-sequence.json'), String(previousMessage));
   const urls: string[] = [];
   const daemon = await startTestDaemon({
     home, audit: createAuditor(home),
@@ -76,19 +77,22 @@ function addPeers(daemon: Fixture): void {
 }
 
 describe('dashboard message access', () => {
-  it('labels a member claim as outside in the Messages view', async (context) => {
+  it('labels an outside claim and lists equal-time messages newest first across a wrap', async (context) => {
     const browser = await findBrowser();
     if (!browser) { context.skip(); return; }
-    const daemon = await fixture();
+    const daemon = await fixture(true, undefined, 4294967294);
     daemon.mailbox.register({ kind: 'session', id: 's1', name: 'beta' });
     const claim = daemon.mailbox.claim('alpha');
-    daemon.mailbox.send(claim.claimId, 'beta', 'hello');
+    const time = Date.now();
+    daemon.mailbox.send(claim.claimId, 'beta', 'first', time);
+    daemon.mailbox.send(claim.claimId, 'beta', 'second', time);
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
       drive: true, timeoutMs: 60_000,
       probe: `(() => { if (document.getElementById('messages-view').hidden) document.getElementById('messages-toggle')?.click();
-        const row = document.querySelector('#messages-list button');
+        const rows = [...document.querySelectorAll('#messages-list button')];
         const options = [...document.querySelectorAll('#messages-filter option')].map(item => item.textContent);
-        return row?.textContent.includes('alpha (outside claim)') &&
+        return rows.map(row => row.dataset.messageId).join(',') === 'm1,m4294967295' &&
+          rows[0]?.textContent.includes('alpha (outside claim)') &&
           options.some(label => label.includes('alpha (outside claim)')) || null; })()`,
     });
     expect(shot.probe).toBe(true);
