@@ -19,6 +19,7 @@ import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { powerShellInputOwner } from './powerShellInputOwner.js';
+import { acquireProcessNameReader } from './windowsProcessName.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource, RetainedDraftEdit } from '../agents/types.js';
@@ -897,6 +898,7 @@ export class Session implements WaitTarget {
   private readonly logger: Logger;
   private readonly platform: NodeJS.Platform;
   private readonly powerShellOwner?: (deadline: number, knownShell?: number, beforeSnapshot?: () => void) => Promise<number | undefined>;
+  private processNames?: ReturnType<typeof acquireProcessNameReader>;
   private readonly endConsoleHost: (item: QueuedConsoleHost) => void;
   private readonly registerConsoleHost: (id: string, window: SpawnWindow, platform: NodeJS.Platform) => void;
   private readonly spawnPty: SessionDeps['spawn'];
@@ -1056,7 +1058,7 @@ export class Session implements WaitTarget {
     if (this.platform === 'win32' && POWERSHELL_PROGRAMS.has(shell)) {
       const probe = deps.powerShellInputOwner ?? powerShellInputOwner;
       this.powerShellOwner = (deadline, knownShell, beforeSnapshot) => probe(this.pty.pid, shell, options.shell ?? true,
-        deadline, this.submitGuard?.signal, knownShell, beforeSnapshot);
+        deadline, this.submitGuard?.signal, knownShell, beforeSnapshot, this.processNames?.read);
     }
     this.treeKiller = deps.treeKiller ?? taskkillTrees;
     this.endConsoleHost = deps.queueConsoleHostEnd ?? queueConsoleHostEnd;
@@ -1214,6 +1216,8 @@ export class Session implements WaitTarget {
 
     this.stallPtyCols = this.pty.cols;
     this.stallPtyRows = this.pty.rows;
+    const warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
+      this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
     this.pty.onData((data) => {
       if (this.exitedFlag || this.isKilled) return;
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
@@ -1256,7 +1260,14 @@ export class Session implements WaitTarget {
       // holds, so the snapshot cost stops at the first visible character.
       if (!this.painted) {
         void rendered.then(() => {
-          if (!this.exitedFlag && !this.isKilled && !this.painted && this.renderer.snapshot().screen !== '') this.painted = true;
+          if (this.exitedFlag || this.isKilled || this.painted || this.renderer.snapshot().screen === '') return;
+          this.painted = true;
+          if (warmProcessNames) {
+            try {
+              this.processNames = acquireProcessNameReader();
+              this.onExit(this.processNames.release);
+            } catch { /* The one-shot PID lookup remains available. */ }
+          }
         });
       }
       this.lastChange = Date.now();
@@ -3594,6 +3605,7 @@ export class Session implements WaitTarget {
   }
 
   private async killOnce(): Promise<void> {
+    this.processNames?.release();
     this.expireMail('session-ended');
     this.clearStallTimer();
     this.publishStall(undefined);

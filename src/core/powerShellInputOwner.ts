@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { windowsPowerShellInspector, type ReadProcessName } from './windowsProcessName.js';
 
 const require = createRequire(import.meta.url);
 const run = promisify(execFile);
@@ -30,9 +31,14 @@ async function consoleClients(root: number, deadline: number, signal?: AbortSign
 /** Take the candidate PID before typing. On confirmation, identify a wrapped
  * executable and take a fresh console snapshot after that lookup. */
 export async function powerShellInputOwner(root: number, shell: string, wrapped: boolean,
-  deadline: number, signal?: AbortSignal, knownShell?: number, beforeSnapshot?: () => void): Promise<number | undefined> {
+  deadline: number, signal?: AbortSignal, knownShell?: number, beforeSnapshot?: () => void,
+  readName?: ReadProcessName): Promise<number | undefined> {
   try {
-    if (wrapped && knownShell !== undefined && !await isShellProcess(knownShell, shell, deadline, signal)) return undefined;
+    if (wrapped && knownShell !== undefined) {
+      const name = await readName?.(knownShell, deadline, signal);
+      const identified = name === undefined ? await isShellProcess(knownShell, shell, deadline, signal) : name === shell;
+      if (!identified) return undefined;
+    }
     beforeSnapshot?.();
     const clients = await consoleClients(root, deadline, signal);
     if (!clients.includes(root) || clients.length !== (wrapped ? 2 : 1)) return undefined;
@@ -70,11 +76,8 @@ async function isShellProcess(pid: number, shell: string, deadline: number, sign
     if (timeout <= 0 || signal?.aborted) return false;
   }
   // Both inspectors resolve independently of the session's PATH, cwd and profile.
-  const modern = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
-  const legacy = join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const inspector = existsSync(modern) ? modern : legacy;
   const script = `[Console]::Write([Diagnostics.Process]::GetProcessById(${String(pid)}).ProcessName)`;
-  const { stdout } = await run(inspector, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+  const { stdout } = await run(windowsPowerShellInspector(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
     { windowsHide: true, encoding: 'utf8', timeout, signal });
   return stdout.trim().toLowerCase() === shell;
 }

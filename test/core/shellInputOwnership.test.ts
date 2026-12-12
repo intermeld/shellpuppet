@@ -1,13 +1,37 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { queriedProcessImage, type powerShellInputOwner } from '../../src/core/powerShellInputOwner.js';
+import { acquireProcessNameReader } from '../../src/core/windowsProcessName.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 
 const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const sessions: Session[] = [];
+
+it.runIf(process.platform === 'win32')('shares the Windows image reader while keeping timed-out and cancelled requests separate', async () => {
+  const first = acquireProcessNameReader();
+  const second = acquireProcessNameReader();
+  const deadline = performance.now() + 10_000;
+  const image = basename(process.execPath).replace(/\.exe$/iu, '').toLowerCase();
+  try {
+    const abort = new AbortController();
+    const cancelled = first.read(process.pid, deadline, abort.signal);
+    abort.abort();
+    expect(await cancelled).toBeUndefined();
+    expect(await first.read(process.pid, performance.now() - 1)).toBeUndefined();
+    const [current, missing] = await Promise.all([first.read(process.pid, deadline), second.read(2147483647, deadline)]);
+    expect(current).toBe(image);
+    expect(missing).toBe('');
+    first.release();
+    expect(await first.read(process.pid, deadline)).toBeUndefined();
+    expect(await second.read(process.pid, deadline)).toBe(image);
+  } finally {
+    first.release();
+    second.release();
+  }
+}, 15_000);
 
 it('reads the complete image for the requested Windows console PID', () => {
   const query = (row: string) => queriedProcessImage('USERNAME  SESSIONNAME  ID  PID  IMAGE\r\n' + row + '\r\n', 4056);
