@@ -79,7 +79,7 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
       !/^\s*[─━═]{2,}$/.test(text) &&
       !/^ {2}\S[^·]* · [^·]+ · [^·]+ · Launch overrides$/u.test(text);
   })) return null;
-  reportRegion(options, question.index, optionRows[optionRows.length - 1]!, 'chooser');
+  reportRegion(options, question.index, optionRows[optionRows.length - 1]!, 'muse', [question.index, question.index]);
   return {
     question: question.text,
     notice: { kind: 'permission' },

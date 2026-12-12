@@ -751,29 +751,40 @@ and authorised chair profiles may start independently.
 The final native start registers its mailbox and reconciles the current
 answerable prompt and settled stall before the first public feed entry.
 The transition inserts ordinary mail or records its disposition. The list
-and mail share a monotonic reporting age. The detector owns the private
-decision identity. A different detector signature starts a new episode even
-when the private fields agree. With the same signature, the daemon compares
-the question, request and ordered choices inside the recognised prompt.
-OpenCode and MiMo permission buttons close the request. An addressed repaint
-can leave xterm's soft-wrap flag on a hard break. Prompt readers keep that
-boundary unless the renderer observed forward output on a clean screen.
-A freshly drawn panel gutter also starts a new row.
-OpenCode can draw a command newline and an application wrap with identical
-cells. If a resize changes such a boundary, the parent gets a new first
-notice. This also applies to a break inside a path.
-Claude Code's folder question includes the workspace and its wrapped explanation.
-Unbounded choosers and custom dialog rules retain visible context that can name
-the target. Recorded soft wraps preserve the characters written at the break,
-including Unicode spaces. A repaint or resize of the same decision keeps its age.
-A recognised permission is labelled `permission`. Other answerable prompts carry the neutral kind `prompt`.
-Grok's framed approval compares its headline, command and choices across repaints.
-The elapsed time above it and the status beneath its closing bar belong to the surrounding display.
-When the controls advertise Ctrl+F, that key can fold or unfold the same command.
-A reveal based on a matching prefix keeps the episode only after an accepted view key
-or a confirmed resize since the last observation, or when the full command was
-already seen and agrees. A conflicting operand starts a new episode even after Ctrl+F.
-Hermes' approval clock sits below its decision box.
+and mail share a monotonic reporting age. The detector records the private decision from the
+painted cells before producing display labels. The identity includes the
+ordered fields, their physical row boundaries and every written character,
+including leading, internal, trailing and Unicode spaces. Only a recognised
+control cell can represent focus. An unclassified row is literal data.
+
+| Prompt family | Prose fields | Fields with significant hard breaks |
+| --- | --- | --- |
+| Generic choosers, including Codex and Qoder row shapes | The identified question row | Options, targets, key hints in labels and unclassified context. Single-line confirmation tails retain their complete context literally. |
+| Custom dialogs | The row matched by the title rule | The request, choices and visible context, including targets above the title or below the choices |
+| Claude Code | The identified trust question and its explanation after the workspace path. Other choosers use the generic rule. | The workspace path, all of its rows and all options |
+| OpenCode | The permission title or the question above the numbered menu divider | The complete permission request, buttons, numbered answers and their continuation or description rows |
+| MiMo Code | OpenCode panel questions and a clack step's own headline | Logged workspace and target rows, unknown clack continuations and all choices |
+| Grok | An identified box headline | The visible command with all operands, application continuation rows, action controls, choices and uncertain context. A changing clock outside the box is chrome. |
+| Hermes | The consent or question heading, or the approval title | Command, summary, options and ambiguous interior padding. The countdown below the frame is chrome. |
+| Muse | The recognised approval or workspace question | Stage, command or tool payload, workspace context inside the menu and numbered choices |
+
+At the same column count, moving a break in a decision starts a new episode.
+A height change alone gives no reflow allowance. At a different column count,
+a terminal-confirmed soft wrap may move inside a field. A cursor-addressed
+repaint can leave an old wrap flag, so the renderer requires forward output
+on a clean viewport before confirming one. An application-drawn break in
+known prose can also stand for zero characters or one ASCII space. The
+comparison retains every written space. Across several resizes it retains
+the common readings of previous prose breaks, so an ambiguous intermediate
+drawing cannot erase an earlier distinction. A fresh gutter or option starts
+a physical row. A hard break in a target, command, option or unknown field
+always counts. See the parent-notice and episode integration tests for
+examples including a trailing space in a folder name.
+
+A recognised permission carries the fixed notice kind `permission`. Other
+answerable prompts carry `prompt`. A fold or reveal that changes the visible
+Grok command starts a new episode, including after Ctrl+F or resize. Each
+episode's parent notice and waiting age start together.
 An arrow key that moves focus within a chooser keeps its age. Other accepted
 keyboard, paste or mouse input starts a new age at the next observation, so
 an identical request asked again between scans still reaches the parent.

@@ -281,8 +281,8 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DialogMatc
       );
       // Built-in permission buttons close the request. Custom rules have no
       // such boundary and can have a target above the title or below the choices.
-      if (buttons) reportRegion(options, t + 1, c - 1, 'buttons');
-      else reportRegion(options, 0, raw.length - 1);
+      if (buttons) reportRegion(options, t, c, 'buttons', [t, t], dialog.name);
+      else reportRegion(options, 0, raw.length - 1, 'rows', [t, t], dialog.name);
       return { frame, prompt: {
         question,
         options,

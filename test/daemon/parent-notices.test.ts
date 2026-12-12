@@ -6,7 +6,7 @@ import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
 import { compileDialogs, dialogPrompt } from '../../src/core/dialogs.js';
-import { decisionForReport, matchingButtonReflow } from '../../src/core/promptText.js';
+import { decisionForReport, matchingButtonReflow, decisionAtNewWidth, visibleDecision } from '../../src/core/promptText.js';
 import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
 import { RegexBudgetError } from '../../src/core/regexBudget.js';
 import { readingContext } from '../../src/core/readingContext.js';
@@ -45,7 +45,7 @@ function fixture() {
     let screen = '', agent = 'generic', stalled: StallState | undefined;
     const session = { refreshReadingRules() {}, getScreen: () => screen, answerablePrompt: (text: string) => detectPrompt(text, agent),
       getStalled: () => stalled, id, label: 'sample-' + id, cwd: home, agent: 'generic', parent: recipient, parentRevision: 1,
-      reportInputRevision: 0, reportResizeRevision: 0, canCarryResize: () => true,
+      reportInputRevision: 0, reportResizeRevision: 0, cols: 80,
       promptInputVersion: () => session.reportInputRevision,
       summary: () => ({ id, label: session.label, parent: session.parent }),
       onExit: () => () => {}, onStall: (fn: typeof listener) => { listener = fn; } };
@@ -644,29 +644,6 @@ it('rotates recipients when only one global mailbox slot becomes available at a 
   expect(accepted).toEqual([f.parent.claimId, second.claimId, f.parent.claimId, second.claimId]);
 });
 
-it('consumes the first complete native reflow once and expires an incomplete generation', () => {
-  const f = fixture(), c = f.child();
-  c.prompt('Generated decision');
-  const identity = f.daemon['waitingReports'].get(c.session.id)!.identity!;
-  let elapsed = 0, screen = '';
-  vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
-  const session = Object.create(Session.prototype) as Session;
-  Object.assign(session, { agent: 'generic', killPromise: null,
-    renderer: { snapshot: () => ({ screen, lines: [screen], rows: 24 }), promptStyles: () => undefined, promptRows: () => [] } });
-  session['reflow'] = { revision: 1, until: 1000 };
-  session['observeReportReflow']();
-  elapsed = 999; screen = 'Generated decision? [y/n]';
-  session['observeReportReflow']();
-  elapsed = 2000; screen = 'Other decision? [y/n]';
-  session['observeReportReflow']();
-  expect(session.canCarryResize(0, identity)).toBe(true);
-  expect(session.canCarryResize(-1, identity)).toBe(false);
-  session['reflow'] = { revision: 2, until: 3000 };
-  elapsed = 3000; screen = 'Generated decision? [y/n]';
-  session['observeReportReflow']();
-  expect(session.canCarryResize(1, identity)).toBe(false);
-});
-
 it('records the first disposition before publishing WAITING at claim expiry', () => {
   const f = fixture(), c = f.child();
   const dispositions = () => f.audit.filter(row => Array.isArray(row) && row[1] === 'parent-notice');
@@ -1010,7 +987,6 @@ it('keeps a possible continuation aligned with the title annotation', () => {
 it('retains a complete identical decision across multiple resizes between scans', () => {
   const f = fixture(), c = f.child();
   c.prompt();
-  Object.assign(c.session, { canCarryResize: undefined });
   f.time(9000); c.session.reportResizeRevision += 2; c.prompt();
   expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
   expect(c.age()).toBe(4000);
@@ -1157,6 +1133,116 @@ it('distinguishes an addressed hard break from a genuine wrap with identical ful
   } finally { await renderer.dispose(); }
 });
 
+// Every pair goes through xterm, the detector, the daemon and a claimed parent's mailbox.
+it.each(['generic', 'custom', 'claude', 'opencode', 'mimo', 'grok', 'hermes', 'muse'])(
+  'keeps all one-character decision edits distinct in the %s family', async family => {
+    const agent = family === 'custom' ? 'generic' : family;
+    const f = fixture(), child = renderedChild(f, agent, 105), renderer = child['renderer'];
+    const hermes = readFileSync(new URL('../fixtures/hermes/approval.ansi', import.meta.url), 'utf8');
+    const rules = compileDialogs([{ name: 'Property', title: '^Approval.*$', choices: '^Accept  D.+$' }]).dialogs;
+    const target = '/example/workspace';
+    const paint = (value: string) => {
+      const line = 'Target folder: ' + value;
+      if (family === 'hermes') return hermes.replace('xxxx xxxxxxxx x xxxxxxxxxx xxxxxxxxxx xxxxxxxx x    ', value);
+      let rows: string[];
+      switch (family) {
+        case 'custom': rows = ['Approval', value, 'Accept  Decline']; break;
+        case 'claude': rows = [' Accessing workspace:', ' ' + value, '', ' Do you trust this folder?', '',
+          ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm']; break;
+        case 'opencode': rows = ['  ┃  △ Permission required', '  ┃  ' + value, '  ┃   Allow once   Reject']; break;
+        case 'mimo': rows = ['●  Accessing workspace:', '│  ' + value, '◆', '│  ● Continue', '│  ○ Leave', '└']; break;
+        case 'grok': rows = ['  │', '  │  > Allow this command?', '  │  │ ' + value, '  │',
+          '  │  1 (●) Once', '  │  2 (○) Deny', '  │', '  1/2:select']; break;
+        case 'muse': rows = ['Would you like to run the following command?', value,
+          '⟩ 1. Approve', '  2. Always approve', '  3. Skip (esc)']; break;
+        default: rows = [line, 'Apply changes?', '❯ Yes', '  No', 'Enter to confirm'];
+      }
+      return rows.join('\r\n');
+    };
+    const observe = async (text: string) => {
+      await renderer.write('\x1b[2J\x1b[H' + text);
+      const prompt = child.answerablePrompt(child.getScreen());
+      expect(prompt).toBeTruthy();
+      f.daemon['updatePromptState'](child, prompt);
+    };
+    const pairs = async () => {
+      if (family === 'hermes') await child.resize(105, 37);
+      const edits = [' ' + target, target + ' ', target.slice(1), target.slice(0, -1),
+        target.replace('w', 'W'), target.replace('w', ' w'), target.replace('w', '\u00a0w')];
+      let step = 0;
+      const pair = async (left: string, right: string) => {
+        const before = f.history().length;
+        child.reportInputRevision++;
+        await observe(left);
+        if (++step % 2 === 0) await child.resize(child.cols === 105 ? 110 : 105, family === 'hermes' ? 37 : 24);
+        f.time(10000 + step * 1000);
+        await observe(right);
+        const notices = f.history().slice(before).map(m => m.notice);
+        expect(notices.map(n => n?.phase), family + ' pair ' + step).toEqual(['first', 'first']);
+        expect(notices[0]?.episode).not.toBe(notices[1]?.episode);
+        expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+      };
+      for (const [i, value] of edits.entries()) {
+        await pair(paint(i % 2 ? target : value), paint(i % 2 ? value : target));
+      }
+      // Mutate the painted heading and an option independently. For fixed
+      // captions a trailing cell changes without making the shape unrecognisable.
+      const frame = family === 'hermes' ?
+        readFileSync(new URL('../fixtures/hermes/question.ansi', import.meta.url), 'utf8') : paint(target);
+      const labels: Record<string, [string, string]> = {
+        generic: ['Apply changes?', '  No'], custom: ['Approval', 'Decline'],
+        claude: ['Do you trust this folder?', 'I trust this folder'], opencode: ['Permission required', 'Reject'],
+        mimo: ['Accessing workspace:', 'Continue'], grok: ['Allow this command?', 'Once'],
+        hermes: ['▸ xxxxx xx xxx xxxxxxx', 'xxxxx (Recommended)'], muse: ['following command?', 'Always approve'],
+      };
+      for (const label of labels[family]!) {
+        expect(frame).toContain(label);
+        await pair(frame, frame.replace(label, label + ' '));
+      }
+    };
+    try {
+      if (family === 'custom') await readingContext.run({ dialogs: () => rules, agents: () => [], overBudget: vi.fn() }, pairs);
+      else await pairs();
+    } finally { await renderer.dispose(); }
+  },
+);
+
+it.each([
+  ['remove a prose break', 'Review now', ['Review', ' now'], true],
+  ['replace a prose space', 'Review now', ['Review', 'now'], true],
+  ['retain an extra prose space', 'Review now', ['Review ', ' now'], false],
+  ['keep a path break', 'Review now', ['Review now'], false],
+])('compares the width and field before it can %s', (_label, wide, narrow, carries) => {
+  const f = fixture(), child = f.child();
+  const pathBreak = _label === 'keep a path break';
+  const frame = (second: boolean) => [' Accessing workspace:', ...(second && pathBreak ? [' /foo', 'bar'] : [' /foobar']),
+    '', ' Trust this folder?', ...(second ? narrow : [wide]), '', ' ❯ No', '   Yes', ' Enter to confirm'].join('\n');
+  child.show(frame(false), 'claude');
+  child.session.cols = 60;
+  child.session.reportResizeRevision++;
+  child.show(frame(true), 'claude');
+  expect(f.history().map(m => m.notice?.phase)).toEqual(carries ? ['first'] : ['first', 'first']);
+  if (carries) {
+    child.show(frame(false), 'claude');
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  }
+});
+
+it('keeps the resolved reading of a prose break across successive widths', () => {
+  const f = fixture(), child = f.child();
+  const show = (cols: number, explanation: string[]) => {
+    child.session.cols = cols;
+    child.session.reportResizeRevision++;
+    child.show([' Accessing workspace:', ' /foo', '', ' Do you trust this folder?', ...explanation, '',
+      ' ❯ No', '   Yes', ' Enter to confirm'].join('\n'), 'claude');
+  };
+  show(80, ['Reviewnow']);
+  show(60, ['Review', 'now']);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1]);
+  show(90, ['Review now']);
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+});
+
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
   const { f, frame, scan, age } = grokApproval();
   // The command's first-row bars remain on screen when the headline scrolls away.
@@ -1188,7 +1274,7 @@ it('opens a new Grok permission episode when a written space before a hard line 
   expect(age()).toBe(0);
 });
 
-it('keeps Grok command disclosure, repaint and resize in the original episode', async () => {
+it('separates changed Grok command contents across disclosure and resize', async () => {
   const { f, child, frame, scan, age } = grokApproval();
   const preview = ['compare left.txt'], full = [...preview, 'compare right.txt'];
   await scan(5000, frame(5, preview, true));
@@ -1199,8 +1285,8 @@ it('keeps Grok command disclosure, repaint and resize in the original episode', 
   await scan(10000, frame(10, full));
   await child.writeBinary(Buffer.from([6]));
   await scan(15000, frame(15, preview, true));
-  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
-  expect(age()).toBe(10000);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first', 'first']);
+  expect(age()).toBe(0);
 });
 
 it('distinguishes navigating a Grok approval from replacement and answering', async () => {
@@ -1225,13 +1311,13 @@ it('distinguishes navigating a Grok approval from replacement and answering', as
 });
 
 it.each([
-  ['no input', ['inspect file', 'remove secrets'], false],
-  ['no input', ['inspect file'], false],
-  ['Ctrl+F', ['inspect file', 'remove secrets'], true],
-  ['Ctrl+F', ['inspect another file', 'remove secrets'], false],
-  ['Ctrl+F on the previous scan', ['inspect file', 'remove secrets'], false],
-  ['resize', ['inspect file', 'remove secrets'], true],
-] as const)('reveals a folded approval after %s with %j, retaining the episode = %s', async (change, command, retained) => {
+  ['no input', ['inspect file', 'remove secrets']],
+  ['no input', ['inspect file']],
+  ['Ctrl+F', ['inspect file', 'remove secrets']],
+  ['Ctrl+F', ['inspect another file', 'remove secrets']],
+  ['Ctrl+F on the previous scan', ['inspect file', 'remove secrets']],
+  ['resize', ['inspect file', 'remove secrets']],
+] as const)('opens a new report for the exposed Grok decision after %s with %j', async (change, command) => {
   const { f, child, frame, scan, age } = grokApproval();
   const folded = frame(5, ['inspect file'], true);
   await scan(5000, folded);
@@ -1241,24 +1327,23 @@ it.each([
   if (change === 'resize') await child.resize(90, 25);
   await scan(10000, frame(10, [...command]));
   const history = f.history();
-  expect(history.map(m => [m.notice?.phase, m.state])).toEqual(retained
-    ? [['first', 'waiting']] : [['first', 'withdrawn'], ['first', 'waiting']]);
+  expect(history.map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'waiting']]);
   expect(f.inbox()).toHaveLength(1);
-  expect(f.inbox()[0]!.notice!.episode === first.notice!.episode).toBe(retained);
-  expect(age()).toBe(retained ? 5000 : 0);
+  expect(f.inbox()[0]!.notice!.episode).not.toBe(first.notice!.episode);
+  expect(age()).toBe(0);
 });
 
-it('retains a known full approval across a matching fold and reveal without input', async () => {
+it('reports the visible command on each fold and reveal without input', async () => {
   const { f, frame, scan, age } = grokApproval();
   const full = ['inspect file', 'compare results'];
   await scan(5000, frame(5, full));
   await scan(10000, frame(10, full.slice(0, 1), true));
   await scan(15000, frame(15, full));
-  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
-  expect(age()).toBe(10000);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first', 'first']);
+  expect(age()).toBe(0);
 });
 
-it('opens a second Grok episode for a different command behind the same preview', async () => {
+it('opens distinct Grok episodes for a different command behind the same preview', async () => {
   const { f, child, frame, scan, age } = grokApproval();
   const first = ['inspect 15s', 'compare first.txt'];
   await scan(5000, frame(5, first));
@@ -1266,11 +1351,11 @@ it('opens a second Grok episode for a different command behind the same preview'
   await scan(10000, frame(10, first.slice(0, 1), true));
   await child.write('\x06');
   await scan(15000, frame(15, [first[0]!, 'compare second.txt']));
-  expect(f.history().map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'waiting']]);
+  expect(f.history().map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'withdrawn'], ['first', 'waiting']]);
   expect(age()).toBe(0);
   await child.write('\r');
   await scan(16000, frame(16, [first[0]!, 'compare second.txt']));
-  expect(f.history()).toHaveLength(3);
+  expect(f.history()).toHaveLength(4);
 });
 
 it('keeps timer-like command operands, alternative choices and mixed input significant', async () => {
@@ -1284,13 +1369,13 @@ it('keeps timer-like command operands, alternative choices and mixed input signi
   expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first', 'first', 'first']);
 });
 
-it('keeps the episode when a labelled Grok disclosure reveals the whole command', async () => {
+it('opens a new episode when a labelled Grok disclosure reveals the whole command', async () => {
   const { f, child, frame, scan } = grokApproval();
   const folded = frame(5, [], true).map(line => line.replace('… +1 lines  Ctrl+F to expand', 'Ctrl+F to view command'));
   await scan(5000, folded);
   await child.write('\x06');
   await scan(9000, frame(9, ['inspect private-file']));
-  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first'], ['permission', 'first']]);
 });
 
 it('keeps the Hermes approval while only the seconds in its navigation hint change', async () => {
@@ -1408,8 +1493,7 @@ it('retains a custom rule after a budget fault during deferred mail and resize r
       expect(f.daemon['waitingReports'].has(live.id)).toBe(true);
       const fault = vi.spyOn(rule.choices, 'exec').mockImplementation(() => { throw new RegexBudgetError('generated', 1); });
       f.box.configure(true, () => true, new Set()); f.daemon['notices'].configure(15);
-      live['reflow'] = { revision: 1, until: performance.now() + 1000 };
-      live['observeReportReflow']();
+      live.answerablePrompt(live.getScreen(false), Date.now(), undefined, false);
       fault.mockRestore();
       expect(rule.overBudgetAt).toBeNull();
       expect(overBudget).not.toHaveBeenCalled();
@@ -1458,7 +1542,7 @@ it('preserves one versus two written spaces at a real Grok command wrap', async 
         '  │  a Apply', '  │', '  │  1 (●) Once', '  │  2 (○) Deny', '  │', '  1/2:select  │  a:Apply'].join('\r\n'));
       expect(renderer.styledLines().lines.find(row => row.wrapPadding)?.wrapPadding).toBe(count);
       f.daemon['updatePromptState'](live, live.answerablePrompt(live.getScreen()));
-      identities.push(f.daemon['waitingReports'].get(live.id)?.identity);
+      identities.push(f.daemon['waitingReports'].get(live.id)?.decision?.exact);
     }
     expect(identities[0]).toBeDefined();
     expect(identities[1]).not.toBe(identities[0]);
@@ -1496,22 +1580,22 @@ it('keeps cropped Grok prose out of the filtered screen and waiting headline', a
   } finally { await child['renderer'].dispose(); }
 });
 
-it('joins only recorded soft wraps and preserves the exact padding and hard row breaks', () => {
+it('uses the original characters at a verified soft wrap and declines a padding count alone', () => {
   const first = 'Target: alpha', rest = 'beta', choices = ['Apply change?', '[Y] Yes', '[N] No'];
-  const identity = (rows: string[], wrapped: boolean, padding = 0, confirmed = true) => {
-    const styles = rows.map((text, row) => ({ text: text.trimEnd(), spans: [], wrapped: row === 1 && wrapped,
-      confirmedWrap: row === 1 && wrapped && confirmed,
+  const read = (rows: string[], wrapped = false, padding = 0) => {
+    const styles = rows.map((text, row) => ({ text: text.trimEnd(), spans: [], confirmedWrap: row === 1 && wrapped,
       wrapPadding: row === 0 ? padding : 0 }));
     const prompt = detectPrompt(rows.join('\n'), 'generic', undefined, styles)!;
-    return decisionForReport(prompt.options);
+    return visibleDecision(prompt.options);
   };
-  const plain = identity([first + '  ' + rest, ...choices], false);
-  expect(plain).toBeDefined();
-  expect(identity([first, rest, ...choices], true, 2)).toBe(plain);
-  expect(identity([first, rest, ...choices], true, 1)).not.toBe(plain);
-  expect(identity([first, rest, ...choices], true, 2, false)).not.toBe(plain);
-  expect(identity([first, rest, ...choices], false)).not.toBe(plain);
-  expect(identity([first + '  ' + rest + '   ', ...choices], false)).toBe(plain);
+  const wide = read([first + '  ' + rest, ...choices])!;
+  const soft = read([first + '  ', rest, ...choices], true, 2)!;
+  expect(soft.exact).not.toBe(wide.exact);
+  expect(decisionAtNewWidth(soft, wide)).toBeDefined();
+  expect(read([first, rest, ...choices], true, 2)).toBeUndefined();
+  expect(decisionAtNewWidth(read([first + ' \u00a0', rest, ...choices], true, 2)!, wide)).toBeUndefined();
+  expect(decisionAtNewWidth(read([first + '  ', rest, ...choices])!, wide)).toBeUndefined();
+  expect(decisionAtNewWidth(read([first + '  ' + rest + '   ', ...choices])!, wide)).toBeUndefined();
 });
 
 it('keeps the last scanned decision age when admission retires its report', () => {
