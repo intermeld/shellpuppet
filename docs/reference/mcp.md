@@ -309,6 +309,12 @@ outside 2 to 400 columns and 2 to 150 rows are refused with HTTP 400.
 when the program has clipped a line before drawing it.
 
 
+Session ids such as `s1` and `s2` keep counting up across daemon restarts in
+the same ShellPuppet home. A terminal operation on an id from an earlier run
+returns HTTP 404. The MCP tool and CLI report that the session belonged to an
+earlier daemon run and has ended. Relaunching a saved session gives it a fresh
+session id and can still use the saved conversation's `resumeId`.
+
 `POST /sessions` accepts the same `waitReady` and `readyTimeout` fields.
 A successful start is HTTP 200 for all four outcomes, with its session id
 and existing viewer fields. Only an opted-in response adds `exited`,

@@ -133,7 +133,7 @@ foreach ($root in $roots) {
 }
 `;
 
-function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'config.json', 'daemon.log', 'audit.log']) {
+function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'session-sequence.json', 'session-sequence.backup.json', 'config.json', 'daemon.log', 'audit.log']) {
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
@@ -172,7 +172,7 @@ function privateFileAclArgs(temporary: string, security: WindowsHome): string[][
 }
 
 /** Prepare and write the private inode before linking or renaming it into place. */
-function withPrivateTemp(target: string, contents: string, publish: (temporary: string) => void): void {
+function withPrivateTemp(target: string, contents: string, publish: (temporary: string) => void, durable = false): void {
   const temporary = target + '.' + randomUUID() + '.tmp';
   if (process.platform === 'win32') {
     const home = fs.realpathSync.native(path.dirname(target));
@@ -189,16 +189,21 @@ function withPrivateTemp(target: string, contents: string, publish: (temporary: 
         }
       }
       fs.writeFileSync(fd, contents);
+      if (durable) fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     publish(temporary);
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 
-export function writePrivateRecord(target: string, value: unknown, beforePublish?: () => void): void {
+export function writePrivateRecord(target: string, value: unknown, beforePublish?: () => void, durable = false): void {
   withPrivateTemp(target, JSON.stringify(value), temporary => {
     beforePublish?.();
     fs.renameSync(temporary, target);
-  });
+    if (durable && process.platform !== 'win32') {
+      const dir = fs.openSync(path.dirname(target), 'r');
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    }
+  }, durable);
 }
 
 /** Stage an owner-only record while the accepted record remains at its canonical path. */
