@@ -72,7 +72,8 @@ it.runIf(process.platform === 'win32')('withholds and audits Enter when a shell 
 });
 
 it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter before a PowerShell command', async () => {
-  await withPowerShell('review> ', async (td, session) => {
+  const prompt = 'review> ';
+  await withPowerShell(prompt, async (td, session) => {
     const viewer = await connectWs(td.port, session.id, td.token);
     const writes = vi.spyOn(session['pty'], 'write');
     const paste = '# viewer note\r';
@@ -80,7 +81,12 @@ it.runIf(process.platform === 'win32')('preserves a viewer paste and its Enter b
     try {
       expect(session['bracketedPaste']).toBe(false);
       viewer.ws.send(paste);
-      await eventually(() => writes.mock.calls.length > 0);
+      // The PTY can accept the viewer's Enter before PowerShell paints the next input caret.
+      await eventually(() => {
+        const { cursor, lines } = session['renderer'].snapshot();
+        return lines[cursor.y - 1]?.trimEnd() === prompt + paste.trimEnd() &&
+          lines[cursor.y]?.trimEnd() === prompt.trimEnd() && cursor.x === prompt.length;
+      });
       const written = await session.writeWithResult(command, { submitMode: 'on' });
       expect(writes.mock.calls.map(([data]) => data), JSON.stringify({
         message: written.message, before: written.before, after: session.getScreen(),
