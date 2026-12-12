@@ -1602,11 +1602,11 @@ export class Session implements WaitTarget {
       this.clearStallTimer();
       this.publishStall(undefined);
     }
-    const { screen, lines } = this.renderer.snapshot();
+    const { screen, lines, promptRows } = this.renderer.snapshot();
     this.lastInputAt = Date.now();
     this.inputVersion++;
     this.promptInputRevision++;
-    this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
+    this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
   }
 
   /** Write and report what a module can establish about a typed submission. */
@@ -2194,12 +2194,12 @@ export class Session implements WaitTarget {
       if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason };
       this.expireMail('empty-composer');
       if (batch.ids.length === 0) return { outcome: 'done' };
-      const { screen, lines } = this.renderer.snapshot();
+      const { screen, lines, promptRows } = this.renderer.snapshot();
       if (this.answerablePrompt(screen)) return { outcome: 'wait', reason: 'prompt' };
       const placeholdersBefore = submit.pastePlaceholder &&
         Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS
         ? this.visiblePastePlaceholders() : undefined;
-      this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
+      this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
       this.lastInputData = batch.line + this.nudgeSubmit(state.queued);
       this.lastInputAt = Date.now();
       this.inputVersion++;
@@ -2923,7 +2923,7 @@ export class Session implements WaitTarget {
         this.publishStall(undefined);
       }
     }
-    const { screen, lines } = this.renderer.snapshot();
+    const { screen, lines, promptRows } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
     const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
@@ -2932,7 +2932,7 @@ export class Session implements WaitTarget {
       this.inputVersion++;
     }
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
-    if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines));
+    if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
 
     if (typedSubmit) {
       const submit = this.agentModule?.input?.submit;
@@ -3739,7 +3739,7 @@ export class Session implements WaitTarget {
     // take.
     const styled = this.renderer.promptStyles(rendered.lines);
     this.stalePrompts.observe(this.stallState?.reason === 'server-lost' ? null :
-      detectPrompt(rendered.screen, this.agent, rendered.rows, styled)?.signature ?? null);
+      detectPrompt(rendered.screen, this.agent, rendered.rows, styled, true, () => rendered.promptRows)?.signature ?? null);
     return {
       id: this.id,
       label: this.label,

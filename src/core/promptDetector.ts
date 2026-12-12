@@ -37,11 +37,11 @@
  */
 
 import type { StyledLine } from './renderer.js';
-import { dialogPrompt } from './dialogs.js';
+import { dialogPrompt, type ReadButtonRows } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
-import { identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow } from './promptText.js';
+import { buttonRequestRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 
@@ -204,10 +204,13 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   readCells?: () => readonly PromptCellRow[] | undefined): DetectedPrompt | null {
   const original = screen.split('\n');
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
-  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe);
+  let captured: readonly PromptCellRow[] | undefined;
+  const cellsForPrompt = () => captured ??= readCells?.();
+  const readButtons: ReadButtonRows = (rows, first, last) => buttonRequestRows(rows, first, last, styled, cellsForPrompt());
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readButtons);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
-    const cells = readCells?.();
+    const cells = cellsForPrompt();
     const preview = moduleFor(agent)?.permissionPreview?.(plain, prompt, cells, styled);
     if (preview) {
       prompt.notice ??= { kind: 'permission' };
@@ -227,7 +230,8 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
 }
 
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
-  styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false): DetectedPrompt | null {
+  styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
+  readButtons?: ReadButtonRows): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
@@ -245,7 +249,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
 
   // A dialog a program draws on its own screen, recognised by its signature
   // (`dialogs.ts`): the most specific test there is, so it goes first.
-  const dialog = dialogPrompt(raw, undefined, undefined, agent, observe);
+  const dialog = dialogPrompt(raw, undefined, undefined, agent, observe, readButtons);
   if (dialog !== null) return dialog;
   if (moduleFor(agent)?.incompleteMenu?.(raw)) return null;
 
@@ -632,12 +636,13 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
       reportRegion(options, first, end, 'prose');
     } else reportRegion(options, 0, end, 'chooser');
   }
+  const signatureHeadline = workspace >= 0 ? normalise(raw.slice(workspace, blockStart).join(' ')) : headline;
   return {
     question: command?.commandText ?? headline,
     options,
     ...(notice ? { notice } : {}),
     optionRows: rows.map((row) => row.line.index),
-    signature: [radioLabel(headline), ...stableOptions].join(' | '),
+    signature: [radioLabel(signatureHeadline), ...stableOptions].join(' | '),
     rows: [start, blockEnd],
     basis,
   };
@@ -662,8 +667,8 @@ export class StalePromptGuard {
   private cleared = false;
 
   /** Input is being written; `screen` is what the program showed at that moment. */
-  noteInput(screen: string, agent = 'generic', styled?: readonly StyledLine[]): void {
-    this.signatureAtInput = detectPrompt(screen, agent, undefined, styled)?.signature ?? null;
+  noteInput(screen: string, agent = 'generic', styled?: readonly StyledLine[], cells?: readonly PromptCellRow[]): void {
+    this.signatureAtInput = detectPrompt(screen, agent, undefined, styled, true, () => cells)?.signature ?? null;
     this.cleared = false;
   }
 

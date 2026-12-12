@@ -1,6 +1,6 @@
 import type { AgentModule } from '../types.js';
 import { actionBoxFooter } from './actionBox.js';
-import { choiceText } from '../../core/promptText.js';
+import { choiceText, reportRegion } from '../../core/promptText.js';
 
 const BAR = /^ {2}│(?: {2}| *$)/u;
 const RADIO = /^ {2}│ {2}(?:[1-9]\d*| ) \([○•●]\) \S/u;
@@ -12,17 +12,21 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   const first = prompt.optionRows?.[0];
   if (first === undefined || !RADIO.test(rows[first] ?? '')) return;
   const wrapped = (i: number) => cells?.[i]?.wrapped ?? styled?.[i]?.wrapped ?? false;
+  const confirmedWrap = (i: number) => cells?.[i] ? cells[i].confirmedWrap : styled?.[i]?.confirmedWrap;
   let footerRow = rows.length - 1;
   while (footerRow > first && wrapped(footerRow) && !actionBoxFooter.test(rows[footerRow]!) && !BAR.test(rows[footerRow]!)) footerRow--;
   const count = actionBoxFooter.exec(rows[footerRow] ?? '');
   if (!count) return;
-  const footer = rows.slice(footerRow).join('').trimEnd();
+  let footer = rows[footerRow]!;
+  for (let i = footerRow + 1; i < rows.length && confirmedWrap(i); i++) footer += rows[i]!;
+  footer = footer.trimEnd();
   let bottom = footerRow - 1;
   // Some builds put a single status row between the closing bar and the key strip.
   if (/^ {2}[^\s│]/u.test(rows[bottom] ?? '')) bottom--;
   if (rows[bottom]?.trimEnd() !== '  │') return;
 
   let top = first;
+  // Retain a possibly repainted row as evidence even when its boundary cannot be joined.
   while (top > 0 && (BAR.test(rows[top - 1]!) || wrapped(top - 1))) top--;
   const logicalRows = (start: number, end: number): string[] => {
     const lines: string[] = [];
@@ -30,7 +34,7 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
       let line = cells?.[i]?.text ?? rows[i]!;
       // Repainted bar rows can retain xterm's old soft-wrap flag. Only a
       // continuation without a new bar belongs to the preceding physical row.
-      while (i + 1 < end && wrapped(i + 1)) {
+      while (i + 1 < end && confirmedWrap(i + 1)) {
         const next = cells?.[i + 1]?.text ?? rows[i + 1]!;
         if (BAR.test(next)) break;
         line += (cells?.[i] ? '' : ' '.repeat(styled?.[i]?.wrapPadding ?? 0)) + next;
@@ -45,6 +49,12 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   const choices = logicalRows(first, bottom);
   if (choices.length !== Number(count[1]) || !choices.every(line => RADIO.test(line))) return;
 
+  for (let i = top; i < first; i++) {
+    if (wrapped(i) && !confirmedWrap(i) && !BAR.test(rows[i]!)) {
+      reportRegion(prompt.options, top, bottom - 1, 'chooser');
+      return;
+    }
+  }
   const body = logicalRows(top, first);
   // The command marker also identifies a scrolled box whose headline has gone.
   // A later question-shaped operand still belongs to that command.

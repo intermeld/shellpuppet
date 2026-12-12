@@ -41,6 +41,14 @@ interface PrintCore {
   _inputHandler: { print: (this: PrintCore['_inputHandler'], data: Uint32Array, start: number, end: number) => void };
 }
 
+const CLEAR_AND_HOME = '\x1b[2J\x1b[H';
+
+/** Only printing, CRLF and rendition changes advance through a fresh drawing. */
+function isForwardOutput(data: string): boolean {
+  // eslint-disable-next-line no-control-regex -- reject terminal controls other than CRLF and SGR
+  return !/[\x00-\x1f\x7f-\x9f]/u.test(data.replace(/\r\n|\x1b\[[\d;:]*m/gu, ''));
+}
+
 export interface RendererOptions {
   agent?: string;
   cols?: number;
@@ -84,6 +92,8 @@ export interface StyledLine {
   spans: StyleSpan[];
   /** xterm says this row continues the physical row above it. */
   wrapped?: boolean;
+  /** The wrap belongs to the current drawing of the viewport. */
+  confirmedWrap?: boolean;
   /** Spaces trimmed from a row that continues onto the next physical row. */
   wrapPadding?: number;
 }
@@ -112,6 +122,8 @@ export class ScreenRenderer {
   private pendingCount = 0;
   private windowsShellEcho?: WindowsShellEcho;
   private readonly rowPaints = new WeakMap<object, number>();
+  private forwardOutput = true;
+  private erasedDisplay = false;
   private closed = false;
   private disposal: Promise<void> | undefined;
   private width: number;
@@ -129,6 +141,10 @@ export class ScreenRenderer {
     });
     this.serializer = new SerializeAddon();
     this.term.loadAddon(this.serializer);
+    this.term.parser.registerCsiHandler({ final: 'J' }, params => {
+      if (params[0] === 2) this.erasedDisplay = true;
+      return false;
+    });
     for (const final of ['h', 'l'] as const) {
       this.term.parser.registerCsiHandler({ prefix: '?', final }, params => {
         for (const mode of params) {
@@ -232,6 +248,15 @@ export class ScreenRenderer {
     this.pendingCount++;
     const written = new Promise<void>((resolve) => {
       this.term.write(data, () => {
+        if (data) {
+          // An addressed overwrite can preserve isWrapped on either side of
+          // the cursor. Certify only forward print, CRLF and colour changes
+          // from a fresh display. Require xterm to have parsed the erase.
+          const fresh = this.erasedDisplay && data.startsWith(CLEAR_AND_HOME);
+          this.forwardOutput = fresh ? isForwardOutput(data.slice(CLEAR_AND_HOME.length)) :
+            this.forwardOutput && isForwardOutput(data);
+          this.erasedDisplay = false;
+        }
         this.pendingCount--;
         applied();
         resolve();
@@ -361,6 +386,7 @@ export class ScreenRenderer {
       if (this.closed) return;
       try {
         const narrowed = cols < this.term.cols;
+        this.forwardOutput = false;
         this.term.resize(cols, rows);
         this.fitEmptyAlternateBuffer();
         this.repairViewport();
@@ -694,7 +720,9 @@ export class ScreenRenderer {
     const buffer = this.term.buffer.active;
     return Array.from({ length: this.rows }, (_, y) => {
       const line = buffer.getLine(buffer.baseY + y);
-      return { text: line?.translateToString(true) ?? '', wrapped: line?.isWrapped === true };
+      const wrapped = line?.isWrapped === true;
+      return { text: line?.translateToString(true) ?? '', wrapped,
+        ...(wrapped && y > 0 && this.forwardOutput && !this.pendingCount ? { confirmedWrap: true } : {}) };
     });
   }
 
@@ -798,7 +826,9 @@ export class ScreenRenderer {
         lines.push({ text: '', spans: [] });
         continue;
       }
-      lines.push(this.styledRow(line, cell, true, buffer.getLine(y + 1)));
+      const styled = this.styledRow(line, cell, true, buffer.getLine(y + 1));
+      if (styled.wrapped && y > buffer.baseY && this.forwardOutput && !this.pendingCount) styled.confirmedWrap = true;
+      lines.push(styled);
     }
     if (options.last === undefined) {
       while (lines.length > firstVisible && lines[lines.length - 1]?.text.trim() === '') lines.pop();

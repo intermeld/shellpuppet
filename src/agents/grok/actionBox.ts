@@ -87,7 +87,7 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
     let start = end;
     while (start > 0) {
       const line = inkRow(start);
-      if (!line?.wrapped || (line.text !== '' && line.spans.length === 0) ||
+      if (!line?.confirmedWrap || boxBody(line) !== undefined || (line.text !== '' && line.spans.length === 0) ||
           line.spans.some(span => span.bg !== '#404040')) break;
       start--;
     }
