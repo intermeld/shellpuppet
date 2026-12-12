@@ -371,7 +371,7 @@ describe('a daemon starting during discovery cleanup', () => {
         expect(result).toBeInstanceOf(Error);
         expect((result as Error).message).toContain('Discovery cleanup still holds');
         expect((result as Error).message).toContain(home);
-        expect((result as Error).message).toContain(`pid ${String(process.pid)}, port ${String(address.port)}`);
+        expect((result as Error).message).toContain('process list');
         expect(fs.existsSync(marker)).toBe(true);
         if (owner) {
           expect(owner.held()).toBe(true);
@@ -388,7 +388,7 @@ describe('a daemon starting during discovery cleanup', () => {
   }, 30_000);
 
   const modes = process.platform === 'win32' ? ['direct', 'filtered wrapper'] : ['direct'];
-  it.each(modes)('reports the discovery cleanup owner to the %s start client', async mode => {
+  it.each(modes)('reports discovery cleanup to the %s start client without a process ID', async mode => {
     const home = tempHome();
     if (mode === 'filtered wrapper') {
       const wrapper = path.join(repoRoot, 'test', 'fixtures', 'daemon-start-filtered.mjs');
@@ -412,7 +412,8 @@ describe('a daemon starting during discovery cleanup', () => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('Discovery cleanup still holds');
       expect(result.stderr).toContain(home);
-      expect(result.stderr).toContain(`pid ${String(process.pid)}, port ${String(address.port)}`);
+      expect(result.stderr).toContain('process list');
+      expect(result.stderr).not.toMatch(/\b(?:pid|port) \d+|stop it/i);
       expect(result.stderr).toContain('start again');
       expect(owner.held()).toBe(true);
       expect(readDaemonState(home)).toBeNull();

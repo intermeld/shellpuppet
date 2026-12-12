@@ -39,8 +39,7 @@ import {
   shellpuppetHome,
 } from '../daemon/paths.js';
 import { daemonRunning } from '../daemon/liveness.js';
-import { withRemovalOwner } from '../daemon/homeOwner.js';
-import { CLEANUP_REPORT, cleanupReportId, openCleanupReport } from '../daemon/cleanupReport.js';
+import { DiscoveryCleanupError, DISCOVERY_CLEANUP_EXIT, withRemovalOwner } from '../daemon/homeOwner.js';
 import { packageVersion } from '../daemon/meta.js';
 import { readRestartHold, restartHoldError } from '../daemon/restartHold.js';
 import { openWrappedStart, WRAPPED_START_ID } from '../daemon/wrappedStart.js';
@@ -665,7 +664,6 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
   let spawnedWrapper: ChildProcess | undefined;
   let directChild: ChildProcess | undefined;
   let previousInstance: string | undefined;
-  let cleanupReport: ReturnType<typeof openCleanupReport> | undefined;
   let healthy = false;
   try {
     if (heldLock === undefined) {
@@ -740,9 +738,6 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     let startError = false;
     let childExitAt: number | null = null;
     let child: ChildProcess;
-    const reportId = cleanupReportId(handoff?.id);
-    cleanupReport = openCleanupReport(home, reportId);
-    setEnvValue(env, process.platform, CLEANUP_REPORT, reportId);
     try {
       if (!wrapped) previousInstance = readDaemonState(home)?.instanceId;
       child = spawn(command, args, {
@@ -772,6 +767,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     child.on('exit', () => { childExitAt = Date.now(); });
     child.unref();
     const spawnedAt = Date.now();
+    const cleanupRefused = () => handoff?.cleanupRefused || directChild?.exitCode === DISCOVERY_CLEANUP_EXIT;
 
     // A healthy /health response is success regardless of what happened to the
     // child we spawned (§2.2). Check health before consuming a cleanup refusal.
@@ -795,21 +791,29 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
           };
         }
       }
-      const cleanup = cleanupReport.read();
-      if (cleanup) throw cleanup;
+      if (cleanupRefused()) break;
       if (wrapped && !handoff?.launched && childExitAt !== null && Date.now() - childExitAt >= EARLY_WRAPPER_EXIT_GRACE_MS) break;
       await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
     }
-    const cleanup = cleanupReport.read();
-    if (cleanup) throw cleanup;
+    if (cleanupRefused()) throw new DiscoveryCleanupError(home);
+    // A POSIX wrapper may forward, replace or independently return this status.
+    if (wrapped && !handoff && child.exitCode === DISCOVERY_CLEANUP_EXIT) {
+      throw new DaemonStartError(
+        `The wrapper returned the discovery cleanup status. Check daemon.log in the ShellPuppet home "${home}" before starting again.`);
+    }
     if (!wrapped && process.platform === 'win32' && Date.now() >= deadline) {
       throw stageTimeout('waiting for the daemon to become healthy', spawnedAt);
     }
-    if (heldLock === undefined && Date.now() >= waitDeadline) throw new DaemonStartError(pendingStartMessage);
+    const logHint = wrapped && !handoff
+      ? `Check daemon.log in the ShellPuppet home "${home}" for a discovery cleanup refusal or other startup error.`
+      : 'Check daemon.log.';
+    if (heldLock === undefined && Date.now() >= waitDeadline) {
+      throw new DaemonStartError(wrapped && !handoff ? pendingStartMessage + ' ' + logHint : pendingStartMessage);
+    }
     if (programName !== undefined) {
       throw new DaemonStartError(`daemon.startWith program ${programName} ${startError ? 'could not be started' :
         childExitAt !== null && Date.now() < deadline ? 'exited before the daemon became healthy' :
-        `did not produce a healthy daemon within ${String(timeoutMs / 1_000)} s`}. Check daemon.log.`);
+        `did not produce a healthy daemon within ${String(timeoutMs / 1_000)} s`}. ${logHint}`);
     }
     throw new DaemonStartError(`The ShellPuppet daemon did not become healthy within ${String(timeoutMs / 1_000)} s. Check daemon.log in the ShellPuppet home.`);
   } catch (error) {
@@ -838,9 +842,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
       } catch {
         logger.warn('Could not remove the expired private Windows daemon launcher.');
       } finally {
-        try { cleanupReport?.close(); }
-        catch { logger.warn('Could not close the private daemon start report.'); }
-        finally { if (heldLock === undefined && lock !== UNCOORDINATED_START) await releaseStartLock(lock); }
+        if (heldLock === undefined && lock !== UNCOORDINATED_START) await releaseStartLock(lock);
       }
     }
   }

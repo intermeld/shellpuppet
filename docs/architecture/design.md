@@ -149,10 +149,19 @@ the PID was reused. A missing PID or a free port also permits takeover.
 
 A starter waits up to five seconds for live cleanup from the first observation
 of contention. This leaves time for permission checks and health polling
-within the startup budgets above. If cleanup still holds the home, the client
-reports the folder, PID and port with instructions for checking the process.
-The detached daemon returns the PID and port through a private file opened
-for that launch. A legacy cleanup marker has an empty file. A live PID and
+within the startup budgets above. Each identity query has an independent timer
+for the remaining wait. On expiry the starter cancels asynchronous Linux
+process reads or kills the query helper. A timeout preserves the marker.
+
+The detached daemon exits with status 75 for a cleanup refusal. A direct
+client observes its own child's exit. On Windows the authenticated wrapper
+supervisor forwards this status over the existing start connection. The client
+checks health first, then names the home and directs the user to the system
+process list. The diagnostic carries no PID or port and uses no report file.
+For a POSIX wrapper the client directs the user to the daemon log in that
+home, since the wrapper can replace the exit status or return 75 itself.
+
+A legacy cleanup marker has an empty file. A live PID and
 busy port keep that marker protected through the deadline, so a starter
 cannot take the home from an older cleaner during an upgrade. A failed OS
 identity query also preserves the marker.
