@@ -369,8 +369,12 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
       if (options.length === 0 && wrapped !== '...') message.push(wrapped);
       continue;
     }
-    // A confirm draws both of its choices on one row.
-    for (const choice of text(index).slice(3).split(/ \/ (?=[●○] )/)) {
+    // Only a one-row radio confirm has a second control after a slash.
+    // A checkbox or vertical select can have the same text inside a label.
+    const row = text(index).slice(3);
+    const parts = options.length === 0 && index === lastRow.index && /^[●○] /u.test(row)
+      ? row.split(/ \/ (?=[●○] )/u) : [row];
+    for (const choice of parts) {
       const glyph = choice.charAt(0);
       if (glyph === '●' || glyph === '○') radios++;
       if (glyph === '●') selected++;
@@ -385,7 +389,10 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
   // and the hint clack draws in brackets beside the focused or checked row.
   const withoutHint = (option: string): string => option.replace(/ \(.*$/, '');
   const question = normalise(message.join(' ')) || withoutHint(options[0] ?? '');
-  reportRegion(options, logged?.firstRow ?? (headline[1] === undefined ? 0 : top - 1), after - 1, 'clack');
+  const confirm = optionRows.length === 2 && optionRows[0] === optionRows[1];
+  const select = radios === options.length && optionRows[0] !== optionRows[1];
+  const drawing = confirm ? 'clack-confirm' : select ? 'clack-select' : 'clack';
+  reportRegion(options, logged?.firstRow ?? (headline[1] === undefined ? 0 : top - 1), after - 1, drawing);
   return {
     question,
     options,

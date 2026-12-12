@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
+import { AGENT_MODULES } from '../../src/agents/index.js';
 import { compileDialogs, dialogPrompt } from '../../src/core/dialogs.js';
 import { decisionForReport, matchingButtonReflow, decisionAtNewWidth, visibleDecision } from '../../src/core/promptText.js';
 import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
@@ -1061,6 +1062,73 @@ function grokApproval() {
   ];
   return { f, child, frame, scan, age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
 }
+
+// All session readers can encounter a clack multi-select, including a wizard
+// launched inside another CLI. MiMo also uses a step with a logged headline.
+it.each(AGENT_MODULES.map(module => module.name))('reports checked and unchecked clack answers in %s', async agent => {
+  const f = fixture(), child = renderedChild(f, agent, 80), renderer = child['renderer'];
+  const heading = agent === 'mimo' ? ['●  Which add-ons?', '◆'] : ['◆  Which add-ons?'];
+  const show = async (boxes: string, focus = -1) => {
+    const choices = ['prettier', 'eslint'].map((label, i) => {
+      const row = '│  ' + boxes[i] + ' ' + label;
+      return i === focus ? '\x1b[7m' + row + '\x1b[0m' : row;
+    });
+    await renderer.write('\x1b[2J\x1b[H' + [...heading, ...choices, '└'].join('\r\n'));
+    const prompt = child.answerablePrompt(child.getScreen());
+    expect(prompt?.options).toEqual(['prettier', 'eslint']);
+    f.daemon['updatePromptState'](child, prompt);
+  };
+  try {
+    await show('◻◻');
+    f.time(10000); await show('◼◻');
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+    f.time(11000); await show('◼◻', 0);
+    f.time(12000); await show('◼◻', 1);
+    expect(f.history()).toHaveLength(2);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(2000);
+    await child.resize(90, 24);
+    await show('◼◼', 1);
+    await show('◻◼', 1);
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase]))
+      .toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first']]);
+  } finally { await renderer.dispose(); }
+});
+
+it.each([
+  { name: 'a pointed numbered toggle', agent: 'generic', before: '❯ 1 (○) prettier', after: '❯ 1 (●) prettier', other: '  2 (○) eslint' },
+  { name: 'a separately pointed Grok radio', agent: 'grok', before: '> 1 (○) prettier', after: '> 1 (•) prettier', other: '  2 (○) eslint' },
+  { name: 'independent filled circles', agent: 'grok', before: '1 (○) prettier', after: '1 (●) prettier', other: '2 (•) eslint' },
+  { name: 'an empty group', agent: 'grok', before: '1 (○) prettier', after: '1 (●) prettier', other: '2 (○) eslint' },
+  { name: 'ASCII checkboxes', agent: 'claude', before: '❯ 1. [ ] prettier', after: '❯ 1. [x] prettier', other: '  2. [ ] eslint' },
+  { name: 'ASCII toggles', agent: 'codex', before: '› 1. ( ) prettier', after: '› 1. (*) prettier', other: '  2. ( ) eslint' },
+])('preserves the answer in $name', ({ agent, before, after, other }) => {
+  const f = fixture(), child = f.child();
+  for (const choice of [before, after, before]) child.show(['Which add-ons?', choice, other, 'Enter to confirm'].join('\n'), agent);
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first'], [3, 'first']]);
+});
+
+it.each([
+  [['Which add-ons?', '1 (●) prettier', '2 (○) eslint'], ['Which add-ons?', '1 (○) prettier', '2 (●) eslint']],
+  [['◆  Choose?', '│  ● one / ○ two / ○ three', '└'], ['◆  Choose?', '│  ○ one / ● two / ○ three', '└']],
+])('preserves filled circles outside a recognised radio cursor layout', (before, after) => {
+  const f = fixture(), child = f.child();
+  child.show(before.join('\n'), 'generic');
+  child.show(after.join('\n'), 'generic');
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each([
+  ['select', ['│  ● npm', '│  ○ pnpm'], ['│  ○ npm', '│  ● pnpm']],
+  ['confirm', ['│  ● Yes / ○ No'], ['│  ○ Yes / ● No']],
+] as const)('retains one episode while clack %s focus moves', (_name, before, after) => {
+  const f = fixture(), child = f.child();
+  child.show(['◆  Continue?', ...before, '└'].join('\n'), 'generic');
+  f.time(10000);
+  child.show(['◆  Continue?', ...after, '└'].join('\n'), 'generic');
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+  expect(child.age()).toBe(5000);
+});
 
 it.each([
   { agent: 'generic', cols: 34, heading: 'Approve command', command: '$ cat /project/release-', tail: ['Yes  No'] },
