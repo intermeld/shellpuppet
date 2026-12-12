@@ -98,7 +98,7 @@ import {
 } from './screenshot.js';
 import type { ViewerLaunchConfig } from './viewerLauncher.js';
 import type { Auditor } from './audit.js';
-import { SessionIds } from './sessionIds.js';
+import { SessionIds, SessionIdUnavailableError } from './sessionIds.js';
 import {
   claimDaemonState,
   hasRestartEvidence,
@@ -654,6 +654,8 @@ function startShapeError(body: JsonBody): string | null {
 }
 
 async function readBootConfig(requestedHome: string) {
+  // Windows home preparation creates an empty audit.log even on the first run.
+  const newAuditPlaceholder = process.platform === 'win32' && !fs.existsSync(path.join(requestedHome, 'audit.log'));
   const permissions = new ConfigPermissions(requestedHome);
   const home = await permissions.secureHome();
   try {
@@ -662,7 +664,7 @@ async function readBootConfig(requestedHome: string) {
       () => unavailableConfig('Could not verify permissions or read config.json.'),
     );
     permissions.verifiedHome();
-    return { home, permissions, candidate };
+    return { home, permissions, candidate, newAuditPlaceholder };
   } catch (error) {
     permissions.close();
     throw error;
@@ -1041,6 +1043,10 @@ export class Daemon {
     );
     this.server = http.createServer((req, res) => {
       readingContext.run(this.readings, () => this.handleRequest(req, res)).catch((error: unknown) => {
+        if (error instanceof SessionIdUnavailableError) {
+          json(res, 503, { error: error.message });
+          return;
+        }
         // What a person needs to find the fault: the stack, and which request
         // met it by method and path. Never the query, the headers or the
         // body: a query can carry a viewer grant, a header the client token.
@@ -1115,9 +1121,9 @@ export class Daemon {
       config.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE);
   }
 
-  private async prepareConfig(): Promise<string[]> {
+  private async prepareConfig() {
     const standalone = this.preparedBoot;
-    const { permissions, candidate } = standalone ?? await readBootConfig(this.options.home);
+    const { permissions, candidate, newAuditPlaceholder } = standalone ?? await readBootConfig(this.options.home);
     this.preparedBoot = undefined;
     this.configPermissions = permissions;
     const home = permissions.verifiedHome();
@@ -1184,7 +1190,7 @@ export class Daemon {
         reload.status.watcher = state;
       },
     });
-    return boot.diagnostics;
+    return { diagnostics: boot.diagnostics, newAuditPlaceholder };
   }
 
   async start(): Promise<{ port: number; token: string }> {
@@ -1194,7 +1200,7 @@ export class Daemon {
   }
 
   private async startInHome(): Promise<{ port: number; token: string }> {
-    const diagnostics = await this.prepareConfig();
+    const { diagnostics, newAuditPlaceholder } = await this.prepareConfig();
     // Defer to an incumbent that is running, even one too busy to answer its
     // health check; clear a record whose daemon has gone (design §2.3).
     const permissions = this.configPermissions!;
@@ -1278,8 +1284,9 @@ export class Daemon {
         this.server.off('connection', refusePending);
       }
       this.publishedState = state;
-      this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner());
-      try { this.sessionIds.recover(); } catch (error) {
+      this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger,
+        { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
+      try { await this.sessionIds.recover(); } catch (error) {
         // A locked snapshot must not withhold the dashboard or restart recovery.
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
@@ -2536,6 +2543,7 @@ export class Daemon {
       }
     }
 
+    if (!this.sessionIds?.ready) await this.recoverSessionIds();
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
     if (launcher) {
       const current = this.grantedLauncher(req, res, true);
@@ -2592,6 +2600,7 @@ export class Daemon {
     try {
       session = (this.options.dashboardSessionFactory ?? ((value) => this.manager.create(value)))(options);
     } catch (error) {
+      if (error instanceof SessionIdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         this.auditDashboardRefusal(req, 'policy', launcher?.name);
         json(res, 403, { error: error.message });
@@ -4627,12 +4636,18 @@ export class Daemon {
     return { launchOrigin, starter, parent: participant?.id, parentKind: participant?.kind };
   }
 
+  private async recoverSessionIds(): Promise<void> {
+    if (!this.sessionIds) throw new SessionIdUnavailableError('The daemon is starting. Retry the session start.');
+    await this.sessionIds.recover();
+  }
+
   private async handleStart(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     actor: string,
   ): Promise<void> {
     const body = await readBody(req);
+    if (!this.sessionIds?.ready) await this.recoverSessionIds();
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
     const command = asString(body['command']);
     if (command === undefined || command === '') {
@@ -4714,6 +4729,7 @@ export class Daemon {
     try {
       session = this.manager.create(options);
     } catch (error) {
+      if (error instanceof SessionIdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         json(res, 403, { error: error.message });
         return;

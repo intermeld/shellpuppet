@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { NULL_LOGGER } from '../../src/core/types.js';
 import { registerTools } from '../../src/mcp/tools.js';
 import { api, interactiveShell, makeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
@@ -18,8 +19,10 @@ async function startSession(td: TestDaemon): Promise<string> {
 }
 
 it('continues counting across daemon runs and concurrent starts on the same home', async () => {
-  let td = await startTestDaemon();
+  const warn = vi.fn();
+  let td = await startTestDaemon({ logger: { ...NULL_LOGGER, warn } });
   try {
+    expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/both session-sequence/i));
     expect(await startSession(td)).toBe('s1');
     await td.daemon.stop();
     td = await startTestDaemon({ home: td.home });
@@ -83,5 +86,43 @@ it('keeps an issued number if the record is lost before any audit or snapshot', 
     unlinkSync(record);
     td = await startTestDaemon({ home: td.home });
     expect(await startSession(td)).toBe('s2');
+  } finally { await td.stop(); }
+}, 180_000);
+
+it('identifies a directory in place of an audit rotation and retries after the history is restored', async () => {
+  const home = makeTempHome();
+  const rotation = join(home, 'audit.log.1');
+  mkdirSync(rotation);
+  writeFileSync(join(rotation, 'history'), '{"session":"s73"}\n');
+  const td = await startTestDaemon({ home });
+  try {
+    const response = await api(td.port, td.token, '/sessions', { body: { ...interactiveShell(), cwd: home } });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toMatch(/audit\.log\.1.*ordinary file/i);
+    expect(response.body.error).toMatch(/restore.*audit/i);
+    expect(td.daemon.liveSessions).toBe(0);
+    const preserved = join(home, 'saved-directory');
+    renameSync(rotation, preserved);
+    renameSync(join(preserved, 'history'), rotation);
+    expect(await startSession(td)).toBe('s74');
+  } finally { await td.stop(); }
+}, 120_000);
+
+it('names the read-only backup and resumes after write access is restored', async () => {
+  const td = await startTestDaemon();
+  const backup = join(td.home, 'session-sequence.backup.json');
+  try {
+    expect(await startSession(td)).toBe('s1');
+    chmodSync(backup, 0o400);
+    let response;
+    try {
+      response = await api(td.port, td.token, '/sessions', { body: { ...interactiveShell(), cwd: td.home } });
+    } finally { chmodSync(backup, 0o600); }
+    expect(response.status).toBe(503);
+    expect(response.body.error).toMatch(/session-sequence\.backup\.json.*read-only/i);
+    expect(response.body.error).toMatch(/restore write access/i);
+    expect(td.daemon.liveSessions).toBe(1);
+    const next = await startSession(td);
+    expect(Number(next.slice(1))).toBeGreaterThan(1);
   } finally { await td.stop(); }
 }, 180_000);
