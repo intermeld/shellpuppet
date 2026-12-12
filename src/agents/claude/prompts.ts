@@ -1,6 +1,7 @@
 import type { PromptShape } from '../types.js';
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import { normalise } from '../../core/promptText.js';
+import { stringWidth } from '../../core/stringWidth.js';
 import { lastMatchingRow } from '../nudgeReading.js';
 import { enterFooter } from '../codex/prompts.js';
 
@@ -17,7 +18,8 @@ const DRAFT_FOOTER = DRAFT_INSTRUCTION + ' · ctrl+s to stash';
 
 function questionWithDraft(raw: string[]): DetectedPrompt | null {
   const editor = lastMatchingRow(raw, /^❯(?:\s|$)/u);
-  if (!/^─{10,}/u.test(raw[editor - 1] ?? '')) return null;
+  const editorRule = (raw[editor - 1] ?? '').trimEnd();
+  if (!/^─{10,}/u.test(editorRule)) return null;
   // The effort indicator, when shown, sits between the footer and the editor rule.
   let end = editor - 2;
   if (/ · \/effort\s*$/u.test(raw[end] ?? '')) end--;
@@ -33,8 +35,14 @@ function questionWithDraft(raw: string[]): DetectedPrompt | null {
   const clipped = controls.endsWith('…') && controls.startsWith(DRAFT_INSTRUCTION) && DRAFT_FOOTER.startsWith(controls.slice(0, -1));
   if (controls !== DRAFT_FOOTER && controls !== DRAFT_INSTRUCTION && !clipped) return null;
 
-  const header = lastMatchingRow(raw.slice(0, footer), /^ *Ask · \S/u);
-  if (header < 0) return null;
+  // Every body row is indented. The first flush-left row above the footer
+  // must be the panel's own rule, with the Ask heading immediately below.
+  let top = footer - 1;
+  while (top >= 0 && (raw[top]!.startsWith('  ') || !raw[top]!.trim())) top--;
+  const panelRule = (raw[top] ?? '').trimEnd();
+  const header = top + 1;
+  if (!/^─{10,}$/u.test(panelRule) || panelRule.length !== stringWidth(editorRule) ||
+    !/^ {2}Ask · \S/u.test(raw[header] ?? '')) return null;
   const heading: string[] = [];
   const options: string[] = [];
   for (let row = header + 1; row < footer; row++) {
