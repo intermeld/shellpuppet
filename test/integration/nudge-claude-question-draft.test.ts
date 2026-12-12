@@ -73,13 +73,38 @@ it('ignores a numbered list in the transcript when the draft quotes the question
   expect(f.session.answerablePrompt((await f.session.snapshot()).screen)).toBeNull();
 });
 
+for (const hint of [footer, 'Send or clear your message to answer · ctrl…']) {
+  it.each(['claude', 'codex', 'grok', 'generic'] as const)(
+    'ignores a finished answer quoting the panel in %s with footer ' + hint, async agent => {
+      const f = recordedSession(agent, { cols: 80, rows: 24 });
+      const rule = '─'.repeat(80);
+      f.bytes(['● Here is the format I found:', '  Ask · Example', '', '  ' + question,
+        '    ' + options[0], '       Explanation of first.', '    ' + options[1], '       Explanation of second.',
+        '', '  ' + hint, '◐ medium · /effort'.padStart(78), rule, '❯ draft', rule, '  ? for shortcuts'].join('\r\n'));
+      const { screen } = await f.session.snapshot();
+      expect(f.session.answerablePrompt(screen)).toBeNull();
+      if (agent === 'claude') {
+        expect(await f.deliver()).toMatchObject({ outcome: 'wait', reason: 'draft' });
+        expect(f.writes).toEqual([]);
+      }
+    });
+}
+
+it.each(['  ' + '─'.repeat(78), '─'.repeat(40), '─'.repeat(80) + '\r\n'])(
+  'requires the panel rule to span the editor width directly above its heading (%j)', async quotedRule => {
+    const f = recordedSession('claude', { cols: 80, rows: 24 });
+    f.bytes(panel(80, '1', false).replace('─'.repeat(80), quotedRule));
+    expect(f.session.answerablePrompt((await f.session.snapshot()).screen)).toBeNull();
+  });
+
 it('recognises the normal numbered chooser with its pointer and keyboard controls', async () => {
   const f = recordedSession('claude');
-  f.bytes(['  Ask · Example', '', '  │ ' + question, '  ❯ ' + options[0], '    ' + options[1],
+  f.bytes(['  Ask · Example', '', '  │ ' + question, '\x1b[7m  ❯ ' + options[0] + '\x1b[0m', '    ' + options[1],
     '    ' + options[2], '', '  Enter to select · Esc to cancel'].join('\r\n'));
   const prompt = f.session.answerablePrompt((await f.session.snapshot()).screen);
   expect(prompt?.question).toContain(question);
   expect(prompt?.options).toEqual(options);
+  expect(prompt?.selectedOption).toBe(0);
 });
 
 it('withholds Enter when the question appears after the mailbox nudge has been typed', async () => {
