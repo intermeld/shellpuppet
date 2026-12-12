@@ -24,6 +24,21 @@ async function mcp(home: string, env: Record<string, string> = {}, name = 'claud
 const readyFrame = z.object({ type: z.literal('mailbox-ready'), ticket: z.string().optional() });
 const nudgeFrame = z.object({ type: z.literal('mailbox-nudge'), content: z.string(), delivery: z.string() });
 
+// Hold the exact grace boundary. Once typing starts, later PTY scans need
+// elapsed time to submit or confirm a line whose echo missed the first scan.
+function channelGraceClock() {
+  const start = Date.now();
+  const now = vi.fn(() => start);
+  return {
+    now,
+    holdAt(elapsed: number) { now.mockReturnValue(start + elapsed); },
+    runFrom(elapsed: number) {
+      const offset = start + elapsed - Date.now();
+      now.mockImplementation(() => Date.now() + offset);
+    },
+  };
+}
+
 async function nextFrame<T>(socket: WebSocket, schema: z.ZodType<T>) {
   const [data] = await once(socket, 'message', { signal: AbortSignal.timeout(10_000) }) as [Buffer];
   return schema.parse(JSON.parse(data.toString()));
@@ -89,8 +104,8 @@ it('keeps the per-recipient interval for a session using typed delivery', async 
 });
 
 it('delivers the same nudge to stdio and waits thirty seconds before typing after disconnect', async () => {
-  let now = Date.now();
-  const f = await mailFixture('ready', { now: () => now });
+  const clock = channelGraceClock();
+  const f = await mailFixture('ready', { now: clock.now });
   const id = f.session.id;
   const sessionEnv = {
     SHELLPUPPET_MAILBOX_CHANNEL: '1', SHELLPUPPET_SESSION: id,
@@ -108,12 +123,12 @@ it('delivers the same nudge to stdio and waits thirty seconds before typing afte
   await eventually(() => !f.td.daemon['mailboxFeeds'].channel(id));
   const otherClient = await mcp(f.home, sessionEnv, 'another-agent');
   const second = await f.send('private second body');
-  now += 29_999;
+  clock.holdAt(29_999);
   await f.tick();
   expect(f.input()).toBe('');
   expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait', messageIds: [second.id] });
   expect(f.audit('nudge-channel-fallback')).toEqual([]);
-  now++;
+  clock.runFrom(30_000);
   echoBeforeSubmit(f.session);
   await f.confirmed(second.id);
   expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'feed-closed' }]);
@@ -149,15 +164,15 @@ it('keeps an unacknowledged offer readable and sends only fresh mail on reconnec
 });
 
 it.each([true, false])('holds a channel profile from its first scan, feed attaches=%s', async attaches => {
-  let now = Date.now();
-  const f = await mailFixture('ready', { now: () => now, channelProfile: true });
-  now += 100;
+  const clock = channelGraceClock();
+  const f = await mailFixture('ready', { now: clock.now, channelProfile: true });
+  clock.holdAt(100);
   const mail = await f.send();
   await f.tick();
   expect(f.audit('nudge-held').map(row => row.meta)).toEqual([{ reason: 'channel-wait', messageIds: [mail.id], count: 1 }]);
   expect(f.input()).toBe('');
   if (attaches) {
-    now += 5_000;
+    clock.holdAt(5_100);
     const { socket } = await openFeed(f.td, 'channel', f.recipient);
     const offered = nextFrame(socket, nudgeFrame);
     const writing = f.tick();
@@ -169,7 +184,7 @@ it.each([true, false])('holds a channel profile from its first scan, feed attach
     expect(f.audit('nudge-channel-fallback')).toEqual([]);
     expect(f.input()).toBe('');
   } else {
-    now += 29_900;
+    clock.runFrom(30_000);
     echoBeforeSubmit(f.session);
     await f.confirmed(mail.id);
     expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason: 'profile-start' }]);
@@ -178,8 +193,8 @@ it.each([true, false])('holds a channel profile from its first scan, feed attach
 });
 
 it.each(['write-timeout', 'write-error'])('types only fresh mail after an uncertain %s and disconnect', async reason => {
-  let now = Date.now();
-  const f = await mailFixture('ready', { now: () => now });
+  const clock = channelGraceClock();
+  const f = await mailFixture('ready', { now: clock.now });
   const { socket } = await openFeed(f.td, 'channel', f.recipient);
   if (reason === 'write-error') {
     const peer = f.td.daemon['mailboxFeeds']['bound'].get(f.session.id)!.socket;
@@ -191,19 +206,20 @@ it.each(['write-timeout', 'write-error'])('types only fresh mail after an uncert
   const mail = await f.send();
   await f.tick();
   expect(f.audit('nudge-unconfirmed').at(-1)?.meta).toMatchObject({ channel: true, messageIds: [mail.id] });
-  now += 29_999;
+  clock.holdAt(29_999);
   socket.terminate();
   await eventually(() => !f.td.daemon['mailboxFeeds'].holds(f.session.id));
   await f.tick();
   expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'channel-wait' });
   expect(f.input()).toBe('');
-  now++;
+  clock.runFrom(30_000);
   const fresh = await f.send();
   echoBeforeSubmit(f.session);
   await f.confirmed(fresh.id);
   expect(f.audit('nudge-channel-fallback').map(row => row.meta)).toEqual([{ reason }]);
   expect(f.input()).toContain(fresh.line);
   expect(f.input()).not.toContain(mail.line);
+  expect(f.td.daemon['mailbox'].log().find(entry => entry.id === mail.id)?.state).toBe('waiting');
 });
 
 it('accepts a late receipt on the original socket during grace', async () => {
