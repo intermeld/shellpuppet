@@ -30,9 +30,10 @@ async function consoleClients(root: number, deadline: number, signal?: AbortSign
 /** Take the candidate PID before typing. On confirmation, identify a wrapped
  * executable and take a fresh console snapshot after that lookup. */
 export async function powerShellInputOwner(root: number, shell: string, wrapped: boolean,
-  deadline: number, signal?: AbortSignal, knownShell?: number): Promise<number | undefined> {
+  deadline: number, signal?: AbortSignal, knownShell?: number, beforeSnapshot?: () => void): Promise<number | undefined> {
   try {
     if (wrapped && knownShell !== undefined && !await isShellProcess(knownShell, shell, deadline, signal)) return undefined;
+    beforeSnapshot?.();
     const clients = await consoleClients(root, deadline, signal);
     if (!clients.includes(root) || clients.length !== (wrapped ? 2 : 1)) return undefined;
     const pid = wrapped ? clients.find(client => client !== root) : root;
@@ -42,13 +43,35 @@ export async function powerShellInputOwner(root: number, shell: string, wrapped:
   }
 }
 
+/** Query Process prints session ID, process ID, then the complete image name.
+ * A missing or ambiguous PID leaves identification to the alternate query. */
+export function queriedProcessImage(stdout: string, pid: number): string | undefined {
+  const rows = stdout.trimEnd().split(/\r?\n/u);
+  if (rows.length !== 2) return undefined;
+  const fields = rows[1]!.trim().split(/\s+/u);
+  const token = String(pid);
+  const at = fields.indexOf(token);
+  if (at < 1 || !/^\d+$/u.test(fields[at - 1]!) || fields.lastIndexOf(token) !== at) return undefined;
+  return fields.slice(at + 1).join(' ').toLowerCase() || undefined;
+}
+
 async function isShellProcess(pid: number, shell: string, deadline: number, signal?: AbortSignal): Promise<boolean> {
-  const timeout = Math.ceil(deadline - performance.now());
+  const system32 = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
+  const query = join(system32, 'qprocess.exe');
+  let timeout = Math.ceil(deadline - performance.now());
   if (timeout <= 0 || signal?.aborted) return false;
-  // Use the installed inspector, independently of the session's working
-  // directory, PATH and profile. ProcessName needs no CIM enumeration.
+  if (existsSync(query)) {
+    try {
+      const { stdout } = await run(query, [String(pid)], { windowsHide: true, encoding: 'utf8', timeout, signal });
+      const image = queriedProcessImage(stdout, pid);
+      if (image !== undefined) return image === shell + '.exe';
+    } catch { /* Query Process can be unavailable or restricted on this installation. */ }
+    timeout = Math.ceil(deadline - performance.now());
+    if (timeout <= 0 || signal?.aborted) return false;
+  }
+  // Both inspectors resolve independently of the session's PATH, cwd and profile.
   const modern = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
-  const legacy = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const legacy = join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const inspector = existsSync(modern) ? modern : legacy;
   const script = `[Console]::Write([Diagnostics.Process]::GetProcessById(${String(pid)}).ProcessName)`;
   const { stdout } = await run(inspector, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],

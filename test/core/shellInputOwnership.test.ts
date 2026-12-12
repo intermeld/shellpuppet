@@ -2,11 +2,20 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
+import { queriedProcessImage, type powerShellInputOwner } from '../../src/core/powerShellInputOwner.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 
 const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const sessions: Session[] = [];
+
+it('reads the complete image for the requested Windows console PID', () => {
+  const query = (row: string) => queriedProcessImage('USERNAME  SESSIONNAME  ID  PID  IMAGE\r\n' + row + '\r\n', 4056);
+  expect(query('>a user       console       1    4056  PWSH.EXE')).toBe('pwsh.exe');
+  expect(query('>a user       console       1    4056  other pwsh.exe')).toBe('other pwsh.exe');
+  expect(query('>a user       console       1    4080  pwsh.exe')).toBeUndefined();
+  expect(query('>a user       console       1    4056  other 4056 pwsh.exe')).toBeUndefined();
+});
 
 function terminal(agent: string | undefined, rows = 24, command = 'pwsh', platform: 'linux' | 'win32' = 'win32') {
   let output!: (value: string) => void;
@@ -17,7 +26,7 @@ function terminal(agent: string | undefined, rows = 24, command = 'pwsh', platfo
     onExit() { return { dispose() {} }; },
     write(data: string) { writes.push(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const owner = vi.fn<() => Promise<number | undefined>>().mockResolvedValue(42);
+  const owner = vi.fn<typeof powerShellInputOwner>().mockResolvedValue(42);
   const session = new Session('s1', { command, ...(agent ? { agent } : {}), rows, cols: 80, shell: true },
     { platform, spawn: () => pty, powerShellInputOwner: owner });
   sessions.push(session);
@@ -341,6 +350,26 @@ it('checks the current frame again after confirming the PowerShell console owner
   const result = await f.session.writeWithResult('example', { submitMode: 'on' });
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it.each([
+  ['title before the snapshot', '\x1b]0;profile title\x07', true, 'submitted'],
+  ['different line before the snapshot', '\r\nordinary output', true, 'withheld'],
+  ['title after the snapshot', '\x1b]0;profile title\x07', false, 'withheld'],
+] as const)('requires an exact current frame and console membership for a %s', async (_case, repaint, before, outcome) => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    const beforeSnapshot = args[6];
+    if (!before) beforeSnapshot?.();
+    await f.paint(repaint);
+    if (before) beforeSnapshot?.();
+    return 42;
+  }).mockResolvedValue(undefined);
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(f.writes).toEqual(outcome === 'submitted' ? ['example', '\r'] : ['example']);
 }, 10_000);
 
 it.each([

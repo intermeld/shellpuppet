@@ -896,7 +896,7 @@ export class Session implements WaitTarget {
   private readonly renderer: ScreenRenderer;
   private readonly logger: Logger;
   private readonly platform: NodeJS.Platform;
-  private readonly powerShellOwner?: (deadline: number, knownShell?: number) => Promise<number | undefined>;
+  private readonly powerShellOwner?: (deadline: number, knownShell?: number, beforeSnapshot?: () => void) => Promise<number | undefined>;
   private readonly endConsoleHost: (item: QueuedConsoleHost) => void;
   private readonly registerConsoleHost: (id: string, window: SpawnWindow, platform: NodeJS.Platform) => void;
   private readonly spawnPty: SessionDeps['spawn'];
@@ -1055,8 +1055,8 @@ export class Session implements WaitTarget {
     const shell = programName(this.command);
     if (this.platform === 'win32' && POWERSHELL_PROGRAMS.has(shell)) {
       const probe = deps.powerShellInputOwner ?? powerShellInputOwner;
-      this.powerShellOwner = (deadline, knownShell) => probe(this.pty.pid, shell, options.shell ?? true,
-        deadline, this.submitGuard?.signal, knownShell);
+      this.powerShellOwner = (deadline, knownShell, beforeSnapshot) => probe(this.pty.pid, shell, options.shell ?? true,
+        deadline, this.submitGuard?.signal, knownShell, beforeSnapshot);
     }
     this.treeKiller = deps.treeKiller ?? taskkillTrees;
     this.endConsoleHost = deps.queueConsoleHostEnd ?? queueConsoleHostEnd;
@@ -2709,12 +2709,16 @@ export class Session implements WaitTarget {
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
               if (this.powerShellOwner) {
-                const current = await this.waitForSubmit(this.powerShellOwner(deadline, shellPid));
+                let snapshotRevision = drained;
+                const current = await this.waitForSubmit(this.powerShellOwner(deadline, shellPid, () => {
+                  snapshotRevision = this.outputVersion;
+                }));
                 if (current === undefined || current !== shellPid) break;
-                // The ownership lookup is asynchronous. A renderer write,
-                // queued key or expired deadline invalidates this decision.
-                if (drained !== this.outputVersion || this.renderer.hasPendingWrites ||
+                // Only a stable frame can accompany the fresh console snapshot.
+                // An earlier repaint during image lookup needs a new exact-echo check.
+                if (snapshotRevision !== this.outputVersion || this.renderer.hasPendingWrites ||
                   this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) || performance.now() >= deadline) continue;
+                if (snapshotRevision !== drained && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule))) continue;
               }
               this.refuseIfInputFailed();
               this.refuseIfEnded();
