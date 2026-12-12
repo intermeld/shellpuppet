@@ -1,5 +1,4 @@
 import type { DetectedPrompt } from './promptDetector.js';
-import { stringWidth } from './stringWidth.js';
 
 export const REPORT_REPAINT_GRACE_MS = 1000;
 export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
@@ -16,7 +15,6 @@ type Wrap = Pick<import('./renderer.js').StyledLine, 'text' | 'wrapped' | 'wrapP
 
 const regions = new WeakMap<readonly string[], { bounds: Region; drawing: Drawing }>();
 const decisions = new WeakMap<readonly string[], string>();
-const buttonRequests = new WeakMap<readonly string[], { question: string; rows: string[] }>();
 
 /** A permission box may show only the first lines of the command it describes. */
 export interface PermissionPreview {
@@ -94,7 +92,6 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     while (request[0] === '') request.shift();
     while (request.at(-1) === '') request.pop();
     decisions.set(options, JSON.stringify([prompt.question, request, options]));
-    buttonRequests.set(options, { question: prompt.question, rows: request });
     return;
   }
   if (region?.drawing === 'prose') {
@@ -119,43 +116,12 @@ export function decisionForReport(options: readonly string[]): string | undefine
   return decisions.get(options);
 }
 
-/** OpenCode draws a five-column inset on both sides of a full-width request.
- * A short hard line stays significant. Only a word which would overflow the
- * panel, or a token split at its right edge, can be a visual continuation. */
-function* requestCharacters(rows: readonly string[], cols: number): Generator<string | null> {
-  const width = cols - 10;
-  for (const [index, text] of rows.entries()) {
-    const previous = rows[index - 1];
-    if (previous !== undefined) {
-      const word = /^\S+/u.exec(text)?.[0];
-      const used = stringWidth(previous);
-      const couldWrap = word && used <= width && used + 1 + stringWidth(word) > width;
-      yield couldWrap ? null : '\n';
-    }
-    yield* text;
-  }
-}
-
+/** Compare two button requests from diagnostic captures using the same logical
+ * rows as the daemon. Screen widths alone cannot establish a continuation. */
 export function matchingButtonReflow(before: readonly string[], oldCols: number, after: readonly string[], cols: number): boolean {
-  const old = buttonRequests.get(before), current = buttonRequests.get(after);
-  if (!old || !current || old.question !== current.question || before.length !== after.length ||
-      before.some((label, i) => label !== after[i])) return false;
-  const left = requestCharacters(old.rows, oldCols), right = requestCharacters(current.rows, cols);
-  let a = left.next(), b = right.next();
-  while (!a.done && !b.done) {
-    // The other drawing shows whether the wrap fell inside a token or consumed a space.
-    if (a.value === b.value) {
-      a = left.next();
-      b = right.next();
-    } else if (a.value === null) {
-      a = left.next();
-      if (b.value === ' ' || b.value === '\n') b = right.next();
-    } else if (b.value === null) {
-      b = right.next();
-      if (a.value === ' ' || a.value === '\n') a = left.next();
-    } else return false;
-  }
-  return a.done === b.done;
+  const identity = decisions.get(before);
+  return oldCols !== cols && identity !== undefined && identity === decisions.get(after) &&
+    regions.get(before)?.drawing === 'buttons' && regions.get(after)?.drawing === 'buttons';
 }
 
 export function radioLabel(text: string): string {
