@@ -1,6 +1,6 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import type { PromptLine as Line, PromptShape } from '../types.js';
-import { normalise } from '../../core/promptText.js';
+import { normalise, reportRegion } from '../../core/promptText.js';
 
 import type { StyledLine } from '../../core/renderer.js';
 
@@ -79,6 +79,7 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
       !/^\s*[─━═]{2,}$/.test(text) &&
       !/^ {2}\S[^·]* · [^·]+ · [^·]+ · Launch overrides$/u.test(text);
   })) return null;
+  reportRegion(options, question.index, optionRows[optionRows.length - 1]!, 'chooser');
   return {
     question: question.text,
     notice: { kind: 'permission' },

@@ -990,6 +990,7 @@ export class Session implements WaitTarget {
   reportResizeRevision = 0;
   private reportTracked = false;
   private viewInput?: { from: number; to: number };
+  private navigationInput?: { from: number; to: number };
   private reflow?: { revision: number; until: number; decision?: string | null };
   /** Every queued PTY write, including terminal reports, preserves submit ordering. */
   private writeQueueVersion = 0;
@@ -1551,7 +1552,7 @@ export class Session implements WaitTarget {
       if (!terminalReport && data.length > 0) this.noteRawInput(data);
       this.writePty(data);
       if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
-        this.acceptReportInput(data.length === 1 ? data.toString('latin1') : undefined);
+        this.acceptReportInput(data.length <= 3 ? data.toString('latin1') : undefined);
       }
     }, !terminalReport && data.length > 0);
   }
@@ -1626,7 +1627,7 @@ export class Session implements WaitTarget {
         this.lastInputData = data;
         this.noteRawInput(data);
         this.writePty(data);
-        if (reportingChunks(data)(data.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
+        if (reportingChunks(data)(data.length)) this.acceptReportInput(data);
         const submit = this.agentModule?.input?.submit;
         if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
           this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(data));
@@ -2853,7 +2854,7 @@ export class Session implements WaitTarget {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
       onInputAccepted?.(chunk.length);
-      if (hasInput(chunk.length)) this.acceptReportInput(data.length === 1 ? data : undefined);
+      if (hasInput(chunk.length)) this.acceptReportInput(chunk === data ? data : undefined);
     };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
@@ -3368,6 +3369,11 @@ export class Session implements WaitTarget {
 
   private acceptReportInput(key?: string): void {
     const before = this.reportInputRevision++;
+    // Xterm sends CSI or SS3 arrows according to the application's cursor mode.
+    if (key?.length === 3 && key[0] === '\x1b' && (key[1] === '[' || key[1] === 'O') && 'ABCD'.includes(key[2]!)) {
+      this.navigationInput = { from: this.navigationInput?.to === before ? this.navigationInput.from : before,
+        to: this.reportInputRevision };
+    }
     if (key && key === this.agentModule?.permissionViewKey) {
       this.viewInput = { from: this.viewInput?.to === before ? this.viewInput.from : before, to: this.reportInputRevision };
     }
@@ -3376,6 +3382,10 @@ export class Session implements WaitTarget {
   /** Whether every accepted input between the two observations was the module's standalone view key. */
   onlyReportViewInput(before: number, after: number): boolean {
     return !!this.viewInput && before >= this.viewInput.from && after <= this.viewInput.to && before < after;
+  }
+
+  onlyReportNavigation(before: number, after: number): boolean {
+    return !!this.navigationInput && before >= this.navigationInput.from && after <= this.navigationInput.to && before < after;
   }
 
   trackReport(tracked: boolean): void {

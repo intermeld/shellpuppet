@@ -186,7 +186,7 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
   }
   if (focused !== 1) return null;
   const start = header ? top + 1 : first;
-  reportRegion(options, top, last);
+  reportRegion(options, first, last, 'prose');
   return { question, options, optionRows, signature: normalise(raw.slice(start).join(' ')), rows: [start, last], basis: 'frame' };
 }
 
@@ -202,10 +202,8 @@ function openCodeQuestionMenu(raw: string[], busy: (text: string) => boolean, vi
   const body = questionBody(raw, end);
   if (!body || body.options.at(-1) !== 'Type your own answer') return null;
   const { question, options, optionRows, first } = body;
-  let top = first;
-  while (top > 0 && /^ *┃/u.test(raw[top - 1]!)) top--;
   const selectedOption = fittingSelection(raw, first, body.optionRanges, styled);
-  reportRegion(options, top, footer);
+  reportRegion(options, first, end, 'prose');
   return { question, options, optionRows, signature: normalise(raw.slice(first, footer + 1).join(' ')),
     rows: [first, footer], basis: 'footer', ...(selectedOption === undefined ? {} : { selectedOption }) };
 }

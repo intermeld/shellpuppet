@@ -267,9 +267,10 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DetectedPr
       const frame = [...new Set(titleLine.slice(0, title.index + title[0].length - titleText.length))].filter(
         (ch) => /[─-╿]/u.test(ch),
       );
-      // A title and choices locate a dialog but do not bound any description
-      // below the choices. Custom rules can also have a target above the title.
-      reportRegion(options, dialog.builtIn ? t : 0, raw.length - 1);
+      // Built-in permission buttons close the request. Custom rules have no
+      // such boundary and can have a target above the title or below the choices.
+      if (buttons) reportRegion(options, t + 1, c - 1, 'buttons');
+      else reportRegion(options, 0, raw.length - 1);
       const request = requestText(raw.slice(t + 1, c), frame);
       return {
         question,
