@@ -12,11 +12,12 @@ import { processExists } from './liveness.js';
 import { removalIdentity } from './removalIdentity.js';
 
 const CLEANUP_WAIT_MS = 5_000;
+export const DISCOVERY_CLEANUP_EXIT = 75;
 
 export class DiscoveryCleanupError extends Error {
-  constructor(home: string, readonly pid: number, readonly port: number) {
-    super(`Discovery cleanup still holds the ShellPuppet home "${home}" (pid ${String(pid)}, port ${String(port)}). ` +
-      'Check that process. If it is not ShellPuppet cleanup, stop it, then start again.');
+  constructor(home: string) {
+    super(`Discovery cleanup still holds the ShellPuppet home "${home}". ` +
+      'Check the system process list for ShellPuppet commands using this home. When cleanup finishes, start again.');
     this.name = 'DiscoveryCleanupError';
   }
 }
@@ -68,17 +69,17 @@ async function waitForCleanup(home: VerifiedHome, marker: string, pid: number, p
   if (recorded && !/^start-v1:[a-f0-9]{64}$/.test(recorded)) throw new Error('Unrecognised cleanup owner identity.');
   let nextLookup = 0;
   for (;;) {
-    if (recorded && performance.now() >= nextLookup) {
-      const budget = Math.max(1, Math.ceil(deadline - performance.now()));
-      const current = await removalIdentity(pid, budget).catch(() => null);
-      if (current !== null && current !== recorded) return;
+    const now = performance.now();
+    if (recorded && now < deadline && now >= nextLookup) {
+      const current = await removalIdentity(pid, Math.ceil(deadline - now)).catch(() => null);
+      if (current !== null && current !== recorded && performance.now() < deadline) return;
       nextLookup = performance.now() + 1_000;
     }
     try { lstatSync(join(home.verifiedHome(), entry)); }
     catch (error) { if (codeOf(error) === 'ENOENT') return; throw error; }
     if (!wait) throw new AlreadyRunningError({ pid, port });
     const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new DiscoveryCleanupError(home.homePath, pid, port);
+    if (remaining <= 0) throw new DiscoveryCleanupError(home.homePath);
     await new Promise(resolve => setTimeout(resolve, Math.min(20, remaining)));
     if (!processExists(pid) || await portIsFree(port)) return;
   }

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import type { Logger } from '../core/types.js';
+import { DISCOVERY_CLEANUP_EXIT } from './homeOwner.js';
 
 export const WRAPPED_START_ID = 'SHELLPUPPET_DAEMON_START_ID';
 export const WRAPPED_START_IPC = 'SHELLPUPPET_DAEMON_START_IPC';
@@ -42,6 +43,7 @@ export async function openWrappedStart(home: string, entry: string, logger: Logg
   const id = `${proof}.${permission}`;
   let helper: net.Socket | undefined;
   let published = false;
+  let cleanupRefused = false;
   const sockets = new Set<net.Socket>();
   const server = net.createServer(socket => {
     sockets.add(socket);
@@ -54,7 +56,10 @@ export async function openWrappedStart(home: string, entry: string, logger: Logg
       helper = socket;
       if (received.at(-1) === 1) logger.warn('daemon.startWith wrapper filtered the startup environment. Using the private launch record.');
       socket.off('readable', authenticate);
-      socket.once('data', bytes => { published = bytes[0] === 1; });
+      socket.once('data', bytes => {
+        published = bytes[0] === 1;
+        cleanupRefused = bytes[0] === DISCOVERY_CLEANUP_EXIT;
+      });
       socket.write(permission + '\n');
     };
     socket.on('readable', authenticate);
@@ -76,6 +81,7 @@ export async function openWrappedStart(home: string, entry: string, logger: Logg
   return {
     id,
     launcher,
+    get cleanupRefused() { return cleanupRefused; },
     get launched() { return helper !== undefined && (!helper.destroyed || published); },
     async finish(cleanupMs: number): Promise<boolean> {
       // Stop new admissions first. A helper delayed until after cancellation
