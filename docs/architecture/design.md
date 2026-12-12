@@ -214,15 +214,34 @@ a private temporary file and atomically renames it into place. POSIX also
 flushes the directory. Both files use mode 0600 on POSIX and an explicit
 owner-only ACL on Windows. A failed start can leave a gap.
 
-On takeover the daemon takes the highest number from both copies, session ids
-and generated names in `previous-sessions.json`, and the session, caller,
-mail participant and parent ids in `audit.log` and its plain numbered rotations
-(`audit.log.1`, `audit.log.2`, etc.). It scans the logs in chunks because an
-older daemon could restart at `s1` halfway through a file. It repairs the
-copies before issuing another number. If a file is temporarily unreadable,
-session creation retries recovery. Existing snapshot and resume formats keep
-their meaning. A request for a session from before takeover reports that the
-session belonged to an earlier daemon run and has ended.
+Session ids stay unique within a home while either up-to-date sequence copy
+survives, or while the retained audit history contains the highest issued id.
+On takeover the daemon also checks session ids and generated names in
+`previous-sessions.json`. When both copies are missing from a previously used
+home, it logs both filenames and the number recovered. If all evidence of an
+issued number has been lost, recovery can only continue from the surviving
+maximum, or from zero when none remains.
+
+ShellPuppet appends to `audit.log`. Recovery also reads archives named
+`audit.log.*` or `audit.log-*`, including numbered, dated and user-named
+files such as `audit.log.archived`. It reads JSON lines and gzip archives in
+chunks. Other compressed containers, such as ZIP files, need to be extracted
+as JSON lines. A malformed line leaves valid lines on either side available
+for recovery. The highest session, caller, mail participant or parent id can
+occur anywhere in the file because older daemons restarted at `s1`.
+
+The first scan checks every archive. Later starts can skip the contents of
+files of at least 64 KiB when a surviving sequence copy covers the previous
+scan and the file's identity, size and change timestamps still match.
+`session-audit-scan.json` stores these checks. A new or changed file gets a
+full scan. Losing both sequence copies always triggers a full scan, even
+when the scan cache survives. Recovery repairs the sequence copies before
+another id can be issued.
+
+If a required file is unreadable or a reservation cannot be written, a start
+returns HTTP 503 with the filename and a repair step. After repair the next
+start retries. A request for an earlier session reports that it belonged to
+an earlier daemon run and has ended.
 
 **Relaunch after restart.** A restart or a stop with a restart hold asks for
 a snapshot in the authenticated shutdown request (`restart: true`). The
