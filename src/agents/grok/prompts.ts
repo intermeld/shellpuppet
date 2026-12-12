@@ -82,7 +82,8 @@ const actionMenu: PromptShape = {
     const options = raw.slice(box.firstOption, box.bottom).map((line) => normalise(line.slice(5)));
     const question = box.question === undefined ? options[0]! : normalise(box.question);
     const signature = [radioLabel(question), ...options.map(radioLabel)].join(' | ');
-    reportRegion(options, box.top, box.bottom - 1, 'chooser');
+    reportRegion(options, box.top, box.bottom - 1, 'grok',
+      box.questionRow === undefined ? undefined : [box.questionRow, box.questionRow]);
     return {
       question, options, signature, notice: { kind: 'permission' }, selectedOption: box.selectedRow - box.firstOption,
       optionRows: options.map((_, index) => box.firstOption + index),

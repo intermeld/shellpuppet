@@ -35,7 +35,7 @@ import { ensureSpawnHelperExecutable, explainSpawnFailure, loadNodePty } from '.
 import { POWERSHELL_PROMPT, ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
-import { decisionForReport, REPORT_REPAINT_GRACE_MS, type PromptCellRow } from './promptText.js';
+import type { PromptCellRow } from './promptText.js';
 import { detectPrompt, createPromptReader, hasNudgePrompt, StalePromptGuard } from './promptDetector.js';
 import { waitFor } from './waiter.js';
 import { readinessFor, trackReadiness, waitUntilReady } from './readiness.js';
@@ -988,10 +988,8 @@ export class Session implements WaitTarget {
   private promptInputRevision = 0;
   reportInputRevision = 0;
   reportResizeRevision = 0;
-  private reportTracked = false;
   private viewInput?: { from: number; to: number };
   private navigationInput?: { from: number; to: number };
-  private reflow?: { revision: number; until: number; decision?: string | null };
   /** Every queued PTY write, including terminal reports, preserves submit ordering. */
   private writeQueueVersion = 0;
   private inputQueueVersion = 0;
@@ -1112,10 +1110,6 @@ export class Session implements WaitTarget {
       this.renderer.watchForeground(this.agentModule.stalls.flatMap(shape => shape.marker.fg));
     this.renderer.onResize(() => {
       this.reportResizeRevision++;
-      if (this.reportTracked) {
-        this.reflow = { revision: this.reportResizeRevision, until: performance.now() + REPORT_REPAINT_GRACE_MS };
-        queueMicrotask(() => this.observeReportReflow());
-      }
       if (this.agentModule?.stalls !== undefined) this.noteStallResize(true);
     });
 
@@ -1280,7 +1274,6 @@ export class Session implements WaitTarget {
         : mail?.queued === false && this.agentModule?.nudge?.idleMailEditor !== undefined;
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
-      if (this.reflow && this.reflow.decision === undefined) void rendered.then(() => this.observeReportReflow());
       if (this.agentModule?.stalls !== undefined) {
         void rendered.then(() => {
           if (this.stallTracker.tracking || this.stallInk?.possible) this.deferStall();
@@ -3386,35 +3379,6 @@ export class Session implements WaitTarget {
 
   onlyReportNavigation(before: number, after: number): boolean {
     return !!this.navigationInput && before >= this.navigationInput.from && after <= this.navigationInput.to && before < after;
-  }
-
-  trackReport(tracked: boolean): void {
-    this.reportTracked = tracked;
-    this.reflow = undefined;
-  }
-
-  canCarryResize(previous: number, identity: string): boolean {
-    const candidate = this.reflow;
-    return !!candidate && candidate.revision === previous + 1 &&
-      (candidate.decision === undefined ? performance.now() < candidate.until : candidate.decision === identity);
-  }
-
-  /** Observe only the first complete decision after geometry changes, without advancing the prompt reader. */
-  private observeReportReflow(): void {
-    const candidate = this.reflow;
-    if (!candidate || candidate.decision !== undefined) return;
-    if (performance.now() >= candidate.until || this.exitedFlag || this.isKilled) {
-      candidate.decision = null;
-      return;
-    }
-    try {
-      const { screen, lines, rows, promptRows } = this.renderer.snapshot(false);
-      const prompt = this.stallState?.reason === 'server-lost' ? null :
-        detectPrompt(screen, this.agent, rows, this.renderer.promptStyles(lines), false, () => promptRows);
-      if (prompt) candidate.decision = decisionForReport(prompt.options) ?? null;
-    } catch {
-      candidate.decision = null;
-    }
   }
 
   answerablePrompt(screen: string, now = Date.now(), visibleStyles?: readonly StyledLine[], observe = true,

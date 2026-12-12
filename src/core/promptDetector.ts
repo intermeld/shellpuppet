@@ -215,7 +215,8 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
     if (preview) {
       prompt.notice ??= { kind: 'permission' };
       identifyPermissionPreview(prompt.options, preview);
-    } else identifyVisibleDecision(prompt, original, styled, cells);
+    }
+    identifyVisibleDecision(prompt, original, styled, cells, agent);
   }
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>
@@ -384,7 +385,8 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
   // and the hint clack draws in brackets beside the focused or checked row.
   const withoutHint = (option: string): string => option.replace(/ \(.*$/, '');
   const question = normalise(message.join(' ')) || withoutHint(options[0] ?? '');
-  if (logged) reportRegion(options, logged.firstRow, after - 1);
+  reportRegion(options, logged?.firstRow ?? (headline[1] === undefined ? 0 : top - 1), after - 1, 'clack',
+    headline[1] === undefined ? undefined : [top - 1, top - 1]);
   return {
     question,
     options,
@@ -616,25 +618,29 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   // decision. Its rule, confirmation hint and the surrounding screen are not.
   const workspace = kind === 'pointer' && hasPressEnter
     ? raw.slice(0, blockStart).map(line => line.trim()).lastIndexOf('Accessing workspace:') : -1;
+  const confirm = below.find(line => /^ *(?:press +)?enter to (?:confirm|continue|select)\b/iu.test(line.text) &&
+    shapes.some(shape => shape.footer?.test(line.text)));
+  const menuEnd = confirm ? confirm.index - 1 : raw.length - 1;
   if (workspace >= 0) {
-    reportRegion(options, workspace, blockEnd, 'prose');
+    // The first paragraph names the workspace. Its rows (including continuations)
+    // are operands. The following paragraph(s) are the trust question and help.
+    let first = question?.index ?? blockStart;
+    while (first > workspace + 1 && raw[first - 1] !== '') first--;
+    const prose = question && first > workspace + 1 && raw[first - 1] === '' ?
+      [first, blockStart - 1] as const : undefined;
+    reportRegion(options, workspace, menuEnd, 'pointer', prose);
   } else if (notice || rows.every(row => /^\d+ \([○•●]\)/u.test(row.option))) {
     // Without a headline, a cropped command immediately above the choices
     // can still distinguish two requests even though its notice is neutral.
-    reportRegion(options, question || notice ? Math.min(start, commandStart) : 0, blockEnd, 'chooser');
+    reportRegion(options, command ? Math.min(start, commandStart) : 0, command ? blockEnd : menuEnd, command ? 'grok' : 'chooser',
+      question && !command?.commandText ? [question.index, question.index] : undefined);
   } else {
     // A confirmation footer closes the menu. Keep any description between
     // the choices and that footer, and any target above an unbounded chooser.
-    const footer = below.find(line => shapes.some(shape => shape.footer?.test(line.text)));
-    let end = footer ? footer.index - 1 : blockEnd;
-    if (!footer) {
-      while (end + 1 < raw.length && !RULE_LINE.test(raw[end + 1]!)) end++;
-    }
-    if (kind === 'pointer' && question) {
-      let first = question.index;
-      while (first > 0 && raw[first - 1]!.trim() !== '' && !RULE_LINE.test(raw[first - 1]!)) first--;
-      reportRegion(options, first, end, 'prose');
-    } else reportRegion(options, 0, end, 'chooser');
+    // A target may sit above a blank line before the question. Unclassified
+    // context and option continuations keep their exact row boundaries.
+    reportRegion(options, 0, menuEnd, kind === 'pointer' ? 'pointer' : 'chooser',
+      question ? [question.index, question.index] : undefined);
   }
   const signatureHeadline = workspace >= 0 ? normalise(raw.slice(workspace, blockStart).join(' ')) : headline;
   return {

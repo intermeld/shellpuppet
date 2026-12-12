@@ -1,5 +1,5 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
-import { reportFields } from '../../core/promptText.js';
+import { reportRegion } from '../../core/promptText.js';
 import type { StyledLine } from '../../core/renderer.js';
 import type { PromptShape } from '../types.js';
 import { colour, ink, paintedFooter } from './frame.js';
@@ -27,7 +27,9 @@ function consent(rows: string[], styled: readonly StyledLine[]): DetectedPrompt 
       rows[first + 2] !== '' || rows[first + 3] !== '  (○)  1. Share with Nous' ||
       rows[first + 4] !== '  (●)  2. No thanks' || rows[first + 5] !== '' ||
       styled[first]?.spans[0]?.fg !== 'p3' || !styled[end]?.spans[0]?.dim) return null;
-  return { question: 'Help improve Hermes?', options: ['Share with Nous', 'No thanks'],
+  const options = ['Share with Nous', 'No thanks'];
+  reportRegion(options, first, first + 4, 'hermes', [first, first]);
+  return { question: 'Help improve Hermes?', options,
     selectedOption: 1, optionRows: [first + 3, first + 4], rows: [first, end],
     signature: rows.slice(first).join('\n'), basis: 'footer' };
 }
@@ -92,10 +94,11 @@ export function activePrompt(raw: readonly string[], styled?: readonly StyledLin
   if (selected === undefined || (approval ? options.join('\n') !== permission.join('\n') :
     options.length < 2 || options.at(-1) !== 'Other (type your answer)')) return null;
   // The navigation hint below either box counts seconds while the decision is held.
-  reportFields(options, approval ? [question, inner(bottom - 1)] : [question]);
+  const questionRow = approval ? top + 1 : top + 2;
+  reportRegion(options, top + 1, bottom - 1, 'hermes', [questionRow, questionRow]);
   return { question, options, optionRows, selectedOption: selected, rows: [top, hint],
     ...(approval ? { notice: { kind: 'permission' as const, options: permission } } : {}),
-    signature: rows.slice(top, bottom + 1).join('\n'), basis: 'frame' };
+    signature: JSON.stringify([question, approval ? inner(bottom - 1) : '', options]), basis: 'frame' };
 }
 
 export const prompts: PromptShape[] = [
