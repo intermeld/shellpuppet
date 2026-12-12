@@ -776,7 +776,9 @@ on a clean viewport before confirming one. An application-drawn break in
 known prose can also stand for zero characters or one ASCII space. The
 comparison retains every written space. Across several resizes it retains
 the common readings of previous prose breaks, so an ambiguous intermediate
-drawing cannot erase an earlier distinction. A fresh gutter or option starts
+drawing cannot erase an earlier distinction. A question containing explicit
+path, quoted operand or command syntax is compared literally when its parts
+have no separate field boundaries. A fresh gutter or option starts
 a physical row. A hard break in a target, command, option or unknown field
 always counts. See the parent-notice and episode integration tests for
 examples including a trailing space in a folder name.
