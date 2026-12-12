@@ -281,6 +281,31 @@ it('waits for the caret to reach the end of an already painted shell echo', asyn
   expect(echo.read()).toBe('changed');
 });
 
+it('withholds Enter as line-not-seen while PowerShell keeps repainting a history suggestion', async () => {
+  const f = terminal('codex');
+  const body = "Set-Content glyph.txt 'ok'";
+  await f.paint('review> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) f.output("S\x1b[2;3met-Content paste.txt 'ok'\x1b[m\x1b[1;9H");
+  });
+  const renderer = f.session['renderer'];
+  const track = renderer.trackInputEcho.bind(renderer);
+  let reads = 0;
+  vi.spyOn(renderer, 'trackInputEcho').mockImplementation((...args) => {
+    const echo = track(...args)!;
+    return { prompt: echo.prompt, read: () => {
+      const state = echo.read();
+      f.output(`\x1b[1;9H\x1b[2;3met-Content paste${++reads % 2}.txt 'ok'\x1b[m\x1b[1;9H`);
+      return state;
+    } };
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual([body]);
+  expect(reads).toBeGreaterThan(1);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+}, 10_000);
+
 it('waits for PowerShell to replace its history suggestion and finish painting the command', async () => {
   const f = terminal('codex');
   await f.paint('› work ');
@@ -314,7 +339,7 @@ it('waits for PowerShell to replace its history suggestion and finish painting t
   });
   const result = await f.session.writeWithResult(body, { submitMode: 'on' });
   expect({ states, writes: f.writes, outcome: submitOutcome(result, true) }).toEqual({
-    states: ['partial', 'partial', 'partial', 'complete'], writes: [body, '\r'], outcome: { outcome: 'submitted' },
+    states: ['suggestion', 'suggestion', 'partial', 'complete'], writes: [body, '\r'], outcome: { outcome: 'submitted' },
   });
 }, 10_000);
 

@@ -2623,6 +2623,7 @@ export class Session implements WaitTarget {
         if (explicitModule && !readableComposer) {
           const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
           const shellEcho = echo && /(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd()) ? echo : undefined;
+          let timeoutMessage = shellEcho ? shellEchoTimeout : lineNotSeen;
           for (;;) {
             const drained = await this.flushOutputBefore(deadline);
             if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
@@ -2630,13 +2631,15 @@ export class Session implements WaitTarget {
               return screen;
             }
             if (drained === undefined) {
-              onTypedSubmit?.({ submitted: false, submitRetried: false, message: shellEcho ? shellEchoTimeout : lineNotSeen });
+              onTypedSubmit?.({ submitted: false, submitRetried: false, message: timeoutMessage });
               return screen;
             }
             if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
             // An independent repaint or a foreground agent needs its own draft proof.
             const state = shellEcho?.read();
             if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule)) break;
+            // A prediction can still give way to the exact body before the deadline.
+            if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
               this.refuseIfInputFailed();
               this.refuseIfEnded();
