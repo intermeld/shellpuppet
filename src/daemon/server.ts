@@ -5449,15 +5449,14 @@ export class Daemon {
       session.onlyReportViewInput?.(old.input, input);
     const sameInput = old && (old.input === input || viewInput ||
       (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)));
-    const sameDrawing = decision && old?.signature === prompt.signature && old.decision?.exact === decision.exact;
+    const sameDrawing = decision && old?.decision?.exact === decision.exact;
     const reflow = old?.decision && decision && old.cols > 0 && cols > 0 && old.cols !== cols &&
-      old.signature === old.decision.signature && prompt.signature === decision.signature &&
-      old.decision.exact !== decision.exact && decisionAtNewWidth(old.decision, decision);
-    if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && (sameDrawing || reflow)) {
+      !sameDrawing && decisionAtNewWidth(old.decision, decision);
+    if (old && sameInput && old.kind === kind && old.signature === prompt.signature &&
+        (!old.missing || now < old.carryUntil) && (sameDrawing || reflow)) {
       old.cols = cols;
       old.resize = resize;
       old.input = input;
-      old.signature = prompt.signature;
       if (reflow) old.decision = reflow;
       old.preview = preview;
       old.missing = false;

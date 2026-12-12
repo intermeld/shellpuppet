@@ -31,14 +31,7 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   while (top > 0 && top < first && confirmedWrap(top) && !BAR.test(rows[top]!)) top++;
   const choices = rows.slice(first, bottom).filter((_line, i) => !confirmedWrap(first + i) || BAR.test(rows[first + i]!));
   if (choices.length !== Number(count[1]) || !choices.every(line => RADIO.test(line))) return;
-  let heading: number | undefined;
-  let command: number | undefined;
-  for (let row = top; row < first; row++) {
-    const text = rows[row]!;
-    if (text.startsWith('  │  > ') && command === undefined) heading = row;
-    if (text.startsWith('  │  │ ') || (prompt.notice && text.startsWith('  │  $ '))) command ??= row;
-  }
-  if (command === undefined && !prompt.notice) return;
-  reportRegion(prompt.options, top, bottom - 1, 'grok', heading === undefined ? undefined : [heading, heading]);
+  if (!prompt.notice && !rows.slice(top, first).some(text => text.startsWith('  │  │ '))) return;
+  reportRegion(prompt.options, top, bottom - 1, 'grok');
   return { canToggle: footer.split('  │  ').some(field => TOGGLE.test(field)) };
 };

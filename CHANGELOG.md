@@ -21,7 +21,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- An unanswered prompt keeps its waiting age and reminder schedule through footer animation and recognised line wrapping on resize. If a redrawn OpenCode permission could contain a different command, its parent receives a fresh notice. (Fixes #322, #425)
+- An unanswered prompt no longer sends repeated parent notices when its footer changes or it repaints the same decision. It keeps its waiting age across a resize when the terminal wraps the prompt. (Fixes #425)
 
 - An unanswered prompt keeps its waiting age when a viewer resizes the terminal or the prompt's footer animates. Its parent receives one initial notice and reminders on the original schedule. (Fixes #322, #425)
 ## [0.5.19] - 2026-12-13

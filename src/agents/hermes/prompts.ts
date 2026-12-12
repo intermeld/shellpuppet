@@ -28,7 +28,7 @@ function consent(rows: string[], styled: readonly StyledLine[]): DetectedPrompt 
       rows[first + 4] !== '  (●)  2. No thanks' || rows[first + 5] !== '' ||
       styled[first]?.spans[0]?.fg !== 'p3' || !styled[end]?.spans[0]?.dim) return null;
   const options = ['Share with Nous', 'No thanks'];
-  reportRegion(options, first, first + 4, 'hermes', [first, first]);
+  reportRegion(options, first, first + 4, 'hermes');
   return { question: 'Help improve Hermes?', options,
     selectedOption: 1, optionRows: [first + 3, first + 4], rows: [first, end],
     signature: rows.slice(first).join('\n'), basis: 'footer' };
@@ -94,8 +94,7 @@ export function activePrompt(raw: readonly string[], styled?: readonly StyledLin
   if (selected === undefined || (approval ? options.join('\n') !== permission.join('\n') :
     options.length < 2 || options.at(-1) !== 'Other (type your answer)')) return null;
   // The navigation hint below either box counts seconds while the decision is held.
-  const questionRow = approval ? top + 1 : top + 2;
-  reportRegion(options, top + 1, bottom - 1, 'hermes', [questionRow, questionRow]);
+  reportRegion(options, top + 1, bottom - 1, 'hermes');
   return { question, options, optionRows, selectedOption: selected, rows: [top, hint],
     ...(approval ? { notice: { kind: 'permission' as const, options: permission } } : {}),
     signature: JSON.stringify([question, approval ? inner(bottom - 1) : '', options]), basis: 'frame' };

@@ -38,7 +38,7 @@
 import { readingContext } from './readingContext.js';
 import { BUILT_IN_DIALOGS, promptShapesFor } from '../agents/index.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
-import { reportRegion, SELECTED_OPTION_MARKER } from './promptText.js';
+import { reportRegion, SELECTED_OPTION_MARKER, type ReadPromptRows } from './promptText.js';
 import type { DetectedPrompt } from './promptDetector.js';
 
 /** One program's dialog, as data. The shape of a `prompts.dialogs` entry. */
@@ -183,7 +183,6 @@ const LEADING_BORDER = /^[\s─-╿]+/u;
 
 const matchedRules = new WeakMap<DetectedPrompt, CompiledDialog>();
 
-export type ReadButtonRows = (rows: readonly string[], first: number, last: number) => readonly string[];
 interface DialogMatch {
   prompt: Omit<DetectedPrompt, 'signature'>;
   frame: string[];
@@ -202,7 +201,7 @@ export function dialogPrompt(
   now: number = Date.now(),
   agent = 'generic',
   observe = true,
-  readButtons?: ReadButtonRows,
+  readRows?: ReadPromptRows,
 ): DetectedPrompt | null {
   const allowed = new Set(promptShapesFor(agent).flatMap(shape => shape.kind === 'dialog' ? [shape.signature.name] : []));
   for (const dialog of dialogs) {
@@ -224,8 +223,8 @@ export function dialogPrompt(
     }
     if (found !== null) {
       const { question, options, rows: [title, choices] } = found.prompt;
-      const request = dialog.builtIn && dialog.safeOptions && readButtons
-        ? readButtons(raw, title + 1, choices - 1) : raw.slice(title + 1, choices);
+      const request = dialog.builtIn && dialog.safeOptions && readRows
+        ? readRows(raw, title + 1, choices - 1) : raw.slice(title + 1, choices);
       const signature = [dialog.name, question, requestText(request, found.frame), ...options].join(' | ');
       const prompt = { ...found.prompt, signature };
       matchedRules.set(prompt, dialog);
@@ -281,8 +280,8 @@ function matchDialog(raw: readonly string[], dialog: CompiledDialog): DialogMatc
       );
       // Built-in permission buttons close the request. Custom rules have no
       // such boundary and can have a target above the title or below the choices.
-      if (buttons) reportRegion(options, t, c, 'buttons', [t, t], dialog.name);
-      else reportRegion(options, 0, raw.length - 1, 'rows', [t, t], dialog.name);
+      if (buttons) reportRegion(options, t, c, 'buttons', dialog.name);
+      else reportRegion(options, 0, raw.length - 1, 'rows', dialog.name);
       return { frame, prompt: {
         question,
         options,

@@ -1207,56 +1207,58 @@ it.each(['generic', 'custom', 'claude', 'opencode', 'mimo', 'grok', 'hermes', 'm
   },
 );
 
+// D3 replays the same workspace chooser with no accepted input between repaints.
 it.each([
-  ['remove a prose break', 'Review now', ['Review', ' now'], true],
-  ['replace a prose space', 'Review now', ['Review', 'now'], true],
-  ['retain an extra prose space', 'Review now', ['Review ', ' now'], false],
-  ['keep a path break', 'Review now', ['Review now'], false],
-])('compares the width and field before it can %s', (_label, wide, narrow, carries) => {
-  const f = fixture(), child = f.child();
-  const pathBreak = _label === 'keep a path break';
-  const frame = (second: boolean) => [' Accessing workspace:', ...(second && pathBreak ? [' /foo', 'bar'] : [' /foobar']),
-    '', ' Trust this folder?', ...(second ? narrow : [wide]), '', ' ❯ No', '   Yes', ' Enter to confirm'].join('\n');
-  child.show(frame(false), 'claude');
-  child.session.cols = 60;
-  child.session.reportResizeRevision++;
-  child.show(frame(true), 'claude');
-  expect(f.history().map(m => m.notice?.phase)).toEqual(carries ? ['first'] : ['first', 'first']);
-  if (carries) {
-    child.show(frame(false), 'claude');
-    expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
-  }
+  { label: 'command in the explanation', widths: [112, 83],
+    questions: [[' Run the following command?', ' rm foo'], [' Run the following command?', ' rm', 'foo']] },
+  { label: 'folder name in the question', widths: [112, 83],
+    questions: [[' Trust folder foobar?'], [' Trust folder foo', 'bar?']] },
+  { label: 'alternating hard breaks and written spaces', widths: [112, 83, 70, 83, 70, 83, 70],
+    questions: [0, 1, 2, 1, 2, 1, 2].map(i =>
+      [' Trust this folder?', ...[[' Review now'], [' Review', 'now'], [' Review ', 'now']][i]!]) },
+])('issues one first notice per changed drawing and none on repeat scans for $label', async ({ widths, questions }) => {
+  const f = fixture(), child = renderedChild(f, 'claude', widths[0]!), renderer = child['renderer'];
+  try {
+    for (const [step, cols] of widths.entries()) {
+      if (child.cols !== cols) await child.resize(cols, 24);
+      const rows = ['─'.repeat(cols - 1), ' Accessing workspace:', ' /example/base', '', ...questions[step]!,
+        '', ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm · Esc to cancel'];
+      for (let scan = 0; scan < 3; scan++) {
+        f.time(5000 + step * 5000 + scan * 1000);
+        await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+        const prompt = child.answerablePrompt(child.getScreen());
+        expect(prompt).toBeTruthy();
+        f.daemon['updatePromptState'](child, prompt);
+        const history = f.history();
+        expect(history).toHaveLength(step + 1);
+        expect(history.at(-1)?.notice).toMatchObject({ episode: step + 1, phase: 'first' });
+        expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(scan * 1000);
+      }
+    }
+  } finally { await renderer.dispose(); }
 });
 
-it.each([
-  [' Do you trust /project/release-notes.txt?', [' Do you trust /project/release-', 'notes.txt?']],
-  [' Command: echo remove', [' Command: echo', 'remove']],
-])('preserves a hard break inside a mixed prose field containing %s', (one, split) => {
-  const f = fixture(), child = f.child();
-  const show = (cols: number, detail: readonly string[]) => {
-    child.session.cols = cols;
-    child.session.reportResizeRevision++;
-    child.show([' Accessing workspace:', ' /foo', '', ' Do you trust this folder?', ...detail,
-      '', ' ❯ No', '   Yes', ' Enter to confirm'].join('\n'), 'claude');
+it('keeps the Claude trust episode when the terminal soft-wraps its question mid-word', async () => {
+  const f = fixture(), child = renderedChild(f, 'claude', 112), renderer = child['renderer'];
+  const rows = [' Accessing workspace:', ' /example/base', '',
+    ' Do you trust the files in this folder? Review the files before continuing.', '',
+    ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm'];
+  const repaint = async () => {
+    await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    const prompt = child.answerablePrompt(child.getScreen())!;
+    f.daemon['updatePromptState'](child, prompt);
+    return prompt;
   };
-  show(90, [one]);
-  show(60, split);
-  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
-});
-
-it('keeps the resolved reading of a prose break across successive widths', () => {
-  const f = fixture(), child = f.child();
-  const show = (cols: number, explanation: string[]) => {
-    child.session.cols = cols;
-    child.session.reportResizeRevision++;
-    child.show([' Accessing workspace:', ' /foo', '', ' Do you trust this folder?', ...explanation, '',
-      ' ❯ No', '   Yes', ' Enter to confirm'].join('\n'), 'claude');
-  };
-  show(80, ['Reviewnow']);
-  show(60, ['Review', 'now']);
-  expect(f.history().map(m => m.notice?.episode)).toEqual([1]);
-  show(90, ['Review now']);
-  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+  try {
+    const wide = await repaint();
+    f.time(10000);
+    await child.resize(42, 24);
+    const narrow = await repaint();
+    expect(renderer.promptRows()[4]?.confirmedWrap).toBe(true);
+    expect(narrow.signature).toBe(wide.signature);
+    expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(5000);
+  } finally { await renderer.dispose(); }
 });
 
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {

@@ -37,11 +37,11 @@
  */
 
 import type { StyledLine } from './renderer.js';
-import { dialogPrompt, type ReadButtonRows } from './dialogs.js';
+import { dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
-import { buttonRequestRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow } from './promptText.js';
+import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 
@@ -206,8 +206,8 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   let captured: readonly PromptCellRow[] | undefined;
   const cellsForPrompt = () => captured ??= readCells?.();
-  const readButtons: ReadButtonRows = (rows, first, last) => buttonRequestRows(rows, first, last, styled, cellsForPrompt());
-  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readButtons);
+  const readRows: ReadPromptRows = (rows, first, last) => logicalPromptRows(rows, first, last, styled, cellsForPrompt());
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readRows);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
@@ -232,7 +232,7 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
 
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
   styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
-  readButtons?: ReadButtonRows): DetectedPrompt | null {
+  readRows?: ReadPromptRows): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
@@ -250,7 +250,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
 
   // A dialog a program draws on its own screen, recognised by its signature
   // (`dialogs.ts`): the most specific test there is, so it goes first.
-  const dialog = dialogPrompt(raw, undefined, undefined, agent, observe, readButtons);
+  const dialog = dialogPrompt(raw, undefined, undefined, agent, observe, readRows);
   if (dialog !== null) return dialog;
   if (moduleFor(agent)?.incompleteMenu?.(raw)) return null;
 
@@ -275,7 +275,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   for (const block of blocks) {
     if (block === null) continue;
     if (block.rows.some(({ line }) => inComposer(line.index))) continue;
-    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu);
+    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows);
     if (prompt !== null) return prompt;
   }
 
@@ -385,8 +385,7 @@ function clackPrompt(tail: Line[], raw: string[], shapes: PromptRows[], busy: (t
   // and the hint clack draws in brackets beside the focused or checked row.
   const withoutHint = (option: string): string => option.replace(/ \(.*$/, '');
   const question = normalise(message.join(' ')) || withoutHint(options[0] ?? '');
-  reportRegion(options, logged?.firstRow ?? (headline[1] === undefined ? 0 : top - 1), after - 1, 'clack',
-    headline[1] === undefined ? undefined : [top - 1, top - 1]);
+  reportRegion(options, logged?.firstRow ?? (headline[1] === undefined ? 0 : top - 1), after - 1, 'clack');
   return {
     question,
     options,
@@ -530,7 +529,7 @@ function pointerBlock(tail: Line[], raw: string[], shapes: PromptRows[]): Block 
  * prompt as the consumer should see it.
  */
 function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean,
-  guardBusyMenu: boolean): DetectedPrompt | null {
+  guardBusyMenu: boolean, readRows?: ReadPromptRows): DetectedPrompt | null {
   const { rows, kind } = block;
   const blockStart = rows[0]!.line.index;
   const blockEnd = rows[rows.length - 1]!.line.index;
@@ -622,27 +621,20 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
     shapes.some(shape => shape.footer?.test(line.text)));
   const menuEnd = confirm ? confirm.index - 1 : raw.length - 1;
   if (workspace >= 0) {
-    // The first paragraph names the workspace. Its rows (including continuations)
-    // are operands. The following paragraph(s) are the trust question and help.
-    let first = question?.index ?? blockStart;
-    while (first > workspace + 1 && raw[first - 1] !== '') first--;
-    const prose = question && first > workspace + 1 && raw[first - 1] === '' ?
-      [first, blockStart - 1] as const : undefined;
-    reportRegion(options, workspace, menuEnd, 'pointer', prose);
+    reportRegion(options, workspace, menuEnd, 'pointer');
   } else if (notice || rows.every(row => /^\d+ \([○•●]\)/u.test(row.option))) {
     // Without a headline, a cropped command immediately above the choices
     // can still distinguish two requests even though its notice is neutral.
-    reportRegion(options, command ? Math.min(start, commandStart) : 0, command ? blockEnd : menuEnd, command ? 'grok' : 'chooser',
-      question && !command?.commandText ? [question.index, question.index] : undefined);
+    reportRegion(options, command ? Math.min(start, commandStart) : 0, command ? blockEnd : menuEnd, command ? 'grok' : 'chooser');
   } else {
     // A confirmation footer closes the menu. Keep any description between
     // the choices and that footer, and any target above an unbounded chooser.
     // A target may sit above a blank line before the question. Unclassified
     // context and option continuations keep their exact row boundaries.
-    reportRegion(options, 0, menuEnd, kind === 'pointer' ? 'pointer' : 'chooser',
-      question ? [question.index, question.index] : undefined);
+    reportRegion(options, 0, menuEnd, kind === 'pointer' ? 'pointer' : 'chooser');
   }
-  const signatureHeadline = workspace >= 0 ? normalise(raw.slice(workspace, blockStart).join(' ')) : headline;
+  const signatureHeadline = workspace >= 0
+    ? normalise((readRows?.(raw, workspace, blockStart - 1) ?? raw.slice(workspace, blockStart)).join(' ')) : headline;
   return {
     question: command?.commandText ?? headline,
     options,
