@@ -310,8 +310,9 @@ when the program has clipped a line before drawing it.
 
 
 Session ids such as `s1` and `s2` keep counting up across daemon restarts in
-the same ShellPuppet home. A terminal operation on an id from an earlier run
-returns HTTP 404. The MCP tool and CLI report that the session belonged to an
+the same ShellPuppet home. Reading, typing into or killing a session from an
+earlier run returns HTTP 404. Selecting it as the parent of a new session
+returns HTTP 409. The MCP tool and CLI report that the session belonged to an
 earlier daemon run and has ended. Relaunching a saved session gives it a fresh
 session id and can still use the saved conversation's `resumeId`.
 
