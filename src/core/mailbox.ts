@@ -330,7 +330,7 @@ export class Mailbox extends EventEmitter {
   private readonly waiters = new Set<Waiter>();
   private order = 0n;
   private allocateId?: () => string;
-  private readonly publishing = new Set<readonly StoredMessage[]>();
+  private readonly publishing = new Set<readonly { id: string }[]>();
   private generation = 0;
   private holdOrder = 0;
 
@@ -356,7 +356,7 @@ export class Mailbox extends EventEmitter {
   }
 
   /** A subscriber can re-enter the mailbox and evict an entry during publication. */
-  private publish<T>(batch: readonly StoredMessage[], notify: () => T): T {
+  private publish<T>(batch: readonly { id: string }[], notify: () => T): T {
     this.publishing.add(batch);
     try { return notify(); } finally { this.publishing.delete(batch); }
   }
@@ -868,22 +868,27 @@ export class Mailbox extends EventEmitter {
     // Finish the eviction work before sampling claim validity and committing
     // the inbox. Reserve the id before the final claim check and publication.
     const retained = dropped.size ? this.messages.filter(item => !dropped.has(item)) : this.messages;
-    const order = ++this.order;
-    const message: StoredMessage = {
-      id: this.allocateId?.() ?? `m${String(order)}`,
-      order,
-      from: { kind: from.kind, id: from.id, name: from.name, ...(from.role === 'chair' ? { role: from.role } : {}) },
-      fromGeneration: from.generation,
-      ...(admission ? { notice: { ...admission.notice } } : {}),
-      toId: to.id,
-      toName: to.name,
-      time: now ?? this.now(),
-      text,
-      bytes,
-      state: 'waiting',
-    };
-    return this.publish(previous ? [message, previous] : [message], () => {
-      admission?.beforeInsert?.(message.time);
+    const reservedId = this.allocateId?.();
+    const heldIds: { id: string }[] = previous ? [previous] : [];
+    if (reservedId !== undefined) heldIds.push({ id: reservedId });
+    return this.publish(heldIds, () => {
+      const time = now ?? this.now();
+      admission?.beforeInsert?.(time);
+      const order = ++this.order;
+      const message: StoredMessage = {
+        id: reservedId ?? `m${String(order)}`,
+        order,
+        from: { kind: from.kind, id: from.id, name: from.name, ...(from.role === 'chair' ? { role: from.role } : {}) },
+        fromGeneration: from.generation,
+        ...(admission ? { notice: { ...admission.notice } } : {}),
+        toId: to.id,
+        toName: to.name,
+        time,
+        text,
+        bytes,
+        state: 'waiting',
+      };
+      if (reservedId === undefined) heldIds.push(message);
       retained.push(message);
       this.messages = retained;
       const replaced = previous && unread(previous.state) ? previous : undefined;
