@@ -28,7 +28,7 @@ let submits = 0;
 
 function paintDraft() {
   process.stdout.write('\x1b[2J\x1b[H' + initialScreen + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m' : ''));
+    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h' : ''));
 }
 
 // The existence of these files signals completion to the other process.
@@ -63,8 +63,7 @@ function acceptanceInput(data) {
   for (const char of data) {
     if (char === '\r') {
       submits++;
-      // The no-signal mode consumes the first paste silently and holds the next one in view.
-      const hold = mode === 'acceptance-sticky' || (noSignal && submits > 1);
+      const hold = mode === 'acceptance-sticky';
       const consume = !hold || fs.existsSync(inputFile + '.consume');
       if (consume) draft = '';
       fs.appendFileSync(inputFile + '.decisions', consume ? 'consume\n' : 'ignore\n');
@@ -76,7 +75,12 @@ function acceptanceInput(data) {
     void readDuringPaste().catch(error => publish(inputFile + '.wait', { error: String(error) }));
   }
   clearTimeout(paintTimer);
-  if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
+  if (noSignal && !draft && data.includes('\r')) {
+    process.stdout.write('\x1b[2J\x1b[H');
+    const reveal = setInterval(() => {
+      if (fs.existsSync(inputFile + '.reveal')) { clearInterval(reveal); paintDraft(); }
+    }, 20);
+  } else if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
     process.stdout.write('\x1b[2J\x1b[H' + fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
   } else if (draft && (mode === 'acceptance-slow-paint' || (noSignal && submits === 0))) {
     paintTimer = setTimeout(paintDraft, 1200);
@@ -103,11 +107,10 @@ process.stdin.on('data', (bytes) => {
     if (mode === 'delayed') {
       if (!draft) process.stdout.write('\x1b[2J\x1b[H' +
         fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+      else { clearTimeout(paintTimer); paintTimer = setTimeout(paintDraft, 300); }
       return;
     }
-    if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
-    else process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
-      '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    paintDraft();
     return;
   }
   if (mode !== 'ready' && mode !== 'queueing' && mode !== 'mouse-ready') return;
@@ -121,8 +124,7 @@ process.stdin.on('data', (bytes) => {
   if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
   else if (mode === 'queueing') process.stdout.write('\x1b[31;1H\x1b[2K❯\u00a0' + draft);
   else {
-    process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
-      '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    paintDraft();
   }
 });
 

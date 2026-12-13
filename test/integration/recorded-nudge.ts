@@ -32,7 +32,7 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
     readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
   const line = (draft: string) => dataListener('\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h');
   const deliver = () => session.deliverMailNudge(batch, () => session.lastChangeAt() + 2000);
   const expectSent = () => eventually(async () => {
     const result = await deliver();

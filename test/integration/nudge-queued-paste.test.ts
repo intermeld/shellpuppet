@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { eventually } from './helpers.js';
 import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
-it('submits once even when the programme buffers the body without painting it', async () => {
+it('submits once after the programme paints its buffered body', async () => {
   const f = await mailFixture('delayed');
   const mail = await f.send();
   await f.confirmed(mail.id);
@@ -11,15 +11,16 @@ it('submits once even when the programme buffers the body without painting it', 
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
 }, 45_000);
 
-it('reoffers an unpainted paste when the composer is ready and keeps it waiting through empty redraws', async () => {
+it('keeps an unpainted paste waiting through empty redraws without a second paste or Enter', async () => {
   const f = await mailFixture('unpainted');
   const mail = await f.send();
-  await f.scanUntil(() => f.session['unconfirmedNudge']?.lastKey !== undefined);
-  await expect.poll(f.input).toBe(mail.line + '\r');
+  await f.scanUntil(() => f.session.pendingMailReason === 'pending-submit');
+  await expect.poll(f.input).toBe(mail.line);
   await eventually(() => f.session.nudgeReady(Date.now()));
   const first = f.session['unconfirmedNudge'];
-  await f.scanUntil(() => f.session['unconfirmedNudge'] !== first && f.session['unconfirmedNudge']?.lastKey !== undefined);
-  await expect.poll(f.input).toBe((mail.line + '\r').repeat(2));
+  await f.tick();
+  expect(f.session['unconfirmedNudge']).toBe(first);
+  expect(f.input()).toBe(mail.line);
   expect(f.audit('nudge')).toEqual([]);
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([
     { id: mail.id, state: 'waiting' },

@@ -79,7 +79,12 @@ function editorBounds(view: NudgeView) {
   const bottom = styled.findIndex((row, y) => y > first && /^─{10,}$/u.test(row.text) && ruleInk(row));
   if (bottom < 0) return;
   const footer = styled.slice(bottom + 1).filter(row => row.text.trim() !== '');
-  if (footer.length && !queueFooter(footer)) return;
+  if (footer.length && !queueFooter(footer)) {
+    // The idle mode line can stand alone, or show just the background task count.
+    const status = footer.at(-1)!.text.trimEnd();
+    if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
+      (!CLAUDE_MODE_LINE.test(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
+  }
   return { first, bottom };
 }
 
@@ -116,7 +121,8 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
   // Remove at most one trailing invisible code point from the comparison.
   // An extra blank row counts only at the continuation gutter, with the whole
   // original body still independently proved above it at this viewport width.
-  const visible = tail.text.replace(/\p{Default_Ignorable_Code_Point}$/u, '');
+  // eslint-disable-next-line no-control-regex -- a retained control byte can occupy zero terminal cells.
+  const visible = tail.text.replace(/[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]$/u, '');
   const invisible = visible !== tail.text;
   const newline = last > first && cursor.x === 2 && (visible === '' || visible === '  ');
   const tailWidth = stringWidth(visible);
@@ -161,16 +167,11 @@ export function activeUsageLimit(view: NudgeView): boolean {
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
-  if (view.expectedDraft && view.mailbox && (view.requireDraftEnd || (view.cursorHidden && view.mailBodyUncontested))) {
+  if (view.expectedDraft && view.mailbox && view.requireDraftEnd) {
     const bounds = editorBounds(view);
-    if (bounds) {
-      const cursor = editorCaret(view, bounds.first, bounds.bottom);
-      if (cursor) {
-        if (cursor.y !== bounds.bottom - 1 || cursor.x < stringWidth(view.rows[cursor.y]!)) return 'draft';
-        return readComposer({ ...view, cursor });
-      }
-    }
-    if (view.requireDraftEnd) return 'draft';
+    const cursor = bounds && editorCaret(view, bounds.first, bounds.bottom);
+    if (!bounds || !cursor || cursor.y !== bounds.bottom - 1 || cursor.x < stringWidth(view.rows[cursor.y]!)) return 'draft';
+    return readComposer({ ...view, cursor });
   }
   return readComposer(view);
 }
