@@ -74,7 +74,7 @@ export interface SessionRegistration {
 export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered' | 'withdrawn';
 
 export type WithdrawalReason = 'pause-ended' | 'episode-replaced' | 'reminder-replaced' |
-  'child-ended' | 'parent-ended' | 'parent-changed' | 'daemon-stopped';
+  'child-ended' | 'parent-ended' | 'parent-changed' | 'daemon-stopped' | 'hold-cleared';
 
 function unread(state: MessageState): boolean {
   return state === 'waiting' || state === 'nudged';
@@ -82,9 +82,26 @@ function unread(state: MessageState): boolean {
 
 export type PauseKind = 'permission' | 'prompt' | 'stalled';
 
+// Only observed input conditions warrant a manual check. Delivery bookkeeping
+// (for example a rate limit or a pending submit) has its own per-message audit.
+function inputHold(reason: string) {
+  switch (reason) {
+    case 'unpainted': case 'unknown-composer': return 'unknown-composer';
+    case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input': return reason;
+    default: return undefined;
+  }
+}
+
+export interface HeldMail {
+  reason: NonNullable<ReturnType<typeof inputHold>>;
+  ageMs: number;
+  count: number;
+  oldestSender?: ParticipantRef;
+}
+
 export interface ParentNoticeMetadata {
   episode?: number;
-  kind?: PauseKind;
+  kind?: PauseKind | 'mail-held';
   phase: 'first' | 'reminder' | 'handover';
   former?: string | null;
   parentRevision: number;
@@ -172,6 +189,8 @@ export class MailboxByteLimitError extends MailboxError {
 export type MessagingPolicy = (from: ParticipantRef, to: ParticipantRef) => boolean;
 
 export interface MailboxDeps {
+  onHeldMail?: (session: string, hold: HeldMail) => void;
+  monotonicNow?: () => number;
   onWithdraw?: (record: ParentNoticeMetadata & {
     messageId: string; child: string; recipient: string; reason: WithdrawalReason;
   }) => void;
@@ -195,6 +214,7 @@ export interface SavedClaim {
 }
 
 interface ParticipantRecord {
+  inputHold?: { reason: HeldMail['reason']; since: number; noticeOnly: boolean; reported: boolean };
   unknownComposerSince?: number;
   kind: ParticipantKind;
   id: string;
@@ -515,10 +535,11 @@ export class Mailbox extends EventEmitter {
 
   // ------------------------------------------------------------------ sending
 
-  withdrawNotices(reason: WithdrawalReason, match: { child?: string; recipient?: string; episode?: number }): void {
+  withdrawNotices(reason: WithdrawalReason, match: { child?: string; recipient?: string; episode?: number; kind?: ParentNoticeMetadata['kind'] }): void {
     const changed: StoredMessage[] = [];
     for (const message of this.messages) {
       if (message.notice && unread(message.state) &&
+        (match.kind === undefined || message.notice.kind === match.kind) &&
         (match.child === undefined || message.from.id === match.child) &&
         (match.recipient === undefined || message.toId === match.recipient) &&
         (match.episode === undefined || message.notice.episode === match.episode)) {
@@ -532,6 +553,7 @@ export class Mailbox extends EventEmitter {
 
   private publishDisposition(message: StoredMessage): void {
     const { id, state, withdrawalReason } = message;
+    this.clearSettledHold(message.toId);
     if (message.notice && withdrawalReason) this.deps.onWithdraw?.({
       ...message.notice, messageId: id, child: message.from.id, recipient: message.toId, reason: withdrawalReason,
     });
@@ -586,7 +608,9 @@ export class Mailbox extends EventEmitter {
     const held = this.messages.filter(
       (message) => message.toId === to.id && message.state !== 'not-delivered',
     );
-    const previous = admission && held.find(m => m.notice && m.from.id === fromId && unread(m.state));
+    // A mail hold and a supervision pause can both need attention.
+    const previous = admission && held.find(m => m.notice && m.from.id === fromId && unread(m.state) &&
+      (m.notice.kind === 'mail-held') === (admission.notice.kind === 'mail-held'));
     const reclaimable = held.filter(m => m.state === 'read' || m.state === 'withdrawn' || m === previous);
     let count = held.length + 1;
     let totalBytes = bytes;
@@ -687,6 +711,7 @@ export class Mailbox extends EventEmitter {
     for (const message of this.messages) {
       if (wanted.has(message.id) && message.state === 'waiting') {
         message.state = 'nudged';
+        this.clearSettledHold(message.toId);
         confirmed.push(message.id);
         this.emit('state', { id: message.id, state: 'nudged' });
       }
@@ -710,18 +735,61 @@ export class Mailbox extends EventEmitter {
   }
 
   /** Report each waiting message on a reason change and every five minutes thereafter. */
-  observeNudgeHold(readerId: string, reason: string): string[] {
+  observeNudgeHold(readerId: string, reason: string, route: 'typed' | 'typed-owned' = 'typed'): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
     const now = this.now();
+    const waiting = this.messages.filter(m => m.toId === readerId && m.state === 'waiting');
+    if (recipient.kind === 'session' && this.deps.onHeldMail) this.observeInputHold(recipient, reason, waiting, route, now);
     if (reason === 'unknown-composer') {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;
-    const due = this.messages.filter(m => m.toId === readerId && m.state === 'waiting' &&
+    const due = waiting.filter(m => m.state === 'waiting' &&
       (m.lastNudgeHold?.reason !== reason || now - m.lastNudgeHold.at >= NUDGE_HOLD_REPEAT_MS));
     for (const message of due) message.lastNudgeHold = { reason, at: now };
     return due.map(m => m.id);
+  }
+
+  private observeInputHold(recipient: ParticipantRecord, rawReason: string, waiting: StoredMessage[],
+    route: 'typed' | 'typed-owned', now: number): void {
+    const reason = inputHold(rawReason);
+    if (reason === undefined) {
+      // An intervening delivery check cannot establish five continuous minutes
+      // of blocked input, or re-arm a notice already sent for that same hold.
+      if (!recipient.inputHold?.reported) delete recipient.inputHold;
+      return;
+    }
+    const eligible = waiting.filter(m => m.nudgeOwner !== 'channel' && (route === 'typed' || m.nudgeOwner === 'typed'));
+    if (!eligible.length) return;
+    const noticeOnly = eligible.every(m => m.notice);
+    const observedAt = this.deps.monotonicNow?.() ?? now;
+    let hold = recipient.inputHold;
+    if (!hold || hold.reason !== reason || hold.noticeOnly !== noticeOnly) {
+      this.clearInputHold(recipient);
+      recipient.inputHold = hold = { reason, since: observedAt, noticeOnly, reported: false };
+    }
+    const ageMs = observedAt - hold.since;
+    if (hold.reported || ageMs < NUDGE_HOLD_REPEAT_MS) return;
+    hold.reported = true;
+    // The notice describes the session's waiting peer mail across delivery routes.
+    const peers = noticeOnly ? [] : waiting.filter(m => !m.notice);
+    this.deps.onHeldMail!(recipient.id, { reason, ageMs, count: peers.length, oldestSender: peers[0]?.from });
+  }
+
+  private clearSettledHold(id: string): void {
+    const recipient = this.participants.get(id);
+    const hold = recipient?.inputHold;
+    if (recipient && hold && !this.messages.some(m => m.toId === id && m.state === 'waiting' &&
+      m.nudgeOwner !== 'channel' && !!m.notice === hold.noticeOnly)) this.clearInputHold(recipient);
+  }
+
+  private clearInputHold(recipient: ParticipantRecord): void {
+    const previous = recipient.inputHold;
+    delete recipient.inputHold;
+    if (previous?.reported && !previous.noticeOnly) {
+      this.withdrawNotices('hold-cleared', { child: recipient.id, kind: 'mail-held' });
+    }
   }
 
   // ------------------------------------------------------------------ reading
@@ -776,6 +844,7 @@ export class Mailbox extends EventEmitter {
     const chosen = limit === undefined ? unread : unread.slice(0, Math.max(0, limit));
     if (markRead) {
       for (const message of chosen) message.state = 'read';
+      this.clearSettledHold(readerId);
       for (const message of chosen) {
         this.emit('state', { id: message.id, state: 'read' });
       }
@@ -917,6 +986,7 @@ function nudgeKind(notice: NudgeMessage['notice']) {
 function noticeStatus(name: string, { kind, phase }: NonNullable<NudgeMessage['notice']>): string {
   if (phase === 'handover') return `handover of ${name}`;
   if (!kind) return `${name} is waiting`;
+  if (kind === 'mail-held') return `${name} has held mail`;
   if (kind === 'stalled') return `${name} ${phase === 'reminder' ? 'remains stalled' : 'has stalled'}`;
   const action = kind === 'permission' ? 'needs approval' : 'asks a question';
   return `${name} ${phase === 'reminder' ? 'still ' : ''}${action}`;

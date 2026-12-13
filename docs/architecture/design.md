@@ -548,7 +548,19 @@ message whom, and a clock.
   settled idle empty composer can repeat an ID that is still waiting. Each waiting
   ID gets a `nudge-held` record when the reason changes, including when a
   previous attempt or a rate limit defers the next batch. Scans repeat the
-  record every five minutes while the same reason holds that ID. A withdrawn notice
+  record every five minutes while the same reason holds that ID.
+  Five continuous minutes of blocked input also trigger one notice for the
+  session. The daemon times the input condition from its first observation.
+  New arrivals and repeated audit records leave that clock running. When the
+  last waiting peer message is nudged or read, or the input condition changes
+  class, the next hold has its own five-minute clock. The notice names the
+  session, age, number of waiting peer messages and reason, and asks the
+  recipient to check the session manually and submit the nudge if needed.
+  The live parent receives it. Without a live parent, the daemon tries the
+  sender of the oldest waiting peer message if that sender is another live
+  session. A notice-only batch, an ineligible oldest sender or a mailbox
+  refusal produces one audit entry. Accepted notices also record their route.
+  A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
   For both idle and busy Claude Code composers the daemon waits for the exact body and
@@ -770,7 +782,9 @@ controls typed wake-ups. During an audit fault the inbox wakes normally and
 the daemon retries the acceptance record by message id. A failed disposition append
 also retries after its episode ends, including for an unparented child. The owner's unread-age
 response exposes pending audits, deferrals, refusals and maximum lateness.
-The mailbox retains at most one unread notice per child and parent. A reminder
+The mailbox retains at most one unread supervision notice per child and parent.
+A held-mail notice can coexist with it and is withdrawn when the hold clears.
+A reminder
 can reuse the space occupied by its predecessor. A delivered handover that
 describes a pause follows that episode. A handover with no pause remains live
 until read, replaced, or the link ends. The mailbox settles a read or withdrawal

@@ -473,7 +473,7 @@ Outside agents can use `session_claim` before starting their delegate. With
 messaging enabled and a permitted route, `session_wait_message` waits for the
 first notice or a reminder. Follow the wait with `session_inbox` using
 `markRead: true` to advance beyond that unread message. Each child has one
-live unread notice per parent. Its next reminder or new pause replaces the
+live unread supervision notice per parent. Its next reminder or new pause replaces the
 previous unread notice. Answering or clearing the prompt, clearing a stall,
 ending the child or moving it to another parent withdraws the old notice.
 Retained history shows its `withdrawn` state and `withdrawalReason`. A notice
@@ -484,6 +484,21 @@ three entries and names the child and kind for parent notices. For example,
 `[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
 `session_inbox` gives the full details, including reminders. Each notice
 starts with `Daemon parent notice for episode` and the episode number.
+
+After five minutes with mail waiting for the same input condition, a
+`mail-held` notice asks the parent to check the session manually. If the
+input box shows a ShellPuppet nudge line, press Enter to submit it if needed.
+You can also ask the session to read its inbox. The notice gives the session,
+hold age, waiting message count and reason. It can appear alongside a prompt
+or stall notice. Reading the notice does not start a reminder clock.
+Another notice becomes due after five minutes of a different input condition,
+or after the waiting mail is nudged or read and a new hold begins.
+
+If the parent has ended or the session has no parent, the sender of the
+oldest waiting peer message receives the notice when it is another live
+session and messaging policy allows the send. If that sender is ineligible,
+the daemon records the skip. A batch containing only notices also produces
+an audit entry once it has been held for five minutes.
 
 ### Adopt or reassign a live child
 
