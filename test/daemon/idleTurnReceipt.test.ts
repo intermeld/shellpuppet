@@ -17,13 +17,17 @@ async function advance<T>(operation: Promise<T>) {
   await vi.advanceTimersByTimeAsync(2000);
   return operation;
 }
-async function station() {
-  const f = recordedSession('claude', { cols, rows: 26 });
+async function station(width = cols) {
+  const f = recordedSession('claude', { cols: width, rows: 26 });
   f.bytes(frame(['❯ earlier request']));
   await advance(f.settle());
   const mail = recordedMailbox(f.session);
   const id = mail.send();
-  return { ...f, mail, id, scan: () => advance(mail.tick()),
+  return { ...f, mail, id, scan: async () => {
+    await vi.advanceTimersByTimeAsync(1);
+    if (f.session.hasRestoredMail) mail.queue();
+    return advance(mail.tick());
+  },
     waiting: () => mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id) };
 }
 
@@ -56,8 +60,11 @@ it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout',
       await f.scan();
       expect(f.waiting()).toEqual([f.id]);
       expect(f.mail.deliveryOutcomes).toEqual([]);
-      f.bytes(accepted); // Delayed evidence for the expiry retry.
+      f.bytes(accepted);
     }
+    expect(f.waiting()).toEqual([f.id]);
+    expect(f.mail.deliveryOutcomes).toEqual([]);
+    f.mail.peekInbox();
     await f.scan();
     expect(f.writes).toEqual([batch.line, '\r', '\r']);
     expect(f.waiting()).toEqual([]);
@@ -65,26 +72,76 @@ it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout',
     expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
   });
 
-it('requires a fresh, complete user echo for the latest turn', async () => {
-  const f = await station();
-  f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ scheduled reminder'], '', true) :
-    frame(['❯ earlier request'], data));
-  await f.scan();
-  const own = claudeTurn(batch.line);
-  for (const turns of [
-    [own, '', '❯ scheduled reminder'], ['❯ ' + batch.line], [own, '  additional text'],
-    [own, '', '\x1b[48;2;55;55;55m  more of the user prompt\x1b[0m'], [own, '  ⎿  Queued · ctrl+x ctrl+s to send now'],
-    [claudeTurn(batch.line + '!')],
-  ]) {
-    f.bytes(frame(turns, '', true));
+it.each(['styled quote in an answer', 'older identical prompt scrolled into view'])(
+  'keeps the ID waiting when the ignored Enter reveals a %s', async kind => {
+    const f = await station();
+    const rows = kind.startsWith('styled') ? ['● Answer quoting another session:'] : [];
+    rows.push(claudeTurn(batch.line), '');
+    f.observed.write = data => f.bytes(data === '\r' ? frame(rows, '', true) : frame(['❯ earlier request'], data));
+    await f.scan();
     await f.scan();
     expect(f.waiting()).toEqual([f.id]);
     expect(f.mail.deliveryOutcomes).toEqual([]);
-  }
-  f.bytes(frame([own, ''], '', true));
+    expect(f.session.hasPendingMailOperation).toBe(true);
+    expect(f.writes).toEqual([batch.line, '\r']);
+  });
+
+it('confirms only the returned IDs even if the next scan misses the receipt deadline', async () => {
+  const f = await station(240); // Keep the two-message draft on one row.
+  const second = f.mail.send();
+  f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ scheduled task'], '', true) : frame([], data));
   await f.scan();
-  expect(f.waiting()).toEqual([]);
-  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.writes.at(-1)).toBe('\r');
+  f.session.noteInboxRead(['other-id']);
+  await f.scan();
+  expect(f.mail.deliveryOutcomes).toEqual([]);
+  await vi.advanceTimersByTimeAsync(24_000);
+  const entries = f.mail.mailbox.inbox(f.session.id, { limit: 1 });
+  f.session.noteInboxRead(entries.map(entry => entry.id));
+  await vi.advanceTimersByTimeAsync(10_000);
+  await f.scan();
+  await f.scan();
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+  expect(f.waiting()).toEqual([second]);
+  expect(f.mail.mailbox.log().find(entry => entry.id === f.id)?.state).toBe('read');
+});
+
+it('cleans a partially read batch on restoration and types only its remaining ID', async () => {
+  const f = await station(240);
+  const second = f.mail.send();
+  const scheduled = ['❯ scheduled task'];
+  f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled, '', true) : frame([], data));
+  await f.scan();
+  const body = f.writes[0]!;
+  await vi.advanceTimersByTimeAsync(31_000);
+  const entries = f.mail.mailbox.inbox(f.session.id, { limit: 1 });
+  expect(entries.map(entry => entry.id)).toEqual([f.id]);
+  f.session.noteInboxRead([f.id]);
+  await f.scan();
+  f.bytes(frame(scheduled, body));
+  f.observed.write = data => {
+    if (data === '\r') f.mail.peekInbox();
+    f.bytes(frame(scheduled, data.startsWith('[ShellPuppet]') ? data : ''));
+  };
+  await f.scan();
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([body, '\r', '\x15', batch.line.replace('m1', second), '\r']);
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [second], count: 1 } }]);
+});
+
+it('allows a full read window after a late checked retry', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ other task'], '', true) : frame([], data));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(25_000);
+  f.bytes(frame([], batch.line));
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  await vi.advanceTimersByTimeAsync(10_000);
+  f.mail.peekInbox();
+  await f.scan();
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
 });
 
 it('can reoffer waiting mail at a settled empty editor after the recovery window', async () => {
@@ -102,18 +159,20 @@ it('can reoffer waiting mail at a settled empty editor after the recovery window
   f.observed.write = data => f.bytes(data === '\r' ? frame([claudeTurn(batch.line), '']) :
     frame(['❯ scheduled reminder'], data));
   await f.scan();
+  f.mail.peekInbox();
   await f.scan();
   expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
   expect(f.waiting()).toEqual([]);
 });
 
-it('clears the restored line when the recipient read the mail during the unrelated turn', async () => {
+it('clears the restored line without a receipt when the recipient reads after the deadline', async () => {
   const f = await station();
   const scheduled = ['❯ scheduled reminder'];
   f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled, '', true) : frame(['❯ earlier request'], data));
   await f.scan();
-  f.mail.mailbox.inbox(f.session.id);
   await vi.advanceTimersByTimeAsync(31_000);
+  const entries = f.mail.mailbox.inbox(f.session.id);
+  f.session.noteInboxRead(entries.map(entry => entry.id));
   await f.scan();
   await f.scan();
   f.bytes(frame(scheduled, batch.line));
@@ -123,4 +182,23 @@ it('clears the restored line when the recipient read the mail during the unrelat
   expect(f.writes).toEqual([batch.line, '\r', '\x15']);
   expect(f.mail.deliveryOutcomes).toEqual([]);
   expect(f.session.hasPendingMailOperation).toBe(false);
+});
+
+it('cleans up a confirmed line that reappears after the scheduler settled', async () => {
+  const f = await station();
+  const scheduled = ['❯ scheduled reminder'];
+  f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled, '', true) : frame([], data));
+  await f.scan();
+  const entries = f.mail.mailbox.inbox(f.session.id);
+  f.session.noteInboxRead(entries.map(entry => entry.id));
+  await f.scan();
+  expect(f.session.hasPendingMailOperation).toBe(false);
+  await vi.advanceTimersByTimeAsync(610_000);
+  f.bytes(frame(scheduled, batch.line));
+  f.observed.write = () => f.bytes(frame(scheduled));
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\x15']);
+  expect(f.waiting()).toEqual([]);
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
 });

@@ -151,7 +151,7 @@ it('names each ID marked by a confirmed nudge', async () => {
   await expect.poll(() => f.input().endsWith(items[3]!.line + '\r')).toBe(true);
 });
 
-it('delivers a due schedule after the mailbox draft is visibly consumed between mail scans', async () => {
+it('delivers a due schedule after the recipient reads the idle nudge between mail scans', async () => {
   const home = makeTempHome('mail-schedule-');
   const file = join(home, 'received');
   const { config } = parseDaemonConfig({ viewer: { launchMode: 'no-window' }, messaging: peers, launcher: {
@@ -175,9 +175,13 @@ it('delivers a due schedule after the mailbox draft is visibly consumed between 
     });
     writeFileSync(file + '.dismiss', '');
     await eventually(() => !s.nudgeReadyWithLine(line('m1')) && s.nudgeReady(Date.now()), 10_000);
-    const result = await td.daemon['deliverScheduled']({ name: 'scheduled', session: 'recipient', message: 'ordinary schedule',
+    const due = () => td.daemon['deliverScheduled']({ name: 'scheduled', session: 'recipient', message: 'ordinary schedule',
       enabled: true, whenBusy: 'skip', cron: '* * * * *' }, () => true);
-    expect(result.outcome).toBe('sent');
-    expect(td.daemon['mailbox'].inbox(id, { markRead: false })).toMatchObject([{ id: 'm1', state: 'nudged' }]);
+    expect(await due()).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+    const recipient = { 'x-shellpuppet-session': id,
+      'x-shellpuppet-session-token': td.daemon['manager']['identities'].get(id)!.token };
+    const read = await api(td.port, td.token, '/messages/inbox', { headers: recipient });
+    expect(read.body['messages']).toMatchObject([{ id: 'm1', state: 'read' }]);
+    expect((await due()).outcome).toBe('sent');
   } finally { await stopNudgeFixtures(td); }
 });

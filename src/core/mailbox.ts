@@ -745,10 +745,11 @@ export class Mailbox extends EventEmitter {
     return () => notices.every(m => m.state === 'waiting');
   }
 
-  /** The last typed line may reappear after its listed messages have left the inbox. */
-  nudgeBatchFinished(ids: readonly string[]): () => boolean {
+  /** Keep the selected entries across eviction. An idle retry must still be valid for every listed ID. */
+  nudgeBatchFinished(ids: readonly string[]): (scope?: 'any' | 'all') => boolean {
     const listed = this.messages.filter(m => ids.includes(m.id));
-    return () => listed.length > 0 && listed.every(m => !unread(m.state));
+    const finished = (message: StoredMessage) => !unread(message.state);
+    return (scope = 'all') => scope === 'any' ? listed.some(finished) : listed.length > 0 && listed.every(finished);
   }
 
   private static entry(message: StoredMessage): MailboxEntry {

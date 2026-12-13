@@ -47,7 +47,10 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   const accepts = (busy: boolean, status?: string) => {
     let body = '';
     f.observed.write = data => {
-      if (data === '\r') paint(busy, '', status, body);
+      if (data === '\r') {
+        if (!busy) mail.peekInbox();
+        paint(busy, '', status, body);
+      }
       else { body = data === '\x15' ? '' : data; paint(busy, body, status); }
     };
   };

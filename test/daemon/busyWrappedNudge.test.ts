@@ -10,6 +10,7 @@ function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal', size = { cols:
   const mail = recordedMailbox(f.session, Date.now);
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols - 1) + '\x1b[0m';
   const paint = (draft = '', busy = true, limited = false, submitted?: string) => {
+    if (!busy && submitted) mail.peekInbox();
     const editor = ['❯\u00a0' + draft];
     if (draft.length > cols - 2 && wrap !== 'terminal') {
       const cut = wrap === 'word' ? draft.lastIndexOf(' ', cols - 2) : cols - 2;

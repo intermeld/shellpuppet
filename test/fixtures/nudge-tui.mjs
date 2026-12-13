@@ -24,7 +24,10 @@ process.stdin.resume();
 let draft = '';
 let submitted = '';
 function acceptDraft() {
-  if (draft) submitted = draft;
+  if (draft) {
+    submitted = draft;
+    if (mode !== 'acceptance-no-signal' && draft.startsWith('[ShellPuppet]')) void get('inbox?markRead=false');
+  }
   draft = '';
 }
 let paintTimer;
@@ -43,16 +46,17 @@ function publish(file, value) {
   fs.renameSync(file + '.tmp', file);
 }
 
-async function readDuringPaste() {
+async function get(route) {
   const state = JSON.parse(fs.readFileSync(path.join(process.env.SHELLPUPPET_HOME, 'daemon.json'), 'utf8'));
-  const get = async route => {
-    const response = await fetch(`http://127.0.0.1:${state.port}/messages/${route}`, { headers: {
-      authorization: 'Bearer ' + state.token, 'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
-      'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
-    } });
-    if (!response.ok) throw new Error(route + ' returned ' + response.status);
-    return response.json();
-  };
+  const response = await fetch(`http://127.0.0.1:${state.port}/messages/${route}`, { headers: {
+    authorization: 'Bearer ' + state.token, 'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
+    'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
+  } });
+  if (!response.ok) throw new Error(route + ' returned ' + response.status);
+  return response.json();
+}
+
+async function readDuringPaste() {
   // The wait-only case leaves the mailbox as the wait returned it. The
   // consuming case also marks the entry read on daemons where a wait peeks.
   const wait = await get('wait?timeoutMs=0');
@@ -83,9 +87,6 @@ function acceptanceInput(data) {
   clearTimeout(paintTimer);
   if (noSignal && !draft && data.includes('\r')) {
     process.stdout.write('\x1b[2J\x1b[H');
-    const reveal = setInterval(() => {
-      if (fs.existsSync(inputFile + '.reveal')) { clearInterval(reveal); paintDraft(); }
-    }, 20);
   } else if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
     paintDraft(fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
   } else if (draft && (mode === 'acceptance-slow-paint' || (noSignal && submits === 0))) {
@@ -138,14 +139,6 @@ let read = false;
 setInterval(async () => {
   if (read || !fs.existsSync(readSignal)) return;
   read = true;
-  const state = JSON.parse(fs.readFileSync(path.join(process.env.SHELLPUPPET_HOME, 'daemon.json'), 'utf8'));
   const limit = fs.readFileSync(readSignal, 'utf8') === 'read-one' ? '?limit=1' : '';
-  const response = await fetch(`http://127.0.0.1:${state.port}/messages/inbox${limit}`, {
-    headers: {
-      authorization: `Bearer ${state.token}`,
-      'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
-      'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
-    },
-  });
-  publish(`${readSignal}.result`, await response.json());
+  publish(`${readSignal}.result`, await get('inbox' + limit));
 }, 50).unref();

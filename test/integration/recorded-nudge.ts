@@ -32,7 +32,10 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
     readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
+  // The recipient can call its inbox tool once the current PTY write returns.
+  const readInbox = (ids = batch.ids) => queueMicrotask(() => session.noteInboxRead(ids));
   const accepted = (body: string, file = 'reasoning/claude-answered') => {
+    readInbox();
     paint(file);
     dataListener('\x1b7\x1b[7;1H\x1b[2K' + claudeTurn(body) + '\x1b8');
   };
@@ -54,7 +57,7 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
     paint(file);
     await settle();
   };
-  return { session, writes, observed, paint, accepted, line, deliver, expectSent, prepare, settle,
+  return { session, writes, observed, paint, accepted, readInbox, line, deliver, expectSent, prepare, settle,
     bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
 }
 
@@ -76,9 +79,13 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
     scheduler.queue(session.id);
     return id;
   };
+  const peekInbox = () => queueMicrotask(() => {
+    const entries = mailbox.inbox(session.id, { markRead: false });
+    session.noteInboxRead(entries.map(entry => entry.id));
+  });
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
-  return { mailbox, audits, send, due, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
+  return { mailbox, audits, send, due, peekInbox, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
     get deliveryOutcomes() {
       return audits.filter(a => a.action === 'nudge' || a.action === 'nudge-unconfirmed' || a.action === 'nudge-aborted');
     } };

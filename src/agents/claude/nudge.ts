@@ -36,37 +36,13 @@ function placeholderInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.dim);
 }
 
-export function idleTurns(view: NudgeView, line: string) {
-  const { styled, rows } = view;
+/** A changed prompt can explain a hidden editor while we wait for an inbox read. */
+export function idleMailPrompt(view: NudgeView): string | undefined {
   const bounds = editorBounds(view);
-  let matching = 0;
-  let latestMatches = false;
-  let latestPrompt;
-  if (styled && bounds) {
-    const top = bounds.first - 1;
-    for (let i = 0; i < top; i++) {
-      // A submitted user turn has an ordinary space after the glyph. The
-      // editor uses a non-breaking space and sits below its grey rule.
-      if (!rows[i]!.startsWith('❯ ')) continue;
-      latestPrompt = rows[i];
-      const background = styled[i]!.spans[0]?.bg;
-      let end = i + 1;
-      while (end < top && rows[end]!.trim() && (rows[end]!.startsWith('  ') ||
-        (styled[end]!.wrapped && styled[end]!.spans[0]?.bg === background))) end++;
-      // Claude fills the submitted prompt with a background colour. Plain
-      // assistant output can quote the same glyph and words. A continuation
-      // or queue marker below the echo belongs to the same transcript block.
-      let next = end;
-      while (next < top && !rows[next]!.trim()) next++;
-      const continues = next < top && (rows[next] === QUEUED_MARKER ||
-        (rows[next]!.startsWith('  ') && styled[next]!.spans.some(span => span.bg === background)));
-      latestMatches = background != null && !continues &&
-        promptDraft(styled.slice(i, end), line, { ...view, cursor: undefined }, i, 2);
-      if (latestMatches) matching++;
-      i = end - 1;
-    }
+  if (!bounds) return;
+  for (let row = bounds.first - 2; row >= 0; row--) {
+    if (view.rows[row]!.startsWith('❯ ')) return view.rows[row];
   }
-  return { matching, latestMatches, latestPrompt };
 }
 
 /** Claude echoes the submitted line immediately above its marker. Only turn status separates it from the editor. */

@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
 
@@ -17,7 +16,7 @@ it('1. waits for the slow idle paste repaint and submits once', async () => {
   expect(s.bytes()).toBe(body + '\r');
 });
 
-it('1. keeps mail waiting until the post-submit idle composer reappears', async () => {
+it('1. keeps mail waiting until the recipient reads its inbox with the terminal still blank', async () => {
   const s = await station('acceptance-no-signal', undefined, true);
   await s.paint();
   const id = await s.accepted('no submit signal');
@@ -30,10 +29,15 @@ it('1. keeps mail waiting until the post-submit idle composer reappears', async 
   await s.scan();
   expect(s.bytes()).toBe(body + '\r');
   expect(s.audits('nudge')).toHaveLength(0);
-  writeFileSync(s.input + '.reveal', '');
-  await expect.poll(s.afterScan(() => s.state(id)), { timeout: 12_000 }).toBe('nudged');
+  const other = await s.request('/messages/inbox', { headers: s.sender });
+  expect(other.body['messages']).toEqual([]);
+  await s.scan();
+  expect(s.audits('nudge')).toHaveLength(0);
+  expect(await s.inbox()).toMatchObject({ messages: [{ id }] });
+  expect(await s.state(id)).toBe('read');
+  await expect.poll(s.afterScan(() => s.audits('nudge').length)).toBe(1);
   expect(s.bytes()).toBe(body + '\r');
-  expect(s.audits('nudge')).toHaveLength(1);
+  expect(s.audits('nudge')).toMatchObject([{ meta: { messageIds: [id] } }]);
 });
 
 it('2. finishes the line after an in-flight wait reads the mail, then delivers later mail (#297)', async () => {
@@ -44,9 +48,11 @@ it('2. finishes the line after an in-flight wait reads the mail, then delivers l
     wait: { message: { id: first, text: 'read during paste' } }, submits: 0,
   });
   expect(await s.state(first)).toBe('read');
+  expect(s.audits('nudge')).toHaveLength(0);
   const second = await s.accepted('next turn');
   await s.typed(line(first) + '\r' + line(second) + '\r');
   await expect.poll(() => s.state(second)).toBe('nudged');
+  expect(s.audits('nudge')).toMatchObject([{ meta: { messageIds: [second] } }]);
 });
 
 it.each([['clears', '\x15'], ['submits', '\r']])(
