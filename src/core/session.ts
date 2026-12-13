@@ -2585,6 +2585,8 @@ export class Session implements WaitTarget {
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
+    const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
+    const includeBox = matchBox !== undefined;
     let currentBefore = true;
     let powerShellEcho: ReturnType<Session['shellInputEcho']>;
     let shellPid: number | undefined;
@@ -2596,7 +2598,7 @@ export class Session implements WaitTarget {
         const body = data.slice(0, -explicitModule.input!.submit!.key.length);
         // Mode switches and profile output can precede the first prompt.
         // An agent composer can also become ready while the shell starts.
-        while (drained !== undefined && !this.agentOwnsInput(explicitModule, this.renderer.snapshot().screen)) {
+        while (drained !== undefined && !this.agentOwnsInput(explicitModule, this.renderer.snapshot().screen, includeBox)) {
           const candidate = this.shellInputEcho(body);
           if (candidate) {
             const revision = drained;
@@ -2648,7 +2650,6 @@ export class Session implements WaitTarget {
     const { screen, lines } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
     const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
     if (!terminalReport) {
       this.lastInputAt = Date.now();
@@ -2665,7 +2666,7 @@ export class Session implements WaitTarget {
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
-      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen, matchBox !== undefined) :
+      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen, includeBox) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
       const shellEcho = explicitModule && currentBefore && !readableComposer
         ? (this.powerShellOwner ? powerShellEcho : this.shellInputEcho(body)) : undefined;
@@ -2721,7 +2722,7 @@ export class Session implements WaitTarget {
             if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
             // An independent repaint or a foreground agent needs its own draft proof.
             const state = shellEcho?.read();
-            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, matchBox !== undefined)) break;
+            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, includeBox)) break;
             // A prediction can still give way to the exact body before the deadline.
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
@@ -2736,7 +2737,7 @@ export class Session implements WaitTarget {
                 // An earlier repaint during image lookup needs a new exact-echo check.
                 if (!sampleIsCurrent() || this.renderer.hasPendingWrites ||
                   this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) || performance.now() >= deadline) continue;
-                if (!echoIsCurrent() && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule))) continue;
+                if (!echoIsCurrent() && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule, includeBox))) continue;
               }
               this.refuseIfInputFailed();
               this.refuseIfEnded();

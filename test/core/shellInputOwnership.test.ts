@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
+import { codex } from '../../src/agents/codex/index.js';
 import { queriedProcessImage, type powerShellInputOwner } from '../../src/core/powerShellInputOwner.js';
 import { acquireProcessNameReader } from '../../src/core/windowsProcessName.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
@@ -383,6 +384,43 @@ it('checks the foreground process for a default PowerShell prompt on Unix', asyn
   const result = await f.session.writeWithResult('example', { submitMode: 'on' });
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it('hands a plain-text submit to the ruled Codex box during PowerShell startup', async () => {
+  const f = terminal('codex');
+  const rule = '\x1b[38;2;128;128;128m' + '─'.repeat(80) + '\x1b[0m';
+  const box = (body: string) => clear + rule + '\x1b[1m›\x1b[0m ' + body + '\r\n' + rule +
+    '\x1b[4;1H  GPT-6.2-Sol default · D:\\scratch\x1b[2;' + (body.length + 3) + 'H';
+  await f.paint('PowerShell startup');
+  vi.spyOn(f.session, 'pauseSubmit').mockImplementationOnce(() => f.paint(box('')));
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    f.output(box(data === '\r' ? '' : data));
+  });
+  await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(f.writes).toEqual(['example', '\r']);
+  expect(f.owner).not.toHaveBeenCalled();
+}, 10_000);
+
+it.each([
+  { body: 'example', outcome: 'withheld' },
+  { body: '  /model', outcome: 'submitted' },
+])('rechecks box eligibility for "$body" during the final PowerShell owner lookup', async ({ body, outcome }) => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  // Keep the real anchored echo complete and vary only the independent box detector.
+  const box = vi.spyOn(codex.input!.submit!, 'boxVisible').mockReturnValue(false);
+  vi.spyOn(f.pty, 'write').mockImplementation(data => { f.writes.push(data); f.output(data); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    await f.paint('\x1b]0;new title\x07');
+    box.mockReturnValue(true);
+    args[6]?.();
+    return 42;
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(f.writes).toEqual(outcome === 'submitted' ? [body, '\r'] : [body]);
+  if (body.trimStart().startsWith('/')) expect(box).not.toHaveBeenCalled();
 }, 10_000);
 
 it('checks the current frame again after confirming the PowerShell console owner', async () => {
