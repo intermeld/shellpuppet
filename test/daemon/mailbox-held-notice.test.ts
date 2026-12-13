@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildNudge, MAX_INBOX_BYTES, MAX_MESSAGE_BYTES } from '../../src/core/mailbox.js';
 import type { Session } from '../../src/core/session.js';
@@ -37,7 +38,7 @@ function fixture() {
   const decisions = (id: string) => audit.mock.calls.filter(([, action, subject, meta]) =>
     action === 'parent-notice' && subject === id && meta?.kind === 'mail-held' && meta.outcome !== 'withdrawn')
     .map(([, , , fields]) => fields);
-  return { box, session, send, scan, notices, decisions, audit, tickNotices: () => daemon['notices'].tick() };
+  return { daemon, box, session, send, scan, notices, decisions, audit, tickNotices: () => daemon['notices'].tick() };
 }
 
 it('sends one actionable parent notice at five minutes, even as waiting messages change', async () => {
@@ -193,6 +194,82 @@ it('respects messaging policy and audits the refusal once', async () => {
   await f.scan(child, fiveMinutes * 2);
   expect(f.notices(parent)).toEqual([]);
   expect(f.decisions(child)).toMatchObject([{ recipient: parent, outcome: 'skipped', reason: 'not-allowed' }]);
+});
+
+it('removes a revoked child from an unread notice when another child joins', async () => {
+  const f = fixture(), parent = f.session('parent');
+  const first = f.session('first', parent), second = f.session('second', parent);
+  for (const child of [first, second]) {
+    f.send(parent, child);
+    await f.scan(child, 0);
+  }
+  await f.scan(first, fiveMinutes);
+  const id = f.notices(parent)[0]!.id;
+  f.box.markNudged([id]);
+  f.box.configure(true, (from, to) => from.id !== first || to.id !== parent, new Set());
+  f.send(parent, first);
+  await f.scan(second, fiveMinutes + 60_000);
+
+  // Inspect the stored update before an inbox peek gets a chance to refresh it.
+  const entries = f.box.log().filter(m => m.to.id === parent);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ id, state: 'nudged', from: { id: second }, notice: { heldCount: 1 } });
+  expect(entries[0]!.text).toContain(second);
+  expect(entries[0]!.text).not.toContain(first);
+  expect(f.notices(parent)).toEqual(entries);
+  expect(f.decisions(first)).toMatchObject([
+    { outcome: 'accepted' }, { outcome: 'skipped', reason: 'not-allowed', recipient: parent, messageId: id },
+  ]);
+  expect(f.decisions(second)).toMatchObject([{ outcome: 'coalesced', messageId: id }]);
+});
+
+it('rechecks even unlisted children on a peek and withdraws a notice with no permitted rows', async () => {
+  const f = fixture(), parent = f.session('parent');
+  const children = Array.from({ length: 9 }, (_, i) => f.session('child-' + String(i), parent));
+  for (const child of children) {
+    f.send(parent, child);
+    await f.scan(child, 0);
+  }
+  for (const child of children) await f.scan(child, fiveMinutes);
+  const original = f.notices(parent)[0]!;
+  expect(original.text).toContain('and 1 more');
+  const hidden = children[8]!;
+  f.box.configure(true, (from, to) => from.id !== hidden || to.id !== parent, new Set());
+  const [updated] = f.notices(parent);
+  expect(updated).toMatchObject({ id: original.id, notice: { heldCount: 8 } });
+  expect(updated!.text).not.toContain('and 1 more');
+  expect(f.decisions(hidden).at(-1)).toMatchObject({ outcome: 'skipped', reason: 'not-allowed', messageId: original.id });
+
+  f.box.configure(false, () => true, new Set());
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.box.log().find(m => m.id === original.id)).toMatchObject({
+    state: 'withdrawn', withdrawalReason: 'messaging-disabled', text: updated!.text,
+  });
+  for (const child of children.slice(0, 8)) {
+    expect(f.decisions(child).filter(d => d?.outcome === 'skipped')).toMatchObject([
+      { reason: 'messaging-disabled', recipient: parent, messageId: original.id },
+    ]);
+  }
+});
+
+it('excludes a revoked singleton from the live notice count even on a limited inbox read', async () => {
+  const f = fixture(), parent = f.box.claim('outside'), child = f.session('child', parent.claimId);
+  f.send(parent.claimId, child);
+  await f.scan(child, 0);
+  await f.scan(child, fiveMinutes);
+  const req = { method: 'GET', headers: { 'x-shellpuppet-claim': parent.claimId,
+    'x-shellpuppet-claim-secret': parent.secret } } as unknown as IncomingMessage;
+  const res = { writeHead: vi.fn(), end: vi.fn<(body: string) => void>() };
+  const peek = async () => {
+    await f.daemon['handleMessages'](req, res as unknown as ServerResponse,
+      new URL('http://localhost/messages/inbox?limit=0'), ['messages', 'inbox'], 'client');
+    return JSON.parse(res.end.mock.lastCall![0]) as { messages: unknown[]; liveNotices?: number };
+  };
+  expect(await peek()).toEqual({ messages: [], liveNotices: 1 });
+  f.box.configure(true, (from, to) => from.id !== child || to.id !== parent.claimId, new Set());
+  expect(await peek()).toEqual({ messages: [] });
+  expect(f.box.log().filter(m => m.notice)).toMatchObject([{ state: 'withdrawn', withdrawalReason: 'not-allowed' }]);
 });
 
 it('coalesces 31 held children into one unread notice and one mailbox wake-up', async () => {

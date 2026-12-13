@@ -74,7 +74,7 @@ export interface SessionRegistration {
 export type MessageState = 'waiting' | 'nudged' | 'read' | 'not-delivered' | 'withdrawn';
 
 export type WithdrawalReason = 'pause-ended' | 'episode-replaced' | 'reminder-replaced' |
-  'child-ended' | 'parent-ended' | 'parent-changed' | 'daemon-stopped' | 'hold-cleared';
+  'child-ended' | 'parent-ended' | 'parent-changed' | 'daemon-stopped' | 'hold-cleared' | 'not-allowed' | 'messaging-disabled';
 
 function unread(state: MessageState): boolean {
   return state === 'waiting' || state === 'nudged';
@@ -245,13 +245,25 @@ interface InputHold {
   retryAt?: number;
 }
 
+interface HeldMailMember {
+  child: ParticipantRecord;
+  hold: InputHold;
+  notice: ParentNoticeMetadata;
+}
+
 interface HeldMailGroup {
-  members: Map<string, { child: ParticipantRecord; hold: InputHold; notice: ParentNoticeMetadata }>;
+  members: Map<string, HeldMailMember>;
   open?: StoredMessage;
   lastOpened: number;
   /** Includes holds observed before the read even on the same clock tick. */
   readThrough: number;
   format: HeldMailFormatter;
+}
+
+function detachHeldMember(group: HeldMailGroup, member: HeldMailMember): void {
+  group.members.delete(member.child.id);
+  delete member.hold.recipient;
+  delete member.hold.retryAt;
 }
 
 interface ParticipantRecord {
@@ -675,20 +687,14 @@ export class Mailbox extends EventEmitter {
       hold.retryAt = group.lastOpened + NUDGE_HOLD_REPEAT_MS;
       return decide('skipped', 'recipient-interval');
     }
-    // A fresh message can carry an earlier hold only if its route still permits a send.
-    for (const member of group.members.values()) {
-      if (member.child !== from && !this.policy(member.child, to)) {
-        this.removeHeldMember(member.child.id, to.id, 'parent-changed');
-        this.deps.onHeldMailDecision?.(member.child.id, { ...member.notice, recipient: to.id, outcome: 'skipped', reason: 'not-allowed' });
-      }
-    }
     try {
       this.send(fromId, to.name, text, undefined, { notice, recipient: to.id, beforeInsert, inserted: id => {
-        group.open = this.messages.find(m => m.id === id)!;
+        const message = this.messages.find(m => m.id === id)!;
+        group.open = message;
         group.lastOpened = this.deps.monotonicNow?.() ?? this.now();
         for (const member of group.members.values()) delete member.hold.retryAt;
         this.refreshHeldNotice(to);
-        inserted(id, Buffer.byteLength(group.open.text));
+        inserted(id, Buffer.byteLength(message.text));
         for (const member of group.members.values()) {
           if (member.child.id !== fromId) this.deps.onHeldMailDecision?.(member.child.id, { ...member.notice,
             recipient: to.id, messageId: id, outcome: 'coalesced', reason: 'existing-hold' });
@@ -706,9 +712,7 @@ export class Mailbox extends EventEmitter {
     const group = to?.heldMail;
     const member = group?.members.get(id);
     if (!to || !group || !member || (episode !== undefined && member.notice.episode !== episode)) return;
-    group.members.delete(id);
-    delete member.hold.recipient;
-    delete member.hold.retryAt;
+    detachHeldMember(group, member);
     const message = group.open;
     if (!message) return;
     if (group.members.size) {
@@ -723,10 +727,35 @@ export class Mailbox extends EventEmitter {
     }
   }
 
-  private refreshHeldNotice(to: ParticipantRecord): void {
+  private refreshHeldNotice(to: ParticipantRecord, notifyRemoval = false): void {
     const group = to.heldMail;
     const message = group?.open;
-    if (!group || !message || (group.members.size === 1 && message.senderText === undefined)) return;
+    if (!group || !message) return;
+    const revoked: HeldMailMember[] = [];
+    const reason = this.enabled ? 'not-allowed' : 'messaging-disabled';
+    // Check every route, including children represented only by the overflow count.
+    for (const member of group.members.values()) {
+      if (this.enabled && this.policy(member.child, to)) continue;
+      detachHeldMember(group, member);
+      revoked.push(member);
+    }
+    const withdrawn = group.members.size === 0;
+    if (withdrawn) {
+      delete group.open;
+      message.state = 'withdrawn';
+      message.withdrawalReason = reason;
+    } else if (group.members.size > 1 || message.senderText !== undefined || !group.members.has(message.from.id)) {
+      this.renderHeldNotice(to, group, message);
+    }
+    for (const member of revoked) {
+      this.deps.onHeldMailDecision?.(member.child.id, { ...member.notice, recipient: to.id,
+        messageId: message.id, outcome: 'skipped', reason });
+    }
+    if (withdrawn) this.publishDisposition(message);
+    else if (notifyRemoval && revoked.length && group.open === message) this.publishDisposition(message, true);
+  }
+
+  private renderHeldNotice(to: ParticipantRecord, group: HeldMailGroup, message: StoredMessage): void {
     const now = this.deps.monotonicNow?.() ?? this.now();
     let inboxBytes = 0, globalBytes = 0;
     const waiting = new Map<string, number>();
@@ -983,6 +1012,11 @@ export class Mailbox extends EventEmitter {
     ).sort((a, b) => Number(!!a.notice) - Number(!!b.notice));
   }
 
+  private refreshedUnreadFor(reader: ParticipantRecord, from?: string): StoredMessage[] {
+    if (reader.heldMail?.open) this.refreshHeldNotice(reader, true);
+    return this.unreadFor(reader.id, from);
+  }
+
   liveNoticeCount(readerId: string): number {
     return this.messages.filter(m => m.toId === readerId && m.notice && unread(m.state)).length;
   }
@@ -1025,8 +1059,7 @@ export class Mailbox extends EventEmitter {
   inbox(readerId: string, opts: { markRead?: boolean; limit?: number } = {}): MailboxEntry[] {
     const { markRead = true, limit } = opts;
     const reader = this.participants.get(readerId);
-    if (reader?.heldMail?.open) this.refreshHeldNotice(reader);
-    const unread = this.unreadFor(readerId);
+    const unread = reader ? this.refreshedUnreadFor(reader) : [];
     const chosen = limit === undefined ? unread : unread.slice(0, Math.max(0, limit));
     if (markRead) {
       const group = reader?.heldMail;
@@ -1117,8 +1150,7 @@ export class Mailbox extends EventEmitter {
     };
     const reader = this.participants.get(readerId);
     if (!reader) return result();
-    if (reader.heldMail?.open) this.refreshHeldNotice(reader);
-    const waiting = this.unreadFor(readerId, from)[0];
+    const waiting = this.refreshedUnreadFor(reader, from)[0];
     if (waiting) return result(Mailbox.entry(waiting));
     const abortError = () => new DOMException('The wait for a message was aborted.', 'AbortError');
     if (signal?.aborted) throw abortError();
@@ -1147,7 +1179,7 @@ export class Mailbox extends EventEmitter {
         // and deadline while looking for a replacement.
         if (signal?.aborted) throw abortError();
         if (this.participants.get(readerId) !== reader) return result();
-        const live = this.unreadFor(readerId, from)[0];
+        const live = this.refreshedUnreadFor(reader, from)[0];
         if (live) return result(Mailbox.entry(live));
         if (timedOut) return result();
       }
