@@ -10,6 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Waiting mail reaches idle Hermes sessions after a skill review, including when the footer shows a cold cache or clips the turn time. Hiding reasoning keeps the input box and footer visible.
+- Session ids keep counting up across daemon restarts. Using an earlier id tells you that the session has ended and leaves live sessions untouched. (Fixes #426)
 
 ## [0.5.19] - 2026-12-13
 
@@ -22,7 +23,6 @@ A mailbox nudge typed into a Claude Code session is now sent only after its text
 - Daemon startup waits up to five seconds for discovery cleanup, even if the operating system stops answering a process identity query. The client names the affected home and tells you how to check for ShellPuppet cleanup. A cleanup marker records the process start time so a reused process ID and busy port cannot keep an abandoned home locked.
 - During a Claude Code turn, ShellPuppet waits for its mailbox nudge to appear in the input box before pressing Enter. If the recipient reads the mail while the nudge is still in the box, cleanup continues even when no more mail arrives. A person's draft stays untouched.
 - At an idle Claude Code prompt, ShellPuppet now waits for the complete mailbox nudge and its end caret before pressing Enter. It confirms each selected message when the recipient reads it from its inbox within 30 seconds of Enter. If a scheduled turn hides the draft, the daemon can retry the restored line without waiting for more mail. Recovery can continue after the ten-minute recovery window. A person taking over the editor ends that recovery. (Fixes #428)
-- Session ids keep counting up across daemon restarts. Using an earlier id tells you that the session has ended and leaves live sessions untouched. (Fixes #426)
 
 ## [0.5.18] - 2026-12-12
 
