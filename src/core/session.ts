@@ -18,6 +18,8 @@ import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '..
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
+import { powerShellInputOwner } from './powerShellInputOwner.js';
+import { acquireProcessNameReader } from './windowsProcessName.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
@@ -30,7 +32,7 @@ import { childEnv, setEnvValue } from './environment.js';
 import type { IPty } from 'node-pty';
 import type { QueuedConsoleHost, SlowConsoleHostQuery, SpawnWindow } from './windowsConsoleHost.js';
 import { ensureSpawnHelperExecutable, explainSpawnFailure, loadNodePty } from './nativePty.js';
-import { ScreenRenderer } from './renderer.js';
+import { POWERSHELL_PROMPT, ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
 import { decisionForReport, REPORT_REPAINT_GRACE_MS, type PromptCellRow } from './promptText.js';
@@ -294,10 +296,11 @@ function composerBlockKey(rows: readonly string[]): string {
 /** Let the program repaint its composer before deciding whether Enter landed. */
 const TYPED_SUBMIT_SETTLE_MS = 300;
 const TYPED_SUBMIT_WAIT_MS = 2_000;
-const SHELL_PROGRAMS = new Set(['pwsh', 'powershell', 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
+const POWERSHELL_PROGRAMS = new Set(['pwsh', 'powershell']);
+const SHELL_PROGRAMS = new Set([...POWERSHELL_PROGRAMS, 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
 /** Shell prompts a launch command is typed at before an agent starts. */
 const SHELL_PROMPTS: readonly RegExp[] = [
-  /^PS [^>]+>$/u, // PowerShell: PS D:\work>
+  POWERSHELL_PROMPT,
   /^[A-Za-z]:\\[^>]*>$/u, // cmd.exe: D:\work>
   /^\S*[@:~/]\S*[$#%]$/u, // POSIX: user@host:~/work$
 ];
@@ -620,6 +623,8 @@ function resolveExecutable(command: string, platform: NodeJS.Platform, cwd: stri
 }
 
 export interface SessionDeps {
+  /** Windows console ownership probe override for isolated PTY tests. */
+  powerShellInputOwner?: typeof powerShellInputOwner;
   /** Pending-body quiet period override for tests. */
   pendingNudgeSettleMs?: number;
   /** Identity allocated by the daemon for this session. */
@@ -894,6 +899,8 @@ export class Session implements WaitTarget {
   private readonly renderer: ScreenRenderer;
   private readonly logger: Logger;
   private readonly platform: NodeJS.Platform;
+  private readonly powerShellOwner?: (deadline: number, knownShell?: number, beforeSnapshot?: () => void) => Promise<number | undefined>;
+  private processNames?: ReturnType<typeof acquireProcessNameReader>;
   private readonly endConsoleHost: (item: QueuedConsoleHost) => void;
   private readonly registerConsoleHost: (id: string, window: SpawnWindow, platform: NodeJS.Platform) => void;
   private readonly spawnPty: SessionDeps['spawn'];
@@ -1051,6 +1058,12 @@ export class Session implements WaitTarget {
     this.createdAt = new Date();
     this.logger = deps.logger ?? NULL_LOGGER;
     this.platform = deps.platform ?? process.platform;
+    const shell = programName(this.command);
+    if (this.platform === 'win32' && POWERSHELL_PROGRAMS.has(shell)) {
+      const probe = deps.powerShellInputOwner ?? powerShellInputOwner;
+      this.powerShellOwner = (deadline, knownShell, beforeSnapshot) => probe(this.pty.pid, shell, options.shell ?? true,
+        deadline, this.submitGuard?.signal, knownShell, beforeSnapshot, this.processNames?.read);
+    }
     this.treeKiller = deps.treeKiller ?? taskkillTrees;
     this.endConsoleHost = deps.queueConsoleHostEnd ?? queueConsoleHostEnd;
     this.registerConsoleHost = deps.registerConsoleHostWindow ?? registerConsoleHostWindow;
@@ -1207,8 +1220,15 @@ export class Session implements WaitTarget {
 
     this.stallPtyCols = this.pty.cols;
     this.stallPtyRows = this.pty.rows;
+    let warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
+      this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
     this.pty.onData((data) => {
       if (this.exitedFlag || this.isKilled) return;
+      if (warmProcessNames) {
+        warmProcessNames = false;
+        this.processNames = acquireProcessNameReader(this.logger);
+        this.onExit(this.processNames.release);
+      }
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       // node-pty can apply a requested resize later, after its first output.
       // Observe the dimensions it reports as well as our explicit requests.
@@ -1251,7 +1271,8 @@ export class Session implements WaitTarget {
       // holds, so the snapshot cost stops at the first visible character.
       if (!this.painted) {
         void rendered.then(() => {
-          if (!this.exitedFlag && !this.isKilled && !this.painted && this.renderer.snapshot().screen !== '') this.painted = true;
+          if (this.exitedFlag || this.isKilled || this.painted || this.renderer.snapshot().screen === '') return;
+          this.painted = true;
         });
       }
       this.lastChange = Date.now();
@@ -1706,7 +1727,14 @@ export class Session implements WaitTarget {
     let shell = programName(this.command);
     if (!SHELL_PROGRAMS.has(shell) && this.platform !== 'win32') shell = programName(this.pty.process);
     if (!SHELL_PROGRAMS.has(shell)) return undefined;
-    return this.renderer.trackInputEcho(body, shell === 'pwsh' || shell === 'powershell');
+    const echo = this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell), this.powerShellOwner !== undefined);
+    if (!echo || !/(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd())) return undefined;
+    if (this.platform !== 'win32' && POWERSHELL_PROGRAMS.has(shell) && POWERSHELL_PROMPT.test(echo.prompt.trimEnd())) {
+      const ownsPrompt = () => programName(this.pty.process) === shell;
+      if (!ownsPrompt()) return undefined;
+      return { prompt: echo.prompt, read: () => ownsPrompt() ? echo.read() : 'changed' as const };
+    }
+    return echo;
   }
 
   /** Called synchronously by the authenticated recipient's inbox route. */
@@ -2148,6 +2176,13 @@ export class Session implements WaitTarget {
       attempt.report?.('nudge-clear-sent', attempt.queued, 'stale-line');
     }
     return true;
+  }
+
+  /** The console and echo must refer to the same PTY output, requested size and applied geometry. */
+  private watchShellFrame(): () => boolean {
+    const { outputVersion, screenRevision, reportResizeRevision } = this;
+    return () => this.outputVersion === outputVersion && this.screenRevision === screenRevision &&
+      this.reportResizeRevision === reportResizeRevision;
   }
 
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
@@ -2674,11 +2709,35 @@ export class Session implements WaitTarget {
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
+    const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
+    const includeBox = matchBox !== undefined;
     let currentBefore = true;
+    let powerShellEcho: ReturnType<Session['shellInputEcho']>;
+    let shellPid: number | undefined;
     if (typedSubmit && (module?.nudge || ready)) {
       const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
-      const drained = explicitModule ? await this.flushOutputBefore(deadline)
+      let drained = explicitModule ? await this.flushOutputBefore(deadline)
         : await this.renderedBefore(deadline);
+      if (explicitModule && this.powerShellOwner) {
+        const body = data.slice(0, -explicitModule.input!.submit!.key.length);
+        // Mode switches and profile output can precede the first prompt.
+        // An agent composer can also become ready while the shell starts.
+        while (drained !== undefined && !this.agentOwnsInput(explicitModule, this.renderer.snapshot().screen, includeBox)) {
+          const candidate = this.shellInputEcho(body);
+          if (candidate) {
+            const revision = drained;
+            shellPid = await this.waitForSubmit(this.powerShellOwner(deadline));
+            drained = await this.flushOutputBefore(deadline);
+            if (drained === revision) {
+              if (shellPid !== undefined) powerShellEcho = candidate;
+              break;
+            }
+            continue;
+          }
+          await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, deadline - performance.now()));
+          drained = await this.flushOutputBefore(deadline);
+        }
+      }
       currentBefore = drained === this.outputVersion && !this.renderer.hasPendingWrites;
       if (nudge && !currentBefore) { onNudgeAbort?.(failedCheck()); return null; }
     }
@@ -2715,7 +2774,6 @@ export class Session implements WaitTarget {
     const { screen, lines } = this.renderer.snapshot();
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
     const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
     if (!terminalReport) {
       this.lastInputAt = Date.now();
@@ -2732,9 +2790,10 @@ export class Session implements WaitTarget {
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
       const queuedWriteVersion = this.writeQueueVersion;
-      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen, matchBox !== undefined) :
+      let readableComposer = explicitModule ? this.agentOwnsInput(explicitModule, screen, includeBox) :
         !nudge && module?.nudge !== undefined && !this.shellPromptBeforeAgent();
-      const echo = explicitModule && currentBefore && !readableComposer ? this.shellInputEcho(body) : undefined;
+      const shellEcho = explicitModule && currentBefore && !readableComposer
+        ? (this.powerShellOwner ? powerShellEcho : this.shellInputEcho(body)) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
       const placeholdersBefore = readableComposer && settledBefore
@@ -2773,7 +2832,6 @@ export class Session implements WaitTarget {
         }
         if (explicitModule && !readableComposer) {
           const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
-          const shellEcho = echo && /(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd()) ? echo : undefined;
           let timeoutMessage = shellEcho ? shellEchoTimeout : lineNotSeen;
           for (;;) {
             const drained = await this.flushOutputBefore(deadline);
@@ -2788,10 +2846,23 @@ export class Session implements WaitTarget {
             if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
             // An independent repaint or a foreground agent needs its own draft proof.
             const state = shellEcho?.read();
-            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, matchBox !== undefined)) break;
+            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, includeBox)) break;
             // A prediction can still give way to the exact body before the deadline.
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
+              if (this.powerShellOwner) {
+                const echoIsCurrent = this.watchShellFrame();
+                let sampleIsCurrent = echoIsCurrent;
+                const current = await this.waitForSubmit(this.powerShellOwner(deadline, shellPid, () => {
+                  sampleIsCurrent = this.watchShellFrame();
+                }));
+                if (current === undefined || current !== shellPid) break;
+                // Only a stable frame can accompany the fresh console snapshot.
+                // An earlier repaint during image lookup needs a new exact-echo check.
+                if (!sampleIsCurrent() || this.renderer.hasPendingWrites ||
+                  this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) || performance.now() >= deadline) continue;
+                if (!echoIsCurrent() && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule, includeBox))) continue;
+              }
               this.refuseIfInputFailed();
               this.refuseIfEnded();
               this.submitGuard?.signal.throwIfAborted();
@@ -3666,6 +3737,7 @@ export class Session implements WaitTarget {
   }
 
   private async killOnce(): Promise<void> {
+    this.processNames?.release();
     this.expireMail('session-ended');
     this.clearStallTimer();
     this.publishStall(undefined);

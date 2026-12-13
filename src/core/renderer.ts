@@ -20,6 +20,7 @@ import type { Terminal as XtermTerminal, IBufferLine, IBufferCell } from '@xterm
 import serializeAddon from '@xterm/addon-serialize';
 import type { SerializeAddon as XtermSerializeAddon } from '@xterm/addon-serialize';
 import { DEFAULT_COLS, DEFAULT_ROWS, DEFAULT_SCROLLBACK } from './types.js';
+import { WindowsShellEcho } from './windowsShellEcho.js';
 import type { CursorPosition } from './types.js';
 import { markSelectedOption } from './selection.js';
 import { detectPrompt } from './promptDetector.js';
@@ -31,6 +32,8 @@ import { hasActionBoxFooter } from '../agents/grok/actionBox.js';
 
 const { Terminal } = xterm;
 const { SerializeAddon } = serializeAddon;
+
+export const POWERSHELL_PROMPT = /^PS [^>]+>$/u;
 
 /** Pinned xterm 6.0.0 keeps the parsed print operation and backing rows on its core. */
 interface PrintCore {
@@ -107,6 +110,7 @@ export class ScreenRenderer {
   private pending: Promise<void> = Promise.resolve();
   private readonly foregroundReflows: (() => void)[] = [];
   private pendingCount = 0;
+  private windowsShellEcho?: WindowsShellEcho;
   private readonly rowPaints = new WeakMap<object, number>();
   private closed = false;
   private disposal: Promise<void> | undefined;
@@ -245,42 +249,93 @@ export class ScreenRenderer {
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
   /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
-  trackInputEcho(body: string, powerShell = false): { prompt: string; read: () => 'partial' | 'suggestion' | 'complete' | 'changed' } | undefined {
+  trackInputEcho(body: string, powerShell = false, windowsConsole = false): { prompt: string; read: () => 'partial' | 'suggestion' | 'complete' | 'changed' } | undefined {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
-    const start = baseY + cursorY;
+    const caretRow = baseY + cursorY;
+    let start = caretRow;
     const cols = this.term.cols;
-    const first = buffer.getLine(start);
-    if (!first || first.isWrapped || first.translateToString(true, cursorX).trim()) return undefined;
-    const prompt = first.translateToString(false, 0, cursorX);
+    let row = buffer.getLine(start);
+    if (!row || row.translateToString(true, cursorX).trim()) return undefined;
+    let prompt = row.translateToString(false, 0, cursorX);
+    while (row.isWrapped) {
+      if (!powerShell || start === baseY) return undefined;
+      start--;
+      row = buffer.getLine(start);
+      if (!row) return undefined;
+      prompt = row.translateToString(false) + prompt;
+    }
+    // A continuation ending in '>' can also belong to an agent draft. Require
+    // the whole default PowerShell prompt, and keep its first row in the proof.
+    if (start < caretRow && !POWERSHELL_PROMPT.test(prompt.trimEnd())) return undefined;
     const rows = this.plainViewport();
     if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
-    const expected = prompt + body;
+    let redraw: ReturnType<WindowsShellEcho['track']> | undefined;
+    if (windowsConsole && powerShell && prompt.endsWith('> ') && POWERSHELL_PROMPT.test(prompt.trimEnd())) {
+      this.windowsShellEcho ??= new WindowsShellEcho(this.term);
+      redraw = this.windowsShellEcho.track(buffer, caretRow, cursorX, cols, prompt, body);
+    }
     return { prompt, read: () => {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
-      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return 'changed';
+      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY ||
+        start < current.baseY || end < start) return 'changed';
+      const paint = redraw?.();
+      const prefix = paint?.prompt ?? prompt;
+      const expected = prefix + body;
+      // A PowerShell prediction can soft-wrap past the caret. Include its
+      // continuation rows in the comparison, even after it is erased.
+      let last = end;
+      if (powerShell) while (current.getLine(last + 1)?.isWrapped) last++;
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
-        if (y >= start && y <= end) continue;
-        if ((current.getLine(y)?.translateToString(true) ?? '') !== (rows[y - baseY] ?? '')) return 'changed';
+        if (y >= start && y <= last) continue;
+        const line = current.getLine(y);
+        const previous = rows[y - baseY] ?? '';
+        const text = line?.translateToString(true) ?? '';
+        if (text === previous) continue;
+        // A CRLF erasure removes the soft-wrap flag. Only plain padding
+        // on a previously empty row below the input can be that erasure.
+        if (!powerShell || y <= last || previous !== '' || !line || !/^ +$/u.test(text)) return 'changed';
+        const cell = current.getNullCell();
+        for (let x = 0; x < line.length; x++) {
+          if (!line.getCell(x, cell)?.isAttributeDefault()) return 'changed';
+        }
       }
       let offset = 0;
-      for (let y = start; y <= end; y++) {
+      let repaint: 'suggestion' | 'partial' | undefined;
+      for (let y = start; y <= last; y++) {
         const row = current.getLine(y);
-        if (!row) return 'changed';
+        if (!row || (y > start && y <= caretRow && !row.isWrapped)) return 'changed';
+        if (y === end && paint?.positioningCol !== undefined) {
+          // A PTY chunk may end between cursor addressing and printing the
+          // delimiter. Only wait while the original head is still intact.
+          return prefix.slice(offset) === row.translateToString(false, 0, paint.positioningCol) ? 'partial' : 'changed';
+        }
+        if (repaint || y > end) {
+          if (/^ *$/u.test(row.translateToString(true))) continue;
+          const continuesPrediction = repaint !== undefined || (y === end + 1 && current.cursorX === cols);
+          const tail = this.styledRow(row, current.getNullCell(), true, undefined);
+          if (row.isWrapped && continuesPrediction && tail.spans.length && tail.spans.every(span => span.dim && span.italic)) {
+            repaint = 'suggestion';
+            continue;
+          }
+          return 'changed';
+        }
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
-        if (powerShell && y === end && offset + piece.length >= prompt.length) {
+        if (powerShell && y >= caretRow && offset + piece.length >= prefix.length) {
           // PSReadLine paints a history suggestion in dim italics, then clears
           // it with spaces. The caret can still be at the end of either paint.
           const line = this.styledRow(row, current.getNullCell(), true, undefined);
           const tail = line.spans.at(-1);
           const suggestion = tail?.dim && tail.italic;
           const ink = suggestion ? line.text.slice(0, tail.from) : line.text;
-          if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset)) {
-            if (suggestion) return 'suggestion';
-            if (!expected.startsWith(piece, offset)) return 'partial';
+          if (offset + ink.length >= prefix.length && expected.startsWith(ink, offset)) {
+            if (suggestion || !expected.startsWith(piece, offset)) {
+              repaint = suggestion ? 'suggestion' : 'partial';
+              continue;
+            }
           }
         }
         if (!expected.startsWith(piece, offset)) return 'changed';
@@ -291,7 +346,9 @@ export class ScreenRenderer {
           if (afterCaret.trim() && afterCaret !== expected.slice(offset)) return 'changed';
         }
       }
-      if (offset < prompt.length) return 'changed';
+      if (repaint) return repaint;
+      if (offset < prefix.length) return 'changed';
+      if (paint?.provisional) return 'partial';
       return offset === expected.length ? 'complete' : 'partial';
     } };
   }

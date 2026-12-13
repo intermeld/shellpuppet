@@ -872,6 +872,7 @@ Typed text is checked against the composer only when the agent's own composer is
 readable on screen before the body is written. A launch line typed at a shell prompt
 before the agent starts receives an explicit Enter once the shell echoes the
 complete line at the original caret and the session rechecks ownership.
+Code running inside the original PowerShell process shares its console identity and can print the same prompt and echo as PSReadLine.
 Viewer input interrupts the renderer wait before the body and the echo wait
 after it. In the first case the daemon withholds the whole write. In the
 second it leaves the body in place and withholds Enter. Both cases record
