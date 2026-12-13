@@ -110,8 +110,8 @@ export interface QueueTranscript {
   markers: number;
   matching: number;
   atEditor: boolean;
-  /** First row of the framed editor, including its prompt glyph. */
-  editorRow?: string;
+  /** Viewport rows from the first input row up to, but excluding, the bottom rule. */
+  editorRows?: { first: number; bottom: number };
 }
 
 /** A single edit and the length that its next repaint must reduce. */

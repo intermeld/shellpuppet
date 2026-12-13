@@ -91,6 +91,11 @@ it.each(['busy', 'expired idle'] as const)('requires a post-settle frame before 
   s.bytes('0m');
   await s.tick();
   expect(s.writes).toEqual([draft, '\r']);
+  // The reviewer’s replay saves the cursor, updates only the spinner and
+  // restores the cursor. The editor is still the pre-settle paint.
+  s.bytes('\x1b[s\x1b[2;1H\x1b[2K' + (phase === 'busy' ? '✻ Thinking… (6s)' : '● Finished.') + '\x1b[u');
+  await s.tick();
+  expect(s.writes).toEqual([draft, '\r']);
   retry = true;
   s.paint(draft, phase === 'busy');
   await s.tick();

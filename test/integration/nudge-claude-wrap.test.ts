@@ -71,6 +71,30 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
 
 const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
 
+it('requires ink on the wrapped editor before retrying and accepts a repaint of its end caret alone', async () => {
+  const cols = 80;
+  const f = recordedSession('claude', { cols, rows: 26 });
+  const rows = wordRows(reviewed.line, cols);
+  const transcript = ['Earlier transcript'];
+  const caret = `\x1b[${3 + rows.length};${3 + rows.at(-1)!.length}H\x1b[7m \x1b[0m\x1b[?25l\x1b[1;1H`;
+  f.bytes(frame(cols, [''], true, transcript));
+  await advance(f.settle());
+  const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  f.observed.write = data => {
+    if (data === reviewed.line) f.bytes(frame(cols, rows, true, transcript) + caret);
+  };
+  expect((await scan()).outcome).toBe('unconfirmed');
+  // A transcript redraw includes the very same first editor row. The later
+  // status write in the same chunk also lies outside the editor.
+  f.bytes('\x1b[1;1H❯\u00a0' + rows[0] + `\x1b[${5 + rows.length};1H  Haiku 4.5 ░░░░░░░░░░ 1%\x1b[1;1H`);
+  expect((await scan()).outcome).toBe('wait');
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+  f.observed.write = () => f.bytes(frame(cols, [''], true, transcript));
+  f.bytes(caret);
+  expect((await scan()).outcome).toBe('sent');
+  expect(f.writes).toEqual([reviewed.line, '\r', '\r']);
+});
+
 it.each(['missing', 'two', 'visible before end', 'visible on another row', 'painted end', 'visible end'] as const)(
   'checks the insertion point before the first busy Enter (%s)', async caret => {
     const cols = 150;
