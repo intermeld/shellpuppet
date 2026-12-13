@@ -63,13 +63,18 @@ it.each([
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
 });
 
-it('requires a turn transition after the submit key', async () => {
+it('waits for the body if a turn starts before Enter, then requires fresh confirmation', async () => {
   const f = recordedSession();
   await f.prepare();
-  f.observed.write = data => {
-    if (data === batch.line) f.paint('reasoning/claude-thinking');
-    if (data === '\r') f.bytes('\x1b[0m');
-  };
+  f.observed.write = () => f.paint('reasoning/claude-thinking');
+  expect((await f.deliver()).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line]);
+
+  const row = f.session['nudgeView']().rows.map(text => text.startsWith('❯')).lastIndexOf(true) + 1;
+  expect(row).toBeGreaterThan(0);
+  const echo = (body: string) => f.bytes(`\x1b[${row};1H\x1b[2K❯\u00a0${body}`);
+  echo(batch.line);
+  f.observed.write = () => echo(batch.line.slice(0, 12));
   const result = await deliverThroughKey(f, '\r');
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(result.outcome).toBe('wait');
