@@ -3675,9 +3675,9 @@ export class Daemon {
       if (mark !== null && mark !== 'true' && mark !== 'false') {
         json(res, 400, { error: 'markRead must be true or false.' }); return;
       }
-      const liveNotices = this.mailbox.liveNoticeCount(caller);
       const entries = this.mailbox.inbox(caller, { markRead: mark !== 'false', limit });
       if (this.callerContext.getStore() === caller) this.manager.get(caller)?.noteInboxRead(entries.map(entry => entry.id));
+      const liveNotices = this.mailbox.liveNoticeCount(caller) + entries.filter(m => m.notice && m.state === 'read').length;
       this.audit.record(actor, 'msg-read', caller, { count: entries.length, source: 'inbox' });
       json(res, 200, { messages: entries, ...(liveNotices && { liveNotices }) }); return;
     }
