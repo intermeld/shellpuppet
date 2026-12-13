@@ -126,6 +126,8 @@ describe('dashboard message access', () => {
   it('keeps the badge response bounded at the mailbox limit', async () => {
     const names = ['alpha', ...Array.from({ length: 10 }, (_, index) => `peer${index}`)];
     const daemon = await fixture(true, names);
+    let seed = 0;
+    daemon.mailbox.useIdAllocator(() => 'm' + String(++seed));
     for (const [index, name] of names.entries())
       daemon.mailbox.register({ kind: 'session', id: `s${index}`, name });
     for (let recipient = 1; recipient <= 10; recipient++)
