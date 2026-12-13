@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.19** (2026-12-13). Claude Code mailbox nudges confirmed by the inbox read and stranded lines recovered; Codex and OpenCode wrapped input submitted; Claude Code question with a draft reported; bounded daemon startup during cleanup.
 - **0.5.18** (2026-12-12). Stranded Claude Code nudge lines cleared safely; person input first for every agent; shell and PowerShell Enter fixes; MiMo mail after long answers; Windows console hosts exit with their sessions.
 - **0.5.17** (2026-12-10). Wrapped Claude Code nudges submit first time; usage-limit refusals recover; mailbox channels through wrapper profiles.
 - **0.5.16** (2026-12-10). Stranded nudge lines in idle Claude Code sessions are retried then cleared, notices fit narrow panes, and Windows start budgets are longer.
