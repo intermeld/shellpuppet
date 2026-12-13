@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { claudeTurn } from '../integration/nudge-frame.js';
 import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
 
 function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal', size = { cols: 120, rows: 16 }) {
@@ -8,14 +9,14 @@ function station(wrap: 'terminal' | 'hard' | 'word' = 'terminal', size = { cols:
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now);
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols - 1) + '\x1b[0m';
-  const paint = (draft = '', busy = true, limited = false) => {
+  const paint = (draft = '', busy = true, limited = false, submitted?: string) => {
     const editor = ['❯\u00a0' + draft];
     if (draft.length > cols - 2 && wrap !== 'terminal') {
       const cut = wrap === 'word' ? draft.lastIndexOf(' ', cols - 2) : cols - 2;
       editor.splice(0, 1, '❯\u00a0' + draft.slice(0, cut), '  ' + draft.slice(cut + Number(wrap === 'word')));
     }
     // A busy repaint can show the wrapped editor before its model footer is visible.
-    const rows = ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished', rule, ...editor,
+    const rows = [submitted ? claudeTurn(submitted) : '❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished', rule, ...editor,
       rule, ...(draft.length > cols - 2 ? [] : ['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'])];
     if (limited) rows.push('  Usage limit reached · limit resets 3:45pm',
       '  Continuing automatically at 3:45pm · Esc to cancel');
@@ -82,7 +83,7 @@ it.each(['busy', 'expired idle'] as const)('requires a post-settle frame before 
     if (data !== '\r') {
       draft = data;
       s.paint(draft);
-    } else if (retry) s.paint('', phase === 'busy');
+    } else if (retry) s.paint('', phase === 'busy', false, draft);
     else setTimeout(() => s.paint(draft, phase === 'busy'), 200);
   };
   await s.tick();
@@ -183,7 +184,7 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
       // The first Enter arrives during the turn's completion handoff. Claude
       // leaves the text in its newly idle composer until a later Enter.
       finishing = false;
-      if (s.session.hasOwnedExpiredMail) { accepted = true; draft = ''; }
+      if (s.session.hasOwnedExpiredMail) { accepted = true; return s.paint('', false, false, draft); }
     } else draft = data;
     s.paint(draft, finishing);
   };
@@ -215,7 +216,7 @@ it.each([['idle', false], ['busy', true]] as const)(
   let limited = false;
   s.observed.write = data => {
     if (data === '\r') {
-      if (s.session.hasOwnedExpiredMail) { draft = ''; limited = false; }
+      if (s.session.hasOwnedExpiredMail) return s.paint('', false, false, draft);
       else limited = true;
     } else if (data !== '\x15') draft = data;
     s.paint(draft, false, limited);
@@ -308,7 +309,7 @@ it('keeps ownership through mouse and focus reports, then clears after one faile
   let accepting = false;
   s.observed.write = data => {
     if (data === '\x15') { draft = ''; accepting = true; }
-    else if (data === '\r' && accepting) draft = '';
+    else if (data === '\r' && accepting) return s.paint('', false, false, draft);
     else if (data !== '\r' && !data.startsWith('\x1b')) draft = data;
     s.paint(draft, false);
   };
@@ -361,7 +362,10 @@ it('recovers an expired idle line with a zero-width space beside its own text', 
   s.paint(draft + '\u200b', false);
   await s.tick();
   expect(s.writes.at(-1)).toBe('\x7f');
-  s.observed.write = data => s.paint(['\r', '\x15'].includes(data) ? '' : data, false);
+  s.observed.write = data => {
+    if (data === '\r') s.paint('', false, false, draft);
+    else { draft = data === '\x15' ? '' : data; s.paint(draft, false); }
+  };
   for (let i = 0; i < 4; i++) await s.tick();
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
 });
@@ -377,7 +381,7 @@ it('clears the proved body after removing its trailing invisible and redelivers 
   s.observed.write = data => {
     if (data === '\x7f') contaminated = false;
     else if (data === '\x15') { draft = ''; contaminated = false; accepting = true; }
-    else if (data === '\r' && accepting) draft = '';
+    else if (data === '\r' && accepting) return s.paint('', false, false, draft);
     else if (data !== '\r') draft = data;
     paint();
   };
@@ -422,7 +426,8 @@ it('recovers an expired line whose rendered editor retains a stray control byte'
   onTestFinished(() => styledSpy.mockRestore());
   s.observed.write = data => {
     if (data === '\x7f') { styledSpy.mockRestore(); s.paint(draft, false); }
-    else s.paint(['\x15', '\r'].includes(data) ? '' : data, false);
+    else if (data === '\r') s.paint('', false, false, draft);
+    else { draft = data === '\x15' ? '' : data; s.paint(draft, false); }
   };
   s.paint(draft, false);
   await s.tick();
@@ -465,7 +470,7 @@ it('waits for the idle body and its end caret across scans before the first Ente
   expect(s.writes).toEqual([body]);
   s.paint(body, false);
   s.bytes('\x1b[?25h');
-  s.observed.write = () => s.paint('', false);
+  s.observed.write = () => s.paint('', false, false, body);
   await s.tick();
   expect(s.writes).toEqual([body, '\r']);
   expect(s.mailbox.log().find(entry => entry.id === id)?.state).toBe('nudged');
@@ -499,7 +504,8 @@ it('removes a retained idle newline before submitting current mail', async () =>
       s.bytes('\x1b[5;3H');
       return;
     }
-    if (data === '\r' || data === '\x15') draft = '';
+    if (data === '\r') return s.paint('', false, false, draft);
+    if (data === '\x15') draft = '';
     else if (data !== '\x7f') draft = data;
     s.paint(draft, false);
   };
@@ -534,7 +540,10 @@ it.each([false, true])('retains idle ownership evidence past release, intervenin
   }
   // A person can recall precisely the text that used to belong to the daemon.
   s.paint(body, false);
-  s.observed.write = data => s.paint(data === '\r' ? '' : data, false);
+  s.observed.write = data => {
+    if (data === '\r') s.paint('', false, false, body);
+    else { body = data; s.paint(body, false); }
+  };
   for (let i = 0; i < 3; i++) await s.tick();
   expect(s.audits.filter(entry => entry.action === 'nudge-released')).toHaveLength(1);
   if (person) expect(s.writes).toEqual([...before, 'x']);

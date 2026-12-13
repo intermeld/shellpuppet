@@ -227,7 +227,7 @@ it('recovers a buffered paste after a pre-key drain times out without repeating 
   expect((await f.deliver()).outcome).toBe('wait');
   expect(f.writes).toEqual([batch.line]);
   f.line(batch.line);
-  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-thinking'); };
+  f.observed.write = data => { if (data === '\r') f.accepted(batch.line, 'reasoning/claude-thinking'); };
   await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\r']);
 });
@@ -270,7 +270,7 @@ it('submits a slowly painted paste within the original input operation', async (
   f.observed.write = data => {
     if (data === batch.line) {
       f.line(data.slice(0, 35));
-    } else if (data === '\r') f.paint('reasoning/claude-answered');
+    } else if (data === '\r') f.accepted(batch.line);
   };
   // The partial paints and the input deadline share a clock. Descheduling the
   // test worker cannot consume the slot between two recorded renderer drains.
@@ -313,7 +313,8 @@ it.each(['while observing', 'when confirmation returns'])(
       return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
     });
     expect(f.writes).toEqual([batch.line, '\r', '\r']);
-    await f.prepare();
+    f.accepted(batch.line);
+    await f.settle();
     f.observed.write = data => {
       if (data === '\r') f.paint('reasoning/claude-answered');
       else f.line(data);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { claudeTurn } from './nudge-frame.js';
 import { recordedSession } from './recorded-nudge.js';
 
 const message = (id: string, name: string) => ({ id, from: { id: 's1', name } });
@@ -60,7 +61,8 @@ async function advance<T>(pending: Promise<T>): Promise<T> {
 
 async function deliver(cols: number, batch: { line: string; ids: string[] }, pieces: string[], exact: boolean) {
   const f = await station(cols);
-  f.observed.write = data => f.bytes(frame(cols, data === '\r' ? [''] : pieces));
+  f.observed.write = data => f.bytes(data === '\r'
+    ? frame(cols, [''], false, [claudeTurn(pieces.join('\r\n  ')), '']) : frame(cols, pieces));
   const events: string[] = [];
   const attempt = f.session.deliverMailNudge({ ...batch, report: action => events.push(action) }, () => f.session.lastChangeAt() + 2000);
   await vi.advanceTimersByTimeAsync(6000);
@@ -70,6 +72,21 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
 }
 
 const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
+
+it('requires another matching user turn when a wrapped receipt predates idle Enter', async () => {
+  const cols = 80;
+  const f = await station(cols);
+  const pieces = wordRows(reviewed.line, cols);
+  const turn = [...claudeTurn(pieces.join('\r\n  ')).split('\r\n'), '', '● OK', ''];
+  f.bytes(frame(cols, [''], false, turn));
+  const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  f.observed.write = data => f.bytes(frame(cols, data === '\r' ? [''] : pieces, false, turn));
+  expect((await scan()).outcome).toBe('wait');
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+  f.bytes(frame(cols, [''], false, [...turn, ...turn]));
+  expect((await scan()).outcome).toBe('sent');
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+});
 
 it('requires ink on the wrapped editor before retrying and accepts a repaint of its end caret alone', async () => {
   const cols = 80;
@@ -114,7 +131,7 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
       'painted end': block + '\x1b[?25l\x1b[1;1H',
       'visible end': '',
     }[caret];
-    f.observed.write = data => f.bytes(data === '\r' ? frame(cols, [''], busy) : frame(cols, [data], busy) + cursor);
+    f.observed.write = data => f.bytes(data === '\r' ? frame(cols, [''], busy, [claudeTurn(reviewed.line), '']) : frame(cols, [data], busy) + cursor);
     const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
     const proved = caret === 'painted end' || caret === 'visible end';
     expect(f.writes).toEqual(proved ? [reviewed.line, '\r'] : [reviewed.line]);
@@ -129,7 +146,7 @@ it.each([0, 1])('compares a wrapped line at its painted insertion point with %i 
   const y = 1 + rows.length;
   const x = 3 + rows.at(-1)!.length;
   f.observed.write = data => {
-    if (data === '\r') f.bytes(frame(cols, ['']));
+    if (data === '\r') f.bytes(frame(cols, [''], false, [claudeTurn(rows.join('\r\n  ')), '']));
     else f.bytes(frame(cols, rows) + `\x1b[${y};${x + extra}H\x1b[7m \x1b[0m\x1b[?25l` +
       `\x1b[${y};${x + (extra ? 0 : 1)}H`);
   };
@@ -266,7 +283,8 @@ for (const cols of [105, 80]) {
     const pieces = ['a'.repeat(cols - 4), 'abc'];
     const line = pieces.join('');
     const scan = () => advance(f.session.deliverMailNudge({ line, ids: ['m1'] }, () => f.session.lastChangeAt() + 2000));
-    f.observed.write = data => f.bytes(frame(cols, data === line ? ['aa'] : data === '\r' ? [''] : pieces));
+    f.observed.write = data => f.bytes(frame(cols, data === line ? ['aa'] : data === '\r' ? [''] : pieces, false,
+      data === '\r' ? [claudeTurn(line), ''] : []));
     expect((await scan()).outcome).toBe('wait');
     await advance(f.session.write('\x1b[I', { terminalReport: true }));
     expect((await scan()).outcome).toBe('sent');

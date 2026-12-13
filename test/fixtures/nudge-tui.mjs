@@ -22,12 +22,18 @@ if (acceptance) {
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 let draft = '';
+let submitted = '';
+function acceptDraft() {
+  if (draft) submitted = draft;
+  draft = '';
+}
 let paintTimer;
 let waited = false;
 let submits = 0;
 
-function paintDraft() {
-  process.stdout.write('\x1b[2J\x1b[H' + initialScreen + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
+function paintDraft(screen = initialScreen) {
+  const turn = submitted ? '\x1b7\x1b[7;1H\x1b[2K\x1b[48;2;55;55;55m❯ ' + submitted + '\x1b[0m\x1b8' : '';
+  process.stdout.write('\x1b[2J\x1b[H' + screen + turn + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
     '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h' : ''));
 }
 
@@ -65,7 +71,7 @@ function acceptanceInput(data) {
       submits++;
       const hold = mode === 'acceptance-sticky';
       const consume = !hold || fs.existsSync(inputFile + '.consume');
-      if (consume) draft = '';
+      if (consume) acceptDraft();
       fs.appendFileSync(inputFile + '.decisions', consume ? 'consume\n' : 'ignore\n');
     } else if (char === '\x15') draft = '';
     else draft += char;
@@ -81,7 +87,7 @@ function acceptanceInput(data) {
       if (fs.existsSync(inputFile + '.reveal')) { clearInterval(reveal); paintDraft(); }
     }, 20);
   } else if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
-    process.stdout.write('\x1b[2J\x1b[H' + fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+    paintDraft(fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
   } else if (draft && (mode === 'acceptance-slow-paint' || (noSignal && submits === 0))) {
     paintTimer = setTimeout(paintDraft, 1200);
   } else paintDraft();
@@ -99,14 +105,13 @@ process.stdin.on('data', (bytes) => {
   if (mode === 'withhold' || mode === 'delayed' || mode === 'editor') {
     for (const ch of bytes.toString()) {
       if (ch === '\r') {
-        if (mode !== 'withhold' || fs.existsSync(inputFile + '.accept')) draft = '';
+        if (mode !== 'withhold' || fs.existsSync(inputFile + '.accept')) acceptDraft();
       } else if (ch === '\x15') draft = '';
       else if (ch === '\x7f') draft = draft.slice(0, -1);
       else draft += ch;
     }
     if (mode === 'delayed') {
-      if (!draft) process.stdout.write('\x1b[2J\x1b[H' +
-        fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+      if (!draft) paintDraft(fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
       else { clearTimeout(paintTimer); paintTimer = setTimeout(paintDraft, 300); }
       return;
     }
@@ -118,10 +123,11 @@ process.stdin.on('data', (bytes) => {
     ? bytes.toString().replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '') : bytes.toString();
   if (data === '') return;
   for (const ch of data) {
-    if (ch === '\r' || ch === '\x15') draft = '';
+    if (ch === '\r') acceptDraft();
+    else if (ch === '\x15') draft = '';
     else draft += ch;
   }
-  if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+  if (!draft) paintDraft();
   else if (mode === 'queueing') process.stdout.write('\x1b[31;1H\x1b[2K❯\u00a0' + draft);
   else {
     paintDraft();

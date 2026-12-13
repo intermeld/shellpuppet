@@ -10,7 +10,8 @@ it('2. a wait alone returns the message during paste and the nudge still submits
     wait: { message: { id, text: 'read by wait alone' } }, submits: 0,
   });
   await s.typed(line(id) + '\r');
-  await expect.poll(s.screen).not.toContain(line(id));
+  const prompts = async () => String(await s.screen()).split('\n').filter(row => row.startsWith('❯')).map(row => row.trimEnd());
+  await expect.poll(prompts).toEqual(['❯ ' + line(id), '❯']);
   await s.scan(2200);
   expect(s.bytes()).toBe(line(id) + '\r');
 });

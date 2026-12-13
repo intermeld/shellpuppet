@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { claudeTurn } from '../integration/nudge-frame.js';
 import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
@@ -17,6 +18,7 @@ async function stranded(suffix: string, options: {
   const grey = (text: string) => '\x1b[38;2;136;136;136m' + text + '\x1b[0m';
   const rule = grey('─'.repeat(cols));
   let draft = '';
+  let submitted = '';
   let busy = options.restoredPeer !== 'idle';
   const wrap = (line: string) => {
     const rows: string[] = [];
@@ -40,7 +42,7 @@ async function stranded(suffix: string, options: {
       if (caret !== 'missing') editor[editor.length - 1] +=
         caret === 'selection' ? '\x1b[7m  \x1b[27m' : block;
     }
-    f.bytes('\x1b[2J\x1b[H' + ['❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
+    f.bytes('\x1b[2J\x1b[H' + [submitted ? claudeTurn(wrap(submitted).join('\r\n  ')) : '❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
       grey('─'.repeat(cols - 13) + ' demo title ─'), ...editor, rule,
       '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') +
       (options.paintedCaret ? '\x1b[?25l\x1b[4;3H' : `\x1b[${3 + rows.length};${1 + x}H`));
@@ -62,7 +64,10 @@ async function stranded(suffix: string, options: {
   const original = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
   f.observed.write = data => {
     if (data === mouseReport) return; // The PTY receives the click without repainting.
-    if (data === '\r') draft = busy && !options.restoredPeer ? draft + suffix : '';
+    if (data === '\r') {
+      if (busy && !options.restoredPeer) draft += suffix;
+      else { submitted = draft; draft = ''; }
+    }
     else if (data === '\x7f') { draft = draft.slice(0, -1); options.onBackspace?.(); }
     else if (data === '\x15'.repeat(data.length)) {
       for (let i = 0; i < data.length; i++) {
@@ -85,6 +90,7 @@ async function stranded(suffix: string, options: {
     else m.mailbox.end(child);
   }
   busy = false;
+  submitted = '';
   paint();
   await vi.advanceTimersByTimeAsync(31_000);
   const later = options.readWhilePending ? undefined : m.send();
