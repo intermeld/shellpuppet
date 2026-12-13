@@ -6,12 +6,17 @@ import type { CaptureOptions } from '../../src/daemon/screenshot.js';
 import type { FeedSummary } from '../../src/daemon/sessionFeed.js';
 import { captureViewer } from './browserCapture.js';
 import { api, eventually, startTestDaemon } from './helpers.js';
+import { observeNoticeStream } from './noticeStream.js';
 
 export type NoticePage = Parameters<NonNullable<CaptureOptions['interact']>>[0];
 const fixture = fileURLToPath(new URL('../fixtures/notice-repaint-tui.mjs', import.meta.url));
 
 // Observe the public stream and the real pane. Each socket still talks to the test daemon.
 export const observeNotices = `(() => {
+  window.noticeErrors = { script: 0, resource: 0 };
+  window.addEventListener('error', event => {
+    window.noticeErrors[event instanceof ErrorEvent ? 'script' : 'resource']++;
+  }, true);
   window.noticeVisibility = [{ at: performance.now(), state: document.visibilityState }];
   document.addEventListener('visibilitychange', () => {
     window.noticeVisibility.push({ at: performance.now(), state: document.visibilityState });
@@ -109,11 +114,31 @@ export async function withNoticePage(browser: string, mode: string,
       expect((await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: key } })).status).toBe(200);
     };
     let interactionTimeout: string | undefined;
+    let connections: ReturnType<typeof observeNoticeStream>[] = [];
     const result = await captureViewer({ browser, viewerUrl: dashboardUrl!, width: 860, height: 650,
       drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 90_000,
       beforeNavigateScript: observeNotices + ';' + before,
+      captureNetwork: true,
+      beforeNavigate: ({ onEvent }) => {
+        connections = ids.map(id => observeNoticeStream(id, onEvent));
+        return Promise.resolve();
+      },
       probe: `${JSON.stringify(ids)}.every(id => terminals.has(id) && streams.get(id)?.prompt && !parts(id).button.hidden)`,
-      failureFacts: () => ({ interactionTimeout, ...failureFacts?.() }),
+      timeoutProbe: `(() => {
+        const ids = ${JSON.stringify(ids)};
+        const headingVisible = id => {
+          const button = document.querySelector('[data-session="' + id + '"] .prompt-toggle') || document.getElementById('prompt-toggle');
+          return button?.hidden === false;
+        };
+        return { readyState: document.readyState, fonts: document.fonts.status, documentVisibility: document.visibilityState,
+          loaded: typeof window.parts === 'function', terminalScript: typeof window.Terminal, paneScript: typeof window.ShellPuppetPane,
+          scriptErrors: window.noticeErrors?.script, resourceErrors: window.noticeErrors?.resource,
+          paneCount: ids.filter(id => window.terminals?.has(id)).length, streamCount: ids.filter(id => window.streams?.has(id)).length,
+          promptReplayCount: ids.filter(id => window.streams?.get(id)?.prompt).length, visibleHeadingCount: ids.filter(headingVisible).length };
+      })()`,
+      failureFacts: () => ({ interactionTimeout, connections, sessions: ids.map(id => ({ id,
+        alerted: td.daemon['promptStates'].get(id)?.alerted === true, exited: td.daemon['manager'].get(id)?.exited })),
+        ...failureFacts?.() }),
       interact: async page => {
         try { return await interact(page, ids, { input, listSessions, repaint }); }
         catch (error) {
