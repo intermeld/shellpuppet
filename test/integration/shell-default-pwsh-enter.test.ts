@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -38,12 +38,14 @@ it.runIf(process.platform === 'win32')('submits short and wrapped commands at th
       expect(result).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
     };
     const waitForPrompt = (path: string, output?: string) => {
-      capture.decide('expected prompt', { path, realPath: realpathSync.native(path), output });
+      const realPath = realpathSync.native(path);
+      const expectedPrompt = 'PS ' + realPath + '>';
+      capture.decide('expected prompt', { path, realPath, output });
       let outputSeen: boolean | undefined, promptSeen = false;
       return eventually(() => {
         const screen = session.getScreen();
         outputSeen = output === undefined ? undefined : screen.split('\n').some(row => row.trimEnd() === output);
-        promptSeen = screen.replaceAll('\n', '').trimEnd().endsWith('PS ' + path + '>');
+        promptSeen = screen.replaceAll('\n', '').trimEnd().endsWith(expectedPrompt);
         return outputSeen !== false && promptSeen;
       }, 15_000, 100, 'default PowerShell prompt', () => ({ outputSeen, promptSeen }));
     };
@@ -51,7 +53,9 @@ it.runIf(process.platform === 'win32')('submits short and wrapped commands at th
     await submit("Write-Output 'short'");
     await waitForPrompt(repoRoot, 'short');
 
-    const cwd = join(td.home, 'wrapped-prompt-'.repeat(5));
+    // PowerShell displays the resolved directory. A literal dot also exercises
+    // this when the temp path has no Windows 8.3 alias such as RUNNER~1.
+    const cwd = td.home + sep + '.' + sep + 'wrapped-prompt-'.repeat(5);
     mkdirSync(cwd);
     await session.writeWithResult('& $env:SP_TEST_PWSH_SETUP', { submitMode: 'off' });
     await session.writeEnter();
