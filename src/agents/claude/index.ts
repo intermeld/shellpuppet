@@ -1,4 +1,4 @@
-import { activeUsageLimit, composerVisible, queueTranscript, readiness as nudgeReadiness, retainedDraft } from './nudge.js';
+import { activeUsageLimit, composerVisible, idleTurns, queueTranscript, readiness as nudgeReadiness, retainedDraft } from './nudge.js';
 import { prompts } from './prompts.js';
 import type { AgentModule } from '../types.js';
 import { reading } from './reading.js';
@@ -8,7 +8,7 @@ export const claude: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts,
   input: { composerVisible, submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
   readiness: { readyText: ['? for shortcuts', 'shift+tab'] },
-  nudge: { readiness: nudgeReadiness, blocked: activeUsageLimit, requireIdleMailEcho: 'at-caret', queueTranscript, retainedDraft },
+  nudge: { readiness: nudgeReadiness, blocked: activeUsageLimit, requireIdleMailEcho: 'at-caret', idleTurns, queueTranscript, retainedDraft },
   resumeIdMarkers: ['CLAUDE_CODE_SESSION_ID'],
   env: {
     // Claude Code child-session variables: https://code.claude.com/docs/en/env-vars.

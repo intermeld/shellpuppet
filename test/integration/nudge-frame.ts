@@ -1,5 +1,10 @@
 import { stringWidth } from '../../src/core/stringWidth.js';
 
+// Claude paints a submitted user prompt on a filled row above the editor.
+export function claudeTurn(body: string) {
+  return '\x1b[48;2;55;55;55m❯ ' + body + '\x1b[0m';
+}
+
 export const modules = ['claude', 'codex', 'agy', 'mimo', 'qoder', 'muse', 'grok', 'opencode', 'hermes'] as const;
 export type Module = typeof modules[number];
 export type Paint = 'soft' | 'hard' | 'word' | 'terminal';
@@ -21,7 +26,7 @@ export function layout(agent: Module, cols: number, paint: Paint) {
 
 // Paint cells independently of the reader. Soft paints fill the viewport and
 // let the terminal advance. Hard paints explicitly move to the following row.
-export function frame(agent: Module, cols: number, paint: Paint, body: string): string {
+export function frame(agent: Module, cols: number, paint: Paint, body: string, submitted?: string): string {
   const layoutRow = layout(agent, cols, paint);
   const first = layoutRow.first;
   const indent = paint === 'terminal' ? '' : layoutRow.indent;
@@ -48,6 +53,7 @@ export function frame(agent: Module, cols: number, paint: Paint, body: string): 
   if (agent === 'claude') {
     above = ['\x1b[38;2;136;136;136m' + rule + reset];
     below = [...above];
+    if (submitted) above.unshift(claudeTurn(submitted), '');
   } else if (agent === 'grok') {
     above = ['  ┌' + '─'.repeat(cols - 4) + '┐'];
     below = ['  └' + '─'.repeat(cols - 4) + '┘', '  Grok example █░░░ 2%', '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];

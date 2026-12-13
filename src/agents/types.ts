@@ -105,6 +105,13 @@ export interface StallSignature {
 /** A suggestion is replaceable text in a positively identified idle composer. */
 export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
 
+/** Visible receipt evidence above the framed idle-mail editor. */
+export interface IdleTurnTranscript {
+  matching: number;
+  latestMatches: boolean;
+  latestPrompt?: string;
+}
+
 /** Visible queue markers, the subset attached to this line, and the current editor's acknowledgement. */
 export interface QueueTranscript {
   markers: number;
@@ -216,6 +223,8 @@ export interface AgentModule {
     waitAfterPersonInput?: boolean;
     /** Evidence required before sending the first key to an idle mailbox composer. */
     requireIdleMailEcho?: boolean | 'at-caret';
+    /** Visible user turns echoing this line, and whether the latest turn matches. */
+    idleTurns?(view: NudgeView, line: string): IdleTurnTranscript;
     /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
     queueTranscript?(view: NudgeView, line: string): QueueTranscript;
     queueKey?: string;

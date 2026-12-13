@@ -20,7 +20,7 @@ import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
-import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
+import type { AgentModule, AgentSource, IdleTurnTranscript, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -104,6 +104,7 @@ interface MailAttempt extends MailNudge {
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
+    idleTurn?: { before: IdleTurnTranscript; interrupted?: true };
     busyEnter?: { settleUntil: number; transcript: QueueTranscript } };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
@@ -1809,7 +1810,7 @@ export class Session implements WaitTarget {
       expired.report?.('nudge-released', expired.queued, 'expired-line-timeout');
       // End the active recovery window. Keep the idle attempt's evidence for
       // later mail until the editor clears or another input takes ownership.
-      if (!expired.startedQueued && this.agentModule?.nudge?.retainedDraft) expired.released = true;
+      if ((!expired.startedQueued || expired.lastKey?.idleTurn) && this.agentModule?.nudge?.retainedDraft) expired.released = true;
       else {
         this.expiredMail = undefined;
         this.lastMail = undefined;
@@ -1859,14 +1860,22 @@ export class Session implements WaitTarget {
           (owned.cancelled !== undefined && owned.lastKey !== undefined));
         const checked = retained || composer.exact || !composer.safe ? composer : this.mailComposer(owned, 'ignore-invisible');
         const retry = owned.expiredRetry;
-        if (!editing && !owned.cancelled && retry && owned.clearOutput === undefined &&
-          this.outputVersion !== retry.output && composer.safe && !composer.ownDraft &&
+        const idleTurn = owned.lastKey?.idleTurn;
+        if (!editing && !owned.cancelled && (retry || idleTurn) && owned.clearOutput === undefined &&
+          this.outputVersion !== owned.lastKey?.output && composer.safe && !composer.ownDraft &&
           (this.mailDraftCleared(owned, composer) || composer.turnStarted)) {
           this.expiredMail = undefined;
           return { outcome: 'sent', ids: owned.ids, queued: owned.queued };
         }
         if (owned.clearOutput !== undefined && this.outputVersion === owned.clearOutput) {
           return { outcome: 'wait', reason: owned.released && !shape ? held : 'expired-line-clearing' };
+        }
+        // Another turn can hide this editor for longer than the confirmation
+        // window. Keep the line for the next idle scan, including empty repaints.
+        if (idleTurn && owned.clearOutput === undefined && (!owned.cancelled || idleTurn.interrupted)) {
+          const waitingForRestore = idleTurn.interrupted && composer.empty && !composer.ownDraft && !shape &&
+            (!owned.released || !this.nudgeState(now(), 'skip', true).ready);
+          if ((!owned.cancelled && batch === null) || composer.queued || waitingForRestore) return { outcome: 'wait', reason: held };
         }
         if (composer.empty && !composer.ownDraft && !checked.exact && !shape) {
           this.expiredMail = undefined;
@@ -1892,6 +1901,7 @@ export class Session implements WaitTarget {
             input.acceptedChars += this.writeMailSubmitKey(owned, false);
             const until = performance.now() + settleMs;
             owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true,
+              idleTurn: composer.idleTurns && { before: composer.idleTurns },
               busyEnter: composer.transcript && { settleUntil: until, transcript: composer.transcript } };
             owned.expiredRetry = { output, until };
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
@@ -1927,7 +1937,7 @@ export class Session implements WaitTarget {
       const lostPaste = !previous.lastKey && !waitingForIdleEcho && (previous.needsDraft || previous.startedQueued) && idle;
       const missingReceipt = previous.lastKey?.receiptBefore !== undefined && idle;
       if (lostPaste || missingReceipt || performance.now() >= previous.expiresAt) {
-        this.expireMail(idle ? 'empty-composer' : 'confirmation-timeout');
+        this.expireMail(idle && previous.lastKey?.idleTurn === undefined ? 'empty-composer' : 'confirmation-timeout');
         // Expiry transferred this attempt to recovery. Keep the recipient on
         // the scheduler even if an inbox read emptied the waiting batch.
         if (this.hasOwnedExpiredMail) return { outcome: 'wait', reason: 'expired-line' };
@@ -1935,6 +1945,9 @@ export class Session implements WaitTarget {
       } else if (previous.needsDraft && !previous.lastKey && !composer?.ownDraft) {
         return { outcome: 'wait', reason: 'pending-submit' };
       }
+    }
+    if (previous?.lastKey?.idleTurn !== undefined && !composer?.exact) {
+      return { outcome: 'wait', reason: this.nudgeState(now(), undefined, true).reason ?? 'pending-confirmation' };
     }
     // A delayed queue repaint can arrive on a later scan. Keep the same IDs
     // pending without retyping the body into the newly cleared editor.
@@ -2243,6 +2256,7 @@ export class Session implements WaitTarget {
     const confirmUntil = keyedAt + settleMs;
     attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
       receiptBefore: attempt.queued ? before.receipt : undefined,
+      idleTurn: !attempt.queued && before.idleTurns ? { before: before.idleTurns } : undefined,
       busyEnter: before.transcript && { settleUntil: confirmUntil, transcript: before.transcript } };
     onWrite?.();
     let exact = before.exact;
@@ -2288,6 +2302,7 @@ export class Session implements WaitTarget {
       : (reading === 'unknown' ? attempt.queued : needsQueue);
     const lastKey = attempt.lastKey;
     const prior = lastKey?.busyEnter;
+    const idleTurns = !queued || lastKey?.idleTurn !== undefined ? module.idleTurns?.(view, attempt.line) : undefined;
     const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
@@ -2301,18 +2316,18 @@ export class Session implements WaitTarget {
     const retryReady = !prior || (transcript?.matching === 0 && transcript.markers <= prior.transcript.markers &&
       editor !== undefined && this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
-    // After an idle Enter, the original composer can visibly clear or start a
-    // turn. A missing idle trailer alone supplies neither observation.
+    // Some agents acknowledge idle Enter by starting a turn. A module that
+    // identifies user turns supplies its own receipt in mailDraftCleared.
     const observed = needsQueue && attempt.lastKey && !attempt.queued
       ? module.readiness({ ...view, mailbox: false,
         whenBusy: module.requireIdleMailEcho === 'at-caret' ? 'queue' : undefined }) : reading;
     const empty = safe && (observed === 'ready' || typeof observed === 'object' || observed === 'queue' || acknowledged);
-    const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
+    const turnStarted = !attempt.queued && lastKey?.idleTurn === undefined && (observed === 'busy' || observed === 'queue');
     const canInspectRetained = lastEdit !== undefined || (lastKey?.exact &&
       (this.outputVersion !== lastKey.output || (!attempt.startedQueued && !attempt.queued && exact)));
     const retained = recovery === 'retained' && safe && canInspectRetained
       ? module.retainedDraft?.(view, attempt.line, lastEdit) : undefined;
-    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained, transcript, retryReady };
+    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained, transcript, retryReady, idleTurns };
   }
 
   private mailDraftCleared(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
@@ -2320,6 +2335,15 @@ export class Session implements WaitTarget {
     if (!before || this.outputVersion === before.output) return false;
     if (before.receiptBefore !== undefined) {
       return !before.receiptBefore && composer.safe && (attempt.receiptOnly === true || !composer.ownDraft) && composer.receipt === true;
+    }
+    if (before.idleTurn) {
+      const { idleTurns } = composer;
+      if (composer.safe && !composer.ownDraft && idleTurns?.latestMatches &&
+        idleTurns.matching > before.idleTurn.before.matching) return true;
+      if (composer.queued || (idleTurns?.latestPrompt && idleTurns.latestPrompt !== before.idleTurn.before.latestPrompt)) {
+        before.idleTurn.interrupted = true;
+      }
+      return false;
     }
     if (composer.ownDraft) {
       before.draftSeen = true;

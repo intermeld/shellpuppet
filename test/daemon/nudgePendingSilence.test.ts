@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { claudeTurn } from '../integration/nudge-frame.js';
 import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
 
 // Synthetic Claude Code frames. The PTY can repaint a partial paste and finish
@@ -9,14 +10,14 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now, messaging);
-  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts') => {
+  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts', submitted?: string) => {
     const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
     const cursor = 2 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
     const cut = wordWrap && draft.length > cols - 4 ? draft.lastIndexOf(' ', cols - 4) : -1;
     const editor = cut > 0 ? ['❯\u00a0' + draft.slice(0, cut), '  ' + draft.slice(cut + 1)] : ['❯\u00a0' + draft];
     const cursorY = cut > 0 ? 5 : 4 + Math.floor(cursor / cols);
     const cursorX = cut > 0 ? editor[1]!.length + 1 : 1 + cursor % cols;
-    f.bytes('\x1b[2J\x1b[H' + ['❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
+    f.bytes('\x1b[2J\x1b[H' + [submitted ? claudeTurn(submitted) : '❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
       rule, ...editor, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
       `\x1b[${cursorY};${cursorX}H`);
   };
@@ -43,7 +44,13 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
     mail.queue();
     return id;
   };
-  const accepts = (busy: boolean) => { f.observed.write = data => paint(busy, data === '\r' ? '' : data); };
+  const accepts = (busy: boolean, status?: string) => {
+    let body = '';
+    f.observed.write = data => {
+      if (data === '\r') paint(busy, '', status, body);
+      else { body = data === '\x15' ? '' : data; paint(busy, body, status); }
+    };
+  };
   const state = (id: string) => mail.mailbox.log().find(m => m.id === id)?.state;
   return { ...f, ...mail, paint, settle, tick, notice, accepts, state };
 }
@@ -62,7 +69,7 @@ for (const [label, sequence] of [
     await s.settle(false);
     s.mailbox['seq'] = sequence;
     const id = s.notice(label, kind, phase);
-    s.observed.write = data => s.paint(false, data === '\r' ? '' : data);
+    s.accepts(false);
     await s.tick();
     const action = kind === 'permission' ? 'needs approval' : 'asks a question';
     const status = phase === 'reminder' ? 'still ' + action : action;
@@ -102,7 +109,7 @@ it.each(['  2 background tasks', '  ⏵⏵ auto mode on · 2 background tasks'])
     const s = station();
     await s.settle(false, '', status);
     const id = s.send();
-    s.observed.write = data => s.paint(false, data === '\r' ? '' : data, status);
+    s.accepts(false, status);
     await s.tick();
     expect(s.writes).toEqual([expect.stringContaining(id), '\r']);
     expect(s.state(id)).toBe('nudged');
@@ -160,7 +167,7 @@ it('releases an unconfirmed notice after it and two replacements are withdrawn',
   }
   const later = s.send();
   await vi.advanceTimersByTimeAsync(30_000);
-  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  s.accepts(false);
   await s.tick();
   await s.tick();
   expect(s.audits.find(a => a.action === 'nudge-pending-stale')?.meta).toMatchObject({ messageIds: [first] });
@@ -186,7 +193,7 @@ it.each([false, true])('clears a withdrawn notice after stale cleanup times out,
   });
   expect(s.writes).toHaveLength(1);
   s.paint(false, s.writes[0]! + (invisible ? '\u200b' : ''));
-  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  s.accepts(false);
   await s.tick();
   if (invisible) {
     // The pre-submit partial paste never proved this suffix came from Enter.
@@ -211,7 +218,7 @@ it('clears an expired notice withdrawn before the next scan without retrying Ent
   const enters = s.writes.filter(data => data === '\r').length;
   s.mailbox.end('alpha');
   const later = s.send();
-  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  s.accepts(false);
   await vi.advanceTimersByTimeAsync(1_000);
   await s.tick();
   expect(s.writes.filter(data => data === '\r')).toHaveLength(enters);
@@ -289,7 +296,7 @@ it.each([false, true])('handles a withdrawn notice restored after confirmation, 
   }
   await s.settle(false, restored);
   const later = s.notice('gamma');
-  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  s.accepts(false);
   await s.tick();
   if (edited) {
     expect(s.writes).toEqual([restored, '\r', restored]);
@@ -329,7 +336,7 @@ it('clears a restored peer nudge once its original batch has been read', async (
   const restored = s.writes[0]!;
   await s.settle(false, restored);
   const later = s.send();
-  s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
+  s.accepts(false);
   await s.tick();
   await s.tick();
   expect(s.writes).toEqual([restored, '\r', '\x15', expect.stringContaining(later), '\r']);
