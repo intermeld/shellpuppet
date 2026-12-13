@@ -273,8 +273,27 @@ it('keeps an independently painted prompt after the shell echoes the body', asyn
   expect(f.writes).toEqual([body]);
 }, 10_000);
 
-it('waits for the rest of a wrapped shell echo before sending Enter', async () => {
-  const f = terminal('codex', 10);
+it('confirms ownership again when a resize restores the original dimensions', async () => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    args[6]?.();
+    await f.session.resize(80, 25);
+    await f.session.resize(80, 24);
+    return 42;
+  });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome: 'submitted' });
+  expect(f.owner).toHaveBeenCalledTimes(3);
+  expect(f.writes).toEqual(['example', '\r']);
+});
+
+it.each([
+  { rows: 11, outcome: 'submitted' },
+  { rows: 10, outcome: 'withheld' },
+])('waits for the full wrapped shell echo and reports $outcome in $rows rows', async ({ rows, outcome }) => {
+  const f = terminal('codex', rows);
   const body = 'echo ' + 'a'.repeat(780) + ' Press enter to continue';
   await f.paint('old output\r\nreview> ');
   const screensAtEnter: string[] = [];
@@ -287,10 +306,10 @@ it('waits for the rest of a wrapped shell echo before sending Enter', async () =
   await vi.waitFor(() => expect(f.session.getScreen()).toContain('a'.repeat(70)));
   await f.paint(body.slice(320));
   const result = await submitting;
-  expect(submitOutcome(result, true)).toEqual({ outcome: 'submitted' });
-  expect(screensAtEnter).toEqual([expect.stringContaining(' Press enter to continue')]);
-  expect(f.writes).toEqual([body, '\r']);
-});
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(screensAtEnter).toEqual(outcome === 'submitted' ? [expect.stringContaining(' Press enter to continue')] : []);
+  expect(f.writes).toEqual(outcome === 'submitted' ? [body, '\r'] : [body]);
+}, 10_000);
 
 it.each([
   ['short command', 'D:\\Temp\\rp', 'short'],
@@ -374,6 +393,26 @@ it('checks the current frame again after confirming the PowerShell console owner
   const result = await f.session.writeWithResult('example', { submitMode: 'on' });
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it.each([
+  { layout: 'narrower columns', prompt: 'PS D:\\work> ', body: 'x'.repeat(50), cols: 40, rows: 24 },
+  { layout: 'a clipped prompt head', prompt: 'PS D:\\' + 'directory\\'.repeat(9) + '> ', body: 'example', cols: 80, rows: 1 },
+])('withholds Enter after a resize to $layout during console confirmation', async ({ prompt, body, cols, rows }) => {
+  const f = terminal('codex');
+  await f.paint(prompt);
+  const echo = f.session['renderer'].trackInputEcho(body, true);
+  expect(echo?.read()).toBe('partial');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    args[6]?.();
+    await f.session.resize(cols, rows);
+    return 42;
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect.soft(echo?.read()).toBe('changed');
+  expect.soft(submitOutcome(result, true)).toMatchObject({ outcome: 'withheld' });
+  expect(f.writes).toEqual([body]);
 }, 10_000);
 
 it.each([

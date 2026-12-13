@@ -2092,6 +2092,13 @@ export class Session implements WaitTarget {
     return true;
   }
 
+  /** The console and echo must refer to the same PTY output, requested size and applied geometry. */
+  private watchShellFrame(): () => boolean {
+    const { outputVersion, screenRevision, reportResizeRevision } = this;
+    return () => this.outputVersion === outputVersion && this.screenRevision === screenRevision &&
+      this.reportResizeRevision === reportResizeRevision;
+  }
+
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
   private async flushOutputBefore(deadline: number, interruptible = true): Promise<number | undefined> {
     const output = await this.renderedBefore(deadline, interruptible);
@@ -2720,16 +2727,17 @@ export class Session implements WaitTarget {
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
               if (this.powerShellOwner) {
-                let snapshotRevision = drained;
+                const echoIsCurrent = this.watchShellFrame();
+                let sampleIsCurrent = echoIsCurrent;
                 const current = await this.waitForSubmit(this.powerShellOwner(deadline, shellPid, () => {
-                  snapshotRevision = this.outputVersion;
+                  sampleIsCurrent = this.watchShellFrame();
                 }));
                 if (current === undefined || current !== shellPid) break;
                 // Only a stable frame can accompany the fresh console snapshot.
                 // An earlier repaint during image lookup needs a new exact-echo check.
-                if (snapshotRevision !== this.outputVersion || this.renderer.hasPendingWrites ||
+                if (!sampleIsCurrent() || this.renderer.hasPendingWrites ||
                   this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) || performance.now() >= deadline) continue;
-                if (snapshotRevision !== drained && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule))) continue;
+                if (!echoIsCurrent() && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule))) continue;
               }
               this.refuseIfInputFailed();
               this.refuseIfEnded();

@@ -213,7 +213,8 @@ export class ScreenRenderer {
     return { prompt, read: () => {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
-      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY || end < start) return 'changed';
+      if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY ||
+        start < current.baseY || end < start) return 'changed';
       // A PowerShell prediction can soft-wrap past the caret. Include its
       // continuation rows in the comparison, even after it is erased.
       let last = end;
