@@ -33,10 +33,12 @@ async function stranded(suffix: string, options: {
     const editor = rows.map((row, i) => (i ? '  ' : '❯\u00a0') + row);
     const x = 2 + rows.at(-1)!.replace(/\u200b/gu, '').length;
     if (options.paintedCaret && draft) {
+      // The initial busy submit is proved. Vary the caret in the retained editor.
+      const caret = busy ? 'end' : options.paintedCaret;
       const block = '\x1b[7m \x1b[27m';
-      if (options.paintedCaret === 'two') editor[0] += block;
-      if (options.paintedCaret !== 'missing') editor[editor.length - 1] +=
-        options.paintedCaret === 'selection' ? '\x1b[7m  \x1b[27m' : block;
+      if (caret === 'two') editor[0] += block;
+      if (caret !== 'missing') editor[editor.length - 1] +=
+        caret === 'selection' ? '\x1b[7m  \x1b[27m' : block;
     }
     f.bytes('\x1b[2J\x1b[H' + ['❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
       grey('─'.repeat(cols - 13) + ' demo title ─'), ...editor, rule,

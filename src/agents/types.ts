@@ -105,6 +105,15 @@ export interface StallSignature {
 /** A suggestion is replaceable text in a positively identified idle composer. */
 export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
 
+/** Visible queue markers, the subset attached to this line, and the current editor's acknowledgement. */
+export interface QueueTranscript {
+  markers: number;
+  matching: number;
+  atEditor: boolean;
+  /** First row of the framed editor, including its prompt glyph. */
+  editorRow?: string;
+}
+
 /** A single edit and the length that its next repaint must reduce. */
 export type RetainedDraftEdit =
   | { key: '\x7f'; suffixLength: number }
@@ -207,8 +216,8 @@ export interface AgentModule {
     waitAfterPersonInput?: boolean;
     /** Require the exact idle mailbox echo before the first submit key. */
     requireIdleMailEcho?: boolean;
-    /** Wait for the busy editor to consume the body before sending its queue key. */
-    requireQueuedMailEcho?: boolean;
+    /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
+    queueTranscript?(view: NudgeView, line: string): QueueTranscript;
     queueKey?: string;
     /** The queue key can leave its body in the idle composer when the turn finishes. */
     queueKeyMayRetainDraft?: boolean;

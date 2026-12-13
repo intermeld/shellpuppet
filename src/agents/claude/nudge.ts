@@ -1,8 +1,8 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import type { NudgeReadiness, NudgeView, RetainedDraftEdit } from '../types.js';
-import { reading } from './reading.js';
+import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
+import { busyLine, reading } from './reading.js';
 import { framedComposerVisible } from '../input.js';
 
 /** Claude Code draws the rules above and below its composer in this grey. */
@@ -29,20 +29,40 @@ const CLAUDE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypa
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
 const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
+const QUEUED_MARKER = '  ⎿  Queued · ctrl+x ctrl+s to send now';
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
 }
 
-/** A running turn shows the receipt above its editor and draws a caret over the first letter of its hint. */
-export function confirmQueued(view: NudgeView): boolean {
-  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
-  const hint = view.styled?.[first];
-  if (hint?.text !== QUEUED_HINT || !view.rows.slice(0, first).includes('  ⎿  Queued · ctrl+x ctrl+s to send now')) return false;
+/** Claude echoes the submitted line immediately above its marker. Only turn status separates it from the editor. */
+export function queueTranscript(view: NudgeView, line: string): QueueTranscript {
+  const { rows, styled } = view;
+  const bounds = editorBounds(view);
+  const result = { markers: 0, matching: 0, atEditor: false, editorRow: bounds && rows[bounds.first] };
+  let echo = -1;
+  let lastMatch = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.startsWith('❯ ')) echo = i;
+    if (rows[i] !== QUEUED_MARKER) continue;
+    result.markers++;
+    if (styled && echo >= 0 && promptDraft(styled.slice(echo, i), line, { ...view, cursor: undefined }, echo, 2)) {
+      result.matching++;
+      lastMatch = i;
+    }
+    echo = -1;
+  }
+  if (lastMatch < 0) return result;
+  const hint = bounds && styled?.[bounds.first];
+  if (!bounds || hint?.text !== QUEUED_HINT || lastMatch >= bounds.first - 1) return result;
+  const status = rows.slice(lastMatch + 1, bounds.first - 1).filter(row => row.trim());
+  if (status.length < 1 || status.length > 2 || !busyLine.test(status[0]!) ||
+    (status.length === 2 && !/^\s*◐ \S+ · \/effort$/u.test(status[1]!))) return result;
   const [caret, ...rest] = bodyStyles(hint);
-  if (!caret?.inverse || !rest.length || !rest.every(style => style.dim && !style.inverse)) return false;
-  return readComposer(view, true) === 'queue';
+  result.atEditor = caret?.inverse === true && rest.length > 0 && rest.every(style => style.dim && !style.inverse) &&
+    readComposer(view, true) === 'queue';
+  return result;
 }
 
 function queueFooter(rows: readonly StyledLine[]): boolean {
@@ -141,7 +161,7 @@ export function activeUsageLimit(view: NudgeView): boolean {
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
-  if (view.expectedDraft && view.mailbox && view.cursorHidden && view.mailBodyUncontested) {
+  if (view.expectedDraft && view.mailbox && (view.requireDraftEnd || (view.cursorHidden && view.mailBodyUncontested))) {
     const bounds = editorBounds(view);
     if (bounds) {
       const cursor = editorCaret(view, bounds.first, bounds.bottom);
@@ -150,6 +170,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
         return readComposer({ ...view, cursor });
       }
     }
+    if (view.requireDraftEnd) return 'draft';
   }
   return readComposer(view);
 }
@@ -157,7 +178,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
 function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
-    placeholderInk: confirmingQueue ? line => line.text === QUEUED_HINT || placeholderInk(line) : placeholderInk,
+    placeholderInk: line => line.text === QUEUED_HINT ? confirmingQueue : placeholderInk(line),
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
     anyHintInPlaceholderInk: true,
     // Enter during a running turn queues the line; the turn reads it at its next step.

@@ -72,6 +72,33 @@ it('withholds Enter when the wrapped busy draft contains extra text', async () =
   expect(ids.map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['waiting', 'waiting']);
 });
 
+it.each(['busy', 'expired idle'] as const)('requires a post-settle frame before a %s retry of a busy Enter', async phase => {
+  const s = station();
+  await s.settle();
+  const id = s.send();
+  let draft = '';
+  let retry = false;
+  s.observed.write = data => {
+    if (data !== '\r') {
+      draft = data;
+      s.paint(draft);
+    } else if (retry) s.paint('', phase === 'busy');
+    else setTimeout(() => s.paint(draft, phase === 'busy'), 200);
+  };
+  await s.tick();
+  if (phase === 'expired idle') s.session['expireMail']('confirmation-timeout');
+  s.bytes('\x07\x1b[');
+  s.bytes('0m');
+  await s.tick();
+  expect(s.writes).toEqual([draft, '\r']);
+  retry = true;
+  s.paint(draft, phase === 'busy');
+  await s.tick();
+  await s.tick();
+  expect(s.writes).toEqual([draft, '\r', '\r']);
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+});
+
 it('still withholds the initial Enter when an invisible character alters the typed draft', async () => {
   const s = station();
   await s.settle(false);
@@ -157,6 +184,7 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
   };
   await s.tick();
   expect(s.session.hasUnconfirmedMail).toBe(true);
+  expect(s.writes).toEqual([draft, '\r']);
   s.session['expireMail']('confirmation-timeout');
   s.paint(draft.slice(0, 12), false);
   const beforeRepaint = [...s.writes];
@@ -167,7 +195,7 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
   s.paint(draft, false);
   await s.tick();
   expect(accepted).toBe(true);
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(2);
   expect(s.writes).not.toContain('\x15');
   await s.tick();
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
