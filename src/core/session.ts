@@ -106,7 +106,7 @@ interface MailAttempt extends MailNudge {
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
-    idleTurn?: { prompt?: string; enteredAt: number; retryUntil: number; interrupted?: true };
+    idleTurn?: { prompt?: string; enteredAt: number; settleUntil: number; retryUntil: number; interrupted?: true };
     busyEnter?: { settleUntil: number; transcript: QueueTranscript } };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
@@ -1252,8 +1252,13 @@ export class Session implements WaitTarget {
       this.cursorHidden = cursorHiddenAfter(scan, this.cursorHidden);
       this.modeScanTail = scan.slice(-MODE_SCAN_TAIL_CHARS);
       this.outputVersion++;
-      const lastKey = (this.unconfirmedNudge ?? this.expiredMail)?.lastKey;
-      const paintRevision = lastKey?.busyEnter && performance.now() > lastKey.busyEnter.settleUntil ? this.outputVersion : undefined;
+      const mail = this.unconfirmedNudge ?? this.expiredMail;
+      const busyEnter = mail?.lastKey?.busyEnter;
+      // An idle editor can repaint just once in response to a dropped Enter.
+      // Stamp incoming rows now so the settled read can compare them with that key.
+      const trackPaint = busyEnter ? performance.now() > busyEnter.settleUntil
+        : mail?.queued === false && this.agentModule?.nudge?.idleMailEditor !== undefined;
+      const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
       if (this.reflow && this.reflow.decision === undefined) void rendered.then(() => this.observeReportReflow());
       if (this.agentModule?.stalls !== undefined) {
@@ -1971,7 +1976,7 @@ export class Session implements WaitTarget {
             const enteredAt = performance.now();
             const until = enteredAt + settleMs;
             owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true,
-              idleTurn: this.agentModule.nudge.idleMailPrompt && { prompt: composer.prompt, enteredAt, retryUntil: enteredAt },
+              idleTurn: this.agentModule.nudge.idleMailEditor && { prompt: composer.prompt, enteredAt, settleUntil: until, retryUntil: enteredAt },
               busyEnter: composer.transcript && { settleUntil: until, transcript: composer.transcript } };
             owned.expiredRetry = { output, until };
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
@@ -2147,7 +2152,7 @@ export class Session implements WaitTarget {
   private markStaleMail(attempt: MailAttempt, checkFinished: boolean): void {
     if (attempt.cancelled) return;
     const reason = attempt.current?.() === false ? 'notice-no-longer-waiting' :
-      checkFinished && attempt.finished?.(this.agentModule?.nudge?.idleMailPrompt ? 'any' : 'all') ? 'batch-finished' : undefined;
+      checkFinished && attempt.finished?.(this.agentModule?.nudge?.idleMailEditor ? 'any' : 'all') ? 'batch-finished' : undefined;
     if (reason) {
       attempt.cancelled = {};
       attempt.report?.('nudge-pending-stale', attempt.queued, reason);
@@ -2307,7 +2312,7 @@ export class Session implements WaitTarget {
         if (!before.exact) return 'wait';
         // A peer inbox read can precede the first Enter. Finish observing
         // that key normally and move to cleanup only when a retry is due.
-        if (attempt.finished?.(!before.queued && this.agentModule?.nudge?.idleMailPrompt ? 'any' : 'all')) {
+        if (attempt.finished?.(!before.queued && this.agentModule?.nudge?.idleMailEditor ? 'any' : 'all')) {
           this.expireMail('stale-line');
           return 'wait';
         }
@@ -2335,8 +2340,9 @@ export class Session implements WaitTarget {
     const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
       ? keyedAt + NUDGE_QUIET_MS : undefined;
     const confirmUntil = keyedAt + settleMs;
-    const idleTurn = !attempt.queued && this.agentModule?.nudge?.idleMailPrompt
-      ? { prompt: before.prompt, enteredAt: keyedAt, retryUntil: attempt.lastKey?.idleTurn?.retryUntil ?? keyedAt + MAIL_PENDING_MS }
+    const idleTurn = !attempt.queued && this.agentModule?.nudge?.idleMailEditor
+      ? { prompt: before.prompt, enteredAt: keyedAt, settleUntil: confirmUntil,
+        retryUntil: attempt.lastKey?.idleTurn?.retryUntil ?? keyedAt + MAIL_PENDING_MS }
       : undefined;
     if (idleTurn) attempt.expiresAt = idleTurn.enteredAt + MAIL_PENDING_MS;
     attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
@@ -2389,7 +2395,8 @@ export class Session implements WaitTarget {
       : (reading === 'unknown' ? attempt.queued : needsQueue);
     const lastKey = attempt.lastKey;
     const prior = lastKey?.busyEnter;
-    const prompt = !queued || lastKey?.idleTurn !== undefined ? module.idleMailPrompt?.(view) : undefined;
+    const idleEditor = !queued || lastKey?.idleTurn ? module.idleMailEditor?.(view) : undefined;
+    const prompt = idleEditor?.prompt;
     const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
@@ -2399,9 +2406,11 @@ export class Session implements WaitTarget {
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
       transcript?.atEditor === true && transcript.markers > prior.transcript.markers && transcript.matching > prior.transcript.matching));
-    const editor = transcript?.editorRows;
-    const retryReady = !prior || (transcript?.matching === 0 && transcript.markers <= prior.transcript.markers &&
-      editor !== undefined && this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output));
+    const editor = transcript?.editorRows ?? idleEditor;
+    const freshEditor = lastKey !== undefined && editor !== undefined &&
+      this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output);
+    const retryReady = (!lastKey?.idleTurn || (performance.now() >= lastKey.idleTurn.settleUntil && freshEditor)) &&
+      (!prior || (freshEditor && transcript?.matching === 0 && transcript.markers <= prior.transcript.markers));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // Some agents acknowledge idle Enter by starting a turn. A module that
     // requires a mailbox receipt uses a changed turn only to defer recovery.

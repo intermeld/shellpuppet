@@ -123,7 +123,7 @@ it('accounts for two arrivals within ten seconds of an unconfirmed submit withou
   await s.settle(false);
   const first = s.send();
   const firstSentAt = Date.now();
-  s.observed.write = data => { if (data !== '\r') s.paint(false, data); };
+  s.observed.write = () => s.paint(false, s.writes[0]);
   await s.tick();
   expect(s.audits).toContainEqual({ action: 'nudge-unconfirmed', meta: { messageIds: [first], count: 1 } });
   expect(s.session.hasUnconfirmedMail).toBe(true);
@@ -157,7 +157,7 @@ it('releases an unconfirmed notice after it and two replacements are withdrawn',
   const s = station({ nudgeIntervalMs: 30_000 });
   await s.settle(false);
   const first = s.notice('alpha');
-  s.observed.write = data => { if (data !== '\r') s.paint(false, data); };
+  s.observed.write = () => s.paint(false, s.writes[0]);
   await s.tick();
   expect(s.audits).toContainEqual({ action: 'nudge-unconfirmed', meta: { messageIds: [first], count: 1 } });
   s.mailbox.end('alpha');

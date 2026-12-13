@@ -115,7 +115,7 @@ it('chooses Enter when a Hermes turn finishes before an unpainted paste is submi
 it('validates the exact line after the final renderer drain on a later retry', async () => {
   const f = recordedSession();
   await f.prepare();
-  f.observed.write = data => { if (data === batch.line) f.line(data); };
+  f.observed.write = () => f.line(batch.line); // Ignoring Enter repaints the retained draft.
   await eventually(async () => (await f.deliver()).outcome === 'unconfirmed');
   expect(f.writes).toEqual([batch.line, '\r', '\r']);
   // The queued scan has accepted the old line. Put new output in the
@@ -241,7 +241,7 @@ it('records a still-visible retry before another key when its confirmation drain
   const blocked = new Promise<void>(resolve => { release = resolve; });
   let keys = 0;
   f.observed.write = data => {
-    if (data === batch.line) f.line(data);
+    f.line(batch.line);
     if (data === '\r') keys++;
   };
   const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => keys === 2 ? blocked : flush());
@@ -307,7 +307,7 @@ it.each(['while observing', 'when confirmation returns'])(
     await f.prepare();
     const mail = recordedMailbox(f.session);
     mail.send();
-    f.observed.write = data => { if (data === batch.line) f.line(data); };
+    f.observed.write = () => f.line(batch.line);
     await eventually(async () => {
       await mail.tick();
       return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
