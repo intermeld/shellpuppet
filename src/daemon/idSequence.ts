@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
 import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
-import { fields, scanIdAudit, sessionNumber } from './sessionAudit.js';
+import { fields, scanIdAudit, sessionNumber, type AuditRowVisitor } from './sessionAudit.js';
+import { auditFileOrder, recoverMessagePosition } from './messageAudit.js';
 
 const snapshotName = 'previous-sessions.json';
 const perRunState = [snapshotName, 'restart-source.json', 'launcher-claims.json', 'parent-observations.json'];
@@ -75,6 +76,11 @@ function savedSessionMax(snapshot: unknown): number {
   return max;
 }
 
+function sameAuditFile(a: fs.BigIntStats, b: fs.BigIntStats | undefined): boolean {
+  return b !== undefined && a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
+}
+
 /** Only the daemon holding the home marker may recover or issue numbers. */
 export abstract class IdSequence {
   protected cycle = 0n;
@@ -136,29 +142,37 @@ export abstract class IdSequence {
     const other = this.kind === 'session' ? 'message' : 'session';
     let usedHome = invalidCopy || this.boot.previousDaemon ||
       [...perRunState, other + '-sequence.json', other + '-sequence.backup.json'].some(name => names.includes(name));
-    for (const name of names) {
-      if (!auditName.test(name)) continue;
-      if (compressedArchive.test(name)) {
-        usedHome = true;
-        continue;
+    const auditFiles = names.filter(name => auditName.test(name));
+    usedHome ||= auditFiles.some(name => compressedArchive.test(name));
+    const plain = auditFiles.filter(name => !compressedArchive.test(name));
+    const checked = new Map<string, fs.BigIntStats>();
+    const scan = async (visit: 'session' | AuditRowVisitor) => {
+      for (const name of plain) {
+        const record = openRecord(this.home, name);
+        if (!record) throw new IdUnavailableError(`${name} moved during recovery. Finish rotating the audit history and retry.`);
+        try {
+          if (name !== 'audit.log' || record.stat.size > 0n || !this.boot.newAuditPlaceholder) usedHome = true;
+          const first = checked.get(name);
+          const { highest, skippedLines, peakLineBytes } = await scanIdAudit(record.fd, visit);
+          const current = ordinaryEntry(join(this.home.verifiedHome(), name), name);
+          if ((first && !sameAuditFile(first, record.stat)) || !sameAuditFile(record.stat, current)) {
+            throw new IdUnavailableError(`${name} changed during recovery. Finish writing the audit history and retry.`);
+          }
+          if (visit === 'session') this.observe(highest);
+          if (!first && skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during ${this.kind} id recovery.`, { skippedLines, peakLineBytes });
+          checked.set(name, record.stat);
+        } catch (error) {
+          throw readFailure(name, error);
+        } finally { closeRecord(record.fd, name); }
       }
-      const record = openRecord(this.home, name);
-      if (!record) throw new IdUnavailableError(`${name} moved during recovery. Finish rotating the audit history and retry.`);
-      try {
-        if (name !== 'audit.log' || record.stat.size > 0n || !this.boot.newAuditPlaceholder) usedHome = true;
-        const scan = await scanIdAudit(record.fd, this.kind, this.maximum);
-        const current = ordinaryEntry(join(this.home.verifiedHome(), name), name);
-        if (!current || current.dev !== record.stat.dev || current.ino !== record.stat.ino ||
-          current.size !== record.stat.size || current.ctimeNs !== record.stat.ctimeNs || current.mtimeNs !== record.stat.mtimeNs) {
-          throw new IdUnavailableError(`${name} changed during recovery. Finish writing the audit history and retry.`);
-        }
-        this.observe(scan.highest);
-        if (scan.skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during ${this.kind} id recovery.`, {
-          skippedLines: scan.skippedLines, peakLineBytes: scan.peakLineBytes,
-        });
-      } catch (error) {
-        throw readFailure(name, error);
-      } finally { closeRecord(record.fd, name); }
+    };
+    if (this.kind === 'message') {
+      plain.sort(auditFileOrder);
+      const position = await recoverMessagePosition(scan, this.maximum);
+      this.previous = position.value;
+      this.cycle = position.cycle;
+    } else {
+      await scan('session');
     }
     if (usedHome) {
       const reason = invalidCopy ? 'missing or invalid' : 'missing';
