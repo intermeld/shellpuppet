@@ -106,7 +106,7 @@ interface MailAttempt extends MailNudge {
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
-    idleTurn?: { prompt?: string; enteredAt: number; settleUntil: number; retryUntil: number; interrupted?: true };
+    idleTurn?: { prompt?: string; receiptUntil: number; settleUntil: number; retryUntil: number; interrupted?: true; running?: boolean };
     busyEnter?: { settleUntil: number; transcript: QueueTranscript } };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
@@ -267,6 +267,8 @@ const NUDGE_SUBMIT_POLL_MS = 50;
 const MAIL_CLEANUP_MS = 2000;
 /** Maximum time to wait for an ambiguous paste or queue receipt across scans. */
 const MAIL_PENDING_MS = 30_000;
+/** The slowest observed Enter-to-inbox interval was 88 s. Bound even a stuck running turn. */
+const MAIL_RUNNING_RECEIPT_MS = 180_000;
 const MAIL_RECOVERY_MS = 10 * 60_000;
 /** A signal can be pending until Linux next schedules its target. Observe exit, with a bound. */
 const ROOT_EXIT_VERIFY_MS = 1000;
@@ -956,7 +958,7 @@ export class Session implements WaitTarget {
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
   /** A timed-out attempt may still own the untouched editor until it is cleared. */
-  private expiredMail?: MailAttempt & { releaseAt: number; released?: boolean; clearOutput?: number;
+  private expiredMail?: MailAttempt & { releaseAt: number; released?: 'timeout' | 'inbox-read'; clearOutput?: number;
     lastEdit?: RetainedDraftEdit & { ptyWriteRevision: number } };
   /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
   private mailSlotTimedOut = false;
@@ -1745,12 +1747,24 @@ export class Session implements WaitTarget {
   /** Called synchronously by the authenticated recipient's inbox route. */
   noteInboxRead(ids: readonly string[]): void {
     const attempt = this.unconfirmedNudge ?? this.expiredMail;
-    const turn = attempt?.lastKey?.idleTurn;
-    if (!attempt || attempt.cancelled || !turn || performance.now() - turn.enteredAt >= MAIL_PENDING_MS) return;
+    if (!attempt || !ids.length) return;
     const returned = attempt.ids.filter(id => ids.includes(id));
     if (!returned.length) return;
-    const receipt = this.inboxReceipt ??= { attempt, ids: new Set<string>() };
-    for (const id of returned) receipt.ids.add(id);
+    const turn = attempt.lastKey?.idleTurn;
+    if (turn && !attempt.cancelled && performance.now() < turn.receiptUntil) {
+      const receipt = this.inboxReceipt ??= { attempt, ids: new Set<string>() };
+      for (const id of returned) receipt.ids.add(id);
+      return;
+    }
+    if (turn && !attempt.cancelled && attempt === this.unconfirmedNudge && !this.inboxReceipt) this.expireMail('confirmation-timeout');
+    const expired = this.expiredMail;
+    if (expired === attempt) {
+      // One read invalidates any retry of the whole old line. Release its hold
+      // synchronously, keeping editor evidence for a later proved cleanup.
+      expired.cancelled ??= {};
+      if (!expired.released) expired.report?.('nudge-released', expired.queued, 'inbox-read');
+      expired.released = 'inbox-read';
+    }
   }
 
   private takeInboxReceipt(): MailNudgeResult | undefined {
@@ -1769,6 +1783,12 @@ export class Session implements WaitTarget {
   get hasUnconfirmedMail(): boolean {
     const attempt = this.unconfirmedNudge;
     return !!this.inboxReceipt || (attempt !== undefined && (attempt.receiptOnly === true || attempt.editRevision === this.promptInputRevision));
+  }
+
+  /** Submitted IDs whose running turn is already being observed for an inbox read. */
+  get awaitingInboxIds(): readonly string[] | undefined {
+    const attempt = this.unconfirmedNudge;
+    return attempt?.lastKey?.idleTurn?.running && !attempt.cancelled ? attempt.ids : undefined;
   }
 
   get hasOwnedExpiredMail(): boolean {
@@ -1802,6 +1822,7 @@ export class Session implements WaitTarget {
   private expireMail(reason: string): void {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
+    if (attempt?.lastKey?.idleTurn) attempt.lastKey.idleTurn.receiptUntil = 0;
     if (attempt && (reason === 'stale-cleanup-timeout' || reason === 'stale-line' ||
       reason === 'renderer-timeout' || reason === 'confirmation-timeout') &&
       attempt.editRevision === this.promptInputRevision && attempt.queuedInputVersion === this.inputQueueVersion) {
@@ -1877,7 +1898,7 @@ export class Session implements WaitTarget {
       expired.report?.('nudge-released', expired.queued, 'expired-line-timeout');
       // End the active recovery window. Keep the idle attempt's evidence for
       // later mail until the editor clears or another input takes ownership.
-      if ((!expired.startedQueued || expired.lastKey?.idleTurn) && this.agentModule?.nudge?.retainedDraft) expired.released = true;
+      if ((!expired.startedQueued || expired.lastKey?.idleTurn) && this.agentModule?.nudge?.retainedDraft) expired.released = 'timeout';
       else {
         this.expiredMail = undefined;
         this.lastMail = undefined;
@@ -1887,12 +1908,17 @@ export class Session implements WaitTarget {
     if (!submit || !this.agentModule?.nudge || !this.painted) return { outcome: 'unknown' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
-    if (await this.flushOutputBefore(deadline) !== this.outputVersion) {
-      if (this.unconfirmedNudge && performance.now() >= this.unconfirmedNudge.expiresAt) this.expireMail('renderer-timeout');
-      return { outcome: 'wait', reason: 'renderer-timeout' };
-    }
+    const drained = await this.flushOutputBefore(deadline);
     const drainedReceipt = this.takeInboxReceipt();
     if (drainedReceipt) return drainedReceipt;
+    if (drained !== this.outputVersion) {
+      const attempt = this.unconfirmedNudge;
+      const turn = attempt?.lastKey?.idleTurn;
+      if (attempt && performance.now() >= (turn && !attempt.cancelled ? turn.receiptUntil : attempt.expiresAt)) {
+        this.expireMail('renderer-timeout');
+      }
+      return { outcome: 'wait', reason: 'renderer-timeout' };
+    }
     if (!this.hasUnconfirmedMail) this.expireMail('other-input-arrived');
     let previous = this.unconfirmedNudge;
     if (!this.expiredMail && this.lastMail && this.hasRestoredMail) {
@@ -1939,21 +1965,30 @@ export class Session implements WaitTarget {
           this.expiredMail = undefined;
           return { outcome: 'sent', ids: owned.ids, queued: owned.queued };
         }
-        if (idleTurn && retry && owned.clearOutput === undefined && !owned.cancelled && !shape && !composer.exact &&
-          performance.now() < idleTurn.enteredAt + MAIL_PENDING_MS) return { outcome: 'wait', reason: 'pending-confirmation' };
+        if (idleTurn && retry && !owned.cancelled && performance.now() < idleTurn.receiptUntil) {
+          if (idleTurn.running) {
+            // The checked recovery Enter started a turn of its own.
+            this.expiredMail = undefined;
+            delete owned.released;
+            this.unconfirmedNudge = owned;
+            return { outcome: 'wait', reason: 'pending-confirmation' };
+          }
+          if (!shape && !composer.exact && performance.now() < owned.expiresAt) return { outcome: 'wait', reason: 'pending-confirmation' };
+          if (performance.now() >= retry.until) idleTurn.receiptUntil = 0;
+        }
         if (owned.clearOutput !== undefined && this.outputVersion === owned.clearOutput) {
           return { outcome: 'wait', reason: owned.released && !shape ? held : 'expired-line-clearing' };
         }
         // Another turn can hide this editor for longer than the confirmation
         // window. Keep the line for the next idle scan, including empty repaints.
-        if (idleTurn && owned.clearOutput === undefined && (!owned.cancelled || idleTurn.interrupted)) {
+        if (idleTurn && owned.clearOutput === undefined && (!owned.cancelled || (idleTurn.interrupted && owned.released !== 'inbox-read'))) {
           const waitingForRestore = idleTurn.interrupted && composer.empty && !composer.ownDraft && !shape &&
             (!owned.released || !this.nudgeState(now(), 'skip', true).ready);
           if ((!owned.cancelled && batch === null) || composer.queued || waitingForRestore) return { outcome: 'wait', reason: held };
         }
         if (composer.empty && !composer.ownDraft && !checked.exact && !shape) {
           this.expiredMail = undefined;
-          this.lastMail = undefined;
+          if (owned.released !== 'inbox-read') this.lastMail = undefined;
         } else if (editing) {
           if (!shape || (owned.lastEdit && owned.lastEdit.ptyWriteRevision !== this.ptyWriteRevision) ||
             this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: held };
@@ -1976,9 +2011,11 @@ export class Session implements WaitTarget {
             const enteredAt = performance.now();
             const until = enteredAt + settleMs;
             owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true,
-              idleTurn: this.agentModule.nudge.idleMailEditor && { prompt: composer.prompt, enteredAt, settleUntil: until, retryUntil: enteredAt },
+              idleTurn: this.agentModule.nudge.idleMailEditor && { prompt: composer.prompt,
+                receiptUntil: enteredAt + MAIL_RUNNING_RECEIPT_MS, settleUntil: until, retryUntil: enteredAt },
               busyEnter: composer.transcript && { settleUntil: until, transcript: composer.transcript } };
             owned.expiredRetry = { output, until };
+            owned.expiresAt = enteredAt + MAIL_PENDING_MS;
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
             onWrite?.();
             return { outcome: 'wait', reason: 'pending-confirmation' };
@@ -2003,6 +2040,10 @@ export class Session implements WaitTarget {
     if (previous && composer && this.mailDraftCleared(previous, composer)) {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
+    }
+    const turn = previous?.lastKey?.idleTurn;
+    if (turn?.running && performance.now() < turn.receiptUntil) {
+      return { outcome: 'wait', reason: 'pending-confirmation' };
     }
     // The first slot may have seen only part of the paste. An idle empty
     // repaint cannot complete it. Let a fresh batch pass the normal input gates.
@@ -2341,10 +2382,10 @@ export class Session implements WaitTarget {
       ? keyedAt + NUDGE_QUIET_MS : undefined;
     const confirmUntil = keyedAt + settleMs;
     const idleTurn = !attempt.queued && this.agentModule?.nudge?.idleMailEditor
-      ? { prompt: before.prompt, enteredAt: keyedAt, settleUntil: confirmUntil,
+      ? { prompt: before.prompt, receiptUntil: keyedAt + MAIL_RUNNING_RECEIPT_MS, settleUntil: confirmUntil,
         retryUntil: attempt.lastKey?.idleTurn?.retryUntil ?? keyedAt + MAIL_PENDING_MS }
       : undefined;
-    if (idleTurn) attempt.expiresAt = idleTurn.enteredAt + MAIL_PENDING_MS;
+    if (idleTurn) attempt.expiresAt = keyedAt + MAIL_PENDING_MS;
     attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
       receiptBefore: attempt.queued ? before.receipt : undefined,
       idleTurn,
@@ -2433,6 +2474,7 @@ export class Session implements WaitTarget {
       return !before.receiptBefore && composer.safe && (attempt.receiptOnly === true || !composer.ownDraft) && composer.receipt === true;
     }
     if (before.idleTurn) {
+      before.idleTurn.running = composer.queued && composer.empty && !composer.ownDraft;
       if (composer.queued || (composer.prompt && composer.prompt !== before.idleTurn.prompt)) {
         before.idleTurn.interrupted = true;
       }

@@ -53,6 +53,91 @@ it('sends one idle Enter when the clear and inbox receipt arrive late', async ()
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
 });
 
+it.each([45_000, 90_000])('confirms a running turn on its inbox read %i ms after Enter', async delay => {
+  const f = await station();
+  let enteredAt = 0;
+  f.observed.write = data => {
+    if (data === '\r') enteredAt = performance.now();
+    f.bytes(data === '\r' ? frame([claudeTurn(batch.line)], '', true) : frame([], data));
+  };
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  expect(f.session.hasOwnedExpiredMail).toBe(false);
+  await vi.advanceTimersByTimeAsync(enteredAt + delay - performance.now());
+  const entries = f.mail.mailbox.inbox(f.session.id);
+  f.session.noteInboxRead(entries.map(entry => entry.id));
+  await f.scan();
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+  expect(f.mail.audits.filter(a => a.action === 'nudge-expired' || a.action === 'nudge-held')).toEqual([]);
+  expect(f.session.hasPendingMailOperation).toBe(false);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('expires a slow turn when it returns to idle without a read', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([], '', true) : frame([], data));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(45_000);
+  await f.scan();
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  f.bytes(frame([]));
+  await f.scan();
+  expect(f.mail.audits).toContainEqual({ action: 'nudge-expired',
+    meta: { messageIds: [f.id], count: 1, reason: 'confirmation-timeout' } });
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  expect(f.waiting()).toEqual([f.id]);
+});
+
+it('reports a delivery hold only for later mail while a submitted ID awaits its read', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([], '', true) : frame([], data));
+  await f.scan();
+  const later = f.mail.send();
+  await vi.advanceTimersByTimeAsync(45_000);
+  await f.scan();
+  expect(f.mail.audits.filter(a => a.action === 'nudge-held')).toEqual([{ action: 'nudge-held',
+    meta: { reason: 'pending-confirmation', messageIds: [later], count: 1 } }]);
+  expect(f.waiting()).toEqual([f.id, later]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('applies the hard limit even when a read beats the next delivery scan', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([], '', true) : frame([], data));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(180_000);
+  const read = f.mail.mailbox.inbox(f.session.id);
+  f.session.noteInboxRead(read.map(entry => entry.id));
+  expect(f.session.hasPendingMailOperation).toBe(false);
+  await f.scan();
+  expect(f.mail.audits).toContainEqual({ action: 'nudge-released',
+    meta: { messageIds: [f.id], count: 1, reason: 'inbox-read' } });
+  expect(f.mail.deliveryOutcomes).toEqual([]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('gives a running turn the same receipt window after a checked recovery Enter', async () => {
+  const f = await station();
+  f.observed.write = data => { if (data !== '\r') f.bytes(frame([], data)); };
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  f.bytes(frame([], batch.line));
+  f.observed.write = () => f.bytes(frame([], '', true));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(45_000);
+  await f.scan();
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  expect(f.session.hasOwnedExpiredMail).toBe(false);
+  f.mail.peekInbox();
+  await f.scan();
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+});
+
 it.each(['pending', 'expired'])('requires a fresh editor before retrying idle mail (%s)', async phase => {
   const f = await station();
   f.observed.write = data => { if (data === batch.line) f.bytes(frame([], data)); };
@@ -189,7 +274,8 @@ it('cleans a partially read batch on restoration and types only its remaining ID
   await f.scan();
   await f.scan();
   expect(f.writes).toEqual([body, '\r', '\x15', batch.line.replace('m1', second), '\r']);
-  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [second], count: 1 } }]);
+  expect(f.mail.deliveryOutcomes).toEqual([f.id, second].map(id =>
+    ({ action: 'nudge', meta: { messageIds: [id], count: 1 } })));
 });
 
 it('allows a full read window after a late checked retry', async () => {
@@ -211,8 +297,9 @@ it('can reoffer waiting mail at a settled empty editor after the recovery window
   f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ scheduled reminder'], '', true) :
     frame(['❯ earlier request'], data));
   await f.scan();
-  await vi.advanceTimersByTimeAsync(31_000);
+  await vi.advanceTimersByTimeAsync(180_000);
   await f.scan();
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
   await vi.advanceTimersByTimeAsync(600_000);
   await f.scan();
   expect(f.waiting()).toEqual([f.id]);
@@ -227,14 +314,19 @@ it('can reoffer waiting mail at a settled empty editor after the recovery window
   expect(f.waiting()).toEqual([]);
 });
 
-it('clears the restored line without a receipt when the recipient reads after the deadline', async () => {
+it('releases an expired line immediately on a matching late read and cleans it if restored', async () => {
   const f = await station();
   const scheduled = ['❯ scheduled reminder'];
-  f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled, '', true) : frame(['❯ earlier request'], data));
+  f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled) : frame(['❯ earlier request'], data));
   await f.scan();
   await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  f.session.noteInboxRead(['unrelated']);
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
   const entries = f.mail.mailbox.inbox(f.session.id);
   f.session.noteInboxRead(entries.map(entry => entry.id));
+  expect(f.session.hasOwnedExpiredMail).toBe(false);
   await f.scan();
   await f.scan();
   f.bytes(frame(scheduled, batch.line));
@@ -244,6 +336,27 @@ it('clears the restored line without a receipt when the recipient reads after th
   expect(f.writes).toEqual([batch.line, '\r', '\x15']);
   expect(f.mail.deliveryOutcomes).toEqual([]);
   expect(f.session.hasPendingMailOperation).toBe(false);
+});
+
+it('offers the unread sibling on the next scan after a partial late read', async () => {
+  const f = await station(240);
+  const second = f.mail.send();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([]) : frame([], data));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  const entries = f.mail.mailbox.inbox(f.session.id, { limit: 1 });
+  f.session.noteInboxRead(entries.map(entry => entry.id));
+  expect(f.session.hasOwnedExpiredMail).toBe(false);
+  expect(f.waiting()).toEqual([second]);
+  f.observed.write = data => {
+    if (data === '\r') f.mail.peekInbox();
+    f.bytes(frame([], data === '\r' ? '' : data));
+  };
+  await f.scan();
+  expect(f.writes.slice(2)).toEqual([batch.line.replace('m1', second), '\r']);
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [second], count: 1 } }]);
 });
 
 it('cleans up a confirmed line that reappears after the scheduler settled', async () => {

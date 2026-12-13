@@ -933,7 +933,8 @@ export class Mailbox extends EventEmitter {
   }
 
   /** Report each waiting message on a reason change and every five minutes thereafter. */
-  observeNudgeHold(readerId: string, reason: string, route: 'typed' | 'typed-owned' = 'typed'): string[] {
+  observeNudgeHold(readerId: string, reason: string, route: 'typed' | 'typed-owned' = 'typed',
+    awaitingInbox?: readonly string[]): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
     const now = this.now();
@@ -943,7 +944,7 @@ export class Mailbox extends EventEmitter {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;
-    const due = waiting.filter(m => m.state === 'waiting' &&
+    const due = waiting.filter(m => m.state === 'waiting' && !awaitingInbox?.includes(m.id) &&
       (m.lastNudgeHold?.reason !== reason || now - m.lastNudgeHold.at >= NUDGE_HOLD_REPEAT_MS));
     for (const message of due) message.lastNudgeHold = { reason, at: now };
     return due.map(m => m.id);
