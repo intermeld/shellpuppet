@@ -1,6 +1,6 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 import type { StyledLine } from '../../core/renderer.js';
-import { colour, completed, composer, CREAM, GOLD, ink, summary, transcriptRule } from './frame.js';
+import { colour, completed, composer, CREAM, GOLD, ink, summary, summaryBefore, transcriptRule } from './frame.js';
 import { activePrompt } from './prompts.js';
 
 const body = { text: '\\S', lead: { fg: [CREAM], bold: false } };
@@ -31,8 +31,8 @@ function toolRow(line: StyledLine): boolean {
 
 /** A previous reply can remain above tool output from the same turn. */
 export function answerFloor(lines: readonly StyledLine[], limit: number): number {
-  let i = limit - 1;
-  if (!completed(lines[i])) return limit;
+  let i = summaryBefore(lines, limit);
+  if (i < 0) return limit;
   while (i > 0 && lines[i - 1]!.text === '') i--;
   if (!transcriptRule(lines[--i])) return limit;
   while (i > 0 && !transcriptRule(lines[i - 1])) i--;

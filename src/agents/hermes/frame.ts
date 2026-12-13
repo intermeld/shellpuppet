@@ -1,4 +1,5 @@
 import type { CellStyle, StyledLine } from '../../core/renderer.js';
+import { stringWidth } from '../../core/stringWidth.js';
 
 export const GOLD = '#ffbf00';
 export const CREAM = '#fff8dc';
@@ -49,6 +50,9 @@ const activity = '(?:' + [
 ].join('|') + ')';
 export const summary = new RegExp(String.raw`^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:${activity} · )*(?:\+\d+ more · )?\d{1,2}:\d{2} [AP]M$`, 'u');
 const plainRule = /^─{4,}$/u;
+const reviewPrefix = '  💾 Self-improvement review: ';
+const skillChange = String.raw`Skill '[\w.-]+' (?:patched|written)(?: \([\w./-]+\))?`;
+const skillReview = new RegExp('^' + reviewPrefix + skillChange + '(?: · ' + skillChange + ')*$', 'u');
 const labelledRule = /^(─{4,} )(\S.*?) (─)$/u;
 const spinner = /^── [⠀-⣿] .+ ─{3,}/u;
 const gauge = /\[[█░]{10}\]/u;
@@ -56,9 +60,9 @@ const duration = String.raw`(?:\d+h(?: \d+m)?|\d+m(?: \d+s)?|\d+(?:\.\d+)?s)`;
 const compactDuration = String.raw`(?:${duration}|\d+\.\dd)`;
 const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`;
 const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · (?:○ cold · )?${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
-const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · )?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
+const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · (?<cold>○ cold · )?)?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
 const idleTime = new RegExp(`^${compactDuration} · ⏲ ${frozenDuration} · ✓ ${compactDuration}$`, 'u');
-const clippedIdleTime = new RegExp(String.raw`^${compactDuration} · ⏲ (?:${frozenDuration} ·|\d+m [0-5]?\d)\.\.\.$`, 'u');
+const clippedIdleTime = new RegExp(String.raw`^${compactDuration} · ⏲ (?:${frozenDuration} ·|\d+m [0-5]?\ds?)\.\.\.$`, 'u');
 const busyClock = '^' + duration + ' · ⏱ ' + duration;
 const busyTime = new RegExp(busyClock + '(?: +enter interrupt · tab queue · ctrl\\+c stop)?$', 'u');
 const compactBusyTime = new RegExp(busyClock + '(?: · …[^\\s·]+)?$', 'u');
@@ -75,7 +79,7 @@ export function ink(line: StyledLine, from: number, to: number, match: (style: C
   return false;
 }
 
-export function colour(line: StyledLine, fg: string, bold = false): boolean {
+export function colour(line: StyledLine, fg: string | null, bold = false): boolean {
   return ink(line, 0, line.text.length, s => s.fg === fg && s.bold === bold && !s.dim && !s.italic && !s.inverse);
 }
 
@@ -87,6 +91,32 @@ export function completed(line: StyledLine | undefined): boolean {
   return !!line && summary.test(line.text) && ink(line, 0, line.text.length, s => s.dim && s.fg === null);
 }
 
+function isSummary(row: StyledLine | string | undefined): boolean {
+  return typeof row === 'string' ? summary.test(row) : completed(row);
+}
+
+/** A completed summary may be followed by one soft-wrapped skill review. */
+export function summaryBefore(lines: readonly (StyledLine | string)[], top: number, cols = 0): number {
+  if (isSummary(lines[top - 1])) return top - 1;
+  const parts: string[] = [];
+  for (let i = top - 1; i > 0; i--) {
+    const row = lines[i]!;
+    const text = typeof row === 'string' ? row : row.text;
+    if (typeof row !== 'string' && !colour(row, null)) break;
+    // Text-only snapshots lack wrap flags. A continued skill record fills the
+    // preceding row, except for a single trimmed space between its fields.
+    const padding = !parts.length ? 0 : typeof row === 'string' ? cols - stringWidth(text) : row.wrapPadding ?? 0;
+    if (padding < 0 || padding > 1) break;
+    parts.push(text + ' '.repeat(padding));
+    if (typeof row === 'string' ? !text.startsWith(reviewPrefix) : row.wrapped) continue;
+    const previous = lines[i - 1]!;
+    if (typeof previous !== 'string' && previous.wrapped) break;
+    if (isSummary(previous) && skillReview.test(parts.reverse().join(''))) return i - 1;
+    break;
+  }
+  return -1;
+}
+
 function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
   if (initialFooter.test(text)) return 'initial';
   const prefix = usage.exec(text);
@@ -94,7 +124,7 @@ function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
     const time = text.slice(prefix[0].length);
     if (!prefix.groups?.detail) return compactBusyTime.test(time) ? 'busy' : undefined;
     if (idleTime.test(time) || clippedIdleTime.test(time)) return 'idle';
-    if (busyTime.test(time)) return 'busy';
+    if (!prefix.groups.cold && busyTime.test(time)) return 'busy';
   }
   if (/^ ☤ \S+ · ctx -- · \[░{10}\] -- · \d+[smh] · ⏱ \d+s +enter interrupt · tab queue · ctrl\+c stop$/u.test(text)) return 'busy';
 }
@@ -107,7 +137,7 @@ export function readyScreen(screen: string): boolean {
       !(input.startsWith('❯ ') && hints.has(input.slice(2))) ||
       !bottom || !plainRule.test(bottom) || bottom.length !== top.length || !footer) return false;
   const kind = footerKind(footer);
-  return kind === 'initial' || (kind === 'idle' && summary.test(rows.at(-5) ?? ''));
+  return kind === 'initial' || (kind === 'idle' && summaryBefore(rows, rows.length - 4, bottom.length + 1) >= 0);
 }
 
 function upperRule(line: StyledLine): boolean {
@@ -165,6 +195,6 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   }
   if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
-  const idle = kind === 'initial' || completed(lines[top - 1]);
+  const idle = kind === 'initial' || summaryBefore(lines, top) >= 0;
   return { top, first, bottom: foot - 1, busy: false, idle, initial: kind === 'initial' };
 }

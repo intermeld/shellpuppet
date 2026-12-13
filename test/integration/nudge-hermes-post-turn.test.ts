@@ -6,7 +6,10 @@ import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, echoBeforeSubmit, scansForNudge, stopNudgeFixtures } from './nudge-fixture.js';
 
-it('nudges a waiting message on the clipped post-turn frame through a recording PTY', async () => {
+it.each([
+  ['post-turn-clipped', 99, 35],
+  ['post-turn-review', 112, 26],
+] as const)('nudges a waiting message on the %s frame through a recording PTY', async (state, cols, rows) => {
   const home = makeTempHome('nudge-hermes-post-turn-');
   const td = await startTestDaemon({ home, audit: createAuditor(home), promptScanIntervalMs: 120_000,
     messaging: { enabled: true, allow: ['parent-child'] } });
@@ -16,12 +19,12 @@ it('nudges a waiting message on the clipped post-turn frame through a recording 
     const parent = [
       "const cli = (...args) => require('node:child_process').execFileSync(process.execPath, [process.env.SHELLPUPPET_CLI, ...args]);",
       "cli('start', '--no-shell', '--no-viewer', '--label', 'recipient', '--agent', 'hermes',",
-      "  '--cols', '99', '--rows', '35', process.execPath, ...process.argv.slice(1));",
+      `  '--cols', '${cols}', '--rows', '${rows}', process.execPath, ...process.argv.slice(1));`,
       "cli('msg', 'send', 'recipient', 'ok');",
       'setInterval(() => {}, 1000);',
     ].join('\n');
     const sender = await api(td.port, td.token, '/sessions', { body: { command: process.execPath,
-      args: [...nudgeExitArgs, '-e', parent, '--', ...nudgeExitArgs, receiver, input, 'post-turn-clipped'],
+      args: [...nudgeExitArgs, '-e', parent, '--', ...nudgeExitArgs, receiver, input, state],
       label: 'sender', shell: false, openViewer: false } });
     expect(sender.status).toBe(200);
     const manager = td.daemon['manager'];
