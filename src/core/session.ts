@@ -1216,10 +1216,15 @@ export class Session implements WaitTarget {
 
     this.stallPtyCols = this.pty.cols;
     this.stallPtyRows = this.pty.rows;
-    const warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
+    let warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
       this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
     this.pty.onData((data) => {
       if (this.exitedFlag || this.isKilled) return;
+      if (warmProcessNames) {
+        warmProcessNames = false;
+        this.processNames = acquireProcessNameReader();
+        this.onExit(this.processNames.release);
+      }
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       // node-pty can apply a requested resize later, after its first output.
       // Observe the dimensions it reports as well as our explicit requests.
@@ -1262,12 +1267,6 @@ export class Session implements WaitTarget {
         void rendered.then(() => {
           if (this.exitedFlag || this.isKilled || this.painted || this.renderer.snapshot().screen === '') return;
           this.painted = true;
-          if (warmProcessNames) {
-            try {
-              this.processNames = acquireProcessNameReader();
-              this.onExit(this.processNames.release);
-            } catch { /* The one-shot PID lookup remains available. */ }
-          }
         });
       }
       this.lastChange = Date.now();

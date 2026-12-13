@@ -1,7 +1,17 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
+import { windowsReaderJob } from './windowsReaderJob.js';
+
+const EOF_GRACE_MS = 250;
+const closingReaders = new Set<Promise<void>>();
+
+/** Include readers released by sessions already removed from the manager. */
+export async function waitForClosingProcessNameReaders(): Promise<void> {
+  await Promise.all(closingReaders);
+}
 
 export type ReadProcessName = (pid: number, deadline: number, signal?: AbortSignal) => Promise<string | undefined>;
 
@@ -24,9 +34,7 @@ const script = [
 ].join('\n');
 
 function startReader() {
-  const child = spawn(windowsPowerShellInspector(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
   const pending = new Map<number, (image?: string) => void>();
   let serial = 0;
   let open = true;
@@ -34,16 +42,34 @@ function startReader() {
     if (!open) return;
     open = false;
     for (const finish of pending.values()) finish();
-    child.stdin.end();
-    lines.close();
+    const job = child;
+    if (!job) return;
+    job.stdin.end();
+    if (job.pid === undefined || job.exitCode !== null || job.signalCode !== null) return;
+    // Killing this handle closes the job, including descendants of a reader
+    // blocked on either pipe. No lookup of a potentially reused PID is needed.
+    const closing = new Promise<void>(resolve => {
+      const timer = setTimeout(() => { job.kill(); }, EOF_GRACE_MS);
+      job.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+    closingReaders.add(closing);
+    void closing.then(() => closingReaders.delete(closing));
   }
-  child.on('error', close);
-  child.once('exit', close);
-  child.stdin.on('error', close);
-  lines.on('line', line => {
-    const split = line.indexOf(' ');
-    if (split > 0) pending.get(Number(line.slice(0, split)))?.(line.slice(split + 1).toLowerCase());
-  });
+  const started = windowsReaderJob().then(file => {
+    if (!open || !file) { close(); return; }
+    const args = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64');
+    child = spawn(file, [windowsPowerShellInspector(), args, String(EOF_GRACE_MS)],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.on('error', close);
+    child.once('exit', close);
+    child.stdin.on('error', close);
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on('line', line => {
+      const split = line.indexOf(' ');
+      if (split > 0) pending.get(Number(line.slice(0, split)))?.(line.slice(split + 1).toLowerCase());
+    });
+    return child;
+  }).catch(() => { close(); return undefined; });
   const read: ReadProcessName = (pid, deadline, signal) => {
     const remaining = Math.ceil(deadline - performance.now());
     if (!open || remaining <= 0 || signal?.aborted) return Promise.resolve(undefined);
@@ -59,7 +85,9 @@ function startReader() {
       const timer = setTimeout(abort, remaining);
       pending.set(id, finish);
       signal?.addEventListener('abort', abort, { once: true });
-      child.stdin.write(String(id) + ' ' + String(pid) + '\n');
+      void started.then(job => {
+        if (pending.has(id)) job?.stdin.write(String(id) + ' ' + String(pid) + '\n');
+      });
     });
   };
   return { read, close, get open() { return open; } };

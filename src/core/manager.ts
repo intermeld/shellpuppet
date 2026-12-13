@@ -7,6 +7,7 @@
  */
 
 import { Session, TREE_KILL_TIMEOUT_MS, taskkillTrees } from './session.js';
+import { waitForClosingProcessNameReaders } from './windowsProcessName.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { SessionDeps } from './session.js';
 import type { SlowConsoleHostQuery } from './windowsConsoleHost.js';
@@ -344,6 +345,7 @@ export class SessionManager {
         }
       }),
     );
+    await waitForClosingProcessNameReaders();
   }
 
   /**
