@@ -1,45 +1,74 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import { shellFacts, tracePowerShellEnter } from './pwsh-enter-diagnostics.js';
 
 it.runIf(process.platform === 'win32')('submits short and wrapped commands at the default PowerShell prompt', async () => {
   const td = await startTestDaemon();
+  const factsFile = join(td.home, 'pwsh-facts.json');
+  const setup = join(td.home, 'pwsh-setup.ps1');
+  let trace: ReturnType<typeof tracePowerShellEnter> | undefined;
   try {
+    writeFileSync(setup, [
+      '$facts = ' + shellFacts,
+      'Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing',
+      '$facts.prediction = [string](Get-PSReadLineOption).PredictionSource',
+      '$facts | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:SP_TEST_PWSH_FACTS -Encoding utf8',
+      '(Get-PSReadLineOption).PredictionSource',
+    ].join('\n'));
     const started = await api(td.port, td.token, '/sessions', { body: {
       command: 'pwsh', args: ['-NoLogo'], agent: 'codex', cwd: repoRoot, cols: 80, rows: 24, openViewer: false,
+      env: { SP_TEST_PWSH_SETUP: setup, SP_TEST_PWSH_FACTS: factsFile },
     } });
     expect(started.status).toBe(200);
     const id = String(started.body.id);
     const session = td.daemon['manager'].get(id)!;
-    const hasOutput = (text: string) => session.getScreen().split('\n').some(row => row.trimEnd() === text);
-    const freshPrompt = (path: string) => session.getScreen().replaceAll('\n', '').trimEnd().endsWith('PS ' + path + '>');
+    const capture = trace = tracePowerShellEnter(session);
     const submit = async (command: string) => {
+      capture.decide('command', { command });
       const { stdout } = await promisify(execFile)(process.execPath,
         [join(repoRoot, 'dist/cli/index.js'), 'type', id, '--enter', '--json', command],
         { env: { ...process.env, SHELLPUPPET_HOME: td.home } });
-      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+      const result = JSON.parse(stdout) as { outcome?: string; reason?: string; bytes?: number };
+      capture.decide('CLI result', { outcome: result.outcome, reason: result.reason ?? null, bytes: result.bytes });
+      expect(result).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+    };
+    const waitForPrompt = (path: string, output?: string) => {
+      capture.decide('expected prompt', { path, realPath: realpathSync.native(path), output });
+      let outputSeen: boolean | undefined, promptSeen = false;
+      return eventually(() => {
+        const screen = session.getScreen();
+        outputSeen = output === undefined ? undefined : screen.split('\n').some(row => row.trimEnd() === output);
+        promptSeen = screen.replaceAll('\n', '').trimEnd().endsWith('PS ' + path + '>');
+        return outputSeen !== false && promptSeen;
+      }, 15_000, 100, 'default PowerShell prompt', () => ({ outputSeen, promptSeen }));
     };
     // The CLI can type before ConPTY has painted the first prompt.
     await submit("Write-Output 'short'");
-    await eventually(() => hasOutput('short') && freshPrompt(repoRoot));
+    await waitForPrompt(repoRoot, 'short');
 
     const cwd = join(td.home, 'wrapped-prompt-'.repeat(5));
     mkdirSync(cwd);
-    await session.writeWithResult('Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; (Get-PSReadLineOption).PredictionSource',
-      { submitMode: 'off' });
+    await session.writeWithResult('& $env:SP_TEST_PWSH_SETUP', { submitMode: 'off' });
     await session.writeEnter();
-    await eventually(() => hasOutput('None') && freshPrompt(repoRoot));
+    await waitForPrompt(repoRoot, 'None');
     await submit("Write-Output ('" + 'x'.repeat(134) + "').Length");
-    await eventually(() => hasOutput('134') && freshPrompt(repoRoot));
+    await waitForPrompt(repoRoot, '134');
     await submit("Set-Location -LiteralPath '" + cwd.replaceAll("'", "''") + "'");
-    await eventually(() => freshPrompt(cwd));
+    await waitForPrompt(cwd);
     await submit("Write-Output 'wrapped prompt'");
-    await eventually(() => hasOutput('wrapped prompt') && freshPrompt(cwd));
-  } finally { await td.stop(); }
+    await waitForPrompt(cwd, 'wrapped prompt');
+  } catch (error) {
+    if (!trace) throw error;
+    throw new Error(`${String(error)}\nPowerShell Enter diagnostics\n${await trace.report(factsFile)}`, { cause: error });
+  } finally {
+    trace?.stop();
+    await td.stop();
+  }
 });
 
 describe.runIf(process.platform === 'win32')('the first visible PowerShell prompt', () => {
