@@ -103,6 +103,7 @@ import {
   claimDaemonState,
   hasRestartEvidence,
   HomeIdentityError,
+  HomeOwnershipError,
   readHomeRecord,
   daemonStatePath,
   writePrivateRecord,
@@ -367,7 +368,6 @@ export interface DaemonOptions {
 /** Thrown by `start()` when a healthy daemon already owns this home. */
 export { AlreadyRunningError };
 
-class HomeOwnershipError extends Error {}
 class ClaimAuditError extends Error {}
 const CLAIM_RECOVERY_HINT = 'Claim the name again, using --replace if it is still held.';
 const invalidClaim = { code: 'invalid-claim', hint: CLAIM_RECOVERY_HINT };
@@ -1287,6 +1287,7 @@ export class Daemon {
       this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
       try { await this.sessionIds.recover(); } catch (error) {
+        if (!(error instanceof SessionIdUnavailableError)) throw error;
         // A locked snapshot must not withhold the dashboard or restart recovery.
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
@@ -1579,6 +1580,8 @@ export class Daemon {
       if (file.kind === 'record' && file.state.instanceId === this.instanceId &&
           file.state.pid === state.pid && file.state.port === state.port) return file;
     }
+    // held() also returns false when the home path fails verification.
+    this.configPermissions?.verifiedHome();
     throw new HomeOwnershipError('This daemon no longer owns the discovery record.');
   }
 
@@ -2543,7 +2546,7 @@ export class Daemon {
       }
     }
 
-    if (!this.sessionIds?.ready) await this.recoverSessionIds();
+    if (!this.sessionIds?.ready && !(await this.recoverSessionIds(res))) return;
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
     if (launcher) {
       const current = this.grantedLauncher(req, res, true);
@@ -2600,6 +2603,7 @@ export class Daemon {
     try {
       session = (this.options.dashboardSessionFactory ?? ((value) => this.manager.create(value)))(options);
     } catch (error) {
+      if (this.refuseStartForHomeError(res, error)) return;
       if (error instanceof SessionIdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         this.auditDashboardRefusal(req, 'policy', launcher?.name);
@@ -4637,9 +4641,21 @@ export class Daemon {
     return { launchOrigin, starter, parent: participant?.id, parentKind: participant?.kind };
   }
 
-  private async recoverSessionIds(): Promise<void> {
+  /** Respond before the start failure logger can write through the disputed home path. */
+  private refuseStartForHomeError(res: http.ServerResponse, error: unknown): boolean {
+    if (error instanceof HomeIdentityError) json(res, 500, { error: `Failed to start session: ${String(error)}` });
+    else if (error instanceof HomeOwnershipError) json(res, 409, { error: error.message });
+    else return false;
+    return true;
+  }
+
+  private async recoverSessionIds(res: http.ServerResponse): Promise<boolean> {
     if (!this.sessionIds) throw new SessionIdUnavailableError('The daemon is starting. Retry the session start.');
-    await this.sessionIds.recover();
+    try { await this.sessionIds.recover(); return true; }
+    catch (error) {
+      if (this.refuseStartForHomeError(res, error)) return false;
+      throw error;
+    }
   }
 
   private async handleStart(
@@ -4648,7 +4664,7 @@ export class Daemon {
     actor: string,
   ): Promise<void> {
     const body = await readBody(req);
-    if (!this.sessionIds?.ready) await this.recoverSessionIds();
+    if (!this.sessionIds?.ready && !(await this.recoverSessionIds(res))) return;
     if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
     const command = asString(body['command']);
     if (command === undefined || command === '') {
@@ -4730,6 +4746,7 @@ export class Daemon {
     try {
       session = this.manager.create(options);
     } catch (error) {
+      if (this.refuseStartForHomeError(res, error)) return;
       if (error instanceof SessionIdUnavailableError) throw error;
       if (error instanceof PolicyViolationError) {
         json(res, 403, { error: error.message });

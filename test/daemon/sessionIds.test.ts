@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { SessionIds } from '../../src/daemon/sessionIds.js';
+import { HomeIdentityError, HomeOwnershipError } from '../../src/daemon/paths.js';
 import { scanSessionAudit } from '../../src/daemon/sessionAudit.js';
 
 vi.mock('node:fs', async importOriginal => {
@@ -25,6 +26,20 @@ async function recovered() {
 beforeEach(() => { home = fs.mkdtempSync(join(tmpdir(), 'session-sequence-')); });
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
+
+it('preserves a home verification refusal during recovery and an ownership refusal before publication', async () => {
+  const identityError = new HomeIdentityError('Cannot verify owner-only permissions.');
+  const verifiedHome = vi.fn(() => home).mockImplementationOnce(() => { throw identityError; });
+  const assertOwner = vi.fn(() => {});
+  const ids = new SessionIds({ homePath: home, verifiedHome }, assertOwner);
+  await expect(ids.recover()).rejects.toBe(identityError);
+  await ids.recover();
+  const ownershipError = new HomeOwnershipError('The daemon no longer owns the home.');
+  assertOwner.mockImplementationOnce(() => { throw ownershipError; });
+  expect(() => ids.next()).toThrow(ownershipError);
+  expect(fs.existsSync(join(home, 'session-sequence.json'))).toBe(false);
+  expect(ids.next()).toBe('s1');
+});
 
 it('recovers a partially published reservation and refuses starts while a record cannot be read', async () => {
   const ids = await recovered();

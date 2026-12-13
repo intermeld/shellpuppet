@@ -126,3 +126,26 @@ it('names the read-only backup and resumes after write access is restored', asyn
     expect(Number(next.slice(1))).toBeGreaterThan(1);
   } finally { await td.stop(); }
 }, 180_000);
+
+it('keeps a lost daemon-owner refusal distinct during recovery and reservation', async () => {
+  const home = makeTempHome();
+  const primary = join(home, 'session-sequence.json');
+  mkdirSync(primary);
+  const td = await startTestDaemon({ home });
+  const startWithoutOwnership = async () => {
+    const held = vi.spyOn(td.daemon['homeOwner']!, 'held').mockReturnValue(false);
+    try {
+      const result = await api(td.port, td.token, '/sessions', { body: { command: process.execPath, openViewer: false } });
+      expect(result).toEqual({ status: 409, body: { error: 'This daemon no longer owns the discovery record.' } });
+    } finally { held.mockRestore(); }
+  };
+  try {
+    await startWithoutOwnership();
+    expect(td.daemon.liveSessions).toBe(0);
+    renameSync(primary, join(home, 'saved-directory'));
+    expect(await startSession(td)).toBe('s1');
+    await startWithoutOwnership();
+    expect(td.daemon.liveSessions).toBe(1);
+    expect(JSON.parse(readFileSync(primary, 'utf8'))).toBe(1);
+  } finally { await td.stop(); }
+}, 120_000);
