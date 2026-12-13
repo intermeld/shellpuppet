@@ -81,7 +81,7 @@ it.each(['missing', 'two', 'visible before end', 'visible on another row', 'pain
     const block = '\x1b[7m \x1b[0m';
     const cursor = {
       missing: '\x1b[?25l',
-      two: block + '\x1b[3;' + (end + 2) + 'H' + block + '\x1b[?25l',
+      two: block + '\x1b[3;' + (end + 2) + 'H' + block + '\x1b[?25l\x1b[1;1H',
       'visible before end': '\x1b[3;' + (end - 1) + 'H',
       'visible on another row': '\x1b[1;1H',
       'painted end': block + '\x1b[?25l\x1b[1;1H',
