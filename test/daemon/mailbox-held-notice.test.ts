@@ -132,11 +132,12 @@ it('prefers a live outside parent and treats an unpainted or unrecognised box as
   expect(f.notices(sender)).toEqual([]);
 });
 
-it('keeps delivery and stranded-line bookkeeping out of the held-mail notice', async () => {
+it.each(['expired-line', 'expired-line-ownership-unproved', 'expired-line-clearing', 'expired-line-cleared',
+  'stale-line', 'pending-confirmation', 'pending-queue-receipt'])('keeps %s out of the held-mail notice', async reason => {
   const f = fixture(), parent = f.session('s1'), child = f.session('s2', parent);
   f.send(parent, child);
-  await f.scan(child, 0, 'expired-line');
-  await f.scan(child, fiveMinutes, 'expired-line');
+  await f.scan(child, 0, reason);
+  await f.scan(child, fiveMinutes, reason);
   expect(f.notices(parent)).toEqual([]);
   await f.scan(child, fiveMinutes + 1, 'draft');
   await f.scan(child, fiveMinutes * 2 + 1, 'draft');
@@ -270,6 +271,30 @@ it('excludes a revoked singleton from the live notice count even on a limited in
   f.box.configure(true, (from, to) => from.id !== child || to.id !== parent.claimId, new Set());
   expect(await peek()).toEqual({ messages: [] });
   expect(f.box.log().filter(m => m.notice)).toMatchObject([{ state: 'withdrawn', withdrawalReason: 'not-allowed' }]);
+});
+
+it('confirms only returned inbox IDs when the same read withdraws a held notice', async () => {
+  const f = fixture(), parent = f.session('parent'), child = f.session('child', parent), peer = f.session('peer');
+  const noteInboxRead = vi.fn();
+  f.daemon['manager'].get(parent)!.noteInboxRead = noteInboxRead;
+  f.send(parent, child);
+  await f.scan(child, 0);
+  await f.scan(child, fiveMinutes);
+  const held = f.notices(parent)[0]!.id;
+  const message = f.send(peer, parent);
+  const prompt = f.box.send(peer, 'name-parent', 'Existing prompt', undefined, { recipient: parent,
+    notice: { episode: 123, kind: 'prompt', phase: 'first', parentRevision: 1 } }).id;
+  f.box.configure(true, (from, to) => from.id !== child || to.id !== parent, new Set());
+
+  const req = { method: 'GET', headers: {} } as IncomingMessage;
+  const res = { writeHead: vi.fn(), end: vi.fn<(body: string) => void>() };
+  await f.daemon['callerContext'].run(parent, () => f.daemon['handleMessages'](req, res as unknown as ServerResponse,
+    new URL('http://localhost/messages/inbox'), ['messages', 'inbox'], 'client'));
+  expect(JSON.parse(res.end.mock.lastCall![0])).toMatchObject({
+    messages: [{ id: message, state: 'read' }, { id: prompt, state: 'read' }], liveNotices: 1,
+  });
+  expect(noteInboxRead).toHaveBeenCalledExactlyOnceWith([message, prompt]);
+  expect(f.box.log().find(m => m.id === held)).toMatchObject({ state: 'withdrawn', withdrawalReason: 'not-allowed' });
 });
 
 it('coalesces 31 held children into one unread notice and one mailbox wake-up', async () => {
