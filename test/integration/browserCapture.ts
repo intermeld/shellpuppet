@@ -100,7 +100,7 @@ function captureFacts(message: string) {
       if (data && typeof data === 'object') {
         for (const key of ['loaded', 'connected', 'reloaded', 'paneCount', 'streamCount', 'arrangements', 'pendingFrames', 'longTasks', 'longestTaskMs',
           'scriptErrors', 'resourceErrors', 'unhandledRejections', 'cspViolations', 'inlineCspViolations',
-          'assetsReady', 'dashboardStarted', 'assetErrorVisible', 'pageMs', 'panes']) {
+          'assetsReady', 'dashboardStarted', 'assetErrorVisible', 'pageMs', 'panes', 'rowCount', 'markerVisible']) {
           if (typeof data[key] === 'boolean' || Number.isFinite(data[key])) page[key] = data[key];
         }
         if (Array.isArray(data['openPaneStreams'])) page['openPaneStreams'] = data['openPaneStreams'].length;

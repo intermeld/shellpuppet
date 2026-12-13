@@ -11,7 +11,7 @@ vi.mock('../../src/daemon/screenshot.js', () => ({ captureViewer: vi.fn() }));
 it('keeps capture timing and page counts without exposing exception text, URLs or nested causes', async () => {
   const secret = 'private-capture-marker';
   const page = { paneCount: 3, streamCount: 3, openPaneStreams: ['ws://localhost/stream?grant=' + secret],
-    connected: true, panes: [
+    connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', panes: [
       { id: 's1', size: '100×30 (following)', textarea: true, other: secret },
       { id: 's2', size: '', textarea: false }, { id: secret, size: secret },
     ], errors: [secret], step: secret, pageMs: 1200 };
@@ -24,7 +24,7 @@ it('keeps capture timing and page counts without exposing exception text, URLs o
   expect(error.cause === undefined && !error.message.includes(secret)).toBe(true);
   expect(JSON.parse(error.message.slice(error.message.indexOf('{')))).toMatchObject({
     browserReadyMs: 150,
-    page: { paneCount: 3, openPaneStreams: 1, connected: true, panes: [
+    page: { paneCount: 3, openPaneStreams: 1, connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', panes: [
       { id: 's1', size: '100×30 (following)', textarea: true },
       { id: 's2', size: '', textarea: false }, { id: null, size: null, textarea: false },
     ] },
