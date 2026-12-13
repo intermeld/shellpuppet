@@ -5,6 +5,7 @@ import { muse } from '../../src/agents/muse/index.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
+import { frame as nudgeFrame } from '../integration/nudge-frame.js';
 
 const folder = 'sample-folder';
 const line = 'sample line';
@@ -201,17 +202,26 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
     });
 
     it.each(['schedule', 'mailbox'])('allows %s delivery within the original recent-input window', async kind => {
-      const editor = (s: string) => clear + rule + '\r\n❯ ' + s + '\r\n' + rule;
-      const f = fixture('claude', data => { void f.paint(editor(data === '\r' ? '' : data)); });
+      const mailbox = new Mailbox({ enabled: true, policy: () => true });
+      mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+      const editor = (text: string): string => nudgeFrame('claude', f.session.cols, 'word', text);
+      let draft = '';
+      const f = fixture('claude', data => {
+        if (data === '\r' && draft.startsWith('[ShellPuppet]')) {
+          queueMicrotask(() => f.session.noteInboxRead(mailbox.inbox('s1').map(entry => entry.id)));
+        }
+        draft = data === '\r' ? '' : data;
+        void f.paint(editor(draft));
+      });
       await f.paint(editor(''));
+      const inputAt = Date.now();
       const result = await type(f.session, line + '\r', options);
       expect(result.submitted).toBe(true);
       expect(f.session.recentInput).toBe(false);
-      const mailbox = new Mailbox({ enabled: true, policy: () => true });
-      mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
       const daemon = Object.create(Daemon.prototype) as Daemon;
+      const now = () => Date.now() + 1600;
       Object.assign(daemon, { mailbox, pendingSchedules: new Map(), manager: { get: () => f.session },
-        now: () => Date.now() + 1600, audit: { record() {} } });
+        now, audit: { record() {} } });
       let body = 'Run the check.';
       if (kind === 'schedule') {
         const schedule = { name: 'check', session: 'worker', message: body, cron: '* * * * *', enabled: true, whenBusy: 'skip' } as const;
@@ -226,6 +236,7 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
         expect(decision).toBe('sent');
       }
       expect(f.writes).toEqual([line, '\r', body, '\r']);
+      expect(now() - inputAt).toBeLessThan(10_000);
     });
   },
 );
