@@ -6,6 +6,7 @@
  */
 
 import type { ExecFileException } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
@@ -67,15 +68,16 @@ function powershell(script: string): Promise<string> {
   const run = captured.execFile;
   if (run === null) throw new Error('the real execFile was not captured');
   return new Promise((resolve, reject) => {
+    const started = Date.now();
     run(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', script],
       { windowsHide: true, timeout: 20_000 },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         const text = typeof stdout === 'string' ? stdout : String(stdout);
         if (error) {
-          const detail = error instanceof Error ? error.message : 'PowerShell failed';
-          reject(new Error(`${detail}\n${text}`));
+          const status = `code=${String(error.code)}, signal=${String(error.signal)}, killed=${String(error.killed)}`;
+          reject(new Error(`PowerShell failed after ${Date.now() - started} ms (${status})\nstderr: ${stderr}\nstdout: ${text}`, { cause: error }));
           return;
         }
         resolve(text);
@@ -117,31 +119,30 @@ describe.skipIf(process.platform !== 'win32')('the console-host kill uses the ha
       queueConsoleHostEnd: () => undefined,
       registerConsoleHostWindow: () => undefined,
     });
+    const fixture = fileURLToPath(new URL('../fixtures/console-host-identity.ps1', import.meta.url));
     const session = manager.create({
-      command: process.execPath,
-      args: ['-e', 'setInterval(() => {}, 1000)'],
-      shell: false, cols: 149, rows: 31,
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', fixture],
+      shell: false,
     });
     try {
-      expect(await session.startedProgramPid()).toBeGreaterThan(0);
-      // Identify the test's still-live terminal independently of its JS spawn interval.
-      const result = await powershell([
-        "$ErrorActionPreference = 'Stop'",
-        `$hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND (Name='conhost.exe' OR Name='OpenConsole.exe')" |`,
-        '  Where-Object { $_.CommandLine -match " --headless .*--width 149 --height 31 " })',
-        'if ($hosts.Count -ne 1) { throw "Expected one marked console host, found $($hosts.Count)" }',
-        '$created = [DateTimeOffset]::new($hosts[0].CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()',
-        '[pscustomobject]@{ pid = $hosts[0].ProcessId; creationTime = $created } | ConvertTo-Json -Compress',
-      ].join('\n'));
-      const host = JSON.parse(result) as { pid: number; creationTime: number };
+      const programPid = await session.startedProgramPid();
+      expect(programPid).toBeGreaterThan(0);
+      const ready = await session.waitFor({ text: 'HOST_READY' }, { timeout: 20_000 });
+      const identity = /^(\d+) (\d+) (\d+) (conhost|OpenConsole) HOST_READY$/im.exec(ready.screen);
+      if (!identity) throw new Error(`No console host identity for process ${programPid} (${ready.reason}):\n${ready.screen}`);
+      expect(Number(identity[1])).toBe(programPid);
+      const hostPid = Number(identity[2]);
+      const creationTime = Number(identity[3]);
       expect(session.exited).toBe(false);
       // Captures the script and reports "not that host", so this call kills nothing.
-      await expect(endConsoleHostProcess(host.pid, host.creationTime)).rejects.toMatchObject({ code: 'ESRCH' });
-      expect(alive(host.pid)).toBe(true);
+      await expect(endConsoleHostProcess(hostPid, creationTime)).rejects.toMatchObject({ code: 'ESRCH' });
+      expect(alive(hostPid)).toBe(true);
       expect(captured.scripts).toHaveLength(1);
       const script = captured.scripts[0] ?? '';
 
       const stdout = await powershell(instrument(script));
+      expect(stdout.trim().split(/\r?\n/)).toContain(`${hostPid} 0`);
       const match = /^HANDLE (True|False) (True|False) (-?\d+) (-?\d+)$/m.exec(stdout);
       if (match === null) throw new Error(`no handle report:\n${stdout}`);
       // Kill reused the handle already cached before it ran. A Kill that opens
