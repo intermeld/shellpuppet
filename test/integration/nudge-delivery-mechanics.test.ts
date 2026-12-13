@@ -5,6 +5,7 @@ import { Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 import { eventually } from './helpers.js';
+import { frame } from './nudge-frame.js';
 
 async function deliverThroughKey(f: ReturnType<typeof recordedSession>, key: string) {
   let result = await f.deliver();
@@ -40,7 +41,7 @@ it.each([
   // the limiter's clock until the daemon records its decision for this ID.
   const decided = () => mode === 'withhold'
     ? f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(mail.id))
-    : f.session['unconfirmedNudge']?.lastKey !== undefined;
+    : f.session.pendingMailReason === 'pending-submit';
   await eventually(async () => {
     if (decided()) return true;
     now += 60_000;
@@ -52,7 +53,7 @@ it.each([
     }
     return decided();
   });
-  const first = mail.line + (mode === 'withhold' ? '\r\r' : '\r');
+  const first = mail.line + (mode === 'withhold' ? '\r\r' : '');
   await expect.poll(f.input).toBe(first);
   if (mode === 'unpainted') {
     await eventually(() => f.session.nudgeReady(Date.now()));
@@ -63,13 +64,18 @@ it.each([
   expect(f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false })).toMatchObject([{ id: mail.id, state: 'waiting' }]);
 });
 
-it('requires a turn transition after the submit key', async () => {
+it('waits for the body if a turn starts before Enter, then requires fresh confirmation', async () => {
   const f = recordedSession();
   await f.prepare();
-  f.observed.write = data => {
-    if (data === batch.line) f.paint('reasoning/claude-thinking');
-    if (data === '\r') f.bytes('\x1b[0m');
-  };
+  f.observed.write = () => f.paint('reasoning/claude-thinking');
+  expect((await f.deliver()).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line]);
+
+  const row = f.session['nudgeView']().rows.map(text => text.startsWith('❯')).lastIndexOf(true) + 1;
+  expect(row).toBeGreaterThan(0);
+  const echo = (body: string) => f.bytes(`\x1b[${row};1H\x1b[2K❯\u00a0${body}`);
+  echo(batch.line);
+  f.observed.write = () => echo(batch.line.slice(0, 12));
   const result = await deliverThroughKey(f, '\r');
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(result.outcome).toBe('wait');
@@ -218,7 +224,10 @@ it('recovers a buffered paste after a pre-key drain times out without repeating 
     expect(f.writes).toEqual([batch.line]);
   } finally { held = false; release(); drain.mockRestore(); }
   // The programme has the body buffered but the composer still looks empty.
-  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-thinking'); };
+  expect((await f.deliver()).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line]);
+  f.line(batch.line);
+  f.observed.write = data => { if (data === '\r') f.accepted(batch.line, 'reasoning/claude-thinking'); };
   await f.expectSent();
   expect(f.writes).toEqual([batch.line, '\r']);
 });
@@ -261,7 +270,7 @@ it('submits a slowly painted paste within the original input operation', async (
   f.observed.write = data => {
     if (data === batch.line) {
       f.line(data.slice(0, 35));
-    } else if (data === '\r') f.paint('reasoning/claude-answered');
+    } else if (data === '\r') f.accepted(batch.line);
   };
   // The partial paints and the input deadline share a clock. Descheduling the
   // test worker cannot consume the slot between two recorded renderer drains.
@@ -275,18 +284,19 @@ it('submits a slowly painted paste within the original input operation', async (
   } finally { vi.useRealTimers(); drain.mockRestore(); }
 });
 
-it('leaves mail waiting when an independent turn starts after an ignored submit', async () => {
+it('leaves mail waiting when an independent turn starts before the idle body appears', async () => {
   const f = recordedSession();
   await f.prepare();
   const mail = recordedMailbox(f.session);
   mail.send();
-  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
-  await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
-  expect(f.writes).toEqual([batch.line, '\r']);
+  await eventually(async () => { await mail.tick(); return f.writes.length > 0; });
+  expect(await mail.due()).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+  expect(f.writes).toEqual([batch.line]);
   expect(mail.deliveryOutcomes).toEqual([]);
   f.paint('reasoning/claude-thinking');
   await f.session.snapshot();
   await mail.tick();
+  expect(f.writes).toEqual([batch.line]);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
   expect(mail.deliveryOutcomes).toEqual([]);
 });
@@ -303,7 +313,8 @@ it.each(['while observing', 'when confirmation returns'])(
       return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
     });
     expect(f.writes).toEqual([batch.line, '\r', '\r']);
-    await f.prepare();
+    f.accepted(batch.line);
+    await f.settle();
     f.observed.write = data => {
       if (data === '\r') f.paint('reasoning/claude-answered');
       else f.line(data);
@@ -329,18 +340,19 @@ it.each(['while observing', 'when confirmation returns'])(
   });
 
 it('delivers a due schedule on an empty composer while mail has no confirmation', async () => {
-  const f = recordedSession();
-  await f.prepare();
+  // Grok allows the first idle Enter before echo. Its empty redraw alone
+  // leaves the mail waiting and releases the composer for a due schedule.
+  const f = recordedSession('grok', { cols: 128, rows: 24 });
+  const paint = (body = '') => f.bytes(frame('grok', 128, 'word', body));
+  paint();
+  await f.settle();
   const mail = recordedMailbox(f.session);
   mail.send();
-  f.observed.write = data => { if (data === '\r') f.paint('reasoning/claude-answered'); };
+  f.observed.write = data => { if (data === '\r') paint(); };
   await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
   expect(f.writes).toEqual([batch.line, '\r']);
   await f.settle();
-  f.observed.write = data => {
-    if (data === '\r') f.paint('reasoning/claude-answered');
-    else f.line(data);
-  };
+  f.observed.write = data => paint(data === '\r' ? '' : data);
   expect(await mail.due()).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r', 'scheduled reminder', '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');

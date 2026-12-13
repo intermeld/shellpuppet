@@ -22,13 +22,22 @@ if (acceptance) {
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 let draft = '';
+let submitted = '';
+function acceptDraft() {
+  if (draft) {
+    submitted = draft;
+    if (mode !== 'acceptance-no-signal' && draft.startsWith('[ShellPuppet]')) void get('inbox?markRead=false');
+  }
+  draft = '';
+}
 let paintTimer;
 let waited = false;
 let submits = 0;
 
-function paintDraft() {
-  process.stdout.write('\x1b[2J\x1b[H' + initialScreen + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m' : ''));
+function paintDraft(screen = initialScreen) {
+  const turn = submitted ? '\x1b7\x1b[7;1H\x1b[2K\x1b[48;2;55;55;55m❯ ' + submitted + '\x1b[0m\x1b8' : '';
+  process.stdout.write('\x1b[2J\x1b[H' + screen + turn + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
+    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h' : ''));
 }
 
 // The existence of these files signals completion to the other process.
@@ -37,16 +46,17 @@ function publish(file, value) {
   fs.renameSync(file + '.tmp', file);
 }
 
-async function readDuringPaste() {
+async function get(route) {
   const state = JSON.parse(fs.readFileSync(path.join(process.env.SHELLPUPPET_HOME, 'daemon.json'), 'utf8'));
-  const get = async route => {
-    const response = await fetch(`http://127.0.0.1:${state.port}/messages/${route}`, { headers: {
-      authorization: 'Bearer ' + state.token, 'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
-      'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
-    } });
-    if (!response.ok) throw new Error(route + ' returned ' + response.status);
-    return response.json();
-  };
+  const response = await fetch(`http://127.0.0.1:${state.port}/messages/${route}`, { headers: {
+    authorization: 'Bearer ' + state.token, 'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
+    'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
+  } });
+  if (!response.ok) throw new Error(route + ' returned ' + response.status);
+  return response.json();
+}
+
+async function readDuringPaste() {
   // The wait-only case leaves the mailbox as the wait returned it. The
   // consuming case also marks the entry read on daemons where a wait peeks.
   const wait = await get('wait?timeoutMs=0');
@@ -63,10 +73,9 @@ function acceptanceInput(data) {
   for (const char of data) {
     if (char === '\r') {
       submits++;
-      // The no-signal mode consumes the first paste silently and holds the next one in view.
-      const hold = mode === 'acceptance-sticky' || (noSignal && submits > 1);
+      const hold = mode === 'acceptance-sticky';
       const consume = !hold || fs.existsSync(inputFile + '.consume');
-      if (consume) draft = '';
+      if (consume) acceptDraft();
       fs.appendFileSync(inputFile + '.decisions', consume ? 'consume\n' : 'ignore\n');
     } else if (char === '\x15') draft = '';
     else draft += char;
@@ -76,8 +85,10 @@ function acceptanceInput(data) {
     void readDuringPaste().catch(error => publish(inputFile + '.wait', { error: String(error) }));
   }
   clearTimeout(paintTimer);
-  if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
-    process.stdout.write('\x1b[2J\x1b[H' + fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+  if (noSignal && !draft && data.includes('\r')) {
+    process.stdout.write('\x1b[2J\x1b[H');
+  } else if (mode === 'acceptance-slow-paint' && !draft && data.includes('\r')) {
+    paintDraft(fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
   } else if (draft && (mode === 'acceptance-slow-paint' || (noSignal && submits === 0))) {
     paintTimer = setTimeout(paintDraft, 1200);
   } else paintDraft();
@@ -95,19 +106,17 @@ process.stdin.on('data', (bytes) => {
   if (mode === 'withhold' || mode === 'delayed' || mode === 'editor') {
     for (const ch of bytes.toString()) {
       if (ch === '\r') {
-        if (mode !== 'withhold' || fs.existsSync(inputFile + '.accept')) draft = '';
+        if (mode !== 'withhold' || fs.existsSync(inputFile + '.accept')) acceptDraft();
       } else if (ch === '\x15') draft = '';
       else if (ch === '\x7f') draft = draft.slice(0, -1);
       else draft += ch;
     }
     if (mode === 'delayed') {
-      if (!draft) process.stdout.write('\x1b[2J\x1b[H' +
-        fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+      if (!draft) paintDraft(fs.readFileSync(path.join(here, 'reasoning', 'claude-thinking.ansi')));
+      else { clearTimeout(paintTimer); paintTimer = setTimeout(paintDraft, 300); }
       return;
     }
-    if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
-    else process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
-      '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    paintDraft();
     return;
   }
   if (mode !== 'ready' && mode !== 'queueing' && mode !== 'mouse-ready') return;
@@ -115,14 +124,14 @@ process.stdin.on('data', (bytes) => {
     ? bytes.toString().replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '') : bytes.toString();
   if (data === '') return;
   for (const ch of data) {
-    if (ch === '\r' || ch === '\x15') draft = '';
+    if (ch === '\r') acceptDraft();
+    else if (ch === '\x15') draft = '';
     else draft += ch;
   }
-  if (!draft) process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+  if (!draft) paintDraft();
   else if (mode === 'queueing') process.stdout.write('\x1b[31;1H\x1b[2K❯\u00a0' + draft);
   else {
-    process.stdout.write('\x1b[31;1H\x1b[J❯\u00a0' + draft + '\r\n' +
-      '\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    paintDraft();
   }
 });
 
@@ -130,14 +139,6 @@ let read = false;
 setInterval(async () => {
   if (read || !fs.existsSync(readSignal)) return;
   read = true;
-  const state = JSON.parse(fs.readFileSync(path.join(process.env.SHELLPUPPET_HOME, 'daemon.json'), 'utf8'));
   const limit = fs.readFileSync(readSignal, 'utf8') === 'read-one' ? '?limit=1' : '';
-  const response = await fetch(`http://127.0.0.1:${state.port}/messages/inbox${limit}`, {
-    headers: {
-      authorization: `Bearer ${state.token}`,
-      'x-shellpuppet-session': process.env.SHELLPUPPET_SESSION,
-      'x-shellpuppet-session-token': process.env.SHELLPUPPET_SESSION_TOKEN,
-    },
-  });
-  publish(`${readSignal}.result`, await response.json());
+  publish(`${readSignal}.result`, await get('inbox' + limit));
 }, 50).unref();

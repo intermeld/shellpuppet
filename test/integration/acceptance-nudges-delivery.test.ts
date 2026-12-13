@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { line, read, station } from './acceptance-nudges.js';
 
-it('1. submits once on an idle composer without waiting for a slow paste repaint', async () => {
+it('1. waits for the slow idle paste repaint and submits once', async () => {
   const s = await station('acceptance-slow-paint');
   await s.paint();
   const id = await s.accepted('idle');
@@ -10,16 +10,13 @@ it('1. submits once on an idle composer without waiting for a slow paste repaint
   await expect.poll(() => s.events().some(e => e.data.includes('\r'))).toBe(true);
   const events = s.events();
   const enter = events.find(e => e.data.includes('\r'))!;
-  // Claude's measured paste window is 150 ms. PTY reception may coalesce
-  // writes, so only an upper bound can be measured here. Even with 250 ms
-  // scheduling allowance this cannot pass by waiting for the 1200 ms repaint.
-  expect(enter.at - events[0]!.at, 'body to Enter at the PTY (ms)').toBeLessThanOrEqual(400);
+  expect(enter.at - events[0]!.at, 'body to Enter at the PTY (ms)').toBeGreaterThanOrEqual(1190);
   await expect.poll(() => s.state(id)).toBe('nudged');
   await s.scan(2200);
   expect(s.bytes()).toBe(body + '\r');
 });
 
-it('1. keeps mail waiting after an empty repaint, nudges again, and retries only Enter on the visible line', async () => {
+it('1. keeps mail waiting until the recipient reads its inbox with the terminal still blank', async () => {
   const s = await station('acceptance-no-signal', undefined, true);
   await s.paint();
   const id = await s.accepted('no submit signal');
@@ -29,18 +26,18 @@ it('1. keeps mail waiting after an empty repaint, nudges again, and retries only
   expect(await s.state(id)).toBe('waiting');
   await expect.poll(s.screen).not.toContain(body);
 
-  const retried = body + '\r' + body;
-  await expect.poll(s.afterScan(s.bytes), { timeout: 12_000 }).toContain(retried + '\r\r\r');
-  await expect.poll(s.screen, { timeout: 5000 }).toContain(body);
-  expect(await s.state(id)).toBe('waiting');
+  await s.scan();
+  expect(s.bytes()).toBe(body + '\r');
   expect(s.audits('nudge')).toHaveLength(0);
-
-  await s.consumeAfterIgnoredSubmits(3);
-  await expect.poll(s.afterScan(() => s.state(id)), { timeout: 12_000 }).toBe('nudged');
-  const recorded = s.bytes();
-  expect(recorded.slice(0, retried.length)).toBe(retried);
-  expect(recorded.slice(retried.length)).toMatch(/^\r{4,}$/u);
-  expect(s.audits('nudge')).toHaveLength(1);
+  const other = await s.request('/messages/inbox', { headers: s.sender });
+  expect(other.body['messages']).toEqual([]);
+  await s.scan();
+  expect(s.audits('nudge')).toHaveLength(0);
+  expect(await s.inbox()).toMatchObject({ messages: [{ id }] });
+  expect(await s.state(id)).toBe('read');
+  await expect.poll(s.afterScan(() => s.audits('nudge').length)).toBe(1);
+  expect(s.bytes()).toBe(body + '\r');
+  expect(s.audits('nudge')).toMatchObject([{ meta: { messageIds: [id] } }]);
 });
 
 it('2. finishes the line after an in-flight wait reads the mail, then delivers later mail (#297)', async () => {
@@ -51,9 +48,11 @@ it('2. finishes the line after an in-flight wait reads the mail, then delivers l
     wait: { message: { id: first, text: 'read during paste' } }, submits: 0,
   });
   expect(await s.state(first)).toBe('read');
+  expect(s.audits('nudge')).toHaveLength(0);
   const second = await s.accepted('next turn');
   await s.typed(line(first) + '\r' + line(second) + '\r');
   await expect.poll(() => s.state(second)).toBe('nudged');
+  expect(s.audits('nudge')).toMatchObject([{ meta: { messageIds: [second] } }]);
 });
 
 it.each([['clears', '\x15'], ['submits', '\r']])(

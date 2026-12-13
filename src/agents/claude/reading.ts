@@ -1,6 +1,7 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 
 const RULE = '^[─━]{10,}$';
+export const busyLine = /^[✻✽✶✢✳·*] \S+…/u;
 
 export const reading: AgentSignature = {
   // Claude Code 2.1.312, default view and the ctrl+o transcript: no
@@ -16,7 +17,7 @@ export const reading: AgentSignature = {
   typed: { text: '^❯[ \\xa0]\\S', word: { dim: false } },
   chrome: [{ text: RULE }, { text: '/effort\\s*$' }],
   frame: { text: RULE },
-  busy: [{ text: '^[✻✽✶✢✳·*] \\S+…' }],
+  busy: [{ text: busyLine.source }],
   turn: { text: '^❯ \\S' },
   answer: {
     start: { text: '^● ', lead: { fg: ['default', '#ffffff', '#000000'] } },

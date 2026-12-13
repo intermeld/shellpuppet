@@ -105,6 +105,15 @@ export interface StallSignature {
 /** A suggestion is replaceable text in a positively identified idle composer. */
 export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
 
+/** Visible queue markers, the subset attached to this line, and the current editor's acknowledgement. */
+export interface QueueTranscript {
+  markers: number;
+  matching: number;
+  atEditor: boolean;
+  /** Viewport rows from the first input row up to, but excluding, the bottom rule. */
+  editorRows?: { first: number; bottom: number };
+}
+
 /** A single edit and the length that its next repaint must reduce. */
 export type RetainedDraftEdit =
   | { key: '\x7f'; suffixLength: number }
@@ -130,7 +139,7 @@ export interface NudgeView {
   expectedDraft?: string;
   /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
   suggestionBeforePaste?: string | null;
-  /** Keep the busy editor's exact cursor check when its draft reaches an idle turn. */
+  /** Require an insertion point at the end of the expected mailbox draft. */
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */
   whenBusy?: 'skip' | 'queue';
@@ -205,8 +214,12 @@ export interface AgentModule {
     blocked?(view: NudgeView): boolean;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
-    /** Require the exact idle mailbox echo before the first submit key. */
-    requireIdleMailEcho?: boolean;
+    /** Evidence required before sending the first key to an idle mailbox composer. */
+    requireIdleMailEcho?: boolean | 'at-caret';
+    /** Idle Enter requires a recipient inbox read. A changed prompt can hold the draft for recovery. */
+    idleMailPrompt?(view: NudgeView): string | undefined;
+    /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
+    queueTranscript?(view: NudgeView, line: string): QueueTranscript;
     queueKey?: string;
     /** The queue key can leave its body in the idle composer when the turn finishes. */
     queueKeyMayRetainDraft?: boolean;

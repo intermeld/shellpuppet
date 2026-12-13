@@ -101,8 +101,23 @@ it('confirms a visibly cleared Hermes draft once during the Tab grace', async ()
   expect(f.session.hasUnconfirmedMail).toBe(false);
 });
 
+it('holds a silent idle Claude paste until the body paints at the caret', async () => {
+  const f = recordedSession('claude');
+  await f.prepare();
+  controlTime();
+  expect((await advance(f.deliver(), 1200)).outcome).toBe('wait');
+  expect((await advance(f.deliver(), 1200)).outcome).toBe('wait');
+  await advance(f.session.deliverMailNudge(null, Date.now), 5);
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  expect(f.writes).toEqual([batch.line]);
+
+  f.line(batch.line);
+  f.observed.write = data => { if (data === '\r') f.accepted(batch.line); };
+  expect(await advance(f.deliver(), 1200)).toMatchObject({ outcome: 'sent', ids: batch.ids });
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
 it.each([
-  ['claude', 'reasoning/claude-answered'],
   ['codex', 'reasoning/codex-answered'],
   ['hermes', 'hermes/welcome'],
 ] as const)('keeps the original bytes on silent idle %s delivery', async (agent, frame) => {

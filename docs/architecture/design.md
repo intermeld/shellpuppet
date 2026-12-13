@@ -492,9 +492,11 @@ message whom, and a clock.
   prompt. It releases the writer to the viewer, records the hold as
   `other-input-arrived`, and leaves the IDs waiting for the next eligible scan.
   Scheduled prompts and typed submissions yield to the viewer in the same way.
-  If a submit key was sent and the exact line remains, the
-  daemon retries its submit key and records `nudge-unconfirmed` once if the line
-  stays. Later scans can retry the key while the line remains untouched.
+  When a submit key leaves the exact line in place, the daemon records
+  `nudge-unconfirmed` once. An idle Claude Code attempt can retry Enter
+  within its input slot before that record. Later eligible scans can retry
+  the key while the same line remains untouched. A Claude Code attempt that
+  reaches a busy editor has the additional checks below.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
   daemon keeps checking a partial echo on later scans. It clears its exact
@@ -512,20 +514,61 @@ message whom, and a clock.
   record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
-  Claude Code can retain a queued body with an extra cursor row or a trailing
+  For both idle and busy Claude Code composers the daemon waits for the exact body and
+  its insertion point to paint before writing Enter. The visible terminal
+  cursor or a single reverse-video caret must be at the end of the last
+  editor row. A missing or ambiguous caret holds the key. Waiting for the
+  paint prevents the terminal delivering the unread body and Enter together,
+  which Claude Code can insert as a multiline paste.
+  An idle Enter keeps the guarded retry from #392. If the settle interval
+  ends with the exact line and end caret still visible, the same input slot
+  can send a second Enter. For 30 seconds after each idle Enter the
+  daemon accepts an authenticated inbox read by the recipient as a receipt
+  for the selected IDs returned by that read. Ordinary retries stop 30
+  seconds after the first key so a stuck editor cannot extend the wait
+  indefinitely. A checked recovery Enter opens a fresh window. A cleared
+  editor, a running turn and matching transcript rows can all appear before
+  the recipient has read its mail. A scheduled turn can temporarily hide
+  the draft. Its prompt leaves the original mail waiting so a later idle scan can retry
+  the restored line or recover its retained suffix without another arrival.
+  If the line stays hidden throughout recovery, a settled empty idle editor
+  after the ten-minute release can receive the still-waiting batch again.
+  During a running turn, Enter can enqueue the line while the editor still
+  shows its old contents. The daemon sends the key once in that input slot. A retry needs a
+  later scan and a fresh paint of the current input box. The renderer tracks
+  which rows were printed by output received after the preceding Enter's
+  300 ms settle interval. Reprinting identical text or the caret inside the
+  editor counts. Spinner, footer and transcript repaints only update their own
+  rows. The frame must still prove the exact body and insertion
+  point, with no receipt for that line and no increase in visible queue markers.
+  The same checks apply to the single idle retry of that busy Enter after expiry.
+  Claude Code can clear the observed draft or replace it with its queued
+  hint. To confirm from the hint, the daemon requires its recorded ink and
+  a new queue marker immediately below the complete echoed line. Only blank
+  rows, the running spinner and its optional effort row can separate the
+  marker from the upper editor rule. Both the visible marker count and the
+  count attached to this line must increase from the frame before Enter.
+  Claude Code can retain an idle or queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
+  When Claude Code hides the terminal cursor, its single reverse-video caret
+  locates the end of a mailbox draft. Recovery also checks that caret before
+  each edit. An ambiguous caret stops the clear.
   Backspace removes one proved suffix character. Each further edit requires a
   repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
   removes a visual row. Before another Ctrl+U, a later scan must see a new
   frame with the caret at the end of a strictly shorter, exact prefix of the
   original body. Any intervening PTY write after Backspace or Ctrl+U, including
   a viewer mouse report, stops further edits to that draft. Restored peer
-  nudges use the same checks. An empty repaint allows fresh delivery.
+  nudges use the same checks. An inbox read leaves recovery on the scan list
+  even when the last waiting message has gone. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
-  editor alone. Ten minutes after expiry, the next scan records `nudge-released`
-  and forgets the old attempt. Waiting messages keep their ordinary delivery
-  gates, including the occupied-composer hold and its five-minute audit repeat.
+  editor alone. Ten minutes after expiry, the next scan records `nudge-released`.
+  When the attempt started idle, later mail still checks the saved line, caret
+  and input revisions. Unproved ownership holds each waiting ID with the audit
+  reason `expired-line-ownership-unproved`. A later proved frame can resume
+  recovery. A person's input revokes the saved ownership even if they restore
+  the same text. Attempts that started busy return to ordinary delivery gates.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private

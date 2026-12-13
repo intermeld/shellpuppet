@@ -35,6 +35,12 @@ const { SerializeAddon } = serializeAddon;
 
 export const POWERSHELL_PROMPT = /^PS [^>]+>$/u;
 
+/** Pinned xterm 6.0.0 keeps the parsed print operation and backing rows on its core. */
+interface PrintCore {
+  buffer: { x: number; y: number; ybase: number; lines: { get(index: number): object | undefined } };
+  _inputHandler: { print: (this: PrintCore['_inputHandler'], data: Uint32Array, start: number, end: number) => void };
+}
+
 export interface RendererOptions {
   agent?: string;
   cols?: number;
@@ -105,6 +111,7 @@ export class ScreenRenderer {
   private readonly foregroundReflows: (() => void)[] = [];
   private pendingCount = 0;
   private windowsShellEcho?: WindowsShellEcho;
+  private readonly rowPaints = new WeakMap<object, number>();
   private closed = false;
   private disposal: Promise<void> | undefined;
   private width: number;
@@ -162,9 +169,62 @@ export class ScreenRenderer {
    * returned promise resolves once this chunk has been applied. Streaming
    * callers may ignore it, but anything about to read the screen must `flush()`.
    */
-  write(data: string): Promise<void> {
+  write(data: string, paintRevision?: number): Promise<void> {
     if (this.closed) return Promise.resolve();
-    return this.enqueue(data);
+    if (paintRevision === undefined) return this.enqueue(data);
+    // Put the observer around exactly these bytes, even if earlier output is
+    // still in xterm's queue or the parser splits a control sequence across writes.
+    let finish: (() => void) | undefined;
+    const begin = () => { finish = this.observePrintedRows(paintRevision); };
+    if (this.hasPendingWrites) void this.enqueue('', begin);
+    else begin();
+    return this.enqueue(data, () => finish?.());
+  }
+
+  private get printCore(): PrintCore | undefined {
+    return (this.term as unknown as { _core?: PrintCore })._core;
+  }
+
+  /** xterm's refresh range can include untouched rows between the spinner and
+   * cursor. Its print handler runs only for decoded text, including spaces. */
+  private observePrintedRows(revision: number): (() => void) | undefined {
+    const core = this.printCore;
+    const handler = core?._inputHandler;
+    if (!core || typeof handler?.print !== 'function' || typeof core.buffer?.lines?.get !== 'function') return;
+    const print = handler.print;
+    handler.print = (data, start, end) => {
+      const buffer = core.buffer;
+      const { x, y, ybase } = buffer;
+      const initial = buffer.lines.get(ybase + y);
+      print.call(handler, data, start, end);
+      if (start >= end) return;
+      const last = buffer.y;
+      // With wrapping disabled xterm can discard a wide glyph at the margin.
+      if (x >= this.term.cols - 1 && buffer.x === this.term.cols - 1 && !this.term.modes.wraparoundMode) return;
+      // Printing advances along consecutive rows. A pending wrap can skip the
+      // initial row. After a scroll only the final destination is certain.
+      let first = last;
+      if (y < last && ybase === buffer.ybase && initial === buffer.lines.get(ybase + y)) {
+        first = x >= this.term.cols - 1 ? y + 1 : y;
+      }
+      for (let i = first; i <= last; i++) {
+        const row = buffer.lines.get(buffer.ybase + i);
+        if (row) this.rowPaints.set(row, revision);
+      }
+    };
+    return () => { handler.print = print; };
+  }
+
+  /** Look up the current backing lines so a scroll cannot attribute a paint to
+   * the row that subsequently occupies the same viewport coordinates. */
+  regionPaintedAfter(first: number, bottom: number, revision: number): boolean {
+    const buffer = this.printCore?.buffer;
+    if (this.closed || typeof buffer?.lines?.get !== 'function') return false;
+    for (let y = first; y < bottom; y++) {
+      const row = buffer.lines.get(buffer.ybase + y);
+      if (row && (this.rowPaints.get(row) ?? 0) > revision) return true;
+    }
+    return false;
   }
 
   /** Include markers and resizes in the drain, not just PTY bytes. */

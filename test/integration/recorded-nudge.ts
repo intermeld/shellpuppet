@@ -6,6 +6,7 @@ import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { eventually } from './helpers.js';
+import { claudeTurn } from './nudge-frame.js';
 
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
 const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [187, 14], agy: [120, 34],
@@ -31,8 +32,15 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
     readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
+  // The recipient can call its inbox tool once the current PTY write returns.
+  const readInbox = (ids = batch.ids) => queueMicrotask(() => session.noteInboxRead(ids));
+  const accepted = (body: string, file = 'reasoning/claude-answered') => {
+    readInbox();
+    paint(file);
+    dataListener('\x1b7\x1b[7;1H\x1b[2K' + claudeTurn(body) + '\x1b8');
+  };
   const line = (draft: string) => dataListener('\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m');
+    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h');
   const deliver = () => session.deliverMailNudge(batch, () => session.lastChangeAt() + 2000);
   const expectSent = () => eventually(async () => {
     const result = await deliver();
@@ -49,7 +57,7 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
     paint(file);
     await settle();
   };
-  return { session, writes, observed, paint, line, deliver, expectSent, prepare, settle,
+  return { session, writes, observed, paint, accepted, readInbox, line, deliver, expectSent, prepare, settle,
     bytes: (data: string) => dataListener(data), exit: () => exitListener({ exitCode: 0 }) };
 }
 
@@ -71,9 +79,13 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
     scheduler.queue(session.id);
     return id;
   };
+  const peekInbox = () => queueMicrotask(() => {
+    const entries = mailbox.inbox(session.id, { markRead: false });
+    session.noteInboxRead(entries.map(entry => entry.id));
+  });
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
-  return { mailbox, audits, send, due, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
+  return { mailbox, audits, send, due, peekInbox, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
     get deliveryOutcomes() {
       return audits.filter(a => a.action === 'nudge' || a.action === 'nudge-unconfirmed' || a.action === 'nudge-aborted');
     } };

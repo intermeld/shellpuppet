@@ -15,8 +15,9 @@ async function deliver(agent: Module, cols: number, paint: Paint, line: string, 
   f.bytes(frame(agent, cols, paint, ''));
   await advance(f.settle());
   f.observed.write = data => {
+    if (agent === 'claude' && data === '\r') f.readInbox();
     const echo = data === line ? painted : data;
-    f.bytes(frame(agent, cols, paint, data === '\r' ? '' : echo));
+    f.bytes(frame(agent, cols, paint, data === '\r' ? '' : echo, data === '\r' ? painted : undefined));
   };
   const result = await advance(f.session.deliverMailNudge({ ids: ['m1'], line }, Date.now));
   const label = `${agent} ${cols} ${paint} ${JSON.stringify(painted)}`;

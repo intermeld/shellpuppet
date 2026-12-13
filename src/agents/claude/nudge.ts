@@ -1,8 +1,8 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import type { NudgeReadiness, NudgeView, RetainedDraftEdit } from '../types.js';
-import { reading } from './reading.js';
+import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
+import { busyLine, reading } from './reading.js';
 import { framedComposerVisible } from '../input.js';
 
 /** Claude Code draws the rules above and below its composer in this grey. */
@@ -28,10 +28,50 @@ const CLAUDE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypa
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
+const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
+const QUEUED_MARKER = '  ⎿  Queued · ctrl+x ctrl+s to send now';
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
+}
+
+/** A changed prompt can explain a hidden editor while we wait for an inbox read. */
+export function idleMailPrompt(view: NudgeView): string | undefined {
+  const bounds = editorBounds(view);
+  if (!bounds) return;
+  for (let row = bounds.first - 2; row >= 0; row--) {
+    if (view.rows[row]!.startsWith('❯ ')) return view.rows[row];
+  }
+}
+
+/** Claude echoes the submitted line immediately above its marker. Only turn status separates it from the editor. */
+export function queueTranscript(view: NudgeView, line: string): QueueTranscript {
+  const { rows, styled } = view;
+  const bounds = editorBounds(view);
+  const result = { markers: 0, matching: 0, atEditor: false, editorRows: bounds };
+  let echo = -1;
+  let lastMatch = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.startsWith('❯ ')) echo = i;
+    if (rows[i] !== QUEUED_MARKER) continue;
+    result.markers++;
+    if (styled && echo >= 0 && promptDraft(styled.slice(echo, i), line, { ...view, cursor: undefined }, echo, 2)) {
+      result.matching++;
+      lastMatch = i;
+    }
+    echo = -1;
+  }
+  if (lastMatch < 0) return result;
+  const hint = bounds && styled?.[bounds.first];
+  if (!bounds || hint?.text !== QUEUED_HINT || lastMatch >= bounds.first - 1) return result;
+  const status = rows.slice(lastMatch + 1, bounds.first - 1).filter(row => row.trim());
+  if (status.length < 1 || status.length > 2 || !busyLine.test(status[0]!) ||
+    (status.length === 2 && !/^\s*◐ \S+ · \/effort$/u.test(status[1]!))) return result;
+  const [caret, ...rest] = bodyStyles(hint);
+  result.atEditor = caret?.inverse === true && rest.length > 0 && rest.every(style => style.dim && !style.inverse) &&
+    readComposer(view, true) === 'queue';
+  return result;
 }
 
 function queueFooter(rows: readonly StyledLine[]): boolean {
@@ -39,24 +79,59 @@ function queueFooter(rows: readonly StyledLine[]): boolean {
     (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
 }
 
+function editorBounds(view: NudgeView) {
+  const { styled } = view;
+  if (!styled) return;
+  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
+  const top = styled[first - 1];
+  if (!top || !ruleInk(top) || !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text))) return;
+  const bottom = styled.findIndex((row, y) => y > first && /^─{10,}$/u.test(row.text) && ruleInk(row));
+  if (bottom < 0) return;
+  const footer = styled.slice(bottom + 1).filter(row => row.text.trim() !== '');
+  if (footer.length && !queueFooter(footer)) {
+    // The idle mode line can stand alone, or show just the background task count.
+    const status = footer.at(-1)!.text.trimEnd();
+    if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
+      (!CLAUDE_MODE_LINE.test(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
+  }
+  return { first, bottom };
+}
+
+/** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
+function editorCaret(view: NudgeView, first: number, bottom: number) {
+  if (!view.cursorHidden) return view.cursor;
+  if (!view.mailBodyUncontested) return;
+  let caret;
+  for (let y = first; y < bottom; y++) {
+    const row = view.untrimmedRow?.(y, true);
+    if (!row) return;
+    for (const span of row.spans) {
+      if (!span.inverse) continue;
+      if (caret || row.text.slice(span.from, span.to) !== ' ' || span.bold || span.dim || span.italic ||
+        span.underline || span.fg !== null || span.bg !== null) return;
+      caret = { y, x: stringWidth(row.text.slice(0, span.from)) };
+    }
+  }
+  return caret;
+}
+
 /** Backspace joins the final newline. Ctrl+U then kills one proved visual row per scan. */
 export function retainedDraft(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined {
-  const { styled, cursor } = view;
-  if (!cursor || !styled) return;
-  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
-  const last = cursor.y;
-  const top = styled[first - 1];
-  const bottom = styled[last + 1];
+  const { styled } = view;
+  const bounds = editorBounds(view);
+  if (!styled || !bounds) return;
+  const { first, bottom } = bounds;
+  const last = bottom - 1;
+  const cursor = editorCaret(view, first, bottom);
+  if (cursor?.y !== last) return;
   const tail = styled[last];
-  if (first < 0 || last < first || !top || !bottom || !tail || !ruleInk(top) || !ruleInk(bottom) ||
-    !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text)) || !/^─{10,}$/u.test(bottom.text)) return;
-  const footer = styled.slice(last + 2).filter(row => row.text.trim() !== '');
-  if (footer.length && !queueFooter(footer)) return;
+  if (!tail) return;
 
   // Remove at most one trailing invisible code point from the comparison.
   // An extra blank row counts only at the continuation gutter, with the whole
   // original body still independently proved above it at this viewport width.
-  const visible = tail.text.replace(/\p{Default_Ignorable_Code_Point}$/u, '');
+  // eslint-disable-next-line no-control-regex -- a retained control byte can occupy zero terminal cells.
+  const visible = tail.text.replace(/[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]$/u, '');
   const invisible = visible !== tail.text;
   const newline = last > first && cursor.x === 2 && (visible === '' || visible === '  ');
   const tailWidth = stringWidth(visible);
@@ -72,7 +147,7 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
     for (let at = line.indexOf(end); at >= 0; at = line.indexOf(end, at + 1)) {
       const length = at + end.length;
       if (length >= previous.bodyLength) break;
-      if (readiness({ ...view, expectedDraft: line.slice(0, length) }) === 'ready') {
+      if (readComposer({ ...view, cursor, expectedDraft: line.slice(0, length) }) === 'ready') {
         return { key: '\x15', bodyLength: length };
       }
     }
@@ -83,7 +158,7 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
   else if (invisible) body[last] = { ...tail, text: visible };
   const proof = { ...view, rows: body.map(row => row.text), styled: body, expectedDraft: line,
     cursor: newline ? undefined : cursor };
-  if (readiness(proof) !== 'ready') return;
+  if (readComposer(proof) !== 'ready') return;
   const suffixLength = Number(invisible) + Number(newline);
   if (!suffixLength) return { key: '\x15', bodyLength: line.length };
   if (!previous || suffixLength < previous.suffixLength) return { key: '\x7f', suffixLength };
@@ -101,9 +176,19 @@ export function activeUsageLimit(view: NudgeView): boolean {
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
+  if (view.expectedDraft && view.mailbox && view.requireDraftEnd) {
+    const bounds = editorBounds(view);
+    const cursor = bounds && editorCaret(view, bounds.first, bounds.bottom);
+    if (!bounds || !cursor || cursor.y !== bounds.bottom - 1 || cursor.x < stringWidth(view.rows[cursor.y]!)) return 'draft';
+    return readComposer({ ...view, cursor });
+  }
+  return readComposer(view);
+}
+
+function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
-    placeholderInk,
+    placeholderInk: line => line.text === QUEUED_HINT ? confirmingQueue : placeholderInk(line),
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
     anyHintInPlaceholderInk: true,
     // Enter during a running turn queues the line; the turn reads it at its next step.

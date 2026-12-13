@@ -30,7 +30,11 @@ describe.each(modules)('%s mailbox', agent => {
             f.session.writeBinary(Buffer.from(first)), f.session.write('next', { humanInput: true }),
           ]));
         }
-      } else if (data === '\x15' || data === '\r') paint('');
+      } else if (data === '\r') {
+        if (!interrupt && agent === 'claude') mail.peekInbox();
+        f.bytes(frame(agent, 128, 'word', '', batch.line));
+      }
+      else if (data === '\x15') paint('');
     };
     const firstScan = mail.tick();
     await vi.advanceTimersByTimeAsync(3000);
