@@ -490,9 +490,15 @@ After five minutes with mail waiting for the same input condition, a
 input box shows a ShellPuppet nudge line, press Enter to submit it if needed.
 You can also ask the session to read its inbox. The notice gives the session,
 hold age, waiting message count and reason. It can appear alongside a prompt
-or stall notice. Reading the notice does not start a reminder clock.
-Another notice becomes due after five minutes of a different input condition,
-or after the waiting mail is nudged or read and a new hold begins.
+or stall notice. Each recipient has one unread held-mail notice at a time.
+Further held sessions update the same entry. The summary shows up to eight
+sessions and counts any others. As holds clear, their rows disappear. When
+the last one clears, the unread entry is withdrawn.
+
+Reading the notice acknowledges holds that have already started. A hold
+starting or changing after that read can trigger a new notice once it has
+lasted five minutes. New notices for a recipient are at least five minutes
+apart. A new summary includes earlier holds that are still active.
 
 If the parent has ended or the session has no parent, the sender of the
 oldest waiting peer message receives the notice when it is another live

@@ -1,4 +1,4 @@
-import { MailboxError, MailboxByteLimitError, type HeldMail, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
+import { MailboxError, MailboxByteLimitError, type HeldMail, type HeldMailRow, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
 
 type Kind = PauseKind | 'transfer';
 export interface NoticeFields {
@@ -44,10 +44,29 @@ const holdReasons: Record<HeldMail['reason'], string> = {
   'recent-input': 'someone is using the input box',
 };
 
+const checkHeldMail = 'Check the session manually and submit the nudge if needed. Press Enter on a ShellPuppet nudge line or ask the session to read its inbox.';
+
 export function heldMailNoticeBody(fields: Pick<NoticeFields, 'id' | 'label' | 'cwd' | 'agent'>, hold: HeldMail): string {
   return ['Notice', ...noticeFields(fields), 'mail held ' + noticeAge(hold.ageMs),
     String(hold.count) + (hold.count === 1 ? ' message waiting' : ' messages waiting'), holdReasons[hold.reason],
-    'Check the session manually and submit the nudge if needed. Press Enter on a ShellPuppet nudge line or ask the session to read its inbox.'].join(' | ');
+    checkHeldMail].join(' | ');
+}
+
+export function heldMailSummary(rows: readonly HeldMailRow[], total: number, byteLimit: number): string {
+  const action = total === 1 ? checkHeldMail : checkHeldMail.replace('the session manually', 'each session manually');
+  const lines = rows.map(row => [field(row.id), field(row.name), 'mail held ' + noticeAge(row.ageMs),
+    String(row.count) + (row.count === 1 ? ' message waiting' : ' messages waiting'), holdReasons[row.reason]].join(' | '));
+  // A full inbox can still update its existing entry within the space it owns.
+  while (lines.length) {
+    const more = total - lines.length;
+    const text = ['Notice | Held mail', ...lines, ...(more ? ['and ' + String(more) + ' more'] : []), action].join('\n');
+    if (Buffer.byteLength(text) <= byteLimit) return text;
+    lines.pop();
+  }
+  const first = rows[0]!;
+  return [field(first.name), 'mail held ' + noticeAge(first.ageMs),
+    String(first.count) + ' waiting', holdReasons[first.reason], ...(total > 1 ? ['and ' + String(total - 1) + ' more'] : []),
+    'Check the session manually and submit the nudge if needed.'].join(' | ');
 }
 
 export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, recipient: string): string {

@@ -55,7 +55,7 @@ import { detectPrompt } from '../core/promptDetector.js';
 import { decisionForReport, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
-import { ParentNotices, heldMailNoticeBody, noticeBody } from './parentNotices.js';
+import { ParentNotices, heldMailNoticeBody, heldMailSummary, noticeBody } from './parentNotices.js';
 import { ParentTransfers } from './parentTransfers.js';
 import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
@@ -903,6 +903,7 @@ export class Daemon {
     }, () => this.sessionIds!.next());
     this.mailbox = new Mailbox({
       onHeldMail: (id, hold) => this.notifyHeldMail(id, hold),
+      onHeldMailDecision: (child, fields) => this.notices.auditDisposition(child, { ...fields, instance: this.instanceId }),
       monotonicNow: () => this.monotonic(),
       onWithdraw: ({ child, ...record }) => this.notices.auditMessage(record.messageId, child, {
         ...record, instance: this.instanceId, outcome: 'withdrawn',
@@ -3289,12 +3290,12 @@ export class Daemon {
     const body = heldMailNoticeBody({ id, label: child.label || null, cwd: child.cwd, agent: child.agent }, hold);
     const send = (recipient: ParticipantRef, route: 'live-parent' | 'oldest-sender') => {
       try {
-        this.mailbox.send(id, recipient.name, body, undefined, { recipient: recipient.id, notice: meta,
+        this.mailbox.sendHeldMail(id, recipient, body, { notice: meta, format: heldMailSummary,
           beforeInsert: time => {
             if (this.mailbox.claimExpired(recipient.id, time)) throw new MailboxError('unknown-name', 'The parent claim expired.');
           },
-          inserted: messageId => this.notices.auditMessage(messageId, id, { ...meta, ...fields, recipient: recipient.id,
-            outcome: 'accepted', reason: route, bytes: Buffer.byteLength(body) }),
+          inserted: (messageId, bytes) => this.notices.auditMessage(messageId, id, { ...meta, ...fields, recipient: recipient.id,
+            outcome: 'accepted', reason: route, bytes }),
         });
       } catch (error) {
         if (error instanceof MailboxError && error.code === 'unknown-name' && recipient.kind === 'claim' &&
