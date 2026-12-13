@@ -522,11 +522,14 @@ message whom, and a clock.
   which Claude Code can insert as a multiline paste.
   An idle Enter keeps the guarded retry from #392. If the settle interval
   ends with the exact line and end caret still visible, the same input slot
-  can send a second Enter. Confirmation requires a new user turn echoing
-  the complete submitted line above the editor, including its wrapped rows. The latest
-  user turn must match and the number of visible matches must increase from
-  the pre-key frame. A scheduled turn can temporarily hide the draft. Its
-  prompt leaves the original mail waiting so a later idle scan can retry
+  can send a second Enter. For 30 seconds after each idle Enter the
+  daemon accepts an authenticated inbox read by the recipient as a receipt
+  for the selected IDs returned by that read. Ordinary retries stop 30
+  seconds after the first key so a stuck editor cannot extend the wait
+  indefinitely. A checked recovery Enter opens a fresh window. A cleared
+  editor, a running turn and matching transcript rows can all appear before
+  the recipient has read its mail. A scheduled turn can temporarily hide
+  the draft. Its prompt leaves the original mail waiting so a later idle scan can retry
   the restored line or recover its retained suffix without another arrival.
   If the line stays hidden throughout recovery, a settled empty idle editor
   after the ten-minute release can receive the still-waiting batch again.
