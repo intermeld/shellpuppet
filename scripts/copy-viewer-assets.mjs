@@ -15,6 +15,7 @@ fs.mkdirSync(target, { recursive: true });
 for (const name of fs.readdirSync(source)) {
   fs.copyFileSync(path.join(source, name), path.join(target, name));
 }
+fs.copyFileSync(path.join(root, 'src', 'core', 'windowsReaderJob.cs'), path.join(root, 'dist', 'core', 'windowsReaderJob.cs'));
 // An incremental build must not package the retired runtime-compiled helper.
 for (const name of ['windowsLiveMetadata.cs', 'windowsLiveMetadata.js', 'windowsLiveMetadata.js.map',
   'windowsLiveMetadata.d.ts']) {

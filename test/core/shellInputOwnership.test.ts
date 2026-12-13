@@ -1,14 +1,48 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
+import { codex } from '../../src/agents/codex/index.js';
+import { queriedProcessImage, type powerShellInputOwner } from '../../src/core/powerShellInputOwner.js';
+import { acquireProcessNameReader } from '../../src/core/windowsProcessName.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 
 const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
 const sessions: Session[] = [];
 
-function terminal(agent: string, rows = 24, command = 'pwsh', platform: 'linux' | 'win32' = 'win32') {
+it.runIf(process.platform === 'win32')('shares the Windows image reader while keeping timed-out and cancelled requests separate', async () => {
+  const first = acquireProcessNameReader();
+  const second = acquireProcessNameReader();
+  const deadline = performance.now() + 10_000;
+  const image = basename(process.execPath).replace(/\.exe$/iu, '').toLowerCase();
+  try {
+    const abort = new AbortController();
+    const cancelled = first.read(process.pid, deadline, abort.signal);
+    abort.abort();
+    expect(await cancelled).toBeUndefined();
+    expect(await first.read(process.pid, performance.now() - 1)).toBeUndefined();
+    const [current, missing] = await Promise.all([first.read(process.pid, deadline), second.read(2147483647, deadline)]);
+    expect(current).toBe(image);
+    expect(missing).toBe('');
+    first.release();
+    expect(await first.read(process.pid, deadline)).toBeUndefined();
+    expect(await second.read(process.pid, deadline)).toBe(image);
+  } finally {
+    first.release();
+    second.release();
+  }
+}, 15_000);
+
+it('reads the complete image for the requested Windows console PID', () => {
+  const query = (row: string) => queriedProcessImage('USERNAME  SESSIONNAME  ID  PID  IMAGE\r\n' + row + '\r\n', 4056);
+  expect(query('>a user       console       1    4056  PWSH.EXE')).toBe('pwsh.exe');
+  expect(query('>a user       console       1    4056  other pwsh.exe')).toBe('other pwsh.exe');
+  expect(query('>a user       console       1    4080  pwsh.exe')).toBeUndefined();
+  expect(query('>a user       console       1    4056  other 4056 pwsh.exe')).toBeUndefined();
+});
+
+function terminal(agent: string | undefined, rows = 24, command = 'pwsh', platform: 'linux' | 'win32' = 'win32') {
   let output!: (value: string) => void;
   const writes: string[] = [];
   const pty = {
@@ -17,9 +51,11 @@ function terminal(agent: string, rows = 24, command = 'pwsh', platform: 'linux' 
     onExit() { return { dispose() {} }; },
     write(data: string) { writes.push(data); }, resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('s1', { command, agent, rows, cols: 80, shell: true }, { platform, spawn: () => pty });
+  const owner = vi.fn<typeof powerShellInputOwner>().mockResolvedValue(42);
+  const session = new Session('s1', { command, ...(agent ? { agent } : {}), rows, cols: 80, shell: true },
+    { platform, spawn: () => pty, powerShellInputOwner: owner });
   sessions.push(session);
-  return { session, writes, pty, output,
+  return { session, writes, pty, output, owner,
     paint: async (value: string) => { output(value); await session['renderer'].flush(); } };
 }
 
@@ -238,8 +274,27 @@ it('keeps an independently painted prompt after the shell echoes the body', asyn
   expect(f.writes).toEqual([body]);
 }, 10_000);
 
-it('waits for the rest of a wrapped shell echo before sending Enter', async () => {
-  const f = terminal('codex', 10);
+it('confirms ownership again when a resize restores the original dimensions', async () => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    args[6]?.();
+    await f.session.resize(80, 25);
+    await f.session.resize(80, 24);
+    return 42;
+  });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome: 'submitted' });
+  expect(f.owner).toHaveBeenCalledTimes(3);
+  expect(f.writes).toEqual(['example', '\r']);
+});
+
+it.each([
+  { rows: 11, outcome: 'submitted' },
+  { rows: 10, outcome: 'withheld' },
+])('waits for the full wrapped shell echo and reports $outcome in $rows rows', async ({ rows, outcome }) => {
+  const f = terminal('codex', rows);
   const body = 'echo ' + 'a'.repeat(780) + ' Press enter to continue';
   await f.paint('old output\r\nreview> ');
   const screensAtEnter: string[] = [];
@@ -252,9 +307,385 @@ it('waits for the rest of a wrapped shell echo before sending Enter', async () =
   await vi.waitFor(() => expect(f.session.getScreen()).toContain('a'.repeat(70)));
   await f.paint(body.slice(320));
   const result = await submitting;
-  expect(submitOutcome(result, true)).toEqual({ outcome: 'submitted' });
-  expect(screensAtEnter).toEqual([expect.stringContaining(' Press enter to continue')]);
-  expect(f.writes).toEqual([body, '\r']);
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(screensAtEnter).toEqual(outcome === 'submitted' ? [expect.stringContaining(' Press enter to continue')] : []);
+  expect(f.writes).toEqual(outcome === 'submitted' ? [body, '\r'] : [body]);
+}, 10_000);
+
+it.each([
+  ['short command', 'D:\\Temp\\rp', 'short'],
+  ['wrapped command', 'D:\\Temp\\rp', 'x'.repeat(134)],
+  ['wrapped prompt', 'D:\\Temp\\' + 'long-folder-'.repeat(7), 'short'],
+])('submits a %s at the default PowerShell prompt', async (_, cwd, value) => {
+  const f = terminal('codex');
+  const prompt = 'PS ' + cwd + '> ';
+  const body = "Write-Output '" + value + "'";
+  const paintedPrompt = '\x1b[?25l\x1b[2J\x1b[m\x1b[H' + prompt.trimEnd() + '\x1b[1C\x1b[?25h';
+  // ConPTY enables its modes before drawing anything. A wrapped prompt also
+  // needs a valid anchor when the client arrives after the first paint.
+  await f.paint('\x1b[?9001h\x1b[?1004h');
+  if (prompt.length > 80) await f.paint(paintedPrompt);
+  // PSReadLine repaints from the prompt's '>' when it recolours a string.
+  const marker = prompt.length - 2;
+  const repaint = `\x1b[${Math.floor(marker / 80) + 1};${marker % 80 + 1}H> \x1b[93mWrite-Output \x1b[36m`;
+  const atBody: string[] = [];
+  const atEnter: string[] = [];
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) {
+      atBody.push(f.session.getScreen().replaceAll('\n', '').trimEnd());
+      f.output(repaint + "'" + value + '\x1b[?25h');
+    } else if (data === '\r') atEnter.push(f.session.getScreen().replaceAll('\n', ''));
+  });
+  const submitting = f.session.writeWithResult(body, { submitMode: 'on' });
+  if (prompt.length <= 80) {
+    await new Promise(resolve => setImmediate(resolve));
+    await f.paint(paintedPrompt);
+  }
+  await vi.waitFor(() => expect(f.writes).toContain(body));
+  await f.paint('\x1b[m' + repaint + "'" + value + "'\x1b[?25h");
+  const result = await submitting;
+  expect({ atBody, atEnter, writes: f.writes, outcome: submitOutcome(result, true) }).toEqual({
+    atBody: [prompt.trimEnd()], atEnter: [prompt + body], writes: [body, '\r'], outcome: { outcome: 'submitted' },
+  });
+}, 10_000);
+
+it.each([false, true])('withholds Enter on a wrapped line without a PowerShell input owner, first paint %s', async firstPaint => {
+  const f = terminal('codex');
+  f.owner.mockResolvedValue(undefined);
+  const prompt = 'PS D:\\' + 'directory\\'.repeat(9) + '> ';
+  const command = 'example';
+  await f.paint(firstPaint ? '\x1b[?9001h\x1b[?1004h' : prompt);
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  const submitting = f.session.writeWithResult(command, { submitMode: 'on' });
+  if (firstPaint) {
+    await new Promise(resolve => setImmediate(resolve));
+    await f.paint(prompt);
+  }
+  expect(submitOutcome(await submitting, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual([command]);
+}, 10_000);
+
+it('requires the same PowerShell console owner when the exact shell echo is complete', async () => {
+  const f = terminal('codex');
+  f.owner.mockResolvedValueOnce(42).mockResolvedValueOnce(undefined);
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it('checks the foreground process for a default PowerShell prompt on Unix', async () => {
+  const f = terminal('codex', 24, 'pwsh', 'linux');
+  f.pty.process = '/opt/foreground-app';
+  await f.paint('PS /tmp/work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it('hands a plain-text submit to the ruled Codex box during PowerShell startup', async () => {
+  const f = terminal('codex');
+  const rule = '\x1b[38;2;128;128;128m' + '─'.repeat(80) + '\x1b[0m';
+  const box = (body: string) => clear + rule + '\x1b[1m›\x1b[0m ' + body + '\r\n' + rule +
+    '\x1b[4;1H  GPT-6.2-Sol default · D:\\scratch\x1b[2;' + (body.length + 3) + 'H';
+  await f.paint('PowerShell startup');
+  vi.spyOn(f.session, 'pauseSubmit').mockImplementationOnce(() => f.paint(box('')));
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    f.output(box(data === '\r' ? '' : data));
+  });
+  await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(f.writes).toEqual(['example', '\r']);
+  expect(f.owner).not.toHaveBeenCalled();
+}, 10_000);
+
+it.each([
+  { body: 'example', outcome: 'withheld' },
+  { body: '  /model', outcome: 'submitted' },
+])('rechecks box eligibility for "$body" during the final PowerShell owner lookup', async ({ body, outcome }) => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  // Keep the real anchored echo complete and vary only the independent box detector.
+  const box = vi.spyOn(codex.input!.submit!, 'boxVisible').mockReturnValue(false);
+  vi.spyOn(f.pty, 'write').mockImplementation(data => { f.writes.push(data); f.output(data); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    await f.paint('\x1b]0;new title\x07');
+    box.mockReturnValue(true);
+    args[6]?.();
+    return 42;
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(f.writes).toEqual(outcome === 'submitted' ? [body, '\r'] : [body]);
+  if (body.trimStart().startsWith('/')) expect(box).not.toHaveBeenCalled();
+}, 10_000);
+
+it('checks the current frame again after confirming the PowerShell console owner', async () => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async () => { await f.paint('\r\nordinary output'); return 42; });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual(['example']);
+}, 10_000);
+
+it.each([
+  { layout: 'narrower columns', prompt: 'PS D:\\work> ', body: 'x'.repeat(50), cols: 40, rows: 24 },
+  { layout: 'a clipped prompt head', prompt: 'PS D:\\' + 'directory\\'.repeat(9) + '> ', body: 'example', cols: 80, rows: 1 },
+])('withholds Enter after a resize to $layout during console confirmation', async ({ prompt, body, cols, rows }) => {
+  const f = terminal('codex');
+  await f.paint(prompt);
+  const echo = f.session['renderer'].trackInputEcho(body, true);
+  expect(echo?.read()).toBe('partial');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    args[6]?.();
+    await f.session.resize(cols, rows);
+    return 42;
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect.soft(echo?.read()).toBe('changed');
+  expect.soft(submitOutcome(result, true)).toMatchObject({ outcome: 'withheld' });
+  expect(f.writes).toEqual([body]);
+}, 10_000);
+
+it.each([
+  ['title before the snapshot', '\x1b]0;profile title\x07', true, 'submitted'],
+  ['different line before the snapshot', '\r\nordinary output', true, 'withheld'],
+  ['title after the snapshot', '\x1b]0;profile title\x07', false, 'withheld'],
+] as const)('requires an exact current frame and console membership for a %s', async (_case, repaint, before, outcome) => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  f.owner.mockResolvedValueOnce(42).mockImplementationOnce(async (...args) => {
+    const beforeSnapshot = args[6];
+    if (!before) beforeSnapshot?.();
+    await f.paint(repaint);
+    if (before) beforeSnapshot?.();
+    return 42;
+  }).mockResolvedValue(undefined);
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(f.writes).toEqual(outcome === 'submitted' ? ['example', '\r'] : ['example']);
+}, 10_000);
+
+it.each([
+  ['cmd', 'C:\\work> ', 'codex', 'submitted'],
+  ['bash', 'user@host:~/work$ ', 'codex', 'submitted'],
+  ['pwsh', 'PS D:\\work> ', undefined, 'unconfirmed'],
+] as const)('preserves explicit submit at the %s control prompt', async (command, prompt, agent, outcome) => {
+  const f = terminal(agent, 24, command);
+  await f.paint(prompt);
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toMatchObject({ outcome });
+  expect(f.writes).toEqual(['example', '\r']);
+  expect(f.owner).not.toHaveBeenCalled();
+});
+
+it.each(['before the body', 'before Enter'])('lets viewer input interrupt the console-owner check %s', async when => {
+  const f = terminal('codex');
+  let entered!: () => void;
+  let release!: (owner: number) => void;
+  const checking = new Promise<void>(resolve => { entered = resolve; });
+  if (when === 'before Enter') f.owner.mockResolvedValueOnce(42);
+  f.owner.mockImplementationOnce(() => { entered(); return new Promise(resolve => { release = resolve; }); });
+  await f.paint('PS D:\\work> ');
+  vi.spyOn(f.pty, 'write').mockImplementation(value => { f.writes.push(value); f.output(value); });
+  const submit = f.session.writeWithResult('example', { submitMode: 'on' });
+  await checking;
+  const keys = ['\x1b', '\x03', 'person text'];
+  try {
+    await Promise.all(keys.map(key => f.session.write(key, { humanInput: true })));
+    expect(f.writes).toEqual(when === 'before Enter' ? ['example', ...keys] : keys);
+  } finally { release(42); }
+  expect(submitOutcome(await submit, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+});
+
+it('waits through a profile banner for the PowerShell prompt before writing the body', async () => {
+  const f = terminal('codex');
+  await f.paint('\x1b[?9001h\x1b[?1004h');
+  const command = "Write-Output 'short'";
+  const screens: string[] = [];
+  vi.spyOn(f.pty, 'write').mockImplementation(value => {
+    f.writes.push(value);
+    if (value === command) {
+      screens.push(f.session.getScreen());
+      f.output("\x1b[93mWrite-Output \x1b[36m'short'");
+    }
+  });
+  const submitting = f.session.writeWithResult(command, { submitMode: 'on' });
+  await f.paint('Welcome to this shell\r\n');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  await f.paint('PS D:\\work>\x1b[1C');
+  expect(submitOutcome(await submitting, true)).toEqual({ outcome: 'submitted' });
+  expect(screens).toEqual(['Welcome to this shell\nPS D:\\work>']);
+  expect(f.writes).toEqual([command, '\r']);
+}, 10_000);
+
+it('yields to viewer text, Escape and Ctrl+C while waiting beyond a PowerShell banner', async () => {
+  const f = terminal('codex');
+  await f.paint('Welcome to this shell\r\n');
+  const submitting = f.session.writeWithResult('example', { submitMode: 'on' });
+  await new Promise(resolve => setImmediate(resolve));
+  const keys = ['person text', '\x1b', '\x03'].map(key => f.session.write(key, { humanInput: true }));
+  await Promise.all(keys);
+  await f.paint('PS D:\\Temp\\rp> ');
+  const result = await submitting;
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
+  expect(f.writes).toEqual(['person text', '\x1b', '\x03']);
+});
+
+it('bounds a banner without an input prompt', async () => {
+  const f = terminal('codex');
+  await f.paint('Welcome to this shell\r\n');
+  const started = performance.now();
+  const result = await f.session.writeWithResult('example', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(performance.now() - started).toBeLessThan(3_500);
+  expect(f.writes).toEqual(['example']);
+  expect(f.owner).not.toHaveBeenCalled();
+}, 5_000);
+
+it('rejects a clipped prompt head and ordinary text below a wrapped prompt', async () => {
+  const prompt = 'PS D:\\' + 'directory\\'.repeat(9) + '> ';
+  const clipped = terminal('codex', 1);
+  await clipped.paint(prompt);
+  expect(clipped.session['renderer'].trackInputEcho('example', true)).toBeUndefined();
+  const f = terminal('codex');
+  await f.paint(prompt);
+  const echo = f.session['renderer'].trackInputEcho('example', true)!;
+  await f.paint('example\r\nordinary');
+  expect(echo.read()).toBe('changed');
+});
+
+it.each(['example', 'example extra'])('waits for a dim italic PowerShell prediction of %s', async prediction => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\work> ');
+  const echo = f.session['renderer'].trackInputEcho('example', true)!;
+  await f.paint('\x1b[2;3m' + prediction);
+  expect(echo.read()).toBe('suggestion');
+});
+
+it('requires the head of a wrapped PowerShell prompt to stay intact', async () => {
+  const f = terminal('codex');
+  const renderer = f.session['renderer'];
+  const path = 'D:\\' + 'directory\\'.repeat(9);
+  await f.paint(path + '> ');
+  expect(renderer.trackInputEcho('example', true)).toBeUndefined();
+  await f.paint(clear + 'PS ' + path + '> ');
+  const echo = renderer.trackInputEcho('example', true)!;
+  await f.paint('example\x1b[s\x1b[HXX\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+const marginPrompt = 'PS D:\\' + 'p'.repeat(152) + '> ';
+const marginBody = "Write-Output 'wrapped prompt'";
+const marginRedraw = '\x1b[2;78H> \x1b[93mWrite-Output \x1b[36m\'wrapped prompt\'\x1b[?25h';
+
+it('submits the captured right-margin PowerShell redraw after the provisional first letter', async () => {
+  const f = terminal('codex');
+  await f.paint(marginPrompt);
+  expect(f.session['renderer'].cursor).toEqual({ x: 80, y: 1 });
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === marginBody) f.output('\x1b[?25l\x1b[93m\x1b[2;80HW\x1b[?25h');
+  });
+  const submit = f.session.writeWithResult(marginBody, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session.getScreen()).toContain('>W'));
+  expect(f.writes).toEqual([marginBody]);
+  await f.paint('\x1b[?25l\x1b[m' + marginRedraw);
+  expect(submitOutcome(await submit, true)).toEqual({ outcome: 'submitted' });
+  expect(f.owner).toHaveBeenCalledTimes(2);
+  expect(f.writes).toEqual([marginBody, '\r']);
+}, 10_000);
+
+it('requires a witnessed right-margin PowerShell redraw, exact input and an intact prompt head', async () => {
+  const f = terminal('codex');
+  await f.paint(marginPrompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  // Relative motion paints the same text without the native addressed delimiter.
+  await f.paint('\r\x1b[77C' + marginRedraw.slice('\x1b[2;78H'.length));
+  expect(echo.read()).toBe('changed');
+  await f.paint('\x1b[2;78H');
+  expect(echo.read()).toBe('partial');
+  await f.paint(marginRedraw.slice('\x1b[2;78H'.length));
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[D');
+  expect(echo.read()).not.toBe('complete');
+  await f.paint(marginRedraw.replace("'wrapped prompt'", "\x1b[2;3m'wrapped prompt'"));
+  expect(echo.read()).toBe('suggestion');
+  await f.paint(marginRedraw + '\x1b[s\x1b[HXX\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('recognises a PowerShell redraw one row below the intact anchored prompt', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\work> ';
+  await f.paint('x'.repeat(80) + '\r\n' + prompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  await f.paint('W\x1b[3;' + (prompt.length - 1) + 'H> \x1b[93m' + marginBody);
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[s\x1b[2;' + (prompt.length + 1) + 'HZ\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('rejects a copied PowerShell input row without a preceding right-margin newline', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\work> ';
+  await f.paint('ordinary output\r\n' + prompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  await f.paint('W\x1b[3;' + (prompt.length - 1) + 'H> \x1b[93m' + marginBody);
+  expect(echo.read()).toBe('changed');
+});
+
+it('waits for a wrapped PowerShell history suggestion and its erasure', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\' + 'p'.repeat(106) + '> ';
+  await f.paint(prompt);
+  const echo = f.session['renderer'].trackInputEcho("Write-Output 'short'", true)!;
+  // The suggestion occupies two rows below the caret. ConPTY then paints
+  // spaces across its previous extent and restores the final input caret.
+  await f.paint("\x1b[93mWrite-Output\x1b[2;3m '" + 'x'.repeat(134) + "'\x1b[2;47H");
+  expect(echo.read()).toBe('suggestion');
+  const repaint = '\x1b[m\x1b[2;33H> \x1b[93mWrite-Output \x1b[36m';
+  await f.paint(repaint + "'sho\x1b[2;3mrt'\x1b[m" + ' '.repeat(106) + '\r\n\x1b[23X\x1b[23C');
+  expect(echo.read()).toBe('suggestion');
+  await f.paint(repaint + "'short'");
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[s\x1b[3;1Hmenu\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('waits for the caret to return after PowerShell clears a prediction below a short prompt', async () => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\Temp\\rp>\x1b[1C');
+  const echo = f.session['renderer'].trackInputEcho("Write-Output 'short'", true)!;
+  await f.paint("\x1b[93mWrite-Output \x1b[97;2;3m'" + 'x'.repeat(150) + "'\x1b[1;29H");
+  expect(echo.read()).toBe('suggestion');
+  // A partial erasure leaves the prediction only on the wrapped rows.
+  await f.paint("\x1b[m\x1b[91m\x1b[1;14H> \x1b[93mWrite-Output \x1b[36m's" + ' '.repeat(50) +
+    '\x1b[97;2;3m' + 'x'.repeat(99) + "'");
+  expect(echo.read()).toBe('suggestion');
+  // PSReadLine fills the rest of the first row in the string colour and
+  // the second row in the default colour before erasing the last 20 cells.
+  await f.paint("\x1b[m\x1b[1;14H> \x1b[93mWrite-Output \x1b[36m'short'" + ' '.repeat(45) +
+    '\x1b[m' + ' '.repeat(80) + '\r\n\x1b[20X\x1b[20C');
+  expect(f.session['renderer'].cursor).toEqual({ x: 20, y: 2 });
+  expect(echo.read()).toBe('partial');
+  await f.paint('\x1b[1;36H');
+  expect(echo.read()).toBe('complete');
+  // ConPTY can also erase with CRLF, removing the soft-wrap markers.
+  await f.paint('\x1b[m\r\n' + ' '.repeat(80) + '\r\n\x1b[20X\x1b[1;36H');
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[2;1H\x1b[7m \x1b[m\x1b[1;36H');
+  expect(echo.read()).toBe('changed');
+  await f.paint('\x1b[2;1Hmenu\x1b[1;36H');
+  expect(echo.read()).toBe('changed');
 });
 
 it('withholds Enter when only a prefix ever echoes at the shell caret', async () => {
