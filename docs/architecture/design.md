@@ -581,13 +581,17 @@ message whom, and a clock.
   interval, a retry requires the exact line and end caret in an editor
   repainted since that Enter. An immediate editor repaint can supply this
   evidence for the same input slot. A silent terminal or output confined to
-  other rows leaves the attempt waiting. For 30 seconds after each idle Enter the
-  daemon accepts an authenticated inbox read by the recipient as a receipt
-  for the selected IDs returned by that read. Ordinary retries stop 30
-  seconds after the first key so a stuck editor cannot extend the wait
-  indefinitely. A checked recovery Enter opens a fresh window. A cleared
-  editor, a running turn and matching transcript rows can all appear before
-  the recipient has read its mail. A scheduled turn can temporarily hide
+  other rows leaves the attempt waiting. An authenticated inbox read by the
+  recipient confirms the selected IDs returned by that read. After 30 seconds
+  a delivery scan can expire the idle Enter. If the drained frame shows a
+  running turn with an empty editor, the scan keeps the submitted IDs pending
+  without recording a hold against them. Once the editor returns to idle,
+  the next scan applies the original 30-second deadline. Each Enter has a
+  three-minute upper limit, including on a terminal that keeps showing a
+  running turn. A read after expiry immediately releases the old line for
+  cleanup and allows selection of the remaining waiting IDs. Ordinary retries
+  stop 30 seconds after the first key. A checked recovery Enter opens a fresh
+  read window. A scheduled turn can temporarily hide
   the draft. Its prompt leaves the original mail waiting so a later idle scan can retry
   the restored line or recover its retained suffix without another arrival.
   If the line stays hidden throughout recovery, a settled empty idle editor
