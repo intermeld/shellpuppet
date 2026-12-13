@@ -207,6 +207,8 @@ export interface AgentModule {
     waitAfterPersonInput?: boolean;
     /** Require the exact idle mailbox echo before the first submit key. */
     requireIdleMailEcho?: boolean;
+    /** Wait for the busy editor to consume the body before sending its queue key. */
+    requireQueuedMailEcho?: boolean;
     queueKey?: string;
     /** The queue key can leave its body in the idle composer when the turn finishes. */
     queueKeyMayRetainDraft?: boolean;

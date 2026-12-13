@@ -28,10 +28,21 @@ const CLAUDE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypa
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
+const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
+}
+
+/** A running turn shows the receipt above its editor and draws a caret over the first letter of its hint. */
+export function confirmQueued(view: NudgeView): boolean {
+  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
+  const hint = view.styled?.[first];
+  if (hint?.text !== QUEUED_HINT || !view.rows.slice(0, first).includes('  ⎿  Queued · ctrl+x ctrl+s to send now')) return false;
+  const [caret, ...rest] = bodyStyles(hint);
+  if (!caret?.inverse || !rest.length || !rest.every(style => style.dim && !style.inverse)) return false;
+  return readiness(view, true) === 'queue';
 }
 
 function queueFooter(rows: readonly StyledLine[]): boolean {
@@ -39,17 +50,38 @@ function queueFooter(rows: readonly StyledLine[]): boolean {
     (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
 }
 
+/** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
+function editorCaret(view: NudgeView, first: number, bottom: number) {
+  if (!view.cursorHidden) return view.cursor;
+  if (!view.mailBodyUncontested) return;
+  let caret;
+  for (let y = first; y < bottom; y++) {
+    const row = view.untrimmedRow?.(y, true);
+    if (!row) return;
+    for (const span of row.spans) {
+      if (!span.inverse) continue;
+      if (caret || row.text.slice(span.from, span.to) !== ' ' || span.bold || span.dim || span.italic ||
+        span.underline || span.fg !== null || span.bg !== null) return;
+      caret = { y, x: stringWidth(row.text.slice(0, span.from)) };
+    }
+  }
+  return caret;
+}
+
 /** Backspace joins the final newline. Ctrl+U then kills one proved visual row per scan. */
 export function retainedDraft(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined {
-  const { styled, cursor } = view;
-  if (!cursor || !styled) return;
+  const { styled } = view;
+  if (!styled) return;
   const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
-  const last = cursor.y;
   const top = styled[first - 1];
-  const bottom = styled[last + 1];
+  if (!top || !ruleInk(top) || !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text))) return;
+  const bottom = styled.findIndex((row, y) => y > first && /^─{10,}$/u.test(row.text) && ruleInk(row));
+  if (bottom < 0) return;
+  const last = bottom - 1;
+  const cursor = editorCaret(view, first, bottom);
+  if (cursor?.y !== last) return;
   const tail = styled[last];
-  if (first < 0 || last < first || !top || !bottom || !tail || !ruleInk(top) || !ruleInk(bottom) ||
-    !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text)) || !/^─{10,}$/u.test(bottom.text)) return;
+  if (!tail) return;
   const footer = styled.slice(last + 2).filter(row => row.text.trim() !== '');
   if (footer.length && !queueFooter(footer)) return;
 
@@ -72,7 +104,7 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
     for (let at = line.indexOf(end); at >= 0; at = line.indexOf(end, at + 1)) {
       const length = at + end.length;
       if (length >= previous.bodyLength) break;
-      if (readiness({ ...view, expectedDraft: line.slice(0, length) }) === 'ready') {
+      if (readiness({ ...view, cursor, expectedDraft: line.slice(0, length) }) === 'ready') {
         return { key: '\x15', bodyLength: length };
       }
     }
@@ -100,10 +132,10 @@ export function activeUsageLimit(view: NudgeView): boolean {
   return editor >= 0 && view.rows.slice(editor + 1).some(row => /^\s*Usage limit reached\b/u.test(row));
 }
 
-export function readiness(view: NudgeView): NudgeReadiness {
+export function readiness(view: NudgeView, confirmingQueue = false): NudgeReadiness {
   return readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
-    placeholderInk,
+    placeholderInk: confirmingQueue ? line => line.text === QUEUED_HINT || placeholderInk(line) : placeholderInk,
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
     anyHintInPlaceholderInk: true,
     // Enter during a running turn queues the line; the turn reads it at its next step.
