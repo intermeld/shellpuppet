@@ -71,6 +71,22 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
 
 const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
 
+it.each([0, 1])('compares a wrapped line at its painted insertion point with %i extra spaces', async extra => {
+  const cols = 80;
+  const f = await station(cols);
+  const rows = wordRows(reviewed.line, cols);
+  const y = 1 + rows.length;
+  const x = 3 + rows.at(-1)!.length;
+  f.observed.write = data => {
+    if (data === '\r') f.bytes(frame(cols, ['']));
+    else f.bytes(frame(cols, rows) + `\x1b[${y};${x + extra}H\x1b[7m \x1b[0m\x1b[?25l` +
+      `\x1b[${y};${x + (extra ? 0 : 1)}H`);
+  };
+  const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  expect(result.outcome).toBe(extra ? 'wait' : 'sent');
+  expect(f.writes).toEqual(extra ? [reviewed.line] : [reviewed.line, '\r']);
+});
+
 it('waits for the queued body to paint before writing Enter to Claude Code', async () => {
   const cols = 112;
   const f = recordedSession('claude', { cols, rows: 26 });

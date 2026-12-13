@@ -518,8 +518,9 @@ message whom, and a clock.
   Claude Code can retain a queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
-  When Claude Code hides the terminal cursor, recovery checks its single
-  reverse-video caret in the editor. An ambiguous caret stops the clear.
+  When Claude Code hides the terminal cursor, its single reverse-video caret
+  locates the end of a mailbox draft. Recovery also checks that caret before
+  each edit. An ambiguous caret stops the clear.
   Backspace removes one proved suffix character. Each further edit requires a
   repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
   removes a visual row. Before another Ctrl+U, a later scan must see a new

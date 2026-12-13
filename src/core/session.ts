@@ -1836,6 +1836,11 @@ export class Session implements WaitTarget {
       }
       else {
         this.markStaleMail(owned, true);
+        if (owned.cancelled && !owned.current && owned.lastKey?.output === this.outputVersion) {
+          // A peer read can finish the batch before its Enter reaches the
+          // editor. The frame from before that key cannot authorise a clear.
+          return { outcome: 'wait', reason: 'expired-line' };
+        }
         const retained = (owned.startedQueued || owned.cancelled?.restored) && owned.lastKey !== undefined &&
           this.agentModule.nudge.retainedDraft !== undefined;
         const composer = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
@@ -2050,9 +2055,7 @@ export class Session implements WaitTarget {
   }
 
   private cancelStaleMail(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
-    // An inbox read during the paste can still finish the first submit. Once
-    // that key has been sent, a finished peer batch needs no second Enter.
-    this.markStaleMail(attempt, attempt.lastKey !== undefined && composer.exact);
+    this.markStaleMail(attempt, false);
     const cancelled = attempt.cancelled;
     if (!cancelled) return false;
     const output = this.outputVersion;
@@ -2192,6 +2195,12 @@ export class Session implements WaitTarget {
       }
       if (attempt.lastKey) {
         if (!before.exact) return 'wait';
+        // A peer inbox read can precede the first Enter. Finish observing
+        // that key normally and move to cleanup only when a retry is due.
+        if (attempt.finished?.()) {
+          this.expireMail('stale-line');
+          return 'wait';
+        }
         // A different turn can start over the still-visible draft after an
         // idle Enter. A retry must not enrol that draft in the new turn.
         if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
