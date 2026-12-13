@@ -520,7 +520,18 @@ message whom, and a clock.
   editor row. A missing or ambiguous caret holds the key. Waiting for the
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
-  For a busy Enter, the daemon sends the key once in that input slot. A retry needs a
+  An idle Enter keeps the guarded retry from #392. If the settle interval
+  ends with the exact line and end caret still visible, the same input slot
+  can send a second Enter. Confirmation requires a new user turn echoing
+  the complete submitted line above the editor, including its wrapped rows. The latest
+  user turn must match and the number of visible matches must increase from
+  the pre-key frame. A scheduled turn can temporarily hide the draft. Its
+  prompt leaves the original mail waiting so a later idle scan can retry
+  the restored line or recover its retained suffix without another arrival.
+  If the line stays hidden throughout recovery, a settled empty idle editor
+  after the ten-minute release can receive the still-waiting batch again.
+  During a running turn, Enter can enqueue the line while the editor still
+  shows its old contents. The daemon sends the key once in that input slot. A retry needs a
   later scan and a fresh paint of the current input box. The renderer tracks
   which rows were printed by output received after the preceding Enter's
   300 ms settle interval. Reprinting identical text or the caret inside the
