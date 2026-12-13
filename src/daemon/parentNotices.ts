@@ -1,4 +1,4 @@
-import { MailboxError, MailboxByteLimitError, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
+import { MailboxError, MailboxByteLimitError, type HeldMail, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
 
 type Kind = PauseKind | 'transfer';
 export interface NoticeFields {
@@ -25,11 +25,35 @@ function field(value: string | null): string {
   return text;
 }
 
+function noticeAge(ageMs: number): string {
+  const seconds = Math.floor(ageMs / 1000);
+  return seconds > 0 && seconds < 60 ? String(seconds) + ' s' : String(Math.floor(seconds / 60)) + ' min';
+}
+
+function noticeFields(fields: Pick<NoticeFields, 'id' | 'label' | 'cwd' | 'agent'>): string[] {
+  return [field(fields.id), field(fields.label), field(fields.cwd), field(fields.agent)];
+}
+
+const holdReasons: Record<HeldMail['reason'], string> = {
+  'unknown-composer': 'the input box could not be recognised',
+  busy: 'the agent is busy',
+  draft: 'the input box contains a draft',
+  prompt: 'a prompt or dialog is showing',
+  stalled: 'the agent is stalled',
+  quiet: 'the input box has not settled',
+  'recent-input': 'someone is using the input box',
+};
+
+export function heldMailNoticeBody(fields: Pick<NoticeFields, 'id' | 'label' | 'cwd' | 'agent'>, hold: HeldMail): string {
+  return ['Notice', ...noticeFields(fields), 'mail held ' + noticeAge(hold.ageMs),
+    String(hold.count) + (hold.count === 1 ? ' message waiting' : ' messages waiting'), holdReasons[hold.reason],
+    'Check the session manually and submit the nudge if needed. Press Enter on a ShellPuppet nudge line or ask the session to read its inbox.'].join(' | ');
+}
+
 export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, recipient: string): string {
-  const seconds = Math.floor(fields.ageMs / 1000);
-  const age = seconds > 0 && seconds < 60 ? String(seconds) + ' s' : String(Math.floor(seconds / 60)) + ' min';
+  const age = noticeAge(fields.ageMs);
   const title = meta.phase === 'handover' ? 'Handover' : meta.phase === 'first' ? 'Notice' : 'Reminder';
-  const parts = [title, field(fields.id), field(fields.label), field(fields.cwd), field(fields.agent)];
+  const parts = [title, ...noticeFields(fields)];
   if (meta.phase === 'handover') parts.push('former parent ' + field(meta.former ?? null), 'parent ' + field(recipient));
   if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
   if (fields.options?.length) {

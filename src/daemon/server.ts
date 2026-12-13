@@ -21,7 +21,7 @@ import type { WebSocket } from 'ws';
 import { SessionManager, PolicyViolationError, ParentEndedDuringStart, RetryableConptyStartError, SessionStartError } from '../core/manager.js';
 import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, buildNudgeBatch } from '../core/mailbox.js';
-import type { MailboxEntry, SavedClaim } from '../core/mailbox.js';
+import type { HeldMail, MailboxEntry, ParentNoticeMetadata, ParticipantRef, SavedClaim } from '../core/mailbox.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
@@ -55,7 +55,7 @@ import { detectPrompt } from '../core/promptDetector.js';
 import { decisionForReport, matchingPreviews, previewForReport, REPORT_REPAINT_GRACE_MS, showsCommand, type PermissionPreview } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
-import { ParentNotices, noticeBody } from './parentNotices.js';
+import { ParentNotices, heldMailNoticeBody, noticeBody } from './parentNotices.js';
 import { ParentTransfers } from './parentTransfers.js';
 import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
@@ -902,6 +902,8 @@ export class Daemon {
       this.sessionFeed.remove(id);
     }, () => this.sessionIds!.next());
     this.mailbox = new Mailbox({
+      onHeldMail: (id, hold) => this.notifyHeldMail(id, hold),
+      monotonicNow: () => this.monotonic(),
       onWithdraw: ({ child, ...record }) => this.notices.auditMessage(record.messageId, child, {
         ...record, instance: this.instanceId, outcome: 'withdrawn',
       }),
@@ -3273,8 +3275,50 @@ export class Daemon {
     this.audit.record('daemon', 'msg-lapse', id);
   }
 
-  private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number }): 'wait' {
-    for (const messageId of this.mailbox.observeNudgeHold(id, reason)) {
+  private notifyHeldMail(id: string, hold: HeldMail): void {
+    this.lapseIdleClaims();
+    const child = this.manager.get(id);
+    const meta: ParentNoticeMetadata = { kind: 'mail-held', phase: 'first', episode: ++this.serial,
+      parentRevision: child?.parentRevision ?? 0 };
+    const fields = { instance: this.instanceId, ageMs: hold.ageMs, count: hold.count, holdReason: hold.reason };
+    const skip = (reason: string, recipient: string | null = null) =>
+      this.notices.auditDisposition(id, { ...meta, ...fields, recipient, outcome: 'skipped', reason });
+    if (!child || !this.liveParent(id)) return skip('child-ended');
+    if (!hold.oldestSender) return skip('notice-only');
+
+    const body = heldMailNoticeBody({ id, label: child.label || null, cwd: child.cwd, agent: child.agent }, hold);
+    const send = (recipient: ParticipantRef, route: 'live-parent' | 'oldest-sender') => {
+      try {
+        this.mailbox.send(id, recipient.name, body, undefined, { recipient: recipient.id, notice: meta,
+          beforeInsert: time => {
+            if (this.mailbox.claimExpired(recipient.id, time)) throw new MailboxError('unknown-name', 'The parent claim expired.');
+          },
+          inserted: messageId => this.notices.auditMessage(messageId, id, { ...meta, ...fields, recipient: recipient.id,
+            outcome: 'accepted', reason: route, bytes: Buffer.byteLength(body) }),
+        });
+      } catch (error) {
+        if (error instanceof MailboxError && error.code === 'unknown-name' && recipient.kind === 'claim' &&
+          this.mailbox.claimExpired(recipient.id)) {
+          this.lapseClaim(recipient.id);
+          meta.parentRevision = child.parentRevision;
+          return false;
+        }
+        skip(error instanceof MailboxError ? error.code : 'send-failed', recipient.id);
+      }
+      return true;
+    };
+    const parent = child.parent && this.liveParent(child.parent);
+    if (parent && parent.id !== id && send(parent, 'live-parent')) return;
+    if (hold.oldestSender.kind !== 'session') return skip('oldest-sender-is-claim');
+    if (hold.oldestSender.id === id) return skip('oldest-sender-is-held-session');
+    const sender = this.liveParent(hold.oldestSender.id);
+    if (!sender) return skip('oldest-sender-ended');
+    send(sender, 'oldest-sender');
+  }
+
+  private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number },
+    route?: 'typed' | 'typed-owned'): 'wait' {
+    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route)) {
       this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
         ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
@@ -3318,9 +3362,10 @@ export class Daemon {
     mode?: 'channel' | 'channel-wait' | 'typed'): Promise<'sent' | 'wait' | 'done'> {
     const session = this.manager.get(id);
     if (!session || session.exited || this.mailbox.participant(id)?.kind !== 'session') return 'done';
-    const hold = (reason: string) => confirmOnly ? 'wait' as const : this.recordNudgeHold(id, reason);
+    const route = mode && mode !== 'typed' ? 'typed-owned' : 'typed';
+    const hold = (reason: string) => confirmOnly ? 'wait' as const : this.recordNudgeHold(id, reason, undefined, route);
     if (session.pendingSchedule() !== undefined && !await this.clearScheduledBody(session)) return hold('pending-schedule');
-    const waiting = confirmOnly ? [] : this.mailbox.waitingNudges(id, mode && mode !== 'typed' ? 'typed-owned' : 'typed');
+    const waiting = confirmOnly ? [] : this.mailbox.waitingNudges(id, route);
     if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasOwnedExpiredMail && !session.hasStaleMail) return 'done';
     if (mode === 'typed' && (waiting.length || session.hasPendingMailOperation)) {
       const reason = this.mailboxFeeds.takeFallback(id);
@@ -3374,7 +3419,7 @@ export class Daemon {
     if (result.outcome === 'wait') {
       const reason = result.reason ?? session.pendingMailReason ?? 'delivery-deferred';
       if (batch && result.acceptedChars !== undefined) {
-        return this.recordNudgeHold(id, reason, { ids: batch.ids, acceptedChars: result.acceptedChars });
+        return this.recordNudgeHold(id, reason, { ids: batch.ids, acceptedChars: result.acceptedChars }, route);
       }
       return hold(reason);
     }
