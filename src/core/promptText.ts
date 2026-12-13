@@ -112,7 +112,7 @@ export function logicalPromptRows(rows: readonly string[], first: number, last: 
 }
 
 export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly string[],
-  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic'): void {
+  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic', countdown?: Region): void {
   const { options } = prompt;
   const region = regions.get(options);
   const [first, end] = region?.bounds ?? prompt.rows;
@@ -133,6 +133,11 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   const fields: Field[] = [];
   const physicalRows: string[] = [];
   for (let row = first; row <= last; row++) {
+    if (drawing === 'chooser' && countdown && row === countdown[0]) {
+      row = countdown[1];
+      previousPhysical = false;
+      continue;
+    }
     const choice = choices.has(row);
     const cell = cells?.[row];
     const physical = cell && (row >= rows.length || matchesCell(rows[row]!, cell.text, choice)) ? cell : undefined;

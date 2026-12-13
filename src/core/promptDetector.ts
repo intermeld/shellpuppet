@@ -211,12 +211,14 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
-    const preview = moduleFor(agent)?.permissionPreview?.(plain, prompt, cells, cols);
+    const module = moduleFor(agent);
+    const preview = module?.permissionPreview?.(plain, prompt, cells, cols);
     if (preview) {
       prompt.notice ??= { kind: 'permission' };
       identifyPermissionPreview(prompt.options, preview);
     }
-    identifyVisibleDecision(prompt, original, styled, cells, agent);
+    const countdown = module?.permissionCountdown?.(original, prompt, readRows);
+    identifyVisibleDecision(prompt, original, styled, cells, agent, countdown);
   }
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>

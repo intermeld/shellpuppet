@@ -21,7 +21,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- An unanswered prompt keeps one first notice when its footer changes or the same decision rows are repainted at the same width. It keeps its waiting age across a resize when the terminal wraps the prompt. (Fixes #425)
+- An unanswered prompt keeps one first notice while a footer changes or Claude Code counts down to blocking the request. Repainting the same decision rows at the same width or wrapping the prompt on resize also keeps its waiting age. (Fixes #425)
 
 - An unanswered prompt keeps its waiting age when a viewer resizes the terminal or the prompt's footer animates. Its parent receives one initial notice and reminders on the original schedule. (Fixes #322, #425)
 ## [0.5.19] - 2026-12-13
