@@ -17,7 +17,7 @@ version may change behaviour, and every such change is listed here.
 A mailbox nudge typed into a Claude Code session is now sent only after its text is in the input box and confirmed by the session reading its inbox, so a stranded nudge line no longer holds later mail. Typing with Enter submits wrapped text in Codex and OpenCode, a Claude Code question above an unsent draft is reported, and daemon startup waits a bounded time for discovery cleanup.
 ### Added
 
-- When a session's input box has held up mail for five minutes, ShellPuppet sends its parent one notice asking it to check the session and submit the nudge if needed. If there is no live parent, the sender of the oldest waiting message can receive the notice.
+- When a session's input box has held up mail for five minutes, ShellPuppet asks its parent to check the session and submit the nudge if needed. If there is no live parent, the sender of the oldest waiting message can receive the notice. Each recipient gets one unread summary of its held sessions, with fresh notices at least five minutes apart.
 
 ### Fixed
 

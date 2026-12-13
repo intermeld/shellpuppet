@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { buildNudge } from '../../src/core/mailbox.js';
+import { buildNudge, MAX_INBOX_BYTES, MAX_MESSAGE_BYTES } from '../../src/core/mailbox.js';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
@@ -193,4 +193,147 @@ it('respects messaging policy and audits the refusal once', async () => {
   await f.scan(child, fiveMinutes * 2);
   expect(f.notices(parent)).toEqual([]);
   expect(f.decisions(child)).toMatchObject([{ recipient: parent, outcome: 'skipped', reason: 'not-allowed' }]);
+});
+
+it('coalesces 31 held children into one unread notice and one mailbox wake-up', async () => {
+  const f = fixture(), parent = f.session('s1');
+  const children = Array.from({ length: 31 }, (_, i) => f.session('child-' + String(i + 1).padStart(2, '0'), parent));
+  for (const child of children) {
+    f.send(parent, child);
+    await f.scan(child, 0, 'draft');
+  }
+  await f.scan(children[0]!, fiveMinutes, 'draft');
+  const first = f.notices(parent)[0]!;
+  f.box.markNudged([first.id]);
+  f.send(parent, children[0]!);
+  for (const child of children.slice(1)) await f.scan(child, fiveMinutes + 60_000, 'draft');
+  const entries = f.notices(parent);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ id: first.id, state: 'nudged' });
+  const body = entries[0]!.text;
+  expect(body).toMatch(/child-01[^\n]*6 min[^\n]*2 messages waiting[^\n]*draft/);
+  for (const child of children.slice(1, 8)) expect(body).toContain(child);
+  expect(body).not.toContain(children[8]);
+  expect(body).toContain('and 23 more');
+  expect(f.box.log().filter(m => m.to.id === parent)).toHaveLength(1);
+  expect(f.decisions(children[30]!)).toMatchObject([{ outcome: 'coalesced', messageId: first.id }]);
+  expect(JSON.stringify(f.box.outbox(children[0]!))).not.toContain(children[1]);
+  expect(JSON.stringify(f.box.log({ participantId: children[0]! }))).not.toContain(children[1]);
+});
+
+it('admits at most twelve notices in an hour when the parent reads between held children', async () => {
+  const f = fixture(), parent = f.session('s1');
+  const children = Array.from({ length: 31 }, (_, i) => f.session('s' + String(i + 2), parent));
+  const received = new Set<string>();
+  for (let round = 0; round < 12; round++) {
+    for (const child of children) {
+      f.send(parent, child);
+      await f.scan(child, round * fiveMinutes);
+    }
+    for (const child of children) {
+      await f.scan(child, (round + 1) * fiveMinutes);
+      for (const entry of f.box.inbox(parent)) received.add(entry.id);
+      f.box.inbox(child);
+    }
+  }
+  expect(received.size).toBe(12);
+  expect(f.decisions(children[1]!)).toHaveLength(12);
+  expect(f.decisions(children[1]!).every(d => d?.outcome === 'skipped')).toBe(true);
+});
+
+it('requires a hold starting or changing after the read to open the next combined notice', async () => {
+  const f = fixture(), parent = f.session('s1'), first = f.session('first', parent);
+  const earlier = f.session('earlier', parent), later = f.session('later', parent);
+  for (const child of [first, earlier]) f.send(parent, child);
+  await f.scan(first, 0);
+  await f.scan(earlier, fiveMinutes - 1);
+  await f.scan(first, fiveMinutes);
+  const read = f.box.inbox(parent)[0]!;
+  f.send(parent, later);
+  await f.scan(later, fiveMinutes);
+  await f.scan(earlier, fiveMinutes * 2 + 1);
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.decisions(earlier)).toMatchObject([{ outcome: 'skipped', reason: 'hold-predates-read' }]);
+  await f.scan(later, fiveMinutes * 2 + 1);
+  expect(f.notices(parent)).toHaveLength(1);
+  const next = f.notices(parent)[0]!;
+  expect(next.id).not.toBe(read.id);
+  for (const child of [first, earlier, later]) expect(next.text).toContain(child);
+  expect(f.box.log().find(m => m.id === read.id)?.text).toBe(read.text);
+});
+
+it('removes cleared or ended children and withdraws the combined notice on the last clear', async () => {
+  const f = fixture(), parent = f.session('parent');
+  const children = ['first', 'middle', 'last'].map(id => f.session(id, parent));
+  for (const child of children) { f.send(parent, child); await f.scan(child, 0); }
+  for (const child of children) await f.scan(child, fiveMinutes);
+  const id = f.notices(parent)[0]!.id;
+  f.box.end('first');
+  f.box.inbox('middle');
+  const remaining = f.notices(parent);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]).toMatchObject({ id, from: { id: 'last' } });
+  expect(remaining[0]!.text).not.toMatch(/first|middle/);
+  f.box.inbox('last');
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.box.log().filter(m => m.notice)).toMatchObject([{ id, state: 'withdrawn', withdrawalReason: 'hold-cleared' }]);
+});
+
+it('waits the full recipient interval after withdrawal and retries an ongoing eligible hold', async () => {
+  const f = fixture(), parent = f.session('parent');
+  const first = f.session('first', parent), second = f.session('second', parent);
+  f.send(parent, first);
+  await f.scan(first, 0);
+  f.send(parent, second);
+  await f.scan(second, 100);
+  await f.scan(first, fiveMinutes);
+  f.box.inbox(first);
+  await f.scan(second, fiveMinutes + 100);
+  await f.scan(second, fiveMinutes * 2 - 1);
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.decisions(second)).toMatchObject([{ outcome: 'skipped', reason: 'recipient-interval' }]);
+  await f.scan(second, fiveMinutes * 2);
+  expect(f.notices(parent)).toHaveLength(1);
+  expect(f.decisions(second).map(d => d?.outcome)).toEqual(['skipped', 'accepted']);
+});
+
+it('shares a fallback recipient with a parent notice and honours admission for every added child', async () => {
+  const f = fixture(), recipient = f.session('recipient'), own = f.session('own', recipient);
+  const fallback = f.session('fallback'), denied = f.session('denied', recipient);
+  for (const id of [own, fallback, denied]) { f.send(recipient, id); await f.scan(id, 0, 'busy'); }
+  await f.scan(own, fiveMinutes, 'busy');
+  const guard = f.box.noticeNudgeGuard(recipient);
+  const waiting = f.box.waitForMessage(recipient, { from: fallback });
+  await f.scan(fallback, fiveMinutes, 'busy');
+  expect((await waiting)?.text).toContain(own);
+  expect(guard()).toBe(false);
+  f.box.configure(true, from => from.id !== denied, new Set());
+  await f.scan(denied, fiveMinutes, 'busy');
+  const notice = f.notices(recipient)[0]!;
+  expect(notice.text).toContain(fallback);
+  expect(notice.text).not.toContain(denied);
+  expect(buildNudge([notice])).toContain('2 sessions have held mail');
+  expect(f.decisions(denied)).toMatchObject([{ outcome: 'skipped', reason: 'not-allowed' }]);
+});
+
+it('can update a byte-full inbox and promote a previously omitted session when others clear', async () => {
+  const f = fixture(), parent = f.session('parent'), sender = f.session('sender');
+  const children = Array.from({ length: 12 }, (_, i) => f.session('child-' + String(i).padStart(2, '0'), parent));
+  for (const id of children) { f.send(parent, id); await f.scan(id, 0); }
+  await f.scan(children[0]!, fiveMinutes);
+  const original = f.notices(parent)[0]!;
+  const room = Buffer.byteLength(original.text);
+  for (let left = MAX_INBOX_BYTES - room; left > 0; left -= MAX_MESSAGE_BYTES) {
+    f.box.send(sender, 'name-parent', 'x'.repeat(Math.min(left, MAX_MESSAGE_BYTES)));
+  }
+  for (const id of children.slice(1)) await f.scan(id, fiveMinutes);
+  const full = f.notices(parent)[0]!;
+  expect(full.id).toBe(original.id);
+  expect(full.text).toContain('more');
+  expect(Buffer.byteLength(full.text)).toBeLessThanOrEqual(room);
+  for (const id of children.slice(0, -1)) f.box.inbox(id);
+  const remaining = f.notices(parent)[0]!;
+  expect(remaining.text).toContain(children.at(-1));
+  expect(remaining.text).not.toContain(children[0]);
+  expect(Buffer.byteLength(remaining.text)).toBeLessThanOrEqual(room);
 });
