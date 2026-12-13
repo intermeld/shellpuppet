@@ -1721,7 +1721,7 @@ export class Session implements WaitTarget {
     let shell = programName(this.command);
     if (!SHELL_PROGRAMS.has(shell) && this.platform !== 'win32') shell = programName(this.pty.process);
     if (!SHELL_PROGRAMS.has(shell)) return undefined;
-    const echo = this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell));
+    const echo = this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell), this.powerShellOwner !== undefined);
     if (!echo || !/(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd())) return undefined;
     if (this.platform !== 'win32' && POWERSHELL_PROGRAMS.has(shell) && POWERSHELL_PROMPT.test(echo.prompt.trimEnd())) {
       const ownsPrompt = () => programName(this.pty.process) === shell;

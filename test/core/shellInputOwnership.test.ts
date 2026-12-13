@@ -583,6 +583,66 @@ it('requires the head of a wrapped PowerShell prompt to stay intact', async () =
   expect(echo.read()).toBe('changed');
 });
 
+const marginPrompt = 'PS D:\\' + 'p'.repeat(152) + '> ';
+const marginBody = "Write-Output 'wrapped prompt'";
+const marginRedraw = '\x1b[2;78H> \x1b[93mWrite-Output \x1b[36m\'wrapped prompt\'\x1b[?25h';
+
+it('submits the captured right-margin PowerShell redraw after the provisional first letter', async () => {
+  const f = terminal('codex');
+  await f.paint(marginPrompt);
+  expect(f.session['renderer'].cursor).toEqual({ x: 80, y: 1 });
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === marginBody) f.output('\x1b[?25l\x1b[93m\x1b[2;80HW\x1b[?25h');
+  });
+  const submit = f.session.writeWithResult(marginBody, { submitMode: 'on' });
+  await vi.waitFor(() => expect(f.session.getScreen()).toContain('>W'));
+  expect(f.writes).toEqual([marginBody]);
+  await f.paint('\x1b[?25l\x1b[m' + marginRedraw);
+  expect(submitOutcome(await submit, true)).toEqual({ outcome: 'submitted' });
+  expect(f.owner).toHaveBeenCalledTimes(2);
+  expect(f.writes).toEqual([marginBody, '\r']);
+}, 10_000);
+
+it('requires a witnessed right-margin PowerShell redraw, exact input and an intact prompt head', async () => {
+  const f = terminal('codex');
+  await f.paint(marginPrompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  // Relative motion paints the same text without the native addressed delimiter.
+  await f.paint('\r\x1b[77C' + marginRedraw.slice('\x1b[2;78H'.length));
+  expect(echo.read()).toBe('changed');
+  await f.paint('\x1b[2;78H');
+  expect(echo.read()).toBe('partial');
+  await f.paint(marginRedraw.slice('\x1b[2;78H'.length));
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[D');
+  expect(echo.read()).not.toBe('complete');
+  await f.paint(marginRedraw.replace("'wrapped prompt'", "\x1b[2;3m'wrapped prompt'"));
+  expect(echo.read()).toBe('suggestion');
+  await f.paint(marginRedraw + '\x1b[s\x1b[HXX\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('recognises a PowerShell redraw one row below the intact anchored prompt', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\work> ';
+  await f.paint('x'.repeat(80) + '\r\n' + prompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  await f.paint('W\x1b[3;' + (prompt.length - 1) + 'H> \x1b[93m' + marginBody);
+  expect(echo.read()).toBe('complete');
+  await f.paint('\x1b[s\x1b[2;' + (prompt.length + 1) + 'HZ\x1b[u');
+  expect(echo.read()).toBe('changed');
+});
+
+it('rejects a copied PowerShell input row without a preceding right-margin newline', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\work> ';
+  await f.paint('ordinary output\r\n' + prompt);
+  const echo = f.session['renderer'].trackInputEcho(marginBody, true, true)!;
+  await f.paint('W\x1b[3;' + (prompt.length - 1) + 'H> \x1b[93m' + marginBody);
+  expect(echo.read()).toBe('changed');
+});
+
 it('waits for a wrapped PowerShell history suggestion and its erasure', async () => {
   const f = terminal('codex');
   const prompt = 'PS D:\\' + 'p'.repeat(106) + '> ';

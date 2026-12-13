@@ -20,6 +20,7 @@ import type { Terminal as XtermTerminal, IBufferLine, IBufferCell } from '@xterm
 import serializeAddon from '@xterm/addon-serialize';
 import type { SerializeAddon as XtermSerializeAddon } from '@xterm/addon-serialize';
 import { DEFAULT_COLS, DEFAULT_ROWS, DEFAULT_SCROLLBACK } from './types.js';
+import { WindowsShellEcho } from './windowsShellEcho.js';
 import type { CursorPosition } from './types.js';
 import { markSelectedOption } from './selection.js';
 import { detectPrompt } from './promptDetector.js';
@@ -103,6 +104,7 @@ export class ScreenRenderer {
   private pending: Promise<void> = Promise.resolve();
   private readonly foregroundReflows: (() => void)[] = [];
   private pendingCount = 0;
+  private windowsShellEcho?: WindowsShellEcho;
   private closed = false;
   private disposal: Promise<void> | undefined;
   private width: number;
@@ -187,7 +189,7 @@ export class ScreenRenderer {
   get hasPendingWrites(): boolean { return this.pendingCount > 0; }
 
   /** Track text echoed at the original input caret, including partial echoes and soft wraps. */
-  trackInputEcho(body: string, powerShell = false): { prompt: string; read: () => 'partial' | 'suggestion' | 'complete' | 'changed' } | undefined {
+  trackInputEcho(body: string, powerShell = false, windowsConsole = false): { prompt: string; read: () => 'partial' | 'suggestion' | 'complete' | 'changed' } | undefined {
     const buffer = this.term.buffer.active;
     if (buffer.type !== 'normal') return undefined;
     const { baseY, cursorX, cursorY } = buffer;
@@ -209,12 +211,19 @@ export class ScreenRenderer {
     if (start < caretRow && !POWERSHELL_PROMPT.test(prompt.trimEnd())) return undefined;
     const rows = this.plainViewport();
     if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
-    const expected = prompt + body;
+    let redraw: ReturnType<WindowsShellEcho['track']> | undefined;
+    if (windowsConsole && powerShell && prompt.endsWith('> ') && POWERSHELL_PROMPT.test(prompt.trimEnd())) {
+      this.windowsShellEcho ??= new WindowsShellEcho(this.term);
+      redraw = this.windowsShellEcho.track(buffer, caretRow, cursorX, cols, prompt, body);
+    }
     return { prompt, read: () => {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
       if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY ||
         start < current.baseY || end < start) return 'changed';
+      const paint = redraw?.();
+      const prefix = paint?.prompt ?? prompt;
+      const expected = prefix + body;
       // A PowerShell prediction can soft-wrap past the caret. Include its
       // continuation rows in the comparison, even after it is erased.
       let last = end;
@@ -239,6 +248,11 @@ export class ScreenRenderer {
       for (let y = start; y <= last; y++) {
         const row = current.getLine(y);
         if (!row || (y > start && y <= caretRow && !row.isWrapped)) return 'changed';
+        if (y === end && paint?.positioningCol !== undefined) {
+          // A PTY chunk may end between cursor addressing and printing the
+          // delimiter. Only wait while the original head is still intact.
+          return prefix.slice(offset) === row.translateToString(false, 0, paint.positioningCol) ? 'partial' : 'changed';
+        }
         if (repaint || y > end) {
           if (/^ *$/u.test(row.translateToString(true))) continue;
           const continuesPrediction = repaint !== undefined || (y === end + 1 && current.cursorX === cols);
@@ -250,14 +264,14 @@ export class ScreenRenderer {
           return 'changed';
         }
         const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
-        if (powerShell && y >= caretRow && offset + piece.length >= prompt.length) {
+        if (powerShell && y >= caretRow && offset + piece.length >= prefix.length) {
           // PSReadLine paints a history suggestion in dim italics, then clears
           // it with spaces. The caret can still be at the end of either paint.
           const line = this.styledRow(row, current.getNullCell(), true, undefined);
           const tail = line.spans.at(-1);
           const suggestion = tail?.dim && tail.italic;
           const ink = suggestion ? line.text.slice(0, tail.from) : line.text;
-          if (offset + ink.length >= prompt.length && expected.startsWith(ink, offset)) {
+          if (offset + ink.length >= prefix.length && expected.startsWith(ink, offset)) {
             if (suggestion || !expected.startsWith(piece, offset)) {
               repaint = suggestion ? 'suggestion' : 'partial';
               continue;
@@ -273,7 +287,8 @@ export class ScreenRenderer {
         }
       }
       if (repaint) return repaint;
-      if (offset < prompt.length) return 'changed';
+      if (offset < prefix.length) return 'changed';
+      if (paint?.provisional) return 'partial';
       return offset === expected.length ? 'complete' : 'partial';
     } };
   }
