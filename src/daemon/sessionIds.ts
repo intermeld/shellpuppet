@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
-import { writePrivateRecord, HomeIdentityError, type VerifiedHome } from './paths.js';
+import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type VerifiedHome } from './paths.js';
 import { fields, scanSessionAudit, sessionNumber } from './sessionAudit.js';
 
 const records = ['session-sequence.json', 'session-sequence.backup.json'];
@@ -14,9 +14,7 @@ const missing = Symbol('missing record');
 export class SessionIdUnavailableError extends Error {}
 
 function readFailure(name: string, error: unknown): Error {
-  if (error instanceof SessionIdUnavailableError) return error;
-  if (error instanceof HomeIdentityError) return new SessionIdUnavailableError(
-    'The ShellPuppet home changed during session id recovery. Reconnect to the daemon that owns the private home and retry.');
+  if (error instanceof HomeIdentityError || error instanceof SessionIdUnavailableError) return error;
   return new SessionIdUnavailableError(`${name} is unreadable. Restore read access to ${name} in the ShellPuppet home and retry. Keep the sequence copies and audit history.`, { cause: error });
 }
 
@@ -88,12 +86,6 @@ export class SessionIds {
     private readonly logger: Logger = NULL_LOGGER,
     private readonly boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean } = {}) {}
 
-  private checkOwner = (): void => {
-    try { this.assertOwner(); } catch (error) {
-      throw new SessionIdUnavailableError('Cannot verify daemon-owner and daemon.json in the ShellPuppet home. Reconnect to the daemon that owns this home and retry.', { cause: error });
-    }
-  };
-
   get ready(): boolean { return this.last !== undefined; }
 
   recover(): Promise<void> {
@@ -102,13 +94,13 @@ export class SessionIds {
   }
 
   private async readHistory(): Promise<void> {
-    this.checkOwner();
+    this.assertOwner();
     const marks = records.map(name => readJson(this.home, name));
     const valid = marks.filter(validMark);
     if (valid.length) this.observe(Math.max(...valid));
     this.observe(savedSessionMax(readJson(this.home, snapshotName)));
     if (!valid.length) await this.recoverFromAudit(marks.some(value => value !== missing));
-    this.checkOwner();
+    this.assertOwner();
     for (const [i, name] of records.entries()) {
       if (marks[i] !== this.previous && (this.previous > 0 || valid.length)) this.save(name, this.previous);
     }
@@ -176,10 +168,9 @@ export class SessionIds {
       if (entry && (entry.mode & 0o222n) === 0n) {
         throw new SessionIdUnavailableError(`${name} is read-only. Restore write access to ${name} and retry. Keep both sequence copies.`);
       }
-      writePrivateRecord(file, value, this.checkOwner, true);
+      writePrivateRecord(file, value, this.assertOwner, true);
     } catch (error) {
-      if (error instanceof SessionIdUnavailableError) throw error;
-      if (error instanceof HomeIdentityError) throw readFailure(name, error);
+      if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof SessionIdUnavailableError) throw error;
       const code = (error as NodeJS.ErrnoException).code;
       let repair = `Restore write access to ${name} and its directory, and release any file lock`;
       if (code === 'ENOSPC' || code === 'EDQUOT') repair = 'The volume is full. Free space in the volume or quota';

@@ -160,7 +160,7 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
     });
     return windowsHomeIdentity(home, identity);
   } catch {
-    throw new Error('Could not verify owner-only Windows permissions in the ShellPuppet home.');
+    throw new HomeIdentityError('Could not verify owner-only Windows permissions in the ShellPuppet home.');
   }
 }
 
@@ -280,7 +280,7 @@ export async function ensureWatchedHome(home: string, harden: (script: string, e
     privateWindowsHome = windowsHomeIdentity(directory, await harden(windowsAclScript, windowsHomeEnv(directory)));
     return { directory, stat };
   } catch {
-    throw new Error('Could not verify owner-only Windows permissions in the ShellPuppet home.');
+    throw new HomeIdentityError('Could not verify owner-only Windows permissions in the ShellPuppet home.');
   }
 }
 
@@ -321,6 +321,7 @@ export interface VerifiedHome {
 }
 
 export class HomeIdentityError extends Error {}
+export class HomeOwnershipError extends Error {}
 
 function directoryOf(home: string | VerifiedHome): string {
   return typeof home === 'string' ? home : home.homePath;
