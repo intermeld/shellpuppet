@@ -1,7 +1,7 @@
 import type { AgentSignature, CompiledSignature, LineTest } from '../core/reasoning.js';
 import type { DialogSignature } from '../core/dialogs.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
-import type { PermissionPreview, PromptCellRow } from '../core/promptText.js';
+import type { PermissionPreview, PromptCellRow, ReadPromptRows } from '../core/promptText.js';
 import type { CursorPosition } from '../core/types.js';
 import type { CellStyle, StyledLine } from '../core/renderer.js';
 
@@ -163,6 +163,8 @@ export interface AgentModule {
   permissionPreview?: (rows: readonly string[], prompt: DetectedPrompt, cells?: readonly PromptCellRow[],
     cols?: number) => PermissionPreview | undefined;
   permissionViewKey?: string;
+  /** Physical rows of a countdown owned by the permission UI. */
+  permissionCountdown?: (rows: readonly string[], prompt: DetectedPrompt, readRows: ReadPromptRows) => readonly [number, number] | undefined;
   /** A recognisable but incomplete menu whose text could fool the shared row heuristics. */
   incompleteMenu?: (rows: readonly string[]) => boolean;
   input?: {

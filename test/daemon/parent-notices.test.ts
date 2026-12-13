@@ -1402,6 +1402,98 @@ it('keeps the Claude trust episode when the terminal soft-wraps its question mid
   } finally { await renderer.dispose(); }
 });
 
+function claudeCountdown(duration: string) {
+  return 'Claude Code will automatically block this request in ' + duration + ', to avoid holding up an unattended session';
+}
+
+function claudePermission(warning: string, command = 'cat sample.txt', question = 'Do you want to proceed?', yes = 'Yes') {
+  return [' Bash command', '', '   ' + command, '', warning, '', ' ' + question, ' ❯ 1. ' + yes, '   2. No', '', ' Esc to cancel'];
+}
+
+it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
+  const f = fixture(), child = renderedChild(f, 'claude', cols), renderer = child['renderer'];
+  const scan = async (elapsed: number, rows: string[]) => {
+    f.time(5000 + elapsed * 1000);
+    await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    const prompt = child.answerablePrompt(child.getScreen());
+    expect(prompt?.options).toHaveLength(2);
+    f.daemon['updatePromptState'](child, prompt);
+  };
+  try {
+    for (let elapsed = 0; elapsed <= 60; elapsed++) {
+      const seconds = 100 - elapsed;
+      const duration = seconds >= 60 ? '1:' + String(seconds - 60).padStart(2, '0') : String(seconds) + 's';
+      await scan(elapsed, claudePermission(' ⚠ ' + claudeCountdown(duration)));
+    }
+    const notices = () => f.history().map(m => [m.notice?.episode, m.notice?.phase]);
+    expect(notices()).toEqual([[1, 'first']]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(60000);
+    const warning = ' ⚠ ' + claudeCountdown('40s');
+    await scan(61, claudePermission(warning, 'cat other.txt'));
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+    await scan(62, claudePermission(warning, 'cat other.txt', 'Allow this command?'));
+    await scan(63, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
+    expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first']]);
+  } finally { await renderer.dispose(); }
+});
+
+it('keeps a replacement command distinct while the Claude countdown continues', () => {
+  const f = fixture(), child = f.child();
+  for (const [seconds, command] of [[41, 'cat a'], [40, 'cat a'], [40, 'cat b'], [39, 'cat b']] as const) {
+    child.show(claudePermission(claudeCountdown(String(seconds) + 's'), command).join('\n'), 'claude');
+  }
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each(['above question', 'above choices', 'below choices'])('recognises a word-wrapped Claude countdown %s', position => {
+  const f = fixture(), child = f.child();
+  for (const token of ['1:00', '59s']) {
+    const warning = ('   ⚠️ ' + claudeCountdown(token)).replace('holding up', 'holding\n   up');
+    const rows = claudePermission(warning);
+    if (position !== 'above question') {
+      rows.splice(4, 1);
+      rows.splice(position === 'above choices' ? rows.findIndex(row => row.includes('❯')) : rows.length - 1, 0, warning);
+    }
+    child.show(rows.join('\n'), 'claude');
+  }
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+});
+
+it('keeps the episode when the Claude countdown appears and clears', () => {
+  const f = fixture(), child = f.child();
+  const rows = claudePermission(' ⚠ ' + claudeCountdown('0:40'));
+  const idle = rows.filter((_, i) => i !== 4);
+  for (const frame of [idle, rows, idle]) child.show(frame.join('\n'), 'claude');
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+});
+
+it('keeps the command, choices and near matches to the Claude warning literal', () => {
+  const f = fixture(), child = f.child();
+  const warning = claudeCountdown('20s');
+  for (const token of ['20s', '19s']) child.show(claudePermission(warning, claudeCountdown(token)).join('\n'), 'claude');
+  for (const token of ['20s', '19s']) child.show(claudePermission(warning, 'cat x', 'Allow?', claudeCountdown(token)).join('\n'), 'claude');
+  for (const text of [warning + ' for job 1', warning + ' for job 2', 'echo ' + warning, 'echo ' + claudeCountdown('19s'),
+    claudeCountdown('1:99'), claudeCountdown('1:98')]) child.show(claudePermission(text).join('\n'), 'claude');
+  for (const token of ['20s', '19s']) child.show(claudePermission(claudeCountdown(token)).join('\n'), 'generic');
+  expect(f.history().map(m => m.notice?.episode)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+});
+
+it.each(['command', 'command beneath the question', 'quoted example'])('preserves the complete countdown sentence used as a %s', position => {
+  const f = fixture(), child = f.child();
+  for (const token of ['20s', '19s']) {
+    const rows = claudePermission(claudeCountdown(token));
+    if (position === 'quoted example') {
+      rows[0] = ' Preview';
+      rows[6] = ' Does the displayed example look right?';
+    } else {
+      rows.splice(2, 2);
+      if (position === 'command beneath the question') rows.splice(2, 3, ' Do you want to proceed?', claudeCountdown(token));
+    }
+    child.show(rows.join('\n'), 'claude');
+  }
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+});
+
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
   const { f, frame, scan, age } = grokApproval();
   // The command's first-row bars remain on screen when the headline scrolls away.
