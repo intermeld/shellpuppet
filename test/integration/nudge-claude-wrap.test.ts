@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
 import { recordedSession } from './recorded-nudge.js';
 
@@ -95,28 +95,32 @@ it('requires ink on the wrapped editor before retrying and accepts a repaint of 
   expect(f.writes).toEqual([reviewed.line, '\r', '\r']);
 });
 
-it.each(['missing', 'two', 'visible before end', 'visible on another row', 'painted end', 'visible end'] as const)(
-  'checks the insertion point before the first busy Enter (%s)', async caret => {
+describe.each(['idle', 'busy'])('%s Claude composer', phase => {
+  const carets = ['missing', 'two', 'visible before end', 'visible on another row', 'painted end', 'visible end'] as const;
+  it.each(carets)('checks the insertion point before the first Enter (%s)', async caret => {
+    const busy = phase === 'busy';
+    const editorRow = busy ? 3 : 2;
     const cols = 150;
     const f = recordedSession('claude', { cols, rows: 26 });
-    f.bytes(frame(cols, [''], true));
+    f.bytes(frame(cols, [''], busy));
     await advance(f.settle());
     const end = reviewed.line.length + 3;
     const block = '\x1b[7m \x1b[0m';
     const cursor = {
       missing: '\x1b[?25l',
-      two: block + '\x1b[3;' + (end + 2) + 'H' + block + '\x1b[?25l\x1b[1;1H',
-      'visible before end': '\x1b[3;' + (end - 1) + 'H',
+      two: block + '\x1b[' + editorRow + ';' + (end + 2) + 'H' + block + '\x1b[?25l\x1b[1;1H',
+      'visible before end': '\x1b[' + editorRow + ';' + (end - 1) + 'H',
       'visible on another row': '\x1b[1;1H',
       'painted end': block + '\x1b[?25l\x1b[1;1H',
       'visible end': '',
     }[caret];
-    f.observed.write = data => f.bytes(data === '\r' ? frame(cols, [''], true) : frame(cols, [data], true) + cursor);
+    f.observed.write = data => f.bytes(data === '\r' ? frame(cols, [''], busy) : frame(cols, [data], busy) + cursor);
     const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
     const proved = caret === 'painted end' || caret === 'visible end';
     expect(f.writes).toEqual(proved ? [reviewed.line, '\r'] : [reviewed.line]);
     expect(result.outcome).toBe(proved ? 'sent' : 'wait');
   });
+});
 
 it.each([0, 1])('compares a wrapped line at its painted insertion point with %i extra spaces', async extra => {
   const cols = 80;

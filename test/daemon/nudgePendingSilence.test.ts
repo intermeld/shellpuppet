@@ -188,6 +188,12 @@ it.each([false, true])('clears a withdrawn notice after stale cleanup times out,
   s.paint(false, s.writes[0]! + (invisible ? '\u200b' : ''));
   s.observed.write = data => s.paint(false, data === '\x15' || data === '\r' ? '' : data);
   await s.tick();
+  if (invisible) {
+    // The pre-submit partial paste never proved this suffix came from Enter.
+    expect(s.writes).toHaveLength(1);
+    s.paint(false, s.writes[0]);
+    await s.tick();
+  }
   expect(s.writes[1]).toBe('\x15');
   for (let i = 0; i < 4; i++) await s.tick();
   expect(s.writes).toEqual([expect.stringContaining(first), '\x15', expect.stringContaining(later), '\r']);

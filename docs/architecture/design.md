@@ -514,27 +514,27 @@ message whom, and a clock.
   record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
-  For a busy Claude Code composer the daemon waits for the exact body and
+  For both idle and busy Claude Code composers the daemon waits for the exact body and
   its insertion point to paint before writing Enter. The visible terminal
   cursor or a single reverse-video caret must be at the end of the last
   editor row. A missing or ambiguous caret holds the key. Waiting for the
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
-  The daemon sends the first Enter once in that input slot. A retry needs a
+  For a busy Enter, the daemon sends the key once in that input slot. A retry needs a
   later scan and a fresh paint of the current input box. The renderer tracks
   which rows were printed by output received after the preceding Enter's
   300 ms settle interval. Reprinting identical text or the caret inside the
   editor counts. Spinner, footer and transcript repaints only update their own
   rows. The frame must still prove the exact body and insertion
   point, with no receipt for that line and no increase in visible queue markers.
-  The same checks apply to the single idle retry after expiry.
+  The same checks apply to the single idle retry of that busy Enter after expiry.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and
   a new queue marker immediately below the complete echoed line. Only blank
   rows, the running spinner and its optional effort row can separate the
   marker from the upper editor rule. Both the visible marker count and the
   count attached to this line must increase from the frame before Enter.
-  Claude Code can retain a queued body with an extra cursor row or a trailing
+  Claude Code can retain an idle or queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
   When Claude Code hides the terminal cursor, its single reverse-video caret
@@ -549,9 +549,12 @@ message whom, and a clock.
   nudges use the same checks. An inbox read leaves recovery on the scan list
   even when the last waiting message has gone. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
-  editor alone. Ten minutes after expiry, the next scan records `nudge-released`
-  and forgets the old attempt. Waiting messages keep their ordinary delivery
-  gates, including the occupied-composer hold and its five-minute audit repeat.
+  editor alone. Ten minutes after expiry, the next scan records `nudge-released`.
+  When the attempt started idle, later mail still checks the saved line, caret
+  and input revisions. Unproved ownership holds each waiting ID with the audit
+  reason `expired-line-ownership-unproved`. A later proved frame can resume
+  recovery. A person's input revokes the saved ownership even if they restore
+  the same text. Attempts that started busy return to ordinary delivery gates.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private

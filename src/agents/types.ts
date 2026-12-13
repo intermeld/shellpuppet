@@ -139,7 +139,7 @@ export interface NudgeView {
   expectedDraft?: string;
   /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
   suggestionBeforePaste?: string | null;
-  /** Keep the busy editor's exact cursor check when its draft reaches an idle turn. */
+  /** Require an insertion point at the end of the expected mailbox draft. */
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */
   whenBusy?: 'skip' | 'queue';
@@ -214,8 +214,8 @@ export interface AgentModule {
     blocked?(view: NudgeView): boolean;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
     waitAfterPersonInput?: boolean;
-    /** Require the exact idle mailbox echo before the first submit key. */
-    requireIdleMailEcho?: boolean;
+    /** Evidence required before sending the first key to an idle mailbox composer. */
+    requireIdleMailEcho?: boolean | 'at-caret';
     /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
     queueTranscript?(view: NudgeView, line: string): QueueTranscript;
     queueKey?: string;

@@ -948,7 +948,7 @@ export class Session implements WaitTarget {
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
   /** A timed-out attempt may still own the untouched editor until it is cleared. */
-  private expiredMail?: MailAttempt & { releaseAt: number; clearOutput?: number;
+  private expiredMail?: MailAttempt & { releaseAt: number; released?: boolean; clearOutput?: number;
     lastEdit?: RetainedDraftEdit & { ptyWriteRevision: number } };
   /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
   private mailSlotTimedOut = false;
@@ -1712,7 +1712,7 @@ export class Session implements WaitTarget {
   }
 
   get hasOwnedExpiredMail(): boolean {
-    return this.expiredMail !== undefined && this.expiredMail.editRevision === this.promptInputRevision;
+    return this.expiredMail !== undefined && !this.expiredMail.released && this.expiredMail.editRevision === this.promptInputRevision;
   }
 
   get hasStaleMail(): boolean {
@@ -1804,10 +1804,16 @@ export class Session implements WaitTarget {
     input: { acceptedChars: number }, onWrite?: () => void,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const submit = this.agentModule?.input?.submit;
-    if (this.expiredMail && performance.now() >= this.expiredMail.releaseAt) {
-      this.expiredMail.report?.('nudge-released', this.expiredMail.queued, 'expired-line-timeout');
-      this.expiredMail = undefined;
-      this.lastMail = undefined;
+    const expired = this.expiredMail;
+    if (expired && !expired.released && performance.now() >= expired.releaseAt) {
+      expired.report?.('nudge-released', expired.queued, 'expired-line-timeout');
+      // End the active recovery window. Keep the idle attempt's evidence for
+      // later mail until the editor clears or another input takes ownership.
+      if (!expired.startedQueued && this.agentModule?.nudge?.retainedDraft) expired.released = true;
+      else {
+        this.expiredMail = undefined;
+        this.lastMail = undefined;
+      }
     }
     if (this.scheduleDraft !== null) return { outcome: 'wait', reason: 'pending-schedule' };
     if (!submit || !this.agentModule?.nudge || !this.painted) return { outcome: 'unknown' };
@@ -1839,16 +1845,18 @@ export class Session implements WaitTarget {
       }
       else {
         this.markStaleMail(owned, true);
+        const held = owned.released ? 'expired-line-ownership-unproved' : 'expired-line';
+        this.submitGuard?.signal.throwIfAborted();
         if (owned.cancelled && !owned.current && owned.lastKey?.output === this.outputVersion) {
           // A peer read can finish the batch before its Enter reaches the
           // editor. The frame from before that key cannot authorise a clear.
-          return { outcome: 'wait', reason: 'expired-line' };
+          return { outcome: 'wait', reason: held };
         }
-        const retained = (owned.startedQueued || owned.cancelled?.restored) && owned.lastKey !== undefined &&
-          this.agentModule.nudge.retainedDraft !== undefined;
+        const retained = this.agentModule.nudge.retainedDraft !== undefined;
         const composer = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
         const shape = composer.retained;
-        const editing = retained && (owned.cancelled !== undefined || owned.lastEdit !== undefined || shape?.key === '\x7f');
+        const editing = retained && (owned.lastEdit !== undefined || shape?.key === '\x7f' ||
+          (owned.cancelled !== undefined && owned.lastKey !== undefined));
         const checked = retained || composer.exact || !composer.safe ? composer : this.mailComposer(owned, 'ignore-invisible');
         const retry = owned.expiredRetry;
         if (!editing && !owned.cancelled && retry && owned.clearOutput === undefined &&
@@ -1858,15 +1866,14 @@ export class Session implements WaitTarget {
           return { outcome: 'sent', ids: owned.ids, queued: owned.queued };
         }
         if (owned.clearOutput !== undefined && this.outputVersion === owned.clearOutput) {
-          return { outcome: 'wait', reason: 'expired-line-clearing' };
+          return { outcome: 'wait', reason: owned.released && !shape ? held : 'expired-line-clearing' };
         }
         if (composer.empty && !composer.ownDraft && !checked.exact && !shape) {
           this.expiredMail = undefined;
           this.lastMail = undefined;
         } else if (editing) {
           if (!shape || (owned.lastEdit && owned.lastEdit.ptyWriteRevision !== this.ptyWriteRevision) ||
-            this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: 'expired-line' };
-          this.submitGuard?.signal.throwIfAborted();
+            this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: held };
           const output = this.outputVersion;
           this.writePty(shape.key, owned);
           owned.clearOutput = output;
@@ -1875,12 +1882,12 @@ export class Session implements WaitTarget {
           owned.report?.('nudge-clear-sent', owned.queued, owned.cancelled ? 'stale-line' : 'expired-line');
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         } else if (owned.clearOutput !== undefined) {
-          return { outcome: 'wait', reason: 'expired-line-clearing' };
+          return { outcome: 'wait', reason: owned.released ? held : 'expired-line-clearing' };
         } else if (checked.exact && checked.safe && !this.answerablePrompt(this.renderer.snapshot().screen)) {
           if (!owned.cancelled && !retry && !checked.queued) {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
-            if (!composer.retryReady || (composer.transcript && !composer.exact)) return { outcome: 'wait', reason: 'expired-line' };
+            if (!composer.retryReady || (composer.transcript && !composer.exact)) return { outcome: 'wait', reason: held };
             const output = this.outputVersion;
             input.acceptedChars += this.writeMailSubmitKey(owned, false);
             const until = performance.now() + settleMs;
@@ -1899,11 +1906,12 @@ export class Session implements WaitTarget {
           const clearOutput = this.outputVersion;
           this.writePty('\x15', owned);
           owned.clearOutput = clearOutput;
+          if (retained) owned.lastEdit = { key: '\x15', bodyLength: owned.line.length, ptyWriteRevision: this.ptyWriteRevision };
           this.reportInputRevision++;
           owned.report?.('nudge-clear-sent', owned.queued, owned.cancelled ? 'stale-line' : 'expired-line');
           return { outcome: 'wait', reason: 'expired-line-cleared' };
         } else {
-          return { outcome: 'wait', reason: 'expired-line' };
+          return { outcome: 'wait', reason: held };
         }
       }
     }
@@ -1915,7 +1923,8 @@ export class Session implements WaitTarget {
     // repaint cannot complete it. Let a fresh batch pass the normal input gates.
     if (previous && (previous.receiptOnly || !composer?.exact)) {
       const idle = composer?.empty && !composer.ownDraft && this.nudgeState(now(), 'skip', true).ready;
-      const lostPaste = !previous.lastKey && (previous.needsDraft || previous.startedQueued) && idle;
+      const waitingForIdleEcho = !previous.startedQueued && this.agentModule.nudge.requireIdleMailEcho === 'at-caret';
+      const lostPaste = !previous.lastKey && !waitingForIdleEcho && (previous.needsDraft || previous.startedQueued) && idle;
       const missingReceipt = previous.lastKey?.receiptBefore !== undefined && idle;
       if (lostPaste || missingReceipt || performance.now() >= previous.expiresAt) {
         this.expireMail(idle ? 'empty-composer' : 'confirmation-timeout');
@@ -1974,7 +1983,7 @@ export class Session implements WaitTarget {
       this.inputVersion++;
       this.promptInputRevision++;
       const needsDraft = (state.paneQuiet && this.agentModule.nudge.queueKey !== undefined) ||
-        (!state.queued && this.agentModule.nudge.requireIdleMailEcho === true);
+        (!state.queued && !!this.agentModule.nudge.requireIdleMailEcho);
       attempt = { ...batch, startedQueued: state.queued, queued: state.queued, editRevision: this.promptInputRevision,
         ptyWriteRevision: this.ptyWriteRevision,
         queuedInputVersion: this.inputQueueVersion,
@@ -2068,7 +2077,7 @@ export class Session implements WaitTarget {
     if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
       (output !== (cancelled.clearOutput ?? attempt.typedAtOutput) && composer.empty && !composer.ownDraft)) {
       this.expireMail('stale-line-gone');
-    } else if ((attempt.startedQueued || cancelled.restored) && attempt.lastKey && this.agentModule?.nudge?.retainedDraft) {
+    } else if (attempt.lastKey && this.agentModule?.nudge?.retainedDraft) {
       this.expireMail(performance.now() >= attempt.expiresAt ? 'stale-cleanup-timeout' : 'stale-line');
     } else if (performance.now() >= attempt.expiresAt && (!composer.exact || cancelled.clearOutput !== undefined)) {
       cancelled.clearOutput = output;
@@ -2214,7 +2223,8 @@ export class Session implements WaitTarget {
         break;
       }
       const nudge = this.agentModule?.nudge;
-      const requiresEcho = before.transcript !== undefined || ((before.queued || attempt.startedQueued) && nudge?.queuedLine !== undefined);
+      const requiresEcho = before.transcript !== undefined || (!before.queued && nudge?.requireIdleMailEcho === 'at-caret') ||
+        ((before.queued || attempt.startedQueued) && nudge?.queuedLine !== undefined);
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
@@ -2281,7 +2291,8 @@ export class Session implements WaitTarget {
     const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
-        requireDraftEnd: transcript !== undefined || (attempt.startedQueued && module.queuedLine !== undefined) }) === 'ready';
+        requireDraftEnd: module.requireIdleMailEcho === 'at-caret' || transcript !== undefined ||
+          (attempt.startedQueued && module.queuedLine !== undefined) }) === 'ready';
     const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
@@ -2293,10 +2304,13 @@ export class Session implements WaitTarget {
     // After an idle Enter, the original composer can visibly clear or start a
     // turn. A missing idle trailer alone supplies neither observation.
     const observed = needsQueue && attempt.lastKey && !attempt.queued
-      ? module.readiness({ ...view, mailbox: false }) : reading;
+      ? module.readiness({ ...view, mailbox: false,
+        whenBusy: module.requireIdleMailEcho === 'at-caret' ? 'queue' : undefined }) : reading;
     const empty = safe && (observed === 'ready' || typeof observed === 'object' || observed === 'queue' || acknowledged);
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
-    const retained = recovery === 'retained' && safe && attempt.lastKey?.exact && this.outputVersion !== attempt.lastKey.output
+    const canInspectRetained = lastEdit !== undefined || (lastKey?.exact &&
+      (this.outputVersion !== lastKey.output || (!attempt.startedQueued && !attempt.queued && exact)));
+    const retained = recovery === 'retained' && safe && canInspectRetained
       ? module.retainedDraft?.(view, attempt.line, lastEdit) : undefined;
     return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained, transcript, retryReady };
   }
@@ -2466,8 +2480,8 @@ export class Session implements WaitTarget {
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
     if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
-    // As for an idle mailbox paste, the editor can still show its empty state
-    // when the submit delay expires. The pre-paste check already established quiet.
+    // A scheduled paste can still show the original idle suggestion when
+    // the submit delay expires. Its pre-paste check already established quiet.
     if (suggestionBeforePaste === undefined) return false;
     const idle = nudgeVerdict(this.agentModule, { ...view, whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS });
     return idle.ready && idle.suggestion === suggestionBeforePaste;

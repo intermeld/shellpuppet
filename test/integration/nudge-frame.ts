@@ -45,7 +45,10 @@ export function frame(agent: Module, cols: number, paint: Paint, body: string): 
   let above: string[] = [rule];
   let below: string[] = [rule];
   const plain = [...input];
-  if (agent === 'grok') {
+  if (agent === 'claude') {
+    above = ['\x1b[38;2;136;136;136m' + rule + reset];
+    below = [...above];
+  } else if (agent === 'grok') {
     above = ['  ┌' + '─'.repeat(cols - 4) + '┐'];
     below = ['  └' + '─'.repeat(cols - 4) + '┘', '  Grok example █░░░ 2%', '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
     for (let i = 0; i < input.length; i++) input[i] += ' '.repeat(cols - 1 - stringWidth(input[i]!)) + '│';
