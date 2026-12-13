@@ -5,57 +5,66 @@ import { stringWidth } from '../../core/stringWidth.js';
 import { lastMatchingRow } from '../nudgeReading.js';
 import { enterFooter } from '../codex/prompts.js';
 
-// The 2.1.34x warning may wrap across the terminal or at a word in the UI.
-const COUNTDOWN = /^(?: *⚠\uFE0F? | {0,2})Claude Code will automatically block this request in (?:\d+:[0-5]\d|\d+s), to avoid holding up an unattended session *$/u;
-const WARNING_START = /^(?: *⚠\uFE0F? | {0,2})Claude\b/u;
-const PERMISSION_TITLE = /^ *(?:Bash command|PowerShell command|Edit file|Write file) *$/u;
-const PERMISSION_QUESTION = /^ *(?:Do you want to proceed|Would you like to proceed|Allow this command|Approve (?:this )?command)\? *$/u;
+// Both the warning glyph and the sentence use Claude Code's warning foreground.
+export const countdownStart = /^( *)⚠\uFE0F? Claude\b/u;
+const COUNTDOWN = /^⚠\uFE0F? Claude Code will automatically block this request in (?:\d+:[0-5]\d|\d+s), to avoid holding up an unattended session *$/u;
+const WARNING_COLOURS = new Set(['#ffc107', '#966c1e', '#ffcc00', '#ff9900', 'p3', 'p11']);
+const PERMISSION_TITLE = /^( *)(Bash command|PowerShell command|Edit file|Write file|Tool use)(?: +\d+ of \d+)? *$/u;
+const PERMISSION_QUESTION = /^( *)(?:Do you want to proceed|Would you like to proceed|Allow this command|Approve (?:this )?command)\? *$/u;
 
-export const permissionCountdown: NonNullable<AgentModule['permissionCountdown']> = (rows, prompt, readRows) => {
-  const [question, lastChoice] = prompt.rows;
-  if (!rows[question]?.trimEnd().endsWith('?') || !/^1\. (?:Yes|Allow)\b/u.test(prompt.options[0] ?? '') ||
+export const permissionCountdown: NonNullable<AgentModule['permissionCountdown']> = (rows, prompt, readRows, styled) => {
+  const [question] = prompt.rows;
+  const margin = PERMISSION_QUESTION.exec(rows[question] ?? '')?.[1];
+  if (margin === undefined || prompt.optionRows?.[0] !== question + 1 ||
+      !/^1\. (?:Yes|Allow)\b/u.test(prompt.options[0] ?? '') ||
       !/^\d+\. (?:No|Deny|Reject)\b/u.test(prompt.options.at(-1) ?? '')) return;
 
-  let heading = question - 1;
-  while (heading >= 0 && !PERMISSION_TITLE.test(rows[heading]!)) heading--;
-  if (heading < 0 && !PERMISSION_QUESTION.test(rows[question])) return;
-
-  const matches = (start: number, end: number) => {
-    // Either edge of a physical row may still be part of a longer command.
-    if (start > 0 && readRows(rows, start - 1, start).length === 1) return false;
-    if (end + 1 < rows.length && readRows(rows, end, end + 1).length === 1) return false;
-    const lines = readRows(rows, start, end);
-    if (COUNTDOWN.test(lines.join(''))) return true;
-    const text = lines.map((line, i) => i === 0 ? line.replace(/ +$/u, '') : line.replace(/^ +| +$/gu, '')).join(' ');
-    return COUNTDOWN.test(text);
-  };
-  // The warning above the question ends at the question's separator. An
-  // identical sentence in a command or an earlier explanation stays literal.
-  let end = question - 1;
-  while (end >= 0 && rows[end] === '') end--;
+  // The status sits at the question's margin, directly above it or with one
+  // blank row between them. Its first cell cannot continue a wrapped command.
+  const end = rows[question - 1] === '' ? question - 2 : question - 1;
   let start = end;
-  while (start > heading && rows[start] !== '' && !WARNING_START.test(rows[start]!)) start--;
-  const hasRequestBefore = (row: number) => rows.slice(heading + 1, row).some(line => line.trim() !== '');
-  if (start > heading && WARNING_START.test(rows[start]!) && hasRequestBefore(start) && matches(start, end)) return [start, end];
-  // Between the question and the first choice the warning must occupy the
-  // entire gap, with the request itself already visible above the question.
-  const firstChoice = prompt.optionRows?.[0];
-  if (firstChoice !== undefined && hasRequestBefore(question)) {
-    start = question + 1;
-    end = firstChoice - 1;
-    while (start <= end && rows[start] === '') start++;
-    while (end >= start && rows[end] === '') end--;
-    if (start <= end && WARNING_START.test(rows[start]!) && matches(start, end)) return [start, end];
+  while (start >= 0 && rows[start] !== '' && !countdownStart.test(rows[start]!)) start--;
+  if (countdownStart.exec(rows[start] ?? '')?.[1] !== margin || styled[start]?.wrapped || styled[end + 1]?.wrapped) return;
+
+  // Bash can put its built-in reason between the separator and the warning.
+  const bashReason = rows[start - 1]?.startsWith(margin + '│ Dangerous rm operation on working directory or its ancestor: ');
+  const separator = start - (bashReason ? 2 : 1);
+  if (rows[separator] !== '' || styled[separator]?.wrapped || styled[separator + 1]?.wrapped || styled[question]?.wrapped) return;
+  let title = separator - 1;
+  while (title >= 0 && !PERMISSION_TITLE.test(rows[title]!)) title--;
+  const heading = PERMISSION_TITLE.exec(rows[title] ?? '');
+  if (heading?.[1] !== margin || (bashReason && heading[2] !== 'Bash command')) return;
+  const body = readRows(rows, title + 1, separator - 1).filter(line => line.trim() !== '');
+  if (!body.length) return;
+  if (heading[2] === 'Tool use') {
+    // MCP arguments can share the question's margin. The captured dialog ends
+    // them with the tool description before its separated warning paragraph.
+    if (!body[0]!.startsWith(margin) || !/^\S.* \(MCP\) *$/u.test(body[0]!.slice(margin.length)) ||
+        !body.at(-2)?.startsWith(margin + 'About ') || !body.at(-1)?.startsWith(margin + '│ ')) return;
+  } else if (!body.every(line => line.startsWith(margin + ' '))) return;
+
+  // A filtered or stale viewport cannot lend its ink to different screen text.
+  for (let i = title; i <= question; i++) {
+    if (styled[i]?.text !== rows[i]!.trimEnd()) return;
   }
-  // Below the last option, only the status paragraph before the key hint or
-  // the end of the screen can be the countdown. Keep option continuations.
-  start = lastChoice + 1;
-  while (rows[start] === '') start++;
-  if (!WARNING_START.test(rows[start] ?? '')) return;
-  if (start === lastChoice + 1 && /^ {3}/u.test(rows[start]!)) return;
-  end = start;
-  while (end + 1 < rows.length && rows[end + 1] !== '' && !/^ *Esc to cancel(?:$| · )/u.test(rows[end + 1]!)) end++;
-  if (matches(start, end)) return [start, end];
+  const fg = styled[start]!.spans.find(span => span.from <= margin.length && margin.length < span.to)?.fg;
+  if (!fg || !WARNING_COLOURS.has(fg)) return;
+  const questionInk = styled[question]!.spans.find(span => span.from <= margin.length && margin.length < span.to);
+  if (!questionInk || questionInk.fg === fg) return;
+  for (let i = start; i <= end; i++) {
+    const line = styled[i]!;
+    for (const word of line.text.matchAll(/\S+/gu)) {
+      if (!line.spans.some(span => span.from <= word.index && span.to >= word.index + word[0].length &&
+          span.fg === fg && span.bg === null && !span.bold && !span.dim && !span.italic && !span.inverse)) return;
+    }
+  }
+
+  const logical = readRows(rows, start, end);
+  // Terminal soft wraps are already joined. Claude also draws word-wrapped
+  // continuations itself, aligned with the question in the same warning ink.
+  if (!logical.every(line => line.startsWith(margin))) return;
+  const text = logical.map(line => line.slice(margin.length).replace(/ +$/u, '')).join(' ');
+  if (COUNTDOWN.test(text)) return [start, end];
 };
 
 /**

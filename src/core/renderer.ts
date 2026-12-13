@@ -29,6 +29,7 @@ import { promptShapesFor } from '../agents/index.js';
 import { hasClippedQuestionShape } from '../agents/opencode/prompts.js';
 import { hasPromptFooter } from '../agents/hermes/prompts.js';
 import { hasActionBoxFooter } from '../agents/grok/actionBox.js';
+import { countdownStart } from '../agents/claude/prompts.js';
 
 const { Terminal } = xterm;
 const { SerializeAddon } = serializeAddon;
@@ -710,7 +711,8 @@ export class ScreenRenderer {
 
   /** Cell styles and soft wraps for menus whose text alone is ambiguous. */
   promptStyles(lines: readonly string[]): StyledLine[] | undefined {
-    return hasClippedQuestionShape(lines, this.rows) || hasActionBoxFooter(lines) || hasPromptFooter(lines)
+    return hasClippedQuestionShape(lines, this.rows) || hasActionBoxFooter(lines) || hasPromptFooter(lines) ||
+      (this.agent === 'claude' && lines.some(line => countdownStart.test(line)))
       ? this.styledLines().lines : undefined;
   }
 

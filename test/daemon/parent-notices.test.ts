@@ -1410,61 +1410,176 @@ function claudePermission(warning: string, command = 'cat sample.txt', question 
   return [' Bash command', '', '   ' + command, '', warning, '', ' ' + question, ' ❯ 1. ' + yes, '   2. No', '', ' Esc to cancel'];
 }
 
-it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
+const warningInk = '\x1b[38;2;255;193;7m';
+function paintedCountdown(duration: string, margin = ' ') {
+  return margin + warningInk + '⚠ ' + claudeCountdown(duration) + '\x1b[0m';
+}
+
+function claudeDialog(cols = 140) {
   const f = fixture(), child = renderedChild(f, 'claude', cols), renderer = child['renderer'];
-  const scan = async (elapsed: number, rows: string[]) => {
-    f.time(5000 + elapsed * 1000);
+  cleanups.push(() => { void renderer.dispose(); });
+  const show = async (rows: string[]) => {
     await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
     const prompt = child.answerablePrompt(child.getScreen());
     expect(prompt?.options).toHaveLength(2);
     f.daemon['updatePromptState'](child, prompt);
   };
-  try {
-    for (let elapsed = 0; elapsed <= 60; elapsed++) {
-      const seconds = 100 - elapsed;
-      const duration = seconds >= 60 ? '1:' + String(seconds - 60).padStart(2, '0') : String(seconds) + 's';
-      await scan(elapsed, claudePermission(' ⚠ ' + claudeCountdown(duration)));
-    }
-    const notices = () => f.history().map(m => [m.notice?.episode, m.notice?.phase]);
-    expect(notices()).toEqual([[1, 'first']]);
-    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(60000);
-    const warning = ' ⚠ ' + claudeCountdown('40s');
-    await scan(61, claudePermission(warning, 'cat other.txt'));
-    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
-    await scan(62, claudePermission(warning, 'cat other.txt', 'Allow this command?'));
-    await scan(63, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
-    expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first']]);
-  } finally { await renderer.dispose(); }
-});
+  const notices = () => f.history().map(m => [m.notice?.episode, m.notice?.phase]);
+  return { f, show, notices };
+}
 
-it('keeps a replacement command distinct while the Claude countdown continues', () => {
-  const f = fixture(), child = f.child();
-  for (const [seconds, command] of [[41, 'cat a'], [40, 'cat a'], [40, 'cat b'], [39, 'cat b']] as const) {
-    child.show(claudePermission(claudeCountdown(String(seconds) + 's'), command).join('\n'), 'claude');
+it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
+  const { f, show, notices } = claudeDialog(cols);
+  const scan = async (elapsed: number, rows: string[]) => {
+    f.time(5000 + elapsed * 1000);
+    await show(rows);
+  };
+  for (let elapsed = 0; elapsed <= 60; elapsed++) {
+    const seconds = 100 - elapsed;
+    const duration = seconds >= 60 ? '1:' + String(seconds - 60).padStart(2, '0') : String(seconds) + 's';
+    await scan(elapsed, claudePermission(paintedCountdown(duration)));
   }
-  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+  expect(notices()).toEqual([[1, 'first']]);
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(60000);
+  const warning = paintedCountdown('40s');
+  await scan(61, claudePermission(warning, 'cat other.txt'));
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+  await scan(62, claudePermission(warning, 'cat other.txt', 'Allow this command?'));
+  await scan(63, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first']]);
 });
 
-it.each(['above question', 'above choices', 'below choices'])('recognises a word-wrapped Claude countdown %s', position => {
-  const f = fixture(), child = f.child();
+it('keeps a replacement command distinct while the Claude countdown continues', async () => {
+  const { show, notices } = claudeDialog();
+  for (const [seconds, command] of [[41, 'cat a'], [40, 'cat a'], [40, 'cat b'], [39, 'cat b']] as const) {
+    await show(claudePermission(paintedCountdown(String(seconds) + 's'), command));
+  }
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each(['above question', 'above choices', 'below choices'])('checks the painted word-wrapped Claude countdown %s', async position => {
+  const { show, notices } = claudeDialog();
   for (const token of ['1:00', '59s']) {
-    const warning = ('   ⚠️ ' + claudeCountdown(token)).replace('holding up', 'holding\n   up');
+    const warning = paintedCountdown(token).replace('holding up', 'holding\r\n up');
     const rows = claudePermission(warning);
     if (position !== 'above question') {
       rows.splice(4, 1);
       rows.splice(position === 'above choices' ? rows.findIndex(row => row.includes('❯')) : rows.length - 1, 0, warning);
     }
-    child.show(rows.join('\n'), 'claude');
+    await show(rows);
   }
-  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+  expect(notices()).toEqual(position === 'above question' ? [[1, 'first']] : [[1, 'first'], [2, 'first']]);
 });
 
-it('keeps the episode when the Claude countdown appears and clears', () => {
-  const f = fixture(), child = f.child();
-  const rows = claudePermission(' ⚠ ' + claudeCountdown('0:40'));
+it('keeps the episode when the Claude countdown appears and clears', async () => {
+  const { show, notices } = claudeDialog();
+  const rows = claudePermission(paintedCountdown('0:40'));
   const idle = rows.filter((_, i) => i !== 4);
-  for (const frame of [idle, rows, idle]) child.show(frame.join('\n'), 'claude');
-  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first']]);
+  for (const frame of [idle, rows, idle]) await show(frame);
+  expect(notices()).toEqual([[1, 'first']]);
+});
+
+it.each(['', ' ', '   '])('retains a multiline command containing the countdown text at margin %j', margin => {
+  const f = fixture(), child = f.child();
+  for (const s of ['20s', '19s']) {
+    const rows = claudePermission(margin + claudeCountdown(s), 'echo preparing');
+    rows.splice(3, 1); // The reviewer’s command continues directly onto this row.
+    child.show(rows.join('\n'), 'claude');
+  }
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+});
+
+it('requires painted cells even when the text-only projection has the full warning layout', () => {
+  const f = fixture(), child = f.child();
+  for (const s of ['20s', '19s']) child.show(claudePermission(' ⚠ ' + claudeCountdown(s)).join('\n'), 'claude');
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2]);
+});
+
+it.each(['', ' ', '  '])('recognises the captured tool-use layout at a common dialog margin %j', async margin => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['1:48', '1:47']) {
+    const rows = ['Tool use                      3 of 12', 'Example lookup (MCP)', 'id: sample', '',
+      'About the lookup:', '│ Reads the sample', '', paintedCountdown(s, '').replace(' session', '\r\n' + margin + 'session'),
+      '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel'];
+    await show(rows.map(row => row ? margin + row : ''));
+  }
+  expect(notices()).toEqual([[1, 'first']]);
+});
+
+it('recognises the Bash warning just below the separated Claude permission reason', async () => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['20s', '19s']) {
+    const rows = claudePermission(paintedCountdown(s));
+    rows.splice(4, 0, ' │ Dangerous rm operation on working directory or its ancestor: /sample');
+    await show(rows);
+  }
+  expect(notices()).toEqual([[1, 'first']]);
+});
+
+it('retains a countdown-shaped MCP argument when the tool description boundary is missing', async () => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['20s', '19s']) {
+    const rows = claudePermission(paintedCountdown(s));
+    rows.splice(0, 3, ' Tool use', ' Example lookup (MCP)', ' argument: |');
+    await show(rows);
+  }
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each(['33', '93', '38;2;150;108;30', '38;2;255;153;0', '38;2;255;204;0'])(
+  'recognises the Claude warning palette with SGR %s', async colour => {
+    const { show, notices } = claudeDialog();
+    for (const s of ['20s', '19s']) await show(claudePermission(paintedCountdown(s).replace(warningInk, '\x1b[' + colour + 'm')));
+    expect(notices()).toEqual([[1, 'first']]);
+  });
+
+it('keeps a painted command continuation distinct from the genuine Claude countdown below it', async () => {
+  const { show, notices } = claudeDialog();
+  for (const [operand, clock] of [['20s', '1:01'], ['20s', '1:00'], ['19s', '1:00'], ['19s', '59s']] as const) {
+    await show(claudePermission(paintedCountdown(clock), 'echo preparing\r\n' + paintedCountdown(operand, '   ')));
+  }
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each([
+  ['plain glyph', (s: string) => ' ⚠ ' + claudeCountdown(s)],
+  ['yellow text without glyph', (s: string) => paintedCountdown(s).replace('⚠ ', '')],
+  ['glyph only yellow', (s: string) => paintedCountdown(s).replace('⚠ ', '⚠\x1b[0m ')],
+  ['wrong colour', (s: string) => paintedCountdown(s).replace(warningInk, '\x1b[31m')],
+  ['inverse video', (s: string) => paintedCountdown(s).replace(warningInk, warningInk + '\x1b[7m')],
+  ['unpainted duration', (s: string) => paintedCountdown(s).replace(s, '\x1b[0m' + s + warningInk)],
+  ['unpainted continuation', (s: string) => paintedCountdown(s).replace(' unattended', '\x1b[0m\r\n unattended')],
+] as const)('retains Claude warning-shaped data with %s', async (_name, paint) => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['20s', '19s']) await show(claudePermission(paint(s)));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it.each([
+  { name: 'command indent', warning: '   ', command: '   ', separator: true },
+  { name: 'missing separator', warning: ' ', command: '   ', separator: false },
+  { name: 'left of the question', warning: '', command: '   ', separator: true },
+  { name: 'flush command before a separator', warning: ' ', command: ' ', separator: true },
+  { name: 'flush command without a separator', warning: ' ', command: ' ', separator: false },
+])('retains a painted warning at an unverified boundary: $name', async ({ warning, command, separator }) => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['20s', '19s']) {
+    const rows = claudePermission(paintedCountdown(s, warning));
+    rows[2] = command + 'echo preparing';
+    if (!separator) rows.splice(3, 1);
+    await show(rows);
+  }
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
+it('keeps the warning when the question has the same ink', async () => {
+  const { show, notices } = claudeDialog();
+  for (const s of ['20s', '19s']) {
+    const rows = claudePermission(paintedCountdown(s));
+    rows[6] = warningInk + rows[6] + '\x1b[0m';
+    await show(rows);
+  }
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
 });
 
 it('keeps the command, choices and near matches to the Claude warning literal', () => {
