@@ -492,9 +492,11 @@ message whom, and a clock.
   prompt. It releases the writer to the viewer, records the hold as
   `other-input-arrived`, and leaves the IDs waiting for the next eligible scan.
   Scheduled prompts and typed submissions yield to the viewer in the same way.
-  If a submit key was sent and the exact line remains, the
-  daemon retries its submit key and records `nudge-unconfirmed` once if the line
-  stays. Later scans can retry the key while the line remains untouched.
+  When a submit key leaves the exact line in place, the daemon records
+  `nudge-unconfirmed` once. An idle Claude Code attempt can retry Enter
+  within its input slot before that record. Later eligible scans can retry
+  the key while the same line remains untouched. A Claude Code attempt that
+  reaches a busy editor has the additional checks below.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
   daemon keeps checking a partial echo on later scans. It clears its exact
@@ -512,9 +514,24 @@ message whom, and a clock.
   record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
-  For a busy Claude Code composer the daemon waits for the exact body to
-  paint before writing Enter. Otherwise the terminal can deliver the unread
-  body and Enter together, which Claude Code can insert as a multiline paste.
+  For a busy Claude Code composer the daemon waits for the exact body and
+  its insertion point to paint before writing Enter. The visible terminal
+  cursor or a single reverse-video caret must be at the end of the last
+  editor row. A missing or ambiguous caret holds the key. Waiting for the
+  paint prevents the terminal delivering the unread body and Enter together,
+  which Claude Code can insert as a multiline paste.
+  The daemon sends the first Enter once in that input slot. A retry needs a
+  later scan and a frame received after the preceding Enter's 300 ms settle
+  interval. Changed screen text or a repaint of the same first editor row
+  supplies that evidence. The frame must still prove the exact body and insertion point,
+  with no receipt for that line and no increase in visible queue markers.
+  The same checks apply to the single idle retry after expiry.
+  Claude Code can clear the observed draft or replace it with its queued
+  hint. To confirm from the hint, the daemon requires its recorded ink and
+  a new queue marker immediately below the complete echoed line. Only blank
+  rows, the running spinner and its optional effort row can separate the
+  marker from the upper editor rule. Both the visible marker count and the
+  count attached to this line must increase from the frame before Enter.
   Claude Code can retain a queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
