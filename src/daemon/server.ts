@@ -3319,7 +3319,7 @@ export class Daemon {
 
   private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number },
     route?: 'typed' | 'typed-owned'): 'wait' {
-    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route)) {
+    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, this.manager.get(id)?.awaitingInboxIds)) {
       this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
         ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
