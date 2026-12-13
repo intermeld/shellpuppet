@@ -154,7 +154,7 @@ it('bounds line accumulation across a large archive and counts overlong lines th
   } finally { fs.closeSync(fd); }
   const input = fs.openSync(archive, 'r');
   try {
-    expect(await scanIdAudit(input, 'session', Number.MAX_SAFE_INTEGER)).toEqual({ highest: 73, skippedLines: 3, peakLineBytes: limit });
+    expect(await scanIdAudit(input, 'session')).toEqual({ highest: 73, skippedLines: 3, peakLineBytes: limit });
   } finally { fs.closeSync(input); }
   expect((await recovered()).next()).toBe('s74');
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('audit.log.large'), { skippedLines: 3, peakLineBytes: limit });
@@ -166,7 +166,7 @@ it('retains only the longest line as a plain archive grows', async () => {
   fs.writeFileSync(file, row + '\n');
   const scan = async () => {
     const fd = fs.openSync(file, 'r');
-    try { return await scanIdAudit(fd, 'session', Number.MAX_SAFE_INTEGER); } finally { fs.closeSync(fd); }
+    try { return await scanIdAudit(fd, 'session'); } finally { fs.closeSync(fd); }
   };
   const peakLineBytes = Buffer.byteLength(row);
   expect(await scan()).toEqual({ highest: 49, skippedLines: 0, peakLineBytes });

@@ -509,11 +509,15 @@ message whom, and a clock.
   each copy also records the wrap count as a decimal string. On restart the
   daemon takes the newest valid reservation by wrap count, then by message
   number, and repairs the other copy.
-- With both copies missing or invalid, the daemon uses the highest supported
-  `messageId` or member of `messageIds` in the metadata of surviving plain
-  audit records. The session id recovery rules for archives, line lengths
-  and warnings apply. Missing history or rolling back both copies can allow
-  reuse of an earlier id.
+- With both copies missing or invalid, the daemon resumes after the latest
+  issued message id in the surviving plain audit records. It orders sends by
+  record time and counts a wrap whenever the next number is smaller. Tied
+  times retain file and line order, with numbered rotations oldest first and
+  the active log last. Undated records retain file order before dated ones.
+  Older records without an action can supply `messageId` or `messageIds`.
+  Delivery and withdrawal references supply a fallback when no issuance
+  records survive. The session id rules for archives, line lengths and
+  warnings apply. Missing history or rolling back both copies can allow reuse.
 - After `m4294967295` the search continues at `m1`. It skips ids held by
   mailbox history, pending reads, typed nudges, channel offers and parent
   notice audit retries. If every id is held, the send can be retried after
