@@ -26,7 +26,6 @@ import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { childEnv, setEnvValue } from './environment.js';
 import type { IPty } from 'node-pty';
 import type { QueuedConsoleHost, SlowConsoleHostQuery, SpawnWindow } from './windowsConsoleHost.js';
@@ -105,7 +104,7 @@ interface MailAttempt extends MailNudge {
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
-    busyEnter?: { settleUntil: number; transcript: QueueTranscript; screenBeforePaint?: string; redrewDraft?: boolean } };
+    busyEnter?: { settleUntil: number; transcript: QueueTranscript } };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
   cancelled?: { clearOutput?: number; restored?: true };
@@ -1230,15 +1229,9 @@ export class Session implements WaitTarget {
       this.cursorHidden = cursorHiddenAfter(scan, this.cursorHidden);
       this.modeScanTail = scan.slice(-MODE_SCAN_TAIL_CHARS);
       this.outputVersion++;
-      const busyEnter = (this.unconfirmedNudge ?? this.expiredMail)?.lastKey?.busyEnter;
-      if (busyEnter && !busyEnter.redrewDraft && performance.now() > busyEnter.settleUntil) {
-        // Sample the drained screen before post-settle output. A redraw can also
-        // repeat the same pixels, in which case look for a complete editor row.
-        if (!this.renderer.hasPendingWrites) busyEnter.screenBeforePaint ??= this.renderer.snapshot(false).screen;
-        const row = busyEnter.transcript.editorRow;
-        busyEnter.redrewDraft = row !== undefined && stripVTControlCharacters(data).includes(row);
-      }
-      const rendered = this.renderer.write(data);
+      const lastKey = (this.unconfirmedNudge ?? this.expiredMail)?.lastKey;
+      const paintRevision = lastKey?.busyEnter && performance.now() > lastKey.busyEnter.settleUntil ? this.outputVersion : undefined;
+      const rendered = this.renderer.write(data, paintRevision);
       if (this.reflow && this.reflow.decision === undefined) void rendered.then(() => this.observeReportReflow());
       if (this.agentModule?.stalls !== undefined) {
         void rendered.then(() => {
@@ -2283,7 +2276,8 @@ export class Session implements WaitTarget {
     // retries and confirmation belong to that key's delivery path.
     const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
       : (reading === 'unknown' ? attempt.queued : needsQueue);
-    const prior = attempt.lastKey?.busyEnter;
+    const lastKey = attempt.lastKey;
+    const prior = lastKey?.busyEnter;
     const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
@@ -2292,9 +2286,9 @@ export class Session implements WaitTarget {
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
       transcript?.atEditor === true && transcript.markers > prior.transcript.markers && transcript.matching > prior.transcript.matching));
-    // Observing the old frame again after the timer fires cannot prove a missed Enter.
+    const editor = transcript?.editorRows;
     const retryReady = !prior || (transcript?.matching === 0 && transcript.markers <= prior.transcript.markers &&
-      (prior.redrewDraft || (prior.screenBeforePaint !== undefined && this.renderer.snapshot(false).screen !== prior.screenBeforePaint)));
+      editor !== undefined && this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // After an idle Enter, the original composer can visibly clear or start a
     // turn. A missing idle trailer alone supplies neither observation.

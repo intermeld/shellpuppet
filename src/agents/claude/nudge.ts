@@ -40,7 +40,7 @@ function placeholderInk(line: StyledLine): boolean {
 export function queueTranscript(view: NudgeView, line: string): QueueTranscript {
   const { rows, styled } = view;
   const bounds = editorBounds(view);
-  const result = { markers: 0, matching: 0, atEditor: false, editorRow: bounds && rows[bounds.first] };
+  const result = { markers: 0, matching: 0, atEditor: false, editorRows: bounds };
   let echo = -1;
   let lastMatch = -1;
   for (let i = 0; i < rows.length; i++) {

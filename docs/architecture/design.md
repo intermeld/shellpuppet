@@ -521,10 +521,12 @@ message whom, and a clock.
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
   The daemon sends the first Enter once in that input slot. A retry needs a
-  later scan and a frame received after the preceding Enter's 300 ms settle
-  interval. Changed screen text or a repaint of the same first editor row
-  supplies that evidence. The frame must still prove the exact body and insertion point,
-  with no receipt for that line and no increase in visible queue markers.
+  later scan and a fresh paint of the current input box. The renderer tracks
+  which rows were printed by output received after the preceding Enter's
+  300 ms settle interval. Reprinting identical text or the caret inside the
+  editor counts. Spinner, footer and transcript repaints only update their own
+  rows. The frame must still prove the exact body and insertion
+  point, with no receipt for that line and no increase in visible queue markers.
   The same checks apply to the single idle retry after expiry.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and

@@ -15,6 +15,47 @@ afterEach(async () => {
   while (renderers.length > 0) await renderers.pop()?.dispose();
 });
 
+describe('ScreenRenderer row paint revisions', () => {
+  it('attributes parsed text to its row and input revision across queued writes', async () => {
+    const r = makeRenderer();
+    // The editor write arrived before the settle boundary and is still in the
+    // parser queue. The labelled writes bracket the editor with unrelated ink.
+    void r.write('\x1b[3;1Howned draft');
+    void r.write('\x1b[s\x1b[1;1Howned draft\x1b[', 2);
+    void r.write('5;1Hstatus\x1b[u', 3);
+    await r.flush();
+    expect(r.regionPaintedAfter(0, 1, 1)).toBe(true);
+    expect(r.regionPaintedAfter(4, 5, 2)).toBe(true);
+    expect(r.regionPaintedAfter(1, 4, 1)).toBe(false);
+    // Identical ink on the editor is a fresh paint. A later key must acquire
+    // its own revision, even when its spinner output includes the draft text.
+    void r.write('\x1b[3;1Howned draft', 4);
+    void r.write('\x1b[1;1Howned draft', 5);
+    await r.flush();
+    expect(r.regionPaintedAfter(2, 3, 3)).toBe(true);
+    expect(r.regionPaintedAfter(2, 3, 4)).toBe(false);
+  });
+
+  it('follows painted lines through a scroll and leaves a pending wrap on its destination row', async () => {
+    const r = makeRenderer(8, 4);
+    await r.write('12345678');
+    await r.write('next', 1);
+    expect(r.regionPaintedAfter(0, 1, 0)).toBe(false);
+    expect(r.regionPaintedAfter(1, 2, 0)).toBe(true);
+    await r.write('\x1b[4;1H\r\n');
+    expect(r.regionPaintedAfter(0, 1, 0)).toBe(true);
+    expect(r.regionPaintedAfter(1, 2, 0)).toBe(false);
+  });
+
+  it('counts a printed caret space and ignores a wide character discarded at the margin', async () => {
+    const r = makeRenderer(8, 4);
+    await r.write('\x1b[?7l\x1b[2;8H界', 1);
+    expect(r.regionPaintedAfter(1, 2, 0)).toBe(false);
+    await r.write('\x1b[2;8H\x1b[7m \x1b[0m', 2);
+    expect(r.regionPaintedAfter(1, 2, 1)).toBe(true);
+  });
+});
+
 describe('ScreenRenderer.snapshot', () => {
   it('marks an inverse-video selected menu option in text and reports its index', async () => {
     const r = makeRenderer(60, 6);
