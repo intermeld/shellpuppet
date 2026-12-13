@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { monitorCapture } from '../integration/captureMonitor.js';
 import { captureViewer, checkCaptureTransport } from '../integration/browserCapture.js';
+import { observeNoticeStream } from '../integration/noticeStream.js';
 import { captureViewer as capture } from '../../src/daemon/screenshot.js';
 
 vi.mock('../../src/daemon/screenshot.js', () => ({ captureViewer: vi.fn() }));
@@ -14,7 +16,7 @@ it('keeps capture timing and page counts without exposing exception text, URLs o
     connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', panes: [
       { id: 's1', size: '100×30 (following)', textarea: true, other: secret },
       { id: 's2', size: '', textarea: false }, { id: secret, size: secret },
-    ], errors: [secret], step: secret, pageMs: 1200 };
+    ], promptReplayCount: 2, visibleHeadingCount: 1, errors: [secret], step: secret, pageMs: 1200 };
   vi.mocked(capture).mockRejectedValueOnce(new Error(
     `ENOENT /home/${secret}; capture stage=readiness probe, elapsedMs=1201, remainingMs=0, ` +
     `timings={"browserReadyMs":150}; dashboard diagnostics: ${JSON.stringify(page)}`, { cause: new Error(secret) }));
@@ -24,7 +26,7 @@ it('keeps capture timing and page counts without exposing exception text, URLs o
   expect(error.cause === undefined && !error.message.includes(secret)).toBe(true);
   expect(JSON.parse(error.message.slice(error.message.indexOf('{')))).toMatchObject({
     browserReadyMs: 150,
-    page: { paneCount: 3, openPaneStreams: 1, connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', panes: [
+    page: { paneCount: 3, openPaneStreams: 1, connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', promptReplayCount: 2, visibleHeadingCount: 1, panes: [
       { id: 's1', size: '100×30 (following)', textarea: true },
       { id: 's2', size: '', textarea: false }, { id: null, size: null, textarea: false },
     ] },
@@ -35,6 +37,35 @@ it('distinguishes an unanswered page from an unanswered readiness poll on a resp
   const timeout = 'DevTools did not answer Runtime.evaluate in time.; capture stage=readiness probe';
   expect(() => checkCaptureTransport(timeout + '; dashboard diagnostics: {"paneCount":1}')).not.toThrow();
   expect(() => checkCaptureTransport(timeout + '; dashboard diagnostics: page did not answer')).toThrow('runner stalled');
+});
+
+it('counts prompt frames for the current notice socket across reconnects', () => {
+  const events = new EventEmitter();
+  const facts = observeNoticeStream('s1', (name, listener) => {
+    events.on(name, listener);
+    return () => { events.off(name, listener); };
+  });
+  const connect = (requestId: string, id: string) => events.emit('Network.webSocketCreated', {
+    requestId, url: `ws://localhost/sessions/${id}/stream?private-grant`,
+  });
+  const frame = (requestId: string, type: string) => events.emit('Network.webSocketFrameReceived', {
+    requestId, response: { opcode: 1, payloadData: JSON.stringify({ type, question: 'private question' }) },
+  });
+  connect('first', 's1');
+  frame('first', 'prompt-stall');
+  expect(facts.stalls).toBe(1);
+  connect('second', 's1');
+  connect('other', 's2');
+  frame('other', 'prompt-stall');
+  frame('first', 'prompt-stall');
+  events.emit('Network.webSocketClosed', { requestId: 'first' });
+  events.emit('Network.webSocketHandshakeResponseReceived', { requestId: 'second', response: { status: 101 } });
+  events.emit('Network.webSocketFrameReceived', { requestId: 'second', response: { opcode: 2, payloadData: 'abcd' } });
+  expect(facts).toEqual({ id: 's1', attempts: 2, upgradeStatus: 101, closed: false, binaryFrames: 1, stalls: 0, clears: 0 });
+  frame('second', 'prompt-stall');
+  frame('second', 'prompt-clear');
+  events.emit('Network.webSocketClosed', { requestId: 'second' });
+  expect(facts).toMatchObject({ closed: true, stalls: 1, clears: 1 });
 });
 
 it('names the unanswered setup method without including its URL or parameters', () => {
