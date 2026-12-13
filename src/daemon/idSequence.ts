@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
-import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type VerifiedHome } from './paths.js';
+import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
 import { fields, scanIdAudit, sessionNumber } from './sessionAudit.js';
 
 const snapshotName = 'previous-sessions.json';
@@ -79,12 +79,12 @@ function savedSessionMax(snapshot: unknown): number {
 export abstract class IdSequence {
   protected cycle = 0n;
   protected last?: number;
-  private readonly records: string[];
+  protected readonly records: string[];
   protected previous = 0;
   private pending?: Promise<void>;
 
   constructor(private readonly kind: 'session' | 'message', private readonly maximum: number,
-    private readonly home: VerifiedHome, private readonly assertOwner: () => void,
+    protected readonly home: VerifiedHome, private readonly assertOwner: () => void,
     private readonly logger: Logger = NULL_LOGGER,
     private readonly boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean } = {}) {
     this.records = [kind + '-sequence.json', kind + '-sequence.backup.json'];
@@ -170,13 +170,13 @@ export abstract class IdSequence {
     this.previous = Math.max(this.previous, Math.min(n, this.maximum));
   }
 
-  protected reserve(next: number, cycle = this.cycle): void {
-    for (const name of this.records) this.save(name, next, cycle);
+  protected reserve(next: number, cycle = this.cycle, prepared?: Map<string, PreparedSequenceRecord>): void {
+    for (const name of this.records) this.save(name, next, cycle, prepared?.get(name));
     this.cycle = cycle;
     this.last = next;
   }
 
-  private save(name: string, value: number, cycle: bigint): void {
+  private save(name: string, value: number, cycle: bigint, prepared?: PreparedSequenceRecord): void {
     try {
       const file = join(this.home.verifiedHome(), name);
       const entry = ordinaryEntry(file, name);
@@ -185,7 +185,9 @@ export abstract class IdSequence {
       }
       // Both copies can be valid after a partial write or a restore. The
       // wrap count orders them even when the newer message number is lower.
-      writePrivateRecord(file, cycle === 0n ? value : { cycle: String(cycle), value }, this.assertOwner, true);
+      const record = cycle === 0n ? value : { cycle: String(cycle), value };
+      if (prepared) prepared.write(record, this.assertOwner);
+      else writePrivateRecord(file, record, this.assertOwner, true);
     } catch (error) {
       if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof IdUnavailableError) throw error;
       const code = (error as NodeJS.ErrnoException).code;

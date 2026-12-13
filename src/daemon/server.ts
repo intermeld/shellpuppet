@@ -1207,7 +1207,17 @@ export class Daemon {
   async start(): Promise<{ port: number; token: string }> {
     try {
       return await readingContext.run(this.readings, () => this.startInHome());
-    } catch (error) { this.configPermissions?.close(); this.configWatcher?.stop(); throw error; }
+    } catch (error) {
+      await this.closeMessageIds();
+      this.configPermissions?.close();
+      this.configWatcher?.stop();
+      throw error;
+    }
+  }
+
+  private async closeMessageIds(): Promise<void> {
+    try { await this.messageIds?.close(); }
+    catch (error) { this.logger.warn('Message sequence cleanup failed.', { error: String(error) }); }
   }
 
   private allocateMessageId(): string {
@@ -1315,7 +1325,7 @@ export class Daemon {
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
       this.messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' }, this.options.messageIdLimit);
-      try { await this.messageIds.recover(); } catch (error) {
+      try { await this.messageIds.recover(); await this.messageIds.prepare(); } catch (error) {
         this.logger.warn('Message id recovery pending.', { error: String(error) });
       }
       try { await this.sessionIds.recover(); } catch (error) {
@@ -1638,6 +1648,7 @@ export class Daemon {
     for (const read of this.widerReads.values()) read.abort.abort();
     const readsDone = Promise.allSettled([...this.widerReads.values()].map((read) => read.done));
     const widerDeadline = Date.now() + 250;
+    await this.closeMessageIds();
     await this.shutdownRecords;
     // A free port lets a successor retire the ownership marker. Keep it
     // bound through publication, then close without waiting for PTY teardown.
@@ -3696,8 +3707,8 @@ export class Daemon {
     if (req.method === 'POST' && route === undefined) {
       const body = await readBody(req);
       const send = () => {
+        this.lapseIdleClaims();
         if (claimId === caller) {
-          this.lapseIdleClaims();
           if (this.presentedClaim(req).refused) {
             json(res, 403, { error: 'Messaging claim was not recognised.', ...invalidClaim }); return;
           }
@@ -3707,10 +3718,11 @@ export class Daemon {
         const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
         json(res, 201, result);
       };
-      try { send(); } catch (error) {
+      const admit = () => this.messageIds ? this.messageIds.admit(send) : send();
+      try { await admit(); } catch (error) {
         if (!(error instanceof IdUnavailableError) || !this.messageIds || this.messageIds.ready) throw error;
         await this.messageIds.recover();
-        send();
+        await admit();
       }
       return;
     }
