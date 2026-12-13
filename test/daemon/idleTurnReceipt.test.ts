@@ -31,6 +31,68 @@ async function station(width = cols) {
     waiting: () => mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id) };
 }
 
+it('sends one idle Enter when the clear and inbox receipt arrive late', async () => {
+  const f = await station();
+  const turns = ['❯ earlier request'];
+  let draft = '';
+  f.observed.write = data => {
+    if (data !== '\r') {
+      draft = data;
+      f.bytes(frame(turns, draft));
+    } else if (draft) {
+      turns.push(claudeTurn(draft));
+      draft = ''; // The programme consumed Enter. Its output and inbox request are delayed.
+      setTimeout(() => { f.bytes(frame(turns)); f.mail.peekInbox(); }, 900);
+    }
+  };
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.mail.audits.filter(a => a.action === 'nudge-retried')).toEqual([]);
+  await f.scan();
+  expect(f.waiting()).toEqual([]);
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+});
+
+it.each(['pending', 'expired'])('requires a fresh editor before retrying idle mail (%s)', async phase => {
+  const f = await station();
+  f.observed.write = data => { if (data === batch.line) f.bytes(frame([], data)); };
+  await f.scan();
+  if (phase === 'expired') await vi.advanceTimersByTimeAsync(31_000);
+  // Update the status line and restore the cursor. The draft still looks exact.
+  f.bytes('\x1b7\x1b[1;1H● Finished.\x1b8');
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.waiting()).toEqual([f.id]);
+
+  f.bytes(frame([], batch.line));
+  f.observed.write = data => { if (data === '\r') f.mail.peekInbox(); };
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(f.waiting()).toEqual([]);
+});
+
+it('retries a dropped idle Enter after settling and consumes that repaint only once (#392)', async () => {
+  const f = await station();
+  const enters: number[] = [];
+  f.observed.write = data => {
+    if (data !== '\r') f.bytes(frame([], data));
+    else {
+      enters.push(performance.now());
+      if (enters.length === 1) setTimeout(() => f.bytes(frame([], batch.line)), 20);
+    }
+  };
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(enters[1]! - enters[0]!).toBeGreaterThanOrEqual(300);
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  f.mail.peekInbox();
+  await f.scan();
+  expect(f.waiting()).toEqual([]);
+});
+
 it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout', 'already finished'] as const)(
   'retries the original waiting ID when an unrelated turn restores the idle draft (%s)', async kind => {
     const f = await station();

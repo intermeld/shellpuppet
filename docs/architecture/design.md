@@ -577,9 +577,11 @@ message whom, and a clock.
   editor row. A missing or ambiguous caret holds the key. Waiting for the
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
-  An idle Enter keeps the guarded retry from #392. If the settle interval
-  ends with the exact line and end caret still visible, the same input slot
-  can send a second Enter. For 30 seconds after each idle Enter the
+  An idle Enter keeps the guarded retry from #392. After the 300 ms settle
+  interval, a retry requires the exact line and end caret in an editor
+  repainted since that Enter. An immediate editor repaint can supply this
+  evidence for the same input slot. A silent terminal or output confined to
+  other rows leaves the attempt waiting. For 30 seconds after each idle Enter the
   daemon accepts an authenticated inbox read by the recipient as a receipt
   for the selected IDs returned by that read. Ordinary retries stop 30
   seconds after the first key so a stuck editor cannot extend the wait

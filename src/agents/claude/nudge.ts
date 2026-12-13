@@ -37,12 +37,13 @@ function placeholderInk(line: StyledLine): boolean {
 }
 
 /** A changed prompt can explain a hidden editor while we wait for an inbox read. */
-export function idleMailPrompt(view: NudgeView): string | undefined {
+export function idleMailEditor(view: NudgeView) {
   const bounds = editorBounds(view);
   if (!bounds) return;
   for (let row = bounds.first - 2; row >= 0; row--) {
-    if (view.rows[row]!.startsWith('❯ ')) return view.rows[row];
+    if (view.rows[row]!.startsWith('❯ ')) return { ...bounds, prompt: view.rows[row] };
   }
+  return bounds;
 }
 
 /** Claude echoes the submitted line immediately above its marker. Only turn status separates it from the editor. */
