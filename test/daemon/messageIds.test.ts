@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { MessageIds } from '../../src/daemon/messageIds.js';
+import * as audit from '../../src/daemon/sessionAudit.js';
 
 const primary = 'message-sequence.json';
 const backup = 'message-sequence.backup.json';
@@ -49,9 +50,9 @@ it('recovers only supported message ids from bounded plain audit rows when both 
   write(primary, '4294967296');
   write(backup, '{');
   write('audit.log.2.gz', '{"meta":{"messageId":"m900"}}');
-  write('audit.log', '{"time":"2026-01-01T00:00:00Z","meta":{"messageId":"m14","text":"m800","messageIds":["m01",3,"m4294967296"]}}\n');
   write('audit.log.archived', '{"meta":{"messageId":"m999"}}'.padEnd(1024 * 1024 + 1) +
-    '\n{\n{"time":"2026-01-02T00:00:00Z","meta":{"messageIds":["m14","m26"],"fromId":"m700"}}');
+    '\n{\n{"meta":{"messageId":"m14","text":"m800","messageIds":["m01",3,"m4294967296"]}}\n');
+  write('audit.log', '{"meta":{"messageIds":["m14","m26"],"fromId":"m700"}}');
   const ids = allocator();
   await ids.recover();
   expect([read(primary), read(backup)]).toEqual(['26', '26']);
@@ -86,14 +87,15 @@ it.each(['one file', 'two files'])('resumes after m1 when undated rows show m5 f
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/recovered message number 1/i));
 });
 
-it('counts wraps by record time across overlapping audit files, keeping file order for ties', async () => {
-  // Chronology is m5, m1, m4 (archive), m2 (active), m3.
-  write('audit.log.1', [auditRow(4, 3), auditRow(5, 1)].join('\n'));
-  write('audit.log', [auditRow(1, 2), auditRow(2, 3), auditRow(3, 4)].join('\n'));
+it('counts decreases in numbered rotation and line order across clock changes', async () => {
+  write('audit.log.1', auditRow(1, 3, 'msg-send'));
+  write('audit.log.10', auditRow(5, 5, 'msg-send'));
+  write('audit.log.2', auditRow(3, 4, 'msg-send'));
+  write('audit.log', [auditRow(4, 2, 'msg-send'), auditRow(2, 1, 'msg-send')].join('\n'));
   const ids = allocator(5);
   await ids.recover();
-  expect.soft(ids.next(held)).toBe('m4');
-  for (const name of [primary, backup]) expect(JSON.parse(read(name))).toEqual({ cycle: '2', value: 4 });
+  for (const name of [primary, backup]) expect(JSON.parse(read(name))).toEqual({ cycle: '3', value: 2 });
+  expect(ids.next(held)).toBe('m3');
 });
 
 it('keeps the last issued number for a history without a wrap, including later delivery references', async () => {
@@ -105,20 +107,45 @@ it('keeps the last issued number for a history without a wrap, including later d
   expect(ids.next(held)).toBe('m5');
 });
 
-it('uses nudge batches when only delivery references survive', async () => {
-  const batch = (messageIds: string[]) => JSON.stringify({ action: 'nudge', meta: { messageIds } });
-  write('audit.log', [batch(['m4', 'm5']), batch(['m1']), auditRow(6, 1, 'msg-send')].join('\n'));
-  const ids = allocator(5);
-  await ids.recover();
-  expect(JSON.parse(read(primary))).toEqual({ cycle: '1', value: 1 });
-  expect(ids.next(held)).toBe('m2');
+const notice = (id: number, outcome: string) => JSON.stringify({
+  action: 'parent-notice', meta: { messageId: 'm' + String(id), outcome },
 });
 
-it('orders a disordered history larger than a recovery page and keeps equal-time rows together', async () => {
-  const rows = Array.from({ length: 9000 }, (_, i) => auditRow(i % 5 + 1, i));
-  write('audit.log', rows.reverse().concat(auditRow(1, 8999)).join('\n'));
+it('recovers an accepted parent notice as the first issuance after a wrap', async () => {
+  write('audit.log', [auditRow(5, 1, 'msg-send'), notice(1, 'accepted')].join('\n'));
   const ids = allocator(5);
   await ids.recover();
-  for (const name of [primary, backup]) expect(JSON.parse(read(name))).toEqual({ cycle: '1800', value: 1 });
-  expect(ids.next(() => new Set(['m2']))).toBe('m3');
+  expect.soft(ids.next(held)).toBe('m2');
+  for (const name of [primary, backup]) expect(JSON.parse(read(name))).toEqual({ cycle: '1', value: 2 });
+});
+
+it('keeps the last accepted notice when an older notice is withdrawn', async () => {
+  write('audit.log', [notice(4, 'accepted'), notice(5, 'accepted'), notice(4, 'withdrawn')].join('\n'));
+  const ids = allocator(5);
+  await ids.recover();
+  expect.soft([read(primary), read(backup)]).toEqual(['5', '5']);
+  expect(ids.next(held)).toBe('m1');
+});
+
+it('starts at m1 when only references and invalid issuances survive', async () => {
+  const batch = (messageIds: string[]) => JSON.stringify({ action: 'nudge', meta: { messageIds } });
+  write('audit.log', [batch(['m4', 'm5']), notice(3, 'withdrawn'), auditRow(2, 1, 'msg-read'),
+    notice(4, 'refused'), auditRow(6, 1, 'msg-send')].join('\n'));
+  const ids = allocator(5);
+  await ids.recover();
+  expect(ids.next(held)).toBe('m1');
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/recovered message number 0/i));
+});
+
+it('scans 50,000 reverse-timestamp sends once and resumes after the last appended id', async () => {
+  const rows = Array.from({ length: 50_000 }, (_, i) => auditRow(i % 5 + 1, 50_000 - i, 'msg-send'));
+  write('audit.log', rows.join('\n'));
+  const ids = allocator(5);
+  const scans = vi.spyOn(audit, 'scanIdAudit');
+  try {
+    await ids.recover();
+    expect(scans).toHaveBeenCalledTimes(1);
+  } finally { scans.mockRestore(); }
+  for (const name of [primary, backup]) expect(JSON.parse(read(name))).toEqual({ cycle: '9999', value: 5 });
+  expect(ids.next(() => new Set(['m1']))).toBe('m2');
 });
