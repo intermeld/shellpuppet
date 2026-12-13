@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { IPty } from 'node-pty';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { matchBox as codexBox } from '../../src/agents/codex/box.js';
 import { matchBox as openCodeBox } from '../../src/agents/opencode/nudge.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
@@ -56,6 +59,16 @@ function opencode(cols: number, pieces: string[], choices: string[] = [], above?
 }
 
 const sessions: Session[] = [];
+let commandDir: string;
+beforeAll(() => {
+  // Automatic submit checks the command's basename. The injected PTY handles the actual spawn.
+  commandDir = mkdtempSync(join(tmpdir(), 'shellpuppet-input-box-'));
+  for (const agent of ['codex', 'opencode']) {
+    writeFileSync(join(commandDir, agent), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+});
+afterAll(() => rmSync(commandDir, { recursive: true, force: true }));
+
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
@@ -74,7 +87,7 @@ async function terminal(agent: string, cols: number, initial: string, rows = 24,
     },
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('compose', { agent, command: agent, shell: false, cols, rows },
+  const session = new Session('compose', { agent, command: join(commandDir, agent), shell: false, cols, rows },
     { platform: 'linux', spawn: () => pty });
   sessions.push(session);
   paint(initial);
