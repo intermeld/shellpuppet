@@ -145,22 +145,19 @@ export abstract class IdSequence {
     const auditFiles = names.filter(name => auditName.test(name));
     usedHome ||= auditFiles.some(name => compressedArchive.test(name));
     const plain = auditFiles.filter(name => !compressedArchive.test(name));
-    const checked = new Map<string, fs.BigIntStats>();
     const scan = async (visit: 'session' | AuditRowVisitor) => {
       for (const name of plain) {
         const record = openRecord(this.home, name);
         if (!record) throw new IdUnavailableError(`${name} moved during recovery. Finish rotating the audit history and retry.`);
         try {
           if (name !== 'audit.log' || record.stat.size > 0n || !this.boot.newAuditPlaceholder) usedHome = true;
-          const first = checked.get(name);
           const { highest, skippedLines, peakLineBytes } = await scanIdAudit(record.fd, visit);
           const current = ordinaryEntry(join(this.home.verifiedHome(), name), name);
-          if ((first && !sameAuditFile(first, record.stat)) || !sameAuditFile(record.stat, current)) {
+          if (!sameAuditFile(record.stat, current)) {
             throw new IdUnavailableError(`${name} changed during recovery. Finish writing the audit history and retry.`);
           }
           if (visit === 'session') this.observe(highest);
-          if (!first && skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during ${this.kind} id recovery.`, { skippedLines, peakLineBytes });
-          checked.set(name, record.stat);
+          if (skippedLines) this.logger.warn(`Skipped overlong lines in ${name} during ${this.kind} id recovery.`, { skippedLines, peakLineBytes });
         } catch (error) {
           throw readFailure(name, error);
         } finally { closeRecord(record.fd, name); }
