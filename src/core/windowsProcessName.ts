@@ -3,10 +3,13 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { NULL_LOGGER, type Logger } from './types.js';
 import { windowsReaderJob } from './windowsReaderJob.js';
 
 const EOF_GRACE_MS = 250;
+const CLOSE_TIMEOUT_MS = 1000;
 const closingReaders = new Set<Promise<void>>();
+type Supervisor = ChildProcessByStdio<Writable, Readable, null>;
 
 /** Include readers released by sessions already removed from the manager. */
 export async function waitForClosingProcessNameReaders(): Promise<void> {
@@ -33,8 +36,44 @@ const script = [
   '}',
 ].join('\n');
 
-function startReader() {
-  let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
+function waitForSupervisor(job: Supervisor, pid: number, logger: Logger): Promise<void> {
+  return new Promise(resolve => {
+    function retryByPid(reason: string) {
+      clearTimeout(confirmation);
+      if (job.exitCode !== null || job.signalCode !== null) return;
+      logger.warn('process-name supervisor kill failed, retrying by PID', { pid, reason });
+      // The supervisor owns the sole kill-on-close job handle. Ending it by
+      // its recorded PID also ends the reader and every descendant in the job.
+      try { process.kill(pid, 'SIGKILL'); }
+      catch (error) { logger.warn('process-name supervisor PID kill failed', { pid, error: String(error) }); }
+    }
+    const grace = setTimeout(() => {
+      let killed: boolean;
+      try { killed = job.kill(); }
+      catch (error) { retryByPid(String(error)); return; }
+      if (!killed) retryByPid('kill returned false');
+    }, EOF_GRACE_MS);
+    const confirmation = setTimeout(() => retryByPid('no exit after kill'), 2 * EOF_GRACE_MS);
+    const deadline = setTimeout(() => {
+      logger.warn('process-name supervisor missed its shutdown deadline', { pid, timeoutMs: CLOSE_TIMEOUT_MS });
+      job.stdin.destroy();
+      job.stdout.destroy();
+      job.unref();
+      finish();
+    }, CLOSE_TIMEOUT_MS);
+    function finish() {
+      clearTimeout(grace);
+      clearTimeout(confirmation);
+      clearTimeout(deadline);
+      job.off('exit', finish);
+      resolve();
+    }
+    job.once('exit', finish);
+  });
+}
+
+function startReader(logger: Logger) {
+  let child: Supervisor | undefined;
   const pending = new Map<number, (image?: string) => void>();
   let serial = 0;
   let open = true;
@@ -45,13 +84,8 @@ function startReader() {
     const job = child;
     if (!job) return;
     job.stdin.end();
-    if (job.pid === undefined || job.exitCode !== null || job.signalCode !== null) return;
-    // Killing this handle closes the job, including descendants of a reader
-    // blocked on either pipe. No lookup of a potentially reused PID is needed.
-    const closing = new Promise<void>(resolve => {
-      const timer = setTimeout(() => { job.kill(); }, EOF_GRACE_MS);
-      job.once('exit', () => { clearTimeout(timer); resolve(); });
-    });
+    if (job.pid === undefined || job.pid <= 0 || job.exitCode !== null || job.signalCode !== null) return;
+    const closing = waitForSupervisor(job, job.pid, logger);
     closingReaders.add(closing);
     void closing.then(() => closingReaders.delete(closing));
   }
@@ -96,21 +130,21 @@ function startReader() {
 let reader: ReturnType<typeof startReader> | undefined;
 let clients = 0;
 
-function currentReader() {
-  if (!reader?.open) reader = startReader();
+function currentReader(logger: Logger) {
+  if (!reader?.open) reader = startReader(logger);
   return reader;
 }
 
 /** Warm one read-only inspector across concurrent wrapped PowerShell sessions.
  * Closing the final session ends its stdin. Closing the daemon also sends EOF. */
-export function acquireProcessNameReader(): { read: ReadProcessName; release: () => void } {
-  currentReader();
+export function acquireProcessNameReader(logger: Logger = NULL_LOGGER): { read: ReadProcessName; release: () => void } {
+  currentReader(logger);
   clients++;
   let released = false;
   return {
     read: async (pid, deadline, signal) => {
       if (released || signal?.aborted || performance.now() >= deadline) return undefined;
-      try { return await currentReader().read(pid, deadline, signal); } catch { return undefined; }
+      try { return await currentReader(logger).read(pid, deadline, signal); } catch { return undefined; }
     },
     release() {
       if (released) return;

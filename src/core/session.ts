@@ -1222,7 +1222,7 @@ export class Session implements WaitTarget {
       if (this.exitedFlag || this.isKilled) return;
       if (warmProcessNames) {
         warmProcessNames = false;
-        this.processNames = acquireProcessNameReader();
+        this.processNames = acquireProcessNameReader(this.logger);
         this.onExit(this.processNames.release);
       }
       if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();

@@ -308,8 +308,9 @@ export class SessionManager {
    * each kill is still awaited and verified.
    *
    * So shutdown takes at most the program wait (`PROGRAM_PID_WAIT_MS`), plus
-   * the tree kill's cap, plus `timeoutMs`. A session whose program wait ran
-   * out is not waited for again by its own kill.
+   * the tree kill's cap, plus `timeoutMs` and any remaining reader close time.
+   * Closing readers share the wait, each with a one-second deadline from release.
+   * A session whose program wait ran out is not waited for again by its own kill.
    *
    * Each kill is bounded so shutdown ALWAYS completes. An unbounded teardown
    * that wedges leaves the daemon alive but undiscoverable. That is worse than
