@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { decisionForReport } from '../../src/core/promptText.js';
 import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 import { batch, recordedSession } from './recorded-nudge.js';
@@ -50,6 +51,24 @@ it('recognises the truncated keyboard hint captured at 46 columns', async () => 
   const f = recordedSession('claude', { cols: 46, rows: 44 });
   f.bytes(panel(46, longDraft, false).replace(footer, 'Send or clear your message to answer · ctrl…'));
   expect(f.session.answerablePrompt((await f.session.snapshot()).screen)?.question).toBe(question);
+});
+
+it('keeps the draft question episode when only its keyboard hint or editor repaints', async () => {
+  const f = recordedSession('claude', { cols: 80, rows: 30 });
+  const identity = async (frame: string) => {
+    f.bytes('\x1b[2J\x1b[H' + frame);
+    const prompt = f.session.answerablePrompt((await f.session.snapshot()).screen);
+    expect(prompt?.question).toBe(question);
+    expect(prompt?.selectedOption).toBeUndefined();
+    const decision = decisionForReport(prompt!.options);
+    expect(decision).toBeDefined();
+    return decision;
+  };
+  const original = panel(80, '1', false);
+  const decision = await identity(original);
+  expect(await identity(panel(80, longDraft, true))).toBe(decision);
+  expect(await identity(original.replace('  ' + footer, '\r\n  Send or clear your message to answer · ctrl…'))).toBe(decision);
+  expect(await identity(original.replace('Explanation of the first option.', 'Explanation of  the first option.'))).not.toBe(decision);
 });
 
 it('keeps a plain multiline draft ready under a question from an earlier turn (#224)', async () => {

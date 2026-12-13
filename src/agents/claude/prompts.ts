@@ -1,6 +1,6 @@
 import type { AgentModule, PromptShape } from '../types.js';
 import type { DetectedPrompt } from '../../core/promptDetector.js';
-import { normalise } from '../../core/promptText.js';
+import { normalise, reportRegion } from '../../core/promptText.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import { lastMatchingRow } from '../nudgeReading.js';
 import { enterFooter } from '../codex/prompts.js';
@@ -107,9 +107,11 @@ function questionWithDraft(raw: string[]): DetectedPrompt | null {
     !/^ {2}Ask · \S/u.test(raw[header] ?? '')) return null;
   const heading: string[] = [];
   const options: string[] = [];
+  let lastBodyRow = header;
   for (let row = header + 1; row < footer; row++) {
     const line = raw[row]!;
     if (!line.trim()) continue;
+    lastBodyRow = row;
     const option = /^ {4}(\d+)\. +\S/u.exec(line);
     if (option) {
       if (option[1] !== String(options.length + 1)) return null;
@@ -120,6 +122,8 @@ function questionWithDraft(raw: string[]): DetectedPrompt | null {
   }
   if (!heading.length || options.length < 2) return null;
   const question = normalise(heading.join(' '));
+  // The keyboard hint can wrap or clip while the same question owns the panel.
+  reportRegion(options, header, lastBodyRow);
   // Focus belongs to the draft, so option styling cannot select an answer.
   return { question, options, signature: [question, ...options].join(' | '), rows: [header, end], basis: 'footer' };
 }
