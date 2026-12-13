@@ -506,15 +506,20 @@ message whom, and a clock.
   each copy also records the wrap count as a decimal string. On restart the
   daemon takes the newest valid reservation by wrap count, then by message
   number, and repairs the other copy.
-- With both copies missing or invalid, the daemon resumes after the latest
-  issued message id in the surviving plain audit records. It orders sends by
-  record time and counts a wrap whenever the next number is smaller. Tied
-  times retain file and line order, with numbered rotations oldest first and
-  the active log last. Undated records retain file order before dated ones.
-  Older records without an action can supply `messageId` or `messageIds`.
-  Delivery and withdrawal references supply a fallback when no issuance
-  records survive. The session id rules for archives, line lengths and
-  warnings apply. Missing history or rolling back both copies can allow reuse.
+- With both copies missing or invalid, the daemon reads the plain audit files
+  once. Rotation names determine the order. Named archives, including dated
+  rotations, come first in filename order, followed by `audit.log.N` rotations
+  from the highest number to `audit.log.1`, then the active `audit.log`.
+  Within each file the daemon follows append order, even if the clock changes.
+  It resumes after the last issued id and counts each decrease as one wrap.
+- Peer sends and accepted parent notices record issuance. Older actionless
+  issuance records can supply `messageId` or `messageIds`. Reads, nudges
+  and withdrawals are references and leave the recovered position unchanged.
+  The session id rules for archives, line lengths and warnings apply.
+  Renamed or reordered archives fall outside the recovery guarantee. A failed
+  audit write can also delay a notice acceptance until after a newer send.
+  Missing or out-of-order issuance records, or rolling back both sequence
+  copies, can allow reuse.
 - After `m4294967295` the search continues at `m1`. It skips ids held by
   mailbox history, pending reads, typed nudges, channel offers and parent
   notice audit retries. If every id is held, the send can be retried after
