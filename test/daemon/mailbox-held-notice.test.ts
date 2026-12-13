@@ -37,7 +37,7 @@ function fixture() {
   const decisions = (id: string) => audit.mock.calls.filter(([, action, subject, meta]) =>
     action === 'parent-notice' && subject === id && meta?.kind === 'mail-held' && meta.outcome !== 'withdrawn')
     .map(([, , , fields]) => fields);
-  return { box, session, send, scan, notices, decisions };
+  return { box, session, send, scan, notices, decisions, audit, tickNotices: () => daemon['notices'].tick() };
 }
 
 it('sends one actionable parent notice at five minutes, even as waiting messages change', async () => {
@@ -336,4 +336,27 @@ it('can update a byte-full inbox and promote a previously omitted session when o
   expect(remaining.text).toContain(children.at(-1));
   expect(remaining.text).not.toContain(children[0]);
   expect(Buffer.byteLength(remaining.text)).toBeLessThanOrEqual(room);
+});
+
+it('recovers a separate audit for each new summary that included an ongoing hold', async () => {
+  const f = fixture(), parent = f.session('parent'), first = f.session('first', parent);
+  f.send(parent, first);
+  await f.scan(first, 0);
+  await f.scan(first, fiveMinutes);
+  f.box.inbox(parent);
+  f.audit.mockImplementation((_actor, action, _child, fields) => {
+    if (action === 'parent-notice' && fields?.outcome === 'coalesced') throw new Error('Audit unavailable');
+  });
+  const ids: string[] = [];
+  for (const [i, id] of ['second', 'third'].entries()) {
+    f.session(id, parent);
+    f.send(parent, id);
+    await f.scan(id, (i + 1) * fiveMinutes);
+    await f.scan(id, (i + 2) * fiveMinutes);
+    ids.push(f.box.inbox(parent)[0]!.id);
+  }
+  f.audit.mockReset();
+  await f.scan(first, fiveMinutes * 4);
+  f.tickNotices();
+  expect(f.decisions(first).map(d => d?.messageId)).toEqual(ids);
 });

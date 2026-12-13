@@ -359,7 +359,7 @@ export class ParentNotices {
   }
 
   auditDisposition(child: string, fields: Record<string, unknown>): void {
-    const key = JSON.stringify([child, fields.episode, fields.parentRevision, fields.recipient, fields.phase, fields.reason]);
+    const key = JSON.stringify([child, fields.episode, fields.parentRevision, fields.recipient, fields.phase, fields.reason, fields.messageId]);
     this.appendAudit(key, child, fields);
   }
 
