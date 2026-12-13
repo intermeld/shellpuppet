@@ -217,7 +217,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
       prompt.notice ??= { kind: 'permission' };
       identifyPermissionPreview(prompt.options, preview);
     }
-    const countdown = module?.permissionCountdown?.(original, prompt, readRows);
+    const countdown = styled && module?.permissionCountdown?.(original, prompt, readRows, styled);
     identifyVisibleDecision(prompt, original, styled, cells, agent, countdown);
   }
   if (prompt?.optionRows === undefined) return prompt;

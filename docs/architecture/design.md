@@ -765,9 +765,10 @@ labels in their displayed order. Changing a written space or moving a hard
 break starts a new episode, even when the new drawing has a different width.
 Repeated scans of that drawing keep the episode and its original waiting age.
 A changing OpenCode footer and Claude Code's automatic-block countdown lie
-outside the permission decision (#425). The Claude reader recognises the
-full warning at the permission question or below the numbered choices. The
-command, question and option text still distinguish consecutive requests.
+outside the permission decision (#425). Claude's warning glyph and full
+sentence must have the theme's warning colour at the question's left margin,
+above the numbered choices and separated from the request body. Text-only
+screens keep every row, including command continuations that quote the warning.
 
 When the captured column counts differ, the daemon can compare rows after
 joining terminal-confirmed soft wraps. Every character, each remaining row
