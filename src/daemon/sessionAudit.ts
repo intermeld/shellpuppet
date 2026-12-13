@@ -12,29 +12,17 @@ export function fields(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
-function highestOnLine(line: string, kind: 'session' | 'message', maximum: number): number {
-  let row: unknown;
-  try { row = JSON.parse(line); } catch { return 0; }
-  const { session, callerSession, meta } = fields(row);
-  if (kind === 'message') {
-    const { messageId, messageIds } = fields(meta);
-    let highest = 0;
-    const observe = (id: unknown) => {
-      if (typeof id !== 'string' || !/^m[1-9][0-9]*$/.test(id)) return;
-      const n = Number(id.slice(1));
-      if (n <= maximum) highest = Math.max(highest, n);
-    };
-    observe(messageId);
-    if (Array.isArray(messageIds)) for (const id of messageIds) observe(id);
-    return highest;
-  }
+function highestSessionNumber(row: Record<string, unknown>): number {
+  const { session, callerSession, meta } = row;
   const { fromId, toId, actorId, former, parent, recipient } = fields(meta);
   return Math.max(...[session, callerSession, fromId, toId, actorId, former, parent, recipient].map(sessionNumber));
 }
 
-/** Legacy runs could restart at s1 halfway through an archive. Check each JSON
- * line independently. The caller retains ownership of the verified descriptor. */
-export async function scanIdAudit(fd: number, kind: 'session' | 'message', maximum: number) {
+export type AuditRowVisitor = (row: Record<string, unknown>) => void;
+
+/** Reduce session ids locally or visit each row for message recovery across
+ * files. The caller owns the verified descriptor. */
+export async function scanIdAudit(fd: number, visit: 'session' | AuditRowVisitor) {
   const result = { highest: 0, skippedLines: 0, peakLineBytes: 0 };
   const header = Buffer.alloc(6);
   const length = fs.readSync(fd, header, 0, header.length, 0);
@@ -48,7 +36,14 @@ export async function scanIdAudit(fd: number, kind: 'session' | 'message', maxim
   let used = 0;
   let discarding = false;
   const finishLine = () => {
-    if (used) result.highest = Math.max(result.highest, highestOnLine(line.toString('utf8', 0, used), kind, maximum));
+    if (used) {
+      let row: unknown;
+      try { row = JSON.parse(line.toString('utf8', 0, used)); } catch { /* Skip damaged records. */ }
+      if (row) {
+        if (visit === 'session') result.highest = Math.max(result.highest, highestSessionNumber(fields(row)));
+        else visit(fields(row));
+      }
+    }
     used = 0;
     discarding = false;
   };

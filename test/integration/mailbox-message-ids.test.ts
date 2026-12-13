@@ -1,7 +1,8 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { createAuditor } from '../../src/daemon/audit.js';
 import { api, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
 
 async function sender(td: TestDaemon) {
@@ -62,6 +63,23 @@ it('refuses a send with repair instructions and resumes on the same daemon after
     expect(await peer.send('after repair')).toBe('m13');
   } finally { await td.stop(); }
 });
+
+it('recovers the post-wrap position from the daemon audit after both copies are lost', async () => {
+  const home = makeTempHome();
+  writeFileSync(join(home, 'message-sequence.json'), '4');
+  const options = { home, messageIdLimit: 5, audit: createAuditor(home),
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } };
+  let td = await startTestDaemon(options);
+  try {
+    const before = await sender(td);
+    expect([await before.send('before wrap'), await before.send('after wrap')]).toEqual(['m5', 'm1']);
+    await td.daemon.stop();
+    unlinkSync(join(home, 'message-sequence.json'));
+    unlinkSync(join(home, 'message-sequence.backup.json'));
+    td = await startTestDaemon(options);
+    expect(await (await sender(td)).send('after restart')).toBe('m2');
+  } finally { await td.stop(); }
+}, 120_000);
 
 it('wraps around retained history and pending parent audits while reads and nudges keep send order', async () => {
   const td = await startTestDaemon({ messageIdLimit: 6, now: () => 1000, monotonicNow: () => 1000,

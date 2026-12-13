@@ -5,8 +5,6 @@ import { IdSequence, IdUnavailableError } from './idSequence.js';
 const maximum = 0xffff_ffff;
 
 export class MessageIds extends IdSequence {
-  private wrapped = false;
-
   private staged?: Map<string, PreparedSequenceRecord>;
   private preparing?: Promise<void>;
   private closed = false;
@@ -58,8 +56,7 @@ export class MessageIds extends IdSequence {
     if (this.last === undefined) throw new IdUnavailableError('Message id recovery is pending. Retry the send.');
     const advance = (n: number) => n === this.limit ? 1 : n + 1;
     let next = advance(this.last);
-    if (next === 1 && this.last !== 0) this.wrapped = true;
-    if (this.wrapped) {
+    if (this.last === this.limit || this.cycle > 0n) {
       const held = heldIds();
       const first = next;
       while (held.has('m' + String(next))) {
