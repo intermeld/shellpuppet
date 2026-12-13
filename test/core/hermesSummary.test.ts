@@ -116,6 +116,27 @@ it('uses compact age and frozen prompt clocks on clipped idle footers too', asyn
   expect((await idle({ times: '1.1d · ⏲ 1.2d ·...', clipped: true })).verdict).toEqual(unknown);
 });
 
+it.each([
+  [legacy, '3h 5m · ⏲ 15m 19s...', true, false],
+  [legacy, '3h 5m · ⏲ 15m 9s...', true, true],
+  ['─ 8.2s · read 1 skill · ran 2 scripts · 09:10 AM', clocks, false, true],
+] as const)('keeps the idle composer with %s and %s', async (summary, times, clipped, cold) => {
+  const usageRow = cold ? reportedUsage.replace('◷', '○ cold · ◷') : reportedUsage;
+  const frame = await idle({ summary, usageRow, times, clipped });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible.slice(-4)).toContain(frame.footer);
+});
+
+it.each([
+  ['○ cool', '3h 5m · ⏲ 15m 19s...'],
+  ['○ cold', '3h 5m · ⏲ 15m 69s...'],
+  ['○ cold', '3h 5m · ⏱ 15m 19s...'],
+])('refuses an unrecognised cache or clipped idle clock (%s, %s)', async (cache, times) => {
+  const frame = await idle({ usageRow: reportedUsage.replace('◷', cache + ' · ◷'), times, clipped: true });
+  expect(frame.verdict).toEqual(unknown);
+  expect(frame.visible).not.toContain(frame.footer);
+});
+
 it('keeps the summary ready when the transcript rule has scrolled out at 132 by 5', async () => {
   const frame = await idle({ height: 5 });
   expect(frame.verdict).toEqual(ready);

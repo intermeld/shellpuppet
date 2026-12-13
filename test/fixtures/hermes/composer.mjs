@@ -6,6 +6,7 @@ const frames = {
   'cold-welcome': ['cold-welcome.ansi', 23],
   'welcome-long': ['welcome-long-129.ansi', 23],
   'post-turn-clipped': ['post-turn-clipped-99.ansi', 33],
+  'post-turn-review': ['post-turn-review-112.ansi', 24],
   'initial-top-112': ['initial-top-112.ansi', 3],
   'initial-transcript-112': ['initial-transcript-112.ansi', 11],
 };

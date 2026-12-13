@@ -36,6 +36,33 @@ function kept(styled: StyledLine[]) {
 
 const hermes = moduleFor('hermes');
 
+it('recognises the idle composer after a five-row skill review at 112 by 26', async () => {
+  const view = await frame('post-turn-review-112');
+  expect(view.cursor).toEqual({ x: 2, y: 23 });
+  expect(view.styled.slice(17, 22).map(line => !!line.wrapped)).toEqual([false, true, true, true, true]);
+  expect.soft(nudgeVerdict(hermes, view)).toEqual({ ready: true });
+  expect.soft(hermes?.readiness?.readyScreen?.(view.rows.join('\n'))).toBe(true);
+  const filtered = hideReasoning(view.styled, signature())!;
+  expect.soft(filtered.lines.slice(-4)).toEqual(view.rows.slice(-4));
+  expect(filtered.lines).toContain(view.rows[16]);
+  expect(filtered.lines.join('\n')).not.toMatch(/Synthetic reasoning|sample-skill/);
+  expect(latestResult(view.styled, signature())).toMatchObject({ found: true, answer: ['Synthetic answer'] });
+});
+
+it('requires a single plain review between the completed summary and the composer', async () => {
+  const view = await frame('post-turn-review-112');
+  for (const [index, change] of [
+    [16, { text: 'An unfinished turn' }], [16, { wrapped: true }], [17, { text: 'A different notification' }],
+    [17, { text: view.styled[17]!.text.replace('patched', 'ignored') }],
+    [18, { wrapped: false }], [20, { spans: view.styled[20]!.spans.map(span => ({ ...span, dim: true })) }],
+  ] as const) {
+    const styled = view.styled.map((line, i) => i === index ? { ...line, ...change } : line);
+    expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }))
+      .toEqual({ ready: false, reason: 'unknown' });
+  }
+  expect(nudgeVerdict(hermes, { ...view, cursor: { x: 3, y: 23 } }).ready).toBe(false);
+});
+
 it('confirms a queued nudge only when the queue acknowledgement and empty busy composer are visible', async () => {
   const nudge = hermes!.nudge!;
   expect(nudge.confirmQueued!(await frame('busy'))).toBe(false);
