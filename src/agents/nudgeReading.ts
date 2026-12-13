@@ -283,7 +283,7 @@ export function matchesTerminalWrap(rows: readonly StyledLine[], expected: strin
   return text.slice(prefix) === expected;
 }
 
-function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number, rightMargin?: number): boolean {
+export function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number, rightMargin?: number): boolean {
   const head = rows[0]!.text;
   const prefix = /^\s*[❯›>][\u00a0 ]?/u.exec(head)?.[0];
   if (!prefix) return false;

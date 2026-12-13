@@ -20,12 +20,13 @@ import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
-import type { AgentModule, AgentSource, RetainedDraftEdit } from '../agents/types.js';
+import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { childEnv, setEnvValue } from './environment.js';
 import type { IPty } from 'node-pty';
 import type { QueuedConsoleHost, SlowConsoleHostQuery, SpawnWindow } from './windowsConsoleHost.js';
@@ -103,7 +104,8 @@ interface MailAttempt extends MailNudge {
   receiptOnly?: boolean;
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
-  lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean };
+  lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
+    busyEnter?: { settleUntil: number; transcript: QueueTranscript; screenBeforePaint?: string; redrewDraft?: boolean } };
   /** One checked Enter after expiry, with a bounded interval for its repaint. */
   expiredRetry?: { output: number; until: number };
   cancelled?: { clearOutput?: number; restored?: true };
@@ -1228,6 +1230,14 @@ export class Session implements WaitTarget {
       this.cursorHidden = cursorHiddenAfter(scan, this.cursorHidden);
       this.modeScanTail = scan.slice(-MODE_SCAN_TAIL_CHARS);
       this.outputVersion++;
+      const busyEnter = (this.unconfirmedNudge ?? this.expiredMail)?.lastKey?.busyEnter;
+      if (busyEnter && !busyEnter.redrewDraft && performance.now() > busyEnter.settleUntil) {
+        // Sample the drained screen before post-settle output. A redraw can also
+        // repeat the same pixels, in which case look for a complete editor row.
+        if (!this.renderer.hasPendingWrites) busyEnter.screenBeforePaint ??= this.renderer.snapshot(false).screen;
+        const row = busyEnter.transcript.editorRow;
+        busyEnter.redrewDraft = row !== undefined && stripVTControlCharacters(data).includes(row);
+      }
       const rendered = this.renderer.write(data);
       if (this.reflow && this.reflow.decision === undefined) void rendered.then(() => this.observeReportReflow());
       if (this.agentModule?.stalls !== undefined) {
@@ -1877,10 +1887,13 @@ export class Session implements WaitTarget {
           if (!owned.cancelled && !retry && !checked.queued) {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
+            if (!composer.retryReady || (composer.transcript && !composer.exact)) return { outcome: 'wait', reason: 'expired-line' };
             const output = this.outputVersion;
             input.acceptedChars += this.writeMailSubmitKey(owned, false);
-            owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true };
-            owned.expiredRetry = { output, until: performance.now() + settleMs };
+            const until = performance.now() + settleMs;
+            owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true,
+              busyEnter: composer.transcript && { settleUntil: until, transcript: composer.transcript } };
+            owned.expiredRetry = { output, until };
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
             onWrite?.();
             return { outcome: 'wait', reason: 'pending-confirmation' };
@@ -2012,7 +2025,7 @@ export class Session implements WaitTarget {
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
       result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, input, resume ? onWrite : undefined);
-      if (result === 'exact' && firstKey) {
+      if (result === 'exact' && firstKey && !attempt.lastKey?.busyEnter) {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue, input);
       }
     } finally {
@@ -2203,11 +2216,12 @@ export class Session implements WaitTarget {
         }
         // A different turn can start over the still-visible draft after an
         // idle Enter. A retry must not enrol that draft in the new turn.
-        if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
+        if (!attempt.queued && before.queued && (this.agentModule?.nudge?.queuedLine || before.transcript)) return 'wait';
+        if (!before.retryReady) return 'wait';
         break;
       }
       const nudge = this.agentModule?.nudge;
-      const requiresEcho = (before.queued || attempt.startedQueued) && (nudge?.queuedLine !== undefined || nudge?.requireQueuedMailEcho);
+      const requiresEcho = before.transcript !== undefined || ((before.queued || attempt.startedQueued) && nudge?.queuedLine !== undefined);
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
@@ -2223,9 +2237,10 @@ export class Session implements WaitTarget {
     const keyedAt = performance.now();
     const repaintUntil = attempt.queued && this.agentModule?.nudge?.queueKeyMayRetainDraft
       ? keyedAt + NUDGE_QUIET_MS : undefined;
-    attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
-      receiptBefore: attempt.queued ? before.receipt : undefined };
     const confirmUntil = keyedAt + settleMs;
+    attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
+      receiptBefore: attempt.queued ? before.receipt : undefined,
+      busyEnter: before.transcript && { settleUntil: confirmUntil, transcript: before.transcript } };
     onWrite?.();
     let exact = before.exact;
     let observed = output;
@@ -2268,12 +2283,18 @@ export class Session implements WaitTarget {
     // retries and confirmation belong to that key's delivery path.
     const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
       : (reading === 'unknown' ? attempt.queued : needsQueue);
+    const prior = attempt.lastKey?.busyEnter;
+    const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
     const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
-        requireDraftEnd: attempt.startedQueued && module.queuedLine !== undefined }) === 'ready';
+        requireDraftEnd: transcript !== undefined || (attempt.startedQueued && module.queuedLine !== undefined) }) === 'ready';
     const ownDraft = stagedDraft !== undefined || exact || (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
-    const acknowledged = safe && module.confirmQueued?.(view) === true;
+    const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
+      transcript?.atEditor === true && transcript.markers > prior.transcript.markers && transcript.matching > prior.transcript.matching));
+    // Observing the old frame again after the timer fires cannot prove a missed Enter.
+    const retryReady = !prior || (transcript?.matching === 0 && transcript.markers <= prior.transcript.markers &&
+      (prior.redrewDraft || (prior.screenBeforePaint !== undefined && this.renderer.snapshot(false).screen !== prior.screenBeforePaint)));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // After an idle Enter, the original composer can visibly clear or start a
     // turn. A missing idle trailer alone supplies neither observation.
@@ -2283,7 +2304,7 @@ export class Session implements WaitTarget {
     const turnStarted = !attempt.queued && (observed === 'busy' || observed === 'queue');
     const retained = recovery === 'retained' && safe && attempt.lastKey?.exact && this.outputVersion !== attempt.lastKey.output
       ? module.retainedDraft?.(view, attempt.line, lastEdit) : undefined;
-    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained };
+    return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained, transcript, retryReady };
   }
 
   private mailDraftCleared(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
