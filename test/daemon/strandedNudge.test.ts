@@ -7,7 +7,10 @@ afterEach(() => vi.useRealTimers());
 
 const mouseReport = '\x1b[M !!'; // Six-byte X10 mouse press from the viewer.
 
-async function stranded(suffix: string, options: { onBackspace?: () => void; restoredPeer?: 'idle' | 'busy'; cols?: number } = {}) {
+async function stranded(suffix: string, options: {
+  onBackspace?: () => void; restoredPeer?: 'idle' | 'busy'; readWhilePending?: boolean; cols?: number;
+  paintedCaret?: 'end' | 'selection' | 'missing' | 'two';
+} = {}) {
   const cols = options.cols ?? 80;
   const f = recordedSession('claude', { cols, rows: 16 });
   const m = recordedMailbox(f.session, Date.now);
@@ -29,10 +32,16 @@ async function stranded(suffix: string, options: { onBackspace?: () => void; res
     const rows = draft.split('\n').flatMap(wrap);
     const editor = rows.map((row, i) => (i ? '  ' : '❯\u00a0') + row);
     const x = 2 + rows.at(-1)!.replace(/\u200b/gu, '').length;
+    if (options.paintedCaret && draft) {
+      const block = '\x1b[7m \x1b[27m';
+      if (options.paintedCaret === 'two') editor[0] += block;
+      if (options.paintedCaret !== 'missing') editor[editor.length - 1] +=
+        options.paintedCaret === 'selection' ? '\x1b[7m  \x1b[27m' : block;
+    }
     f.bytes('\x1b[2J\x1b[H' + ['❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
       grey('─'.repeat(cols - 13) + ' demo title ─'), ...editor, rule,
       '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') +
-      `\x1b[${3 + rows.length};${1 + x}H`);
+      (options.paintedCaret ? '\x1b[?25l\x1b[4;3H' : `\x1b[${3 + rows.length};${1 + x}H`));
   };
   const tick = async () => {
     const pending = m.tick();
@@ -45,7 +54,7 @@ async function stranded(suffix: string, options: { onBackspace?: () => void; res
   await vi.advanceTimersByTimeAsync(2000);
   const child = 'example-child-reviewer';
   m.mailbox.register({ kind: 'session', id: child, name: child });
-  const { id } = m.mailbox.send(child, 'recipient', 'notice', undefined, options.restoredPeer ? undefined : { recipient: 'recipient',
+  const { id } = m.mailbox.send(child, 'recipient', 'notice', undefined, options.restoredPeer || options.readWhilePending ? undefined : { recipient: 'recipient',
     notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
   m.queue();
   const original = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
@@ -70,17 +79,40 @@ async function stranded(suffix: string, options: { onBackspace?: () => void; res
   } else {
     expect(m.audits).toContainEqual({ action: 'nudge-submitted', meta: { messageIds: [id], count: 1, queued: true } });
     expect(f.session.hasUnconfirmedMail).toBe(true);
-    m.mailbox.end(child);
+    if (options.readWhilePending) m.mailbox.inbox(f.session.id);
+    else m.mailbox.end(child);
   }
   busy = false;
   paint();
   await vi.advanceTimersByTimeAsync(31_000);
-  const later = m.send();
+  const later = options.readWhilePending ? undefined : m.send();
   const fresh = buildNudgeBatch(m.mailbox.waitingNudges('recipient', 'typed')).line;
   const prefix = original.slice(0, original.lastIndexOf(' ', cols - 4) + 1);
   return { ...f, ...m, tick, original, later, fresh, prefix, draft: () => draft,
     show: (text: string) => { draft = text; paint(); } };
 }
+
+it.each(['\n', ''] as const)('clears a read peer nudge without new mail or another Enter, suffix %j', async remaining => {
+  const s = await stranded('\n', { readWhilePending: true });
+  await s.tick(); // Confirmation expires after the inbox read and the turn ends.
+  s.show(s.original + remaining);
+  for (let i = 0; i < 5; i++) await s.tick();
+  expect(s.draft()).toBe('');
+  expect(s.writes).toEqual([s.original, '\r', ...(remaining ? ['\x7f'] : []), '\x15', '\x15']);
+  expect(s.session.hasPendingMailOperation).toBe(false);
+});
+
+it('releases an unproved read peer draft on time without waiting for later mail', async () => {
+  const s = await stranded('\npersonal row', { readWhilePending: true });
+  await s.tick();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-released')?.meta).toMatchObject({ reason: 'expired-line-timeout' });
+  const later = s.send();
+  await s.tick();
+  expect(s.audits.at(-1)?.meta).toMatchObject({ reason: 'draft', messageIds: [later] });
+  expect(s.writes).toEqual([s.original, '\r']);
+});
 
 it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
   ['zero-width space on the cursor row', '\n\u200b', 2]] as const)(
@@ -93,6 +125,18 @@ it.each([['newline', '\n', 1], ['trailing zero-width space', '\u200b', 1],
     expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
     expect(s.audits.filter(a => a.action === 'nudge-retried')).toEqual([]);
   });
+
+it.each(['end', 'selection', 'missing', 'two'] as const)('checks Claude’s painted caret before each clear (%s)', async paintedCaret => {
+  const s = await stranded('\n', { paintedCaret });
+  for (let i = 0; i < 6; i++) await s.tick();
+  if (paintedCaret === 'end') {
+    expect(s.writes).toEqual([s.original, '\r', '\x7f', '\x15', '\x15', s.fresh, '\r']);
+    expect(s.draft()).toBe('');
+  } else {
+    expect(s.writes).toEqual([s.original, '\r']);
+    expect(s.draft()).toBe(s.original + '\n');
+  }
+});
 
 it('yields between the editing keys when the person starts typing', async () => {
   let viewer: Promise<string> | undefined;

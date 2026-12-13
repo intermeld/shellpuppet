@@ -1835,10 +1835,7 @@ export class Session implements WaitTarget {
         this.expiredMail = undefined;
       }
       else {
-        if (!owned.cancelled && owned.current?.() === false) {
-          owned.cancelled = {};
-          owned.report?.('nudge-pending-stale', owned.queued, 'notice-no-longer-waiting');
-        }
+        this.markStaleMail(owned, true);
         const retained = (owned.startedQueued || owned.cancelled?.restored) && owned.lastKey !== undefined &&
           this.agentModule.nudge.retainedDraft !== undefined;
         const composer = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
@@ -1911,6 +1908,9 @@ export class Session implements WaitTarget {
       const missingReceipt = previous.lastKey?.receiptBefore !== undefined && idle;
       if (lostPaste || missingReceipt || performance.now() >= previous.expiresAt) {
         this.expireMail(idle ? 'empty-composer' : 'confirmation-timeout');
+        // Expiry transferred this attempt to recovery. Keep the recipient on
+        // the scheduler even if an inbox read emptied the waiting batch.
+        if (this.hasOwnedExpiredMail) return { outcome: 'wait', reason: 'expired-line' };
         previous = undefined;
       } else if (previous.needsDraft && !previous.lastKey && !composer?.ownDraft) {
         return { outcome: 'wait', reason: 'pending-submit' };
@@ -2039,10 +2039,22 @@ export class Session implements WaitTarget {
     return { outcome: 'wait' };
   }
 
+  private markStaleMail(attempt: MailAttempt, checkFinished: boolean): void {
+    if (attempt.cancelled) return;
+    const reason = attempt.current?.() === false ? 'notice-no-longer-waiting' :
+      checkFinished && attempt.finished?.() ? 'batch-finished' : undefined;
+    if (reason) {
+      attempt.cancelled = {};
+      attempt.report?.('nudge-pending-stale', attempt.queued, reason);
+    }
+  }
+
   private cancelStaleMail(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
-    if (!attempt.cancelled && attempt.current?.() !== false) return false;
-    if (!attempt.cancelled) attempt.report?.('nudge-pending-stale', attempt.queued, 'notice-no-longer-waiting');
-    const cancelled = attempt.cancelled ??= {};
+    // An inbox read during the paste can still finish the first submit. Once
+    // that key has been sent, a finished peer batch needs no second Enter.
+    this.markStaleMail(attempt, attempt.lastKey !== undefined && composer.exact);
+    const cancelled = attempt.cancelled;
+    if (!cancelled) return false;
     const output = this.outputVersion;
     if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
       (output !== (cancelled.clearOutput ?? attempt.typedAtOutput) && composer.empty && !composer.ownDraft)) {
@@ -2185,7 +2197,8 @@ export class Session implements WaitTarget {
         if (!attempt.queued && before.queued && this.agentModule?.nudge?.queuedLine) return 'wait';
         break;
       }
-      const requiresEcho = (before.queued || attempt.startedQueued) && this.agentModule?.nudge?.queuedLine !== undefined;
+      const nudge = this.agentModule?.nudge;
+      const requiresEcho = (before.queued || attempt.startedQueued) && (nudge?.queuedLine !== undefined || nudge?.requireQueuedMailEcho);
       if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.

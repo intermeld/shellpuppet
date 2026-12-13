@@ -33,11 +33,12 @@ function wordRows(line: string, cols: number): string[] {
   return [...rows, row];
 }
 
-function frame(cols: number, pieces: string[]) {
+function frame(cols: number, pieces: string[], busy = false) {
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   const editor = pieces.map((piece, i) => ((i ? '  ' : '❯\u00a0') + piece).padEnd(cols));
-  const cursor = `\x1b[${1 + pieces.length};${3 + pieces.at(-1)!.length}H`;
-  return '\x1b[2J\x1b[H' + rule + editor.join('') + rule + '\r\n  Haiku 4.5 ░░░░░░░░░░ 0%\r\n  ? for shortcuts' + cursor;
+  const cursor = `\x1b[${1 + Number(busy) + pieces.length};${3 + pieces.at(-1)!.length}H`;
+  return '\x1b[2J\x1b[H' + (busy ? '✻ Thinking… (3s)\r\n' : '') + rule + editor.join('') + rule +
+    '\r\n  Haiku 4.5 ░░░░░░░░░░ 0%\r\n  ? for shortcuts' + cursor;
 }
 
 beforeEach(() => vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
@@ -69,6 +70,45 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
 }
 
 const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
+
+it('waits for the queued body to paint before writing Enter to Claude Code', async () => {
+  const cols = 112;
+  const f = recordedSession('claude', { cols, rows: 26 });
+  const paint = (pieces: string[]) => f.bytes(frame(cols, pieces, true));
+  paint(['']);
+  await advance(f.settle());
+  const scan = () => f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000);
+  let echoed = false;
+  let echoedAtEnter = false;
+  f.observed.write = data => {
+    if (data === reviewed.line) setTimeout(() => { echoed = true; paint(wordRows(data, cols)); }, 300);
+    else if (data === '\r') {
+      echoedAtEnter = echoed;
+      paint(['']);
+    }
+  };
+  const result = await advance(scan());
+  expect(echoedAtEnter).toBe(true);
+  expect(result).toMatchObject({ outcome: 'sent', queued: true });
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+});
+
+it.each([true, false])('confirms Claude’s queue receipt only with its painted hint, hint ink %s', async hintInk => {
+  const cols = 112;
+  const f = recordedSession('claude', { cols, rows: 26 });
+  f.bytes(frame(cols, [''], true));
+  await advance(f.settle());
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
+  const hint = hintInk ? '\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m' : 'Press up to edit queued messages';
+  f.observed.write = data => {
+    if (data !== '\r') f.bytes(frame(cols, wordRows(data, cols), true));
+    else f.bytes('\x1b[2J\x1b[H' + ['❯ ' + reviewed.line, '  ⎿  Queued · ctrl+x ctrl+s to send now',
+      '✻ Thinking… (3s)', rule, '❯\u00a0' + hint, rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n'));
+  };
+  const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  expect(result.outcome).toBe(hintInk ? 'sent' : 'wait');
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+});
 
 function boundaryFrames(cols: number) {
   const original = wordRows(reviewed.line, cols);

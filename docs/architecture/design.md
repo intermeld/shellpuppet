@@ -512,16 +512,22 @@ message whom, and a clock.
   record every five minutes while the same reason holds that ID. A withdrawn notice
   can be cleared if the program restores the exact last line and no other
   input has intervened. The stale decision records `nudge-pending-stale`.
+  For a busy Claude Code composer the daemon waits for the exact body to
+  paint before writing Enter. Otherwise the terminal can deliver the unread
+  body and Enter together, which Claude Code can insert as a multiline paste.
   Claude Code can retain a queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
+  When Claude Code hides the terminal cursor, recovery checks its single
+  reverse-video caret in the editor. An ambiguous caret stops the clear.
   Backspace removes one proved suffix character. Each further edit requires a
   repaint showing a shorter suffix. From the end of the intact body, one Ctrl+U
   removes a visual row. Before another Ctrl+U, a later scan must see a new
   frame with the caret at the end of a strictly shorter, exact prefix of the
   original body. Any intervening PTY write after Backspace or Ctrl+U, including
   a viewer mouse report, stops further edits to that draft. Restored peer
-  nudges use the same checks. An empty repaint allows fresh delivery.
+  nudges use the same checks. An inbox read leaves recovery on the scan list
+  even when the last waiting message has gone. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
   editor alone. Ten minutes after expiry, the next scan records `nudge-released`
   and forgets the old attempt. Waiting messages keep their ordinary delivery
