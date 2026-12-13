@@ -41,6 +41,8 @@ it('continues the message sequence and keeps an earlier id out of the new outbox
     const entries = outbox.body.messages as { id: string }[];
     expect(entries.map(entry => entry.id)).toEqual(later);
     expect(entries.filter(entry => earlier.includes(entry.id))).toEqual([]);
+    const concurrent = await Promise.all(['five', 'six', 'seven'].map(after.send));
+    expect(concurrent.sort()).toEqual(['m5', 'm6', 'm7']);
   } finally { await td.stop(); }
 }, 120_000);
 

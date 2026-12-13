@@ -206,6 +206,46 @@ export function writePrivateRecord(target: string, value: unknown, beforePublish
   }, durable);
 }
 
+/** Harden an empty sequence file off the Windows terminal event loop. */
+export async function prepareSequenceRecord(home: VerifiedHome, name: string) {
+  const directory = home.verifiedHome();
+  const target = path.join(directory, name);
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  const security = privateWindowsHome;
+  if (security?.path !== directory) throw new Error('The private home permissions are unavailable.');
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  const original = fs.fstatSync(fd, { bigint: true });
+  let open = true;
+  const matches = () => {
+    home.verifiedHome();
+    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    return entry?.dev === original.dev && entry.ino === original.ino && entry.nlink === 1n;
+  };
+  const close = () => {
+    if (open) { fs.closeSync(fd); open = false; }
+  };
+  const discard = () => {
+    close();
+    if (matches()) fs.unlinkSync(temporary);
+  };
+  try {
+    for (const args of privateFileAclArgs(temporary, security)) {
+      await promisify(execFile)(systemTool('icacls.exe'), args, { windowsHide: true, timeout: 15_000 });
+    }
+    return { discard, write(value: unknown, beforePublish: () => void) {
+      if (!matches()) throw new Error('The staged private sequence record changed.');
+      fs.writeFileSync(fd, JSON.stringify(value));
+      fs.fsyncSync(fd);
+      close();
+      beforePublish();
+      if (!matches()) throw new Error('The staged private sequence record changed.');
+      fs.renameSync(temporary, target);
+    } };
+  } catch (error) { discard(); throw error; }
+}
+
+export type PreparedSequenceRecord = Awaited<ReturnType<typeof prepareSequenceRecord>>;
+
 /** Stage an owner-only record while the accepted record remains at its canonical path. */
 export async function writeVerifiedRecord(home: VerifiedHome, name: string, value: () => unknown,
   verify: () => Promise<boolean>, beforePublish: () => void): Promise<boolean> {
