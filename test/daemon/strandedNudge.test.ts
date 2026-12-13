@@ -66,7 +66,11 @@ async function stranded(suffix: string, options: {
     if (data === mouseReport) return; // The PTY receives the click without repainting.
     if (data === '\r') {
       if (busy && !options.restoredPeer) draft += suffix;
-      else { submitted = draft; draft = ''; }
+      else {
+        submitted = draft;
+        draft = '';
+        if (!busy) m.peekInbox();
+      }
     }
     else if (data === '\x7f') { draft = draft.slice(0, -1); options.onBackspace?.(); }
     else if (data === '\x15'.repeat(data.length)) {

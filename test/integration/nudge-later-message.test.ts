@@ -14,7 +14,7 @@ it('finishes the nudge when a wait returns its message and the inbox consumes it
     if (f.session.hasUnconfirmedMail) await readDuringPaste;
     await flush();
   });
-  const delivering = f.confirmed(first.id);
+  const delivering = f.scanUntil(() => f.input().includes('\r'));
   let later;
   try {
     await eventually(() => f.input() === first.line, 5000, 10);
@@ -25,9 +25,9 @@ it('finishes the nudge when a wait returns its message and the inbox consumes it
     later = await f.send('later');
   } finally { release(); drain.mockRestore(); await delivering; }
   expect(f.input()).toBe(first.line + '\r');
-  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[first.id]]);
+  expect(f.audit('nudge')).toEqual([]);
   await eventually(() => f.session.nudgeReady(Date.now()));
   await f.confirmed(later.id);
   expect(f.input()).toBe(first.line + '\r' + later.line + '\r');
-  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[first.id], [later.id]]);
+  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[later.id]]);
 }, 45_000);

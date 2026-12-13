@@ -15,6 +15,7 @@ async function deliver(agent: Module, cols: number, paint: Paint, line: string, 
   f.bytes(frame(agent, cols, paint, ''));
   await advance(f.settle());
   f.observed.write = data => {
+    if (agent === 'claude' && data === '\r') f.readInbox();
     const echo = data === line ? painted : data;
     f.bytes(frame(agent, cols, paint, data === '\r' ? '' : echo, data === '\r' ? painted : undefined));
   };
