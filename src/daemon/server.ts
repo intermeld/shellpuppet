@@ -3390,8 +3390,11 @@ export class Daemon {
         }
         if (action === 'nudge-retired') this.mailbox.assignNudge(selected.ids, 'released');
         if (action === 'nudge-released') {
-          if (reason === UNCONFIRMED_OWN_LINE || reason === OCCUPIED_OWN_LINE) this.mailbox.assignNudge(selected.ids, 'released');
-          this.mailbox.clearOwnLineHold(id, reason === OCCUPIED_OWN_LINE ? reason : UNCONFIRMED_OWN_LINE);
+          if (reason === UNCONFIRMED_OWN_LINE || reason === OCCUPIED_OWN_LINE || reason === 'expired-line-timeout') {
+            this.mailbox.assignNudge(selected.ids, 'released');
+          }
+          this.mailbox.clearOwnLineHold(id, OCCUPIED_OWN_LINE);
+          this.mailbox.clearOwnLineHold(id, UNCONFIRMED_OWN_LINE);
         }
         record(action, selected.ids, queued, reason);
         if (action === 'nudge-expired' && reason === UNCONFIRMED_OWN_LINE) this.recordNudgeHold(id, reason);

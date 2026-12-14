@@ -151,8 +151,8 @@ it('releases a stranded busy line ten minutes from its first hold and delivers l
   } });
   await vi.advanceTimersByTimeAsync(31_000);
   await s.tick();
+  // Settle the mailbox entry independently of a receipt from the recipient.
   s.mailbox.inbox(s.session.id);
-  s.session.noteInboxRead([first]);
   const later = s.send();
   s.paint(false, s.writes[0], undefined, undefined, true);
   await s.tick();
@@ -172,6 +172,110 @@ it('releases a stranded busy line ten minutes from its first hold and delivers l
   await s.tick();
   expect(s.writes).toEqual([expect.stringContaining(first), expect.stringContaining(later), '\r']);
   expect(s.state(later)).toBe('nudged');
+});
+
+it('never writes after occupied release precedes the expired recovery deadline', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 }, 170);
+  await s.settle(true);
+  const first = s.send();
+  s.observed.write = data => s.paint(true, data, undefined, undefined, true);
+  await s.tick();
+  const body = s.writes[0]!;
+  expect(s.writes).toEqual([body]);
+  s.paint(false, body, undefined, undefined, true);
+  const painted = s.session.snapshot();
+  await vi.advanceTimersByTimeAsync(1);
+  await painted;
+  expect(s.session.checkMailDeadline()).toBe('occupied-own-line');
+  const heldSince = s.session['lastMailBody']!.heldSince!;
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  const expired = s.session['expiredMail']!;
+  expect(expired.releaseAt).toBeGreaterThan(heldSince + 600_000);
+  await vi.advanceTimersByTimeAsync(heldSince + 600_000 - performance.now());
+  s.paint(false, body);
+  await s.tick();
+  expect(s.session['mailComposer'](expired).exact).toBe(true);
+  for (let scan = 0; scan < 5; scan++) await s.tick();
+  expect(performance.now()).toBeLessThan(expired.releaseAt);
+  expect(s.writes).toEqual([body]);
+  expect(s.session['expiredMail']).toBeUndefined();
+  expect(s.session['lastMailBody']).toBeUndefined();
+  expect(s.session.hasPendingMailOperation).toBe(false);
+  expect(s.audits.filter(a => a.action === 'nudge-released')).toEqual([
+    { action: 'nudge-released', meta: { messageIds: [first], count: 1, queued: true, reason: 'occupied-own-line' } },
+  ]);
+});
+
+it('retires the line when the expired recovery deadline precedes occupied release', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 }, 170);
+  await s.settle(true);
+  const first = s.send();
+  s.observed.write = data => s.paint(true, data.slice(0, 20));
+  await s.tick();
+  const body = s.writes[0]!;
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  const expired = s.session['expiredMail']!;
+  expect(s.session['lastMailBody']?.heldSince).toBeUndefined();
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  s.paint(false, body, undefined, undefined, true);
+  await s.tick();
+  const occupiedReleaseAt = s.session['lastMailBody']!.heldSince! + 600_000;
+  expect(expired.releaseAt).toBeLessThan(occupiedReleaseAt);
+
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(expired.releaseAt - performance.now());
+  s.paint(false, body);
+  for (let scan = 0; scan < 5; scan++) await s.tick();
+  expect(performance.now()).toBeLessThan(occupiedReleaseAt);
+  expect(s.session['mailComposer'](expired).exact).toBe(true);
+  expect(s.session.nudgeState(Date.now(), undefined, true).reason).toBe('input-occupied');
+  expect(s.writes).toEqual([body]);
+
+  await vi.advanceTimersByTimeAsync(occupiedReleaseAt - performance.now());
+  await s.tick();
+  expect(s.audits.filter(a => a.action === 'nudge-released')).toEqual([
+    { action: 'nudge-released', meta: { messageIds: [first], count: 1, queued: true, reason: 'expired-line-timeout' } },
+  ]);
+  expect(s.writes).toEqual([body]);
+  expect(s.mailbox.waitingNudges(s.session.id, 'typed').map(entry => entry.id)).toEqual([later]);
+  expect(s.state(first)).toBe('waiting');
+
+  await s.settle(true);
+  s.accepts(true);
+  await s.tick();
+  expect(s.writes).toEqual([body, expect.stringContaining(later), '\r']);
+  expect(s.writes[1]).not.toContain(first);
+  expect(s.state(later)).toBe('nudged');
+});
+
+it('leaves the editor untouched after an inbox read releases an expired paste', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 }, 170);
+  await s.settle(true);
+  const first = s.send();
+  s.observed.write = data => s.paint(true, data, undefined, undefined, true);
+  await s.tick();
+  const body = s.writes[0]!;
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  expect(s.session['expiredMail']?.ids).toEqual([first]);
+
+  s.peekInbox();
+  const later = s.send();
+  s.paint(false, body);
+  for (let scan = 0; scan < 5; scan++) await s.tick();
+  expect(s.audits.filter(a => a.action === 'nudge-released')).toEqual([
+    { action: 'nudge-released', meta: { messageIds: [first], count: 1, queued: true, reason: 'inbox-read' } },
+  ]);
+  expect(s.state(first)).toBe('nudged');
+  expect(s.writes).toEqual([body]);
+
+  await s.settle(true);
+  s.accepts(true);
+  await s.tick();
+  expect(s.writes).toEqual([body, expect.stringContaining(later), '\r']);
 });
 
 it('retires the waiting IDs of a submitted busy batch when its notice is withdrawn', async () => {
@@ -223,7 +327,6 @@ it('audits idle expiry and release even when the nudge interval exceeds both dea
   await vi.advanceTimersByTimeAsync(600_000);
   await s.tick();
   expect(s.audits.filter(a => a.action === 'nudge-released')).toEqual([
-    { action: 'nudge-released', meta: { messageIds: [first], count: 1, reason: 'occupied-own-line' } },
     { action: 'nudge-released', meta: { messageIds: [first], count: 1, reason: UNCONFIRMED_OWN_LINE } },
   ]);
   expect(s.mailbox.waitingNudges(s.session.id, 'typed').map(entry => entry.id)).toEqual([later]);

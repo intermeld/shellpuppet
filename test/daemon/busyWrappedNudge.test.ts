@@ -171,7 +171,7 @@ it('leaves an edited expired line with the person and preserves their input orde
   expect(s.mailbox.log().find(m => m.id === later)?.state).toBe('waiting');
 });
 
-it('settles an expired busy batch by inbox read while the line stays owned', async () => {
+it('settles an expired busy batch by inbox read and leaves the released line alone', async () => {
   const s = station();
   await s.settle();
   const id = s.send();
@@ -201,7 +201,8 @@ it('settles an expired busy batch by inbox read while the line stays owned', asy
   s.peekInbox();
   await s.tick();
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
-  expect(s.session.nudgeState(Date.now(), undefined, true).reason).toBe('occupied-own-line');
+  expect(s.session.nudgeState(Date.now(), undefined, true).reason).toBe('input-occupied');
+  expect(s.writes).toEqual(beforeRepaint);
 });
 
 it.each([['idle', false, false], ['busy', true, true], ['busy to idle', true, false]] as const)(
