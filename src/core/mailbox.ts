@@ -283,8 +283,8 @@ interface ParticipantRecord {
 interface StoredMessage {
   /** The representative child's own view excludes other children's holds. */
   senderText?: string;
-  /** A channel offer with no receipt remains readable and must not be offered again. */
-  nudgeOwner?: 'typed' | 'channel';
+  /** Released idle submissions stay in the inbox and have exhausted their automatic nudge. */
+  nudgeOwner?: 'typed' | 'channel' | 'released';
   withdrawalReason?: WithdrawalReason;
   notice?: ParentNoticeMetadata;
   lastNudgeHold?: { reason: string; at: number };
@@ -926,7 +926,7 @@ export class Mailbox extends EventEmitter {
   /** Fresh channel offers, ordinary typed delivery, or service of an existing typed batch. */
   waitingNudges(readerId: string, route: 'channel' | 'typed' | 'typed-owned'): MailboxEntry[] {
     return this.unreadFor(readerId).filter(message => {
-      if (message.state !== 'waiting' || message.nudgeOwner === 'channel') return false;
+      if (message.state !== 'waiting' || message.nudgeOwner === 'channel' || message.nudgeOwner === 'released') return false;
       if (route === 'channel') return message.nudgeOwner === undefined;
       return route === 'typed' || message.nudgeOwner === 'typed';
     }).map(message => Mailbox.entry(message));
@@ -944,7 +944,7 @@ export class Mailbox extends EventEmitter {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;
-    const due = waiting.filter(m => m.state === 'waiting' && !awaitingInbox?.includes(m.id) &&
+    const due = waiting.filter(m => m.state === 'waiting' && m.nudgeOwner !== 'released' && !awaitingInbox?.includes(m.id) &&
       (m.lastNudgeHold?.reason !== reason || now - m.lastNudgeHold.at >= NUDGE_HOLD_REPEAT_MS));
     for (const message of due) message.lastNudgeHold = { reason, at: now };
     return due.map(m => m.id);

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { Mailbox } from '../../src/core/mailbox.js';
@@ -112,7 +113,7 @@ it('chooses Enter when a Hermes turn finishes before an unpainted paste is submi
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
-it('validates the exact line after the renderer drain on the second expired scan', async () => {
+it('holds a recalled draft without accessing the editor after idle expiry', async () => {
   const advanceReceipt = mailReceiptClock();
   const f = recordedSession();
   await f.prepare();
@@ -120,18 +121,10 @@ it('validates the exact line after the renderer drain on the second expired scan
   await eventually(async () => (await f.deliver()).outcome === 'unconfirmed');
   expect(f.writes).toEqual([batch.line, '\r']);
   advanceReceipt(31_000);
-  await f.deliver(); // Expire.
-  await f.deliver(); // First observation.
+  expect(await f.deliver()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
+  f.line('recalled draft');
   advanceReceipt(4_000);
-  // Replace the previously exact line as the second scan drains the parser.
-  const renderer = f.session['renderer'];
-  const flush = renderer.flush.bind(renderer);
-  const replacement = vi.fn(() => { f.line('recalled draft'); return flush(); });
-  const drains = vi.spyOn(renderer, 'flush').mockImplementationOnce(replacement);
-  try {
-    expect((await f.deliver()).outcome).toBe('wait');
-    expect(replacement).toHaveBeenCalledOnce();
-  } finally { drains.mockRestore(); }
+  expect(await f.deliver()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
   await f.session.snapshot();
   expect(f.session.nudgeReadyWithLine('recalled draft')).toBe(true);
   expect(f.writes).toEqual([batch.line, '\r']);

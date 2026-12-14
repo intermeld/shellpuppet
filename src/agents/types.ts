@@ -216,7 +216,7 @@ export interface AgentModule {
     waitAfterPersonInput?: boolean;
     /** Evidence required before sending the first key to an idle mailbox composer. */
     requireIdleMailEcho?: boolean | 'at-caret';
-    /** Editor rows for a checked idle retry, and the preceding prompt to recognise an interrupted turn. */
+    /** Editor rows and preceding prompt for observing an idle mailbox Enter until the recipient reads. */
     idleMailEditor?(view: NudgeView): { first: number; bottom: number; prompt?: string } | undefined;
     /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
     queueTranscript?(view: NudgeView, line: string): QueueTranscript;

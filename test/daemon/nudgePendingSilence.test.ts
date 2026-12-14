@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { claudeTurn } from '../integration/nudge-frame.js';
 import { recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
 
@@ -118,6 +119,26 @@ it.each(['  2 background tasks', '  ⏵⏵ auto mode on · 2 background tasks'])
     expect(s.state(id)).toBe('nudged');
   });
 
+it('audits idle expiry and release even when the nudge interval exceeds both deadlines', async () => {
+  const s = station({ nudgeIntervalMs: 900_000 });
+  await s.settle(false);
+  const first = s.send();
+  s.observed.write = () => s.paint(false, s.writes[0]);
+  await s.tick();
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  for (const id of [first, later]) expect(s.audits).toContainEqual({
+    action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: UNCONFIRMED_OWN_LINE },
+  });
+  await vi.advanceTimersByTimeAsync(600_000);
+  await s.tick();
+  expect(s.audits.filter(a => a.action === 'nudge-released')).toHaveLength(1);
+  expect(s.mailbox.waitingNudges(s.session.id, 'typed').map(entry => entry.id)).toEqual([later]);
+  expect([first, later].map(s.state)).toEqual(['waiting', 'waiting']);
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+});
+
 it('accounts for two arrivals within ten seconds of an unconfirmed submit without client input', async () => {
   const s = station();
   await s.settle(false);
@@ -143,7 +164,7 @@ it('accounts for two arrivals within ten seconds of an unconfirmed submit withou
   expect(s.writes).toEqual(writes);
   await vi.advanceTimersByTimeAsync(30_000);
   await s.tick();
-  expect(s.audits).toContainEqual({ action: 'nudge-expired', meta: { messageIds: [first], count: 1, reason: 'confirmation-timeout' } });
+  expect(s.audits).toContainEqual({ action: 'nudge-expired', meta: { messageIds: [first], count: 1, reason: UNCONFIRMED_OWN_LINE } });
   expect(s.session.hasUnconfirmedMail).toBe(false);
   expect(s.writes).toEqual(writes);
 
@@ -153,10 +174,11 @@ it('accounts for two arrivals within ten seconds of an unconfirmed submit withou
   expect(s.writes).toEqual(writes);
   s.paint(false, writes[0]);
   for (let i = 0; i < 5; i++) await s.tick();
-  expect([first, second, third].map(s.state)).toEqual(['nudged', 'nudged', 'nudged']);
+  expect(s.writes).toEqual(writes);
+  expect([first, second, third].map(s.state)).toEqual(['waiting', 'waiting', 'waiting']);
 });
 
-it('releases an unconfirmed notice after it and two replacements are withdrawn', async () => {
+it('leaves a submitted idle notice alone after it and two replacements are withdrawn', async () => {
   const s = station({ nudgeIntervalMs: 30_000 });
   await s.settle(false);
   const first = s.notice('alpha');
@@ -177,7 +199,8 @@ it('releases an unconfirmed notice after it and two replacements are withdrawn',
   await s.tick();
   await s.tick();
   expect(s.audits.find(a => a.action === 'nudge-pending-stale')?.meta).toMatchObject({ messageIds: [first] });
-  expect(s.state(later)).toBe('nudged');
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+  expect(s.state(later)).toBe('waiting');
 });
 
 it.each([false, true])('clears a withdrawn notice after stale cleanup times out, invisible %s', async invisible => {
@@ -213,7 +236,7 @@ it.each([false, true])('clears a withdrawn notice after stale cleanup times out,
   expect(s.state(later)).toBe('nudged');
 });
 
-it('clears an expired notice withdrawn before the next scan without retrying Enter', async () => {
+it('leaves an expired idle notice untouched if withdrawn before the next scan', async () => {
   const s = station({ nudgeIntervalMs: 1_000 });
   await s.settle(false);
   const first = s.notice('alpha');
@@ -228,11 +251,10 @@ it('clears an expired notice withdrawn before the next scan without retrying Ent
   await vi.advanceTimersByTimeAsync(1_000);
   await s.tick();
   expect(s.writes.filter(data => data === '\r')).toHaveLength(enters);
-  expect(s.writes.at(-1)).toBe('\x15');
   for (let i = 0; i < 4; i++) await s.tick();
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(enters + 1);
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
   expect(s.state(first)).toBe('withdrawn');
-  expect(s.state(later)).toBe('nudged');
+  expect(s.state(later)).toBe('waiting');
 });
 
 it.each([false, true])('releases a withdrawn combined notice after the turn, exact echo %s', async exact => {
