@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { api, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
-import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture, mailReceiptClock } from './nudge-fixture.js';
 
 async function mcp(home: string, env: Record<string, string> = {}, name = 'claude-code') {
   const client = new Client({ name, version: '1' });
@@ -55,14 +55,20 @@ async function openFeed(td: TestDaemon, mode: 'hold' | 'channel', headers?: Reco
 }
 
 it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge still refers to it', async route => {
-  const f = await mailFixture('ready', { messageIdLimit: 2 });
+  const f = await mailFixture(route === 'channel' ? 'ready' : 'withhold', { messageIdLimit: 2 });
+  const advance = mailReceiptClock();
   const box = f.td.daemon['mailbox'];
   const sender = f.headers['x-shellpuppet-claim'];
   const socket = route === 'channel' ? (await openFeed(f.td, 'channel', f.recipient)).socket : undefined;
   const frame = socket && nextFrame(socket, nudgeFrame);
   const original = await f.send();
   if (socket) await f.tick(); // Timeout leaves the offer open for a late receipt.
-  else { echoBeforeSubmit(f.session); await f.confirmed(original.id); }
+  else {
+    echoBeforeSubmit(f.session);
+    await f.unconfirmed(original.id);
+    advance(31_000);
+    await eventually(() => f.session.checkIdleMailDeadline() === 'unconfirmed-own-line');
+  }
   expect(original.id).toBe('m1');
   box.inbox(f.session.id);
   box.end(f.session.id);
@@ -74,9 +80,12 @@ it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge sti
   if (socket && frame) {
     socket.send((await frame).delivery);
     await eventually(() => f.td.daemon['mailboxFeeds'].channel(f.session.id));
-    expect(send()).toBe('m1');
-    expect(box.inbox('another', { markRead: false }).map(entry => entry.state)).toEqual(['waiting', 'waiting']);
+  } else {
+    advance(600_000);
+    expect(f.session.checkIdleMailDeadline()).toBeUndefined();
   }
+  expect(send()).toBe('m1');
+  expect(box.inbox('another', { markRead: false }).map(entry => entry.state)).toEqual(['waiting', 'waiting']);
 });
 
 it('delivers channel mail eight seconds apart and holds the third notification at the per-minute limit', async () => {

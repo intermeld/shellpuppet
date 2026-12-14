@@ -3756,8 +3756,10 @@ export class Daemon {
       }
       const entries = this.mailbox.inbox(caller, { markRead: mark !== 'false', limit });
       if (this.callerContext.getStore() === caller) {
-        const late = this.manager.get(caller)?.noteInboxRead(entries.map(entry => entry.id));
-        if (mark === 'false' && late?.length) this.mailbox.markNudged(late);
+        const session = this.manager.get(caller);
+        const ids = entries.map(entry => entry.id);
+        if (mark === 'false') session?.noteInboxRead(ids, late => { this.mailbox.markNudged(late); });
+        else session?.noteInboxRead(ids);
       }
       const liveNotices = this.mailbox.liveNoticeCount(caller) + entries.filter(m => m.notice && m.state === 'read').length;
       this.audit.record(actor, 'msg-read', caller, { count: entries.length, source: 'inbox' });
