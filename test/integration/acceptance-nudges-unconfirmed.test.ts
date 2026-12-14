@@ -44,7 +44,8 @@ it('holds an ignored idle Enter and releases it once after ten minutes', async (
   });
   const next = await s.accepted('waiting during the hold');
   advanceReceipt(600_000);
-  await expect.poll(s.afterScan(() => s.audits('nudge-released').filter(entry => entry.meta?.reason === UNCONFIRMED_OWN_LINE).length)).toBe(1);
+  const releases = () => s.audits('nudge-released').filter(entry => entry.meta?.reason === UNCONFIRMED_OWN_LINE).length;
+  await expect.poll(s.afterScan(releases)).toBe(1);
   await s.scan();
   expect(failures()).toHaveLength(1);
   expect(await s.state(id)).toBe('waiting');
