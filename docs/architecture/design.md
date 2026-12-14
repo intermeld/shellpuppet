@@ -542,9 +542,9 @@ message whom, and a clock.
   Submit keys and retries are recorded separately. If a busy paste disappears
   at a settled idle composer, the next eligible scan expires the old attempt
   and selects from the current inbox. An ambiguous paste or missing queue
-  receipt has a 30-second deadline, checked on delivery scans. If the agent
-  accepted a queued nudge but its receipt never arrived, a fresh nudge at a
-  settled idle empty composer can repeat an ID that is still waiting. Each waiting
+  receipt has a 30-second deadline, checked on delivery scans. For agents
+  other than Claude Code, an unobserved queued receipt can lead to a fresh
+  nudge at a settled idle empty composer. Each waiting
   ID gets a `nudge-held` record when the reason changes, including when a
   previous attempt or a rate limit defers the next batch. Scans repeat the
   record every five minutes while the same reason holds that ID.
@@ -599,22 +599,34 @@ message whom, and a clock.
   and viewer input cannot restart the hold's clock. After release, other
   waiting mail can use the ordinary delivery checks.
   During a running turn, Enter can enqueue the line while the editor still
-  shows its old contents. The daemon sends the key once in that input slot. A retry needs a
+  shows its old contents. The daemon sends the key once in that input slot. A single retry during the turn needs a
   later scan and a fresh paint of the current input box. The renderer tracks
   which rows were printed by output received after the preceding Enter's
   300 ms settle interval. Reprinting identical text or the caret inside the
   editor counts. Spinner, footer and transcript repaints only update their own
   rows. The frame must still prove the exact body and insertion
   point, with no receipt for that line and no increase in visible queue markers.
-  The same checks apply to the single idle retry of that busy Enter after expiry.
+  After a busy Enter's receipt window expires, the daemon holds that batch
+  as `unconfirmed-own-line`. Scans can still recognise a matching queue
+  receipt. A matching inbox read settles the returned IDs. A recognised empty
+  composer releases the batch so later mail can reach it. The parent or oldest
+  live session sender gets the held-mail notice after five minutes. After ten
+  minutes, or at an earlier release without a queue receipt, the unconfirmed
+  IDs remain in the inbox and are retired from automatic nudge selection.
+  The expired busy Enter adds no keystrokes while the batch is unresolved. A body proved to be in the
+  composer still belongs to the daemon after release, even if the insertion
+  point is hidden. A full editor with that body holds later mail as
+  `occupied-own-line` and can prompt a held-mail notice. A clear editor can
+  take later mail on the next eligible scan. Intervening editing input
+  ends the daemon's claim to the body.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and
   a new queue marker immediately below the complete echoed line. Only blank
   rows, the running spinner and its optional effort row can separate the
   marker from the upper editor rule. Both the visible marker count and the
   count attached to this line must increase from the frame before Enter.
-  Claude Code can retain a queued body with an extra cursor row or a trailing
-  invisible character after Enter. Recovery requires the exact body seen before
+  Claude Code can retain a settled or withdrawn batch with an extra cursor row or a trailing
+  invisible character after Enter. Editing that body requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
   When Claude Code hides the terminal cursor, its single reverse-video caret
   locates the end of a mailbox draft. Recovery also checks that caret before

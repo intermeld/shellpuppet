@@ -132,6 +132,57 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
   expect(pty.writes).toEqual([body, '\r']);
 });
 
+it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to the %s and retires its batch', async route => {
+  vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = fixture(), pty = recordedSession('claude', { cols: 170, rows: 24 });
+  const parent = route === 'parent' ? f.session('parent') : undefined;
+  const oldest = f.session('oldest');
+  const child = f.session(pty.session.id, parent);
+  pty.session.parent = parent;
+  f.daemon['manager']['sessions'].set(child, pty.session);
+  f.daemon['nudges'].setLimits(900_000, 20);
+
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(170) + '\x1b[0m';
+  const paint = (draft: string) => pty.bytes('\x1b[2J\x1b[H' + ['✻ Thinking… (3s)', rule, '❯\u00a0' + draft,
+    rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') + `\x1b[3;${draft.length + 3}H`);
+  paint('');
+  const ready = pty.settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await ready;
+  const id = f.send(oldest, child);
+  pty.observed.write = data => {
+    if (data !== '\r') paint(data);
+  };
+  const scan = f.tickNudges(Date.now());
+  await vi.advanceTimersByTimeAsync(2000);
+  await scan;
+  const body = pty.writes[0];
+  expect(pty.writes).toEqual([expect.stringContaining(id), '\r']);
+
+  const scanAfter = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await f.tickNudges(Date.now());
+  };
+  await scanAfter(30_000);
+  await scanAfter(fiveMinutes - 1);
+  const notified = parent ?? oldest;
+  expect(f.notices(notified)).toEqual([]);
+  await scanAfter(1);
+  const [notice] = f.notices(notified);
+  expect(notice).toMatchObject({ from: { id: child }, notice: { kind: 'mail-held' } });
+  expect(notice?.text).toContain('ShellPuppet nudge is still unconfirmed');
+  expect(f.decisions(child)).toMatchObject([{ recipient: notified, holdReason: 'unconfirmed-own-line',
+    reason: parent ? 'live-parent' : 'oldest-sender' }]);
+
+  const later = f.send(oldest, child);
+  await scanAfter(fiveMinutes);
+  expect(f.box.waitingNudges(child, 'typed').map(m => m.id)).toEqual([later]);
+  expect(f.box.log().find(m => m.id === id)?.state).toBe('waiting');
+  expect(pty.session.nudgeState(Date.now(), undefined, true).reason).toBe('occupied-own-line');
+  expect(pty.writes).toEqual([body, '\r']);
+});
+
 it.each(['read', 'nudged'])('starts a new five minutes after waiting mail is %s between scans', async state => {
   const f = fixture(), parent = f.session('s1'), child = f.session('s2', parent);
   const first = f.send(parent, child);

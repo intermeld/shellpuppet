@@ -30,6 +30,8 @@ const CLAUDE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypa
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
 const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
 const QUEUED_MARKER = '  ⎿  Queued · ctrl+x ctrl+s to send now';
+// eslint-disable-next-line no-control-regex -- a retained control byte can occupy zero cells.
+const RETAINED_INVISIBLE = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]$/u;
 
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
@@ -98,6 +100,25 @@ function editorBounds(view: NudgeView) {
   return { first, bottom };
 }
 
+/** An owned body can still occupy the editor when its caret is hidden or moved. */
+export function ownsMailDraft(view: NudgeView, line: string): boolean {
+  const bounds = editorBounds(view);
+  if (!bounds || !view.styled) return false;
+  const rows = view.styled.slice(bounds.first, bounds.bottom);
+  if (rows.some(placeholderInk)) return false;
+  const proof = { ...view, cursor: undefined };
+  if (promptDraft(rows, line, proof, bounds.first, 2)) return true;
+  // Enter can leave a trailing newline or invisible byte in the owned editor.
+  const tail = rows.at(-1)!;
+  if (rows.length > 1 && tail.text.trim() === '') rows.pop();
+  else {
+    const text = tail.text.replace(RETAINED_INVISIBLE, '');
+    if (text === tail.text) return false;
+    rows[rows.length - 1] = { ...tail, text };
+  }
+  return promptDraft(rows, line, proof, bounds.first, 2);
+}
+
 /** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
 function editorCaret(view: NudgeView, first: number, bottom: number) {
   if (!view.cursorHidden) return view.cursor;
@@ -131,8 +152,7 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
   // Remove at most one trailing invisible code point from the comparison.
   // An extra blank row counts only at the continuation gutter, with the whole
   // original body still independently proved above it at this viewport width.
-  // eslint-disable-next-line no-control-regex -- a retained control byte can occupy zero terminal cells.
-  const visible = tail.text.replace(/[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]$/u, '');
+  const visible = tail.text.replace(RETAINED_INVISIBLE, '');
   const invisible = visible !== tail.text;
   const newline = last > first && cursor.x === 2 && (visible === '' || visible === '  ');
   const tailWidth = stringWidth(visible);

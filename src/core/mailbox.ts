@@ -28,7 +28,7 @@
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { NUDGE_QUIET_MS, UNCONFIRMED_OWN_LINE } from './nudge.js';
+import { NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE } from './nudge.js';
 
 /** A participant name: 1 to 40 letters, digits, dots, underscores or hyphens. */
 export const NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
@@ -82,11 +82,11 @@ function unread(state: MessageState): boolean {
 
 export type PauseKind = 'permission' | 'prompt' | 'stalled';
 
-// An input condition or an expired idle submission can warrant a manual check.
+// An input condition or an expired submission can warrant a manual check.
 function inputHold(reason: string) {
   switch (reason) {
     case 'unpainted': case 'unknown-composer': return 'unknown-composer';
-    case UNCONFIRMED_OWN_LINE: return reason;
+    case OCCUPIED_OWN_LINE: case UNCONFIRMED_OWN_LINE: return reason;
     case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input': return reason;
     default: return undefined;
   }
@@ -992,10 +992,10 @@ export class Mailbox extends EventEmitter {
       m.nudgeOwner !== 'channel' && m.nudgeOwner !== 'released' && !!m.notice === hold.noticeOnly)) this.clearInputHold(recipient);
   }
 
-  /** A late read or the ten-minute release ends this hold even when other mail is waiting. */
-  clearIdleMailHold(id: string): void {
+  /** A receipt, release or available editor can end its hold while other mail waits. */
+  clearOwnLineHold(id: string, reason: typeof UNCONFIRMED_OWN_LINE | typeof OCCUPIED_OWN_LINE): void {
     const recipient = this.participants.get(id);
-    if (recipient?.inputHold?.reason === UNCONFIRMED_OWN_LINE) this.clearInputHold(recipient);
+    if (recipient?.inputHold?.reason === reason) this.clearInputHold(recipient);
   }
 
   private clearInputHold(recipient: ParticipantRecord): void {

@@ -75,7 +75,7 @@ it('withholds Enter when the wrapped busy draft contains extra text', async () =
   expect(ids.map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['waiting', 'waiting']);
 });
 
-it.each(['busy', 'expired idle'] as const)('requires a post-settle frame before a %s retry of a busy Enter', async phase => {
+it.each(['busy', 'expired idle'] as const)('checks a post-settle editor repaint after a busy Enter (%s)', async phase => {
   const s = station();
   await s.settle();
   const id = s.send();
@@ -103,8 +103,8 @@ it.each(['busy', 'expired idle'] as const)('requires a post-settle frame before 
   s.paint(draft, phase === 'busy');
   await s.tick();
   await s.tick();
-  expect(s.writes).toEqual([draft, '\r', '\r']);
-  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+  expect(s.writes).toEqual(phase === 'busy' ? [draft, '\r', '\r'] : [draft, '\r']);
+  expect(s.mailbox.log().find(m => m.id === id)?.state).toBe(phase === 'busy' ? 'nudged' : 'waiting');
 });
 
 it('still withholds the initial Enter when an invisible character alters the typed draft', async () => {
@@ -117,18 +117,15 @@ it('still withholds the initial Enter when an invisible character alters the typ
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('waiting');
 });
 
-it('clears its exact untouched line after an unconfirmed attempt expires, then delivers later mail', async () => {
+it('leaves its exact expired busy line alone and delivers later mail when the editor clears', async () => {
   const s = station();
   await s.settle();
   const sender = s.mailbox.claim('example-long-sender-name').claimId;
   const first = s.send(sender);
   const second = s.send(sender);
   let draft = '';
-  let accepting = false;
   s.observed.write = data => {
-    if (data === '\x15') { accepting = true; return; }
-    else if (data === '\r' && accepting) draft = '';
-    else if (data !== '\r') draft = data;
+    if (data !== '\r') draft = data;
     s.paint(draft);
   };
   await s.tick();
@@ -138,17 +135,17 @@ it('clears its exact untouched line after an unconfirmed attempt expires, then d
   expect(s.session.hasUnconfirmedMail).toBe(false);
   const later = s.send(sender);
   await s.tick();
-  expect(s.writes).toContain('\x15');
-  const beforeRepaint = [...s.writes];
+  const originalWrites = [draft, '\r'];
+  expect(s.writes).toEqual(originalWrites);
   await s.tick();
-  expect(s.writes).toEqual(beforeRepaint);
-  draft = '';
-  s.paint();
+  expect(s.writes).toEqual(originalWrites);
+  await s.settle();
+  s.observed.write = data => s.paint(data === '\r' ? '' : data);
   await s.tick();
   await s.tick();
-  expect(draft).toBe('');
+  expect(s.writes).toEqual([...originalWrites, expect.stringContaining(later), '\r']);
   expect([first, second, later].map(id => s.mailbox.log().find(m => m.id === id)?.state))
-    .toEqual(['nudged', 'nudged', 'nudged']);
+    .toEqual(['waiting', 'waiting', 'nudged']);
 });
 
 it('leaves an edited expired line with the person and preserves their input order', async () => {
@@ -174,19 +171,17 @@ it('leaves an edited expired line with the person and preserves their input orde
   expect(s.mailbox.log().find(m => m.id === later)?.state).toBe('waiting');
 });
 
-it('retries one idle Enter after expiry when a finishing Claude turn kept the exact line', async () => {
+it('settles an expired busy batch by inbox read while the line stays owned', async () => {
   const s = station();
   await s.settle();
   const id = s.send();
   let draft = '';
-  let accepted = false;
   let finishing = true;
   s.observed.write = data => {
     if (data === '\r') {
-      // The first Enter arrives during the turn's completion handoff. Claude
-      // leaves the text in its newly idle composer until a later Enter.
+      // The Enter arrives during the turn's completion handoff and the text
+      // remains in the newly idle composer.
       finishing = false;
-      if (s.session.hasOwnedExpiredMail) { accepted = true; return s.paint('', false, false, draft); }
     } else draft = data;
     s.paint(draft, finishing);
   };
@@ -199,18 +194,18 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
   await s.tick();
   expect(s.writes).toEqual(beforeRepaint);
   expect(s.audits).toContainEqual({ action: 'nudge-held',
-    meta: { reason: 'expired-line', messageIds: [id], count: 1 } });
+    meta: { reason: UNCONFIRMED_OWN_LINE, messageIds: [id], count: 1 } });
   s.paint(draft, false);
   await s.tick();
-  expect(accepted).toBe(true);
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(2);
-  expect(s.writes).not.toContain('\x15');
+  expect(s.writes).toEqual(beforeRepaint);
+  s.peekInbox();
   await s.tick();
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
+  expect(s.session.nudgeState(Date.now(), undefined, true).reason).toBe('occupied-own-line');
 });
 
 it.each([['idle', false, false], ['busy', true, true], ['busy to idle', true, false]] as const)(
-  'holds an expired Claude line during a usage limit and recovers according to its first Enter (%s)', async (_phase, initiallyBusy, busyAtEnter) => {
+  'leaves an expired Claude line alone during and after a usage limit (%s)', async (_phase, initiallyBusy, busyAtEnter) => {
   const s = station('terminal', { cols: 170, rows: 84 });
   await s.settle(initiallyBusy);
   const first = s.send();
@@ -218,8 +213,7 @@ it.each([['idle', false, false], ['busy', true, true], ['busy to idle', true, fa
   let limited = false;
   s.observed.write = data => {
     if (data === '\r') {
-      if (s.writes.filter(key => key === '\r').length > 1) return s.paint('', false, false, draft);
-      else limited = true;
+      limited = true;
     } else draft = data === '\x15' ? '' : data;
     s.paint(draft, busyAtEnter && s.writes.length === 1, limited);
   };
@@ -242,13 +236,8 @@ it.each([['idle', false, false], ['busy', true, true], ['busy to idle', true, fa
   expect(s.session.hasOwnedExpiredMail).toBe(true);
   await s.tick();
   await s.tick();
-  if (busyAtEnter) {
-    expect(s.writes.filter(data => data === '\r')).toHaveLength(2);
-    expect(s.mailbox.log().find(m => m.id === first)?.state).toBe('nudged');
-  } else {
-    expect(s.writes).toEqual(before);
-    expect(s.mailbox.log().find(m => m.id === first)?.state).toBe('waiting');
-  }
+  expect(s.writes).toEqual(before);
+  expect(s.mailbox.log().find(m => m.id === first)?.state).toBe('waiting');
 });
 
 it('ignores a past usage-limit notice above the current Claude composer', async () => {

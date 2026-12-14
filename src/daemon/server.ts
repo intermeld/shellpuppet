@@ -22,6 +22,7 @@ import { SessionManager, PolicyViolationError, ParentEndedDuringStart, Retryable
 import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, buildNudgeBatch } from '../core/mailbox.js';
 import type { HeldMail, MailboxEntry, ParentNoticeMetadata, ParticipantRef, SavedClaim } from '../core/mailbox.js';
+import { OCCUPIED_OWN_LINE } from '../core/nudge.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
@@ -1004,7 +1005,7 @@ export class Daemon {
         if (mode === 'channel' && this.mailbox.waitingNudges(id, 'channel').length) return this.hasTypedNudge(id) ? 'both' : mode;
         return this.hasTypedNudge(id) ? 'typed' : mode;
       },
-      checkIdleMailDeadline: id => this.manager.get(id)?.checkIdleMailDeadline(),
+      checkMailDeadline: id => this.manager.get(id)?.checkMailDeadline(),
       held: (id, reason) => this.recordNudgeHold(id, reason),
       deliver: async (id, onWrite, channel) => {
         if (channel) return this.deliverChannelNudge(id, onWrite);
@@ -3323,7 +3324,7 @@ export class Daemon {
   private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number },
     route?: 'typed' | 'typed-owned'): 'wait' {
     const session = this.manager.get(id);
-    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, session?.idleMailHoldAgeMs)) {
+    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, session?.mailHoldAgeMs)) {
       this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
         ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
@@ -3381,10 +3382,14 @@ export class Daemon {
       ...selected,
       finished: this.mailbox.nudgeBatchFinished(selected.ids),
       report: (action: string, queued: boolean, reason?: string) => {
-        if (action === 'nudge-typed') this.mailbox.assignNudge(selected.ids, 'typed');
+        if (action === 'nudge-typed') {
+          this.mailbox.assignNudge(selected.ids, 'typed');
+          this.mailbox.clearOwnLineHold(id, OCCUPIED_OWN_LINE);
+        }
+        if (action === 'nudge-retired') this.mailbox.assignNudge(selected.ids, 'released');
         if (action === 'nudge-released') {
           if (reason === UNCONFIRMED_OWN_LINE) this.mailbox.assignNudge(selected.ids, 'released');
-          this.mailbox.clearIdleMailHold(id);
+          this.mailbox.clearOwnLineHold(id, UNCONFIRMED_OWN_LINE);
         }
         record(action, selected.ids, queued, reason);
         if (action === 'nudge-expired' && reason === UNCONFIRMED_OWN_LINE) this.recordNudgeHold(id, reason);

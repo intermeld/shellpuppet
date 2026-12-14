@@ -231,6 +231,8 @@ export interface AgentModule {
     stagedDraft?: (view: NudgeView, line: string) => 'idle' | 'queue' | 'clear' | undefined;
     /** Prove one editing key for the retained draft in this frame. */
     retainedDraft?(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined;
+    /** Recognise the body in the framed editor without authorising a key. */
+    ownsMailDraft?(view: NudgeView, line: string): boolean;
     /** The composer and footer text to compare across paints while a turn runs. */
     composerBlock?: (rows: readonly string[], cursor?: CursorPosition) => string;
     /** A separately framed idle pane whose neighbours can repaint without holding up input. */
