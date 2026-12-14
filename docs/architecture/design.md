@@ -411,7 +411,9 @@ the rows under the composer to be exactly their own footer (Claude: its model li
 mode line in its own wording; Muse: its model line alone, so a background-task list makes the
 nudge wait); a dialog painted there is never typed into. A titled Claude Code frame must be
 the bottom editor, directly above its footer, with a visible or reverse-video caret on an
-input row. A footer elsewhere on the screen cannot establish editor identity. Grok Build paints its
+  input row. Claude Code paints all three. The screen alone cannot distinguish the real editor
+  from a frame that reproduces the lowest input frame, footer and caret at the bottom of the
+  screen. A footer elsewhere on the screen cannot establish editor identity. Grok Build paints its
 frame and footer rows to the full width, so xterm marks each following row as a
 wrap; once the frame and footer are matched, the Grok module ignores those marks.
 The composer is empty only
@@ -602,8 +604,8 @@ message whom, and a clock.
   and viewer input cannot restart the hold's clock. After release, other
   waiting mail can use the ordinary delivery checks. A proved idle nudge can
   still occupy the editor before the first Enter or after the hold releases.
-  When the old body fills the editor, the daemon can report `occupied-own-line`.
-  Ownership alone never authorises an editing or submit key.
+  Before release, the daemon can report `occupied-own-line`. Once released,
+  the old line can only account for an `input-occupied` hold.
   During a running turn, Enter can enqueue the line while the editor still
   shows its old contents. The daemon sends the key once in that input slot. A single retry during the turn needs a
   later scan and a fresh paint of the current input box. The renderer tracks
@@ -624,11 +626,13 @@ message whom, and a clock.
   `occupied-own-line`. The clock starts when the daemon first holds mail on
   that evidence, including while a receipt or recovery hold is active. After
   five minutes the standard held-mail notice applies. At ten minutes the daemon
-  records `nudge-released`, withdraws any unread notice for the hold and retires
-  the old batch from automatic nudges. If the same line remains, the daemon
-  observes it as `input-occupied` and leaves the editor alone. A clear editor
-  can take later mail on the next eligible scan. Intervening editing input
-  ends the daemon's association with the body.
+  releases the batch unless another release deadline comes first. The release
+  retires all pending attempts, recovery and receipt holds for that line in
+  one step before recording `nudge-released` and withdrawing any unread notice
+  for the hold. From then on the daemon writes no keys for the released line.
+  If it remains visible, the daemon observes it as `input-occupied` and leaves
+  the editor alone. A clear editor can take later mail on the next eligible
+  scan. Intervening editing input ends the daemon's association with the body.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and
   a new queue marker immediately below the complete echoed line. Only blank
@@ -647,11 +651,11 @@ message whom, and a clock.
   frame with the caret at the end of a strictly shorter, exact prefix of the
   original body. Any intervening PTY write after Backspace or Ctrl+U, including
   a viewer mouse report, stops further edits to that draft. Restored busy
-  nudges use the same checks. An inbox read leaves recovery on the scan list
-  even when the last waiting message has gone. An empty repaint allows fresh delivery.
-  If the daemon cannot prove ownership or confirm the clear, it leaves the
-  editor alone. Ten minutes after expiry, the next scan records `nudge-released`.
-  Attempts that started busy return to ordinary delivery checks.
+  nudges use the same checks while the attempt is active. A matching inbox
+  read during recovery releases the line immediately. An empty repaint
+  allows fresh delivery. If recovery cannot prove ownership or confirm the
+  clear within ten minutes of expiry, the next scan releases the line and
+  retires its batch from automatic nudges. Unread messages stay in the inbox.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private
