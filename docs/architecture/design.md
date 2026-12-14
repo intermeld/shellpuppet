@@ -530,10 +530,9 @@ message whom, and a clock.
   `other-input-arrived`, and leaves the IDs waiting for the next eligible scan.
   Scheduled prompts and typed submissions yield to the viewer in the same way.
   When a submit key leaves the exact line in place, the daemon records
-  `nudge-unconfirmed` once. An idle Claude Code attempt can retry Enter
-  within its input slot before that record. Later eligible scans can retry
-  the key while the same line remains untouched. A Claude Code attempt that
-  reaches a busy editor has the additional checks below.
+  `nudge-unconfirmed` once per attempt. An idle Claude Code attempt sends
+  one Enter and waits for the recipient's inbox read. Busy Claude Code
+  delivery uses the queue checks below.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
   daemon keeps checking a partial echo on later scans. It clears its exact
@@ -577,25 +576,30 @@ message whom, and a clock.
   editor row. A missing or ambiguous caret holds the key. Waiting for the
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
-  An idle Enter keeps the guarded retry from #392. After the 300 ms settle
-  interval, a retry requires the exact line and end caret in an editor
-  repainted since that Enter. An immediate editor repaint can supply this
-  evidence for the same input slot. A silent terminal or output confined to
-  other rows leaves the attempt waiting. An authenticated inbox read by the
-  recipient confirms the selected IDs returned by that read. After 30 seconds
+  Claude Code can accept an idle Enter and repaint the old line before
+  the terminal shows the new turn or its permission prompt. That Enter is
+  the attempt's only submit key. An authenticated inbox read by the recipient
+  confirms the selected IDs returned by that read. After 30 seconds
   a delivery scan can expire the idle Enter. If the drained frame shows a
   running turn with an empty editor, the scan keeps the submitted IDs pending
   without recording a hold against them. Once the editor returns to idle,
   the next scan applies the original 30-second deadline. Each Enter has a
   three-minute upper limit, including on a terminal that keeps showing a
   running turn. A read after expiry immediately releases the old line for
-  cleanup and allows selection of the remaining waiting IDs. Ordinary retries
-  stop 30 seconds after the first key. A checked recovery Enter opens a fresh
-  read window. A scheduled turn can temporarily hide
-  the draft. Its prompt leaves the original mail waiting so a later idle scan can retry
-  the restored line or recover its retained suffix without another arrival.
-  If the line stays hidden throughout recovery, a settled empty idle editor
-  after the ten-minute release can receive the still-waiting batch again.
+  cleanup and allows selection of the remaining waiting IDs. This includes
+  a non-marking read, which leaves its returned messages unread in the inbox.
+  To recover a dropped idle Enter after expiry, two scans at least three
+  seconds apart must each find the exact body and end caret in an idle
+  editor repainted since Enter, with no running turn, prompt or dialog.
+  A failed observation restarts the interval. Any intervening input write
+  revokes ownership. If Enter left a provable trailing newline or invisible
+  character, two scans must agree on that suffix before Backspace. The
+  repaired body then starts its own pair of exact observations.
+  Once both scans qualify, the daemon clears its own line, proves the
+  empty idle editor, selects the current waiting IDs and
+  types a fresh body. Its exact echo and end caret must paint before the
+  new Enter. That Enter starts its own receipt window. If another turn
+  hides the line, recovery waits for its return or the recipient's read.
   During a running turn, Enter can enqueue the line while the editor still
   shows its old contents. The daemon sends the key once in that input slot. A retry needs a
   later scan and a fresh paint of the current input box. The renderer tracks
