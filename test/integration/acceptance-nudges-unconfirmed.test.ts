@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { line, station } from './acceptance-nudges.js';
+import { mailReceiptClock } from './nudge-fixture.js';
 
 async function unconfirmed() {
   const s = await station('acceptance-sticky', undefined, true);
@@ -26,21 +27,22 @@ async function unconfirmed() {
     if (!failures().length) await s.scan();
     return failures().length;
   }, { timeout: 10_000 }).toBe(1);
-  expect(atUnconfirmed).toEqual([body + '\r\r']);
-  await s.typed(body + '\r\r');
+  expect(atUnconfirmed).toEqual([body + '\r']);
+  await s.typed(body + '\r');
   expect(await s.state(id)).toBe('waiting');
   return { s, id, body, failures };
 }
 
-it('8. retries only Enter on later scans, confirms once, and delivers the next message (#297)', async () => {
+it('8. clears and redelivers an expired idle line, confirms once, and delivers the next message (#297)', async () => {
+  const advanceReceipt = mailReceiptClock();
   const { s, id, body, failures } = await unconfirmed();
-  // Keep ignoring submits through a later scan, then accept the next one.
-  await expect.poll(s.afterScan(s.bytes), { timeout: 12_000 }).toContain(body + '\r\r\r');
-  await s.consumeAfterIgnoredSubmits(3);
+  await s.scan();
+  expect(s.bytes()).toBe(body + '\r');
+  await s.consumeAfterIgnoredSubmits(1);
+  advanceReceipt(31_000);
   await expect.poll(s.afterScan(() => s.state(id)), { timeout: 12_000 }).toBe('nudged');
   const recovered = s.bytes();
-  expect(recovered.slice(0, body.length)).toBe(body);
-  expect(recovered.slice(body.length)).toMatch(/^\r{4,}$/u);
+  expect(recovered).toBe(body + '\r\x15' + body + '\r');
   expect(failures()).toHaveLength(1);
   const next = await s.accepted('after recovery');
   await expect.poll(s.afterScan(s.bytes), { timeout: 12_000 }).toBe(recovered + line(next) + '\r');
@@ -58,10 +60,26 @@ it('8. leaves the person-edited line in place across later scans', async () => {
   await expect.poll(s.screen, { timeout: 12_000 }).toContain(body + '!');
   const before = s.bytes();
   expect(before.slice(0, body.length)).toBe(body);
-  expect(before.slice(body.length)).toMatch(/^\r+!$/u);
+  expect(before.slice(body.length)).toBe('\r!');
   const next = await s.accepted('waiting behind the edited line');
   await s.scanAfterInputSettles();
   expect(s.bytes(), 'no resubmit, erase or second body after the edit').toBe(before);
   expect(await s.screen()).toContain(body + '!');
   expect(await s.state(next)).toBe('waiting');
+});
+
+it('releases an expired nudge when the recipient peeks before recovery', async () => {
+  const advanceReceipt = mailReceiptClock();
+  const { s, id, body } = await unconfirmed();
+  advanceReceipt(31_000);
+  await expect.poll(s.afterScan(() => s.recipient.hasOwnedExpiredMail)).toBe(true);
+  await s.scan();
+  expect((await s.inbox(false)).messages.map(m => m.id)).toEqual([id]);
+  expect(s.recipient.hasOwnedExpiredMail).toBe(false);
+  expect(await s.state(id)).toBe('nudged');
+  const next = await s.accepted('after the late read');
+  await s.consumeAfterIgnoredSubmits(1);
+  await expect.poll(s.afterScan(() => s.state(next)), { timeout: 12_000 }).toBe('nudged');
+  await s.typed(body + '\r\x15' + line(next) + '\r');
+  expect(s.audits('nudge-released')).toHaveLength(1);
 });

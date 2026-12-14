@@ -3,7 +3,7 @@ import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
-import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture, mailReceiptClock } from './nudge-fixture.js';
 import { eventually } from './helpers.js';
 import { frame } from './nudge-frame.js';
 
@@ -53,7 +53,7 @@ it.each([
     }
     return decided();
   });
-  const first = mail.line + (mode === 'withhold' ? '\r\r' : '');
+  const first = mail.line + (mode === 'withhold' ? '\r' : '');
   await expect.poll(f.input).toBe(first);
   if (mode === 'unpainted') {
     await eventually(() => f.session.nudgeReady(Date.now()));
@@ -112,25 +112,29 @@ it('chooses Enter when a Hermes turn finishes before an unpainted paste is submi
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
-it('validates the exact line after the final renderer drain on a later retry', async () => {
+it('validates the exact line after the renderer drain on the second expired scan', async () => {
+  const advanceReceipt = mailReceiptClock();
   const f = recordedSession();
   await f.prepare();
   f.observed.write = () => f.line(batch.line); // Ignoring Enter repaints the retained draft.
   await eventually(async () => (await f.deliver()).outcome === 'unconfirmed');
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  // The queued scan has accepted the old line. Put new output in the
-  // parser just as the final key check starts, before it drains the renderer.
+  expect(f.writes).toEqual([batch.line, '\r']);
+  advanceReceipt(31_000);
+  await f.deliver(); // Expire.
+  await f.deliver(); // First observation.
+  advanceReceipt(4_000);
+  // Replace the previously exact line as the second scan drains the parser.
   const renderer = f.session['renderer'];
   const flush = renderer.flush.bind(renderer);
   const replacement = vi.fn(() => { f.line('recalled draft'); return flush(); });
-  const drains = vi.spyOn(renderer, 'flush').mockImplementationOnce(flush).mockImplementationOnce(replacement);
+  const drains = vi.spyOn(renderer, 'flush').mockImplementationOnce(replacement);
   try {
     expect((await f.deliver()).outcome).toBe('wait');
     expect(replacement).toHaveBeenCalledOnce();
   } finally { drains.mockRestore(); }
   await f.session.snapshot();
   expect(f.session.nudgeReadyWithLine('recalled draft')).toBe(true);
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(f.writes).toEqual([batch.line, '\r']);
 });
 
 it('keeps a buffered human edit behind the recent-input guard through an intermediate empty paint', async () => {
@@ -232,7 +236,7 @@ it('recovers a buffered paste after a pre-key drain times out without repeating 
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
-it('records a still-visible retry before another key when its confirmation drain times out', async () => {
+it('records an unconfirmed idle Enter after its confirmation drain times out', async () => {
   const f = recordedSession();
   await f.prepare();
   const renderer = f.session['renderer'];
@@ -244,15 +248,15 @@ it('records a still-visible retry before another key when its confirmation drain
     f.line(batch.line);
     if (data === '\r') keys++;
   };
-  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => keys === 2 ? blocked : flush());
+  const drain = vi.spyOn(renderer, 'flush').mockImplementation(() => keys === 1 ? blocked : flush());
   try {
     await eventually(async () => {
       expect((await f.deliver()).outcome).toBe('wait');
-      return keys === 2;
+      return keys === 1;
     });
   } finally { release(); drain.mockRestore(); }
   expect((await f.deliver()).outcome).toBe('unconfirmed');
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(f.writes).toEqual([batch.line, '\r']);
 });
 
 it('submits a slowly painted paste within the original input operation', async () => {
@@ -312,7 +316,7 @@ it.each(['while observing', 'when confirmation returns'])(
       await mail.tick();
       return mail.audits.some(entry => entry.action === 'nudge-unconfirmed');
     });
-    expect(f.writes).toEqual([batch.line, '\r', '\r']);
+    expect(f.writes).toEqual([batch.line, '\r']);
     f.accepted(batch.line);
     await f.settle();
     f.observed.write = data => {

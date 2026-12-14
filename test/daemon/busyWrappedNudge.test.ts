@@ -208,8 +208,8 @@ it('retries one idle Enter after expiry when a finishing Claude turn kept the ex
   expect(s.mailbox.log().find(m => m.id === id)?.state).toBe('nudged');
 });
 
-it.each([['idle', false], ['busy', true]] as const)(
-  'holds an expired %s-typed Claude line during a usage limit, then retries when it clears', async (_phase, initiallyBusy) => {
+it.each([['idle', false, false], ['busy', true, true], ['busy to idle', true, false]] as const)(
+  'holds an expired Claude line during a usage limit and recovers according to its first Enter (%s)', async (_phase, initiallyBusy, busyAtEnter) => {
   const s = station('terminal', { cols: 170, rows: 84 });
   await s.settle(initiallyBusy);
   const first = s.send();
@@ -217,14 +217,15 @@ it.each([['idle', false], ['busy', true]] as const)(
   let limited = false;
   s.observed.write = data => {
     if (data === '\r') {
-      if (s.session.hasOwnedExpiredMail) return s.paint('', false, false, draft);
+      if (s.writes.filter(key => key === '\r').length > 1) return s.paint('', false, false, draft);
       else limited = true;
-    } else if (data !== '\x15') draft = data;
-    s.paint(draft, false, limited);
+    } else draft = data === '\x15' ? '' : data;
+    s.paint(draft, busyAtEnter && s.writes.length === 1, limited);
   };
   await s.tick();
   expect(s.session.hasUnconfirmedMail).toBe(true);
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   const before = [...s.writes];
   s.send();
   expect(s.session.getStalled()).toBeUndefined();
@@ -239,12 +240,18 @@ it.each([['idle', false], ['busy', true]] as const)(
   await repainted;
   expect(s.session['mailComposer'](s.session['expiredMail']!)).toMatchObject({ safe: true, exact: true });
   await s.tick();
+  if (!busyAtEnter) {
+    expect(s.writes).toEqual(before);
+    await s.tick();
+    expect(s.writes).toEqual([...before, '\x15']);
+    await s.tick();
+  }
   expect(s.writes.filter(data => data === '\r')).toHaveLength(before.filter(data => data === '\r').length + 1);
   await s.tick();
   expect(s.mailbox.log().find(m => m.id === first)?.state).toBe('nudged');
 });
 
-it('clears only its exact line if the retry after a usage limit also misses', async () => {
+it('clears only the exact expired idle line once the usage limit lifts', async () => {
   const s = station('terminal', { cols: 170, rows: 84 });
   await s.settle(false);
   s.send();
@@ -257,7 +264,8 @@ it('clears only its exact line if the retry after a usage limit also misses', as
     s.paint(draft, false, limited);
   };
   await s.tick();
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   s.send();
   await s.tick();
   expect(s.writes).not.toContain('\x15');
@@ -265,10 +273,11 @@ it('clears only its exact line if the retry after a usage limit also misses', as
   s.paint(draft, false);
   const before = s.writes.filter(data => data === '\r').length;
   await s.tick();
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(before + 1);
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(before);
   expect(s.writes).not.toContain('\x15');
   await s.tick();
   expect(s.writes.filter(data => data === '\x15')).toHaveLength(1);
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(before);
   expect(draft).toBe('');
 });
 
@@ -302,32 +311,25 @@ it('does not treat a Claude queued line above an empty busy composer as an idle 
   expect(s.writes).toEqual(before);
 });
 
-it('keeps ownership through mouse and focus reports, then clears after one failed expired retry', async () => {
+it('withholds idle recovery after intervening mouse and focus reports', async () => {
   const s = station();
   await s.settle(false);
   const first = s.send();
   let draft = '';
-  let accepting = false;
   s.observed.write = data => {
-    if (data === '\x15') { draft = ''; accepting = true; }
-    else if (data === '\r' && accepting) return s.paint('', false, false, draft);
-    else if (data !== '\r' && !data.startsWith('\x1b')) draft = data;
+    if (data !== '\r' && !data.startsWith('\x1b')) draft = data;
     s.paint(draft, false);
   };
   await s.tick();
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   await s.session.write('\x1b[<35;12;7M', { terminalReport: true });
   await s.session.write('\x1b[I', { terminalReport: true });
   expect(s.session.hasOwnedExpiredMail).toBe(true);
   const later = s.send();
-  await s.tick();
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(3);
-  expect(s.writes).not.toContain('\x15');
-  await s.tick();
-  expect(s.writes).toContain('\x15');
   for (let i = 0; i < 4; i++) await s.tick();
-  expect(s.writes.slice(s.writes.indexOf('\x15') + 1).some(data => data.includes(first))).toBe(true);
-  expect([first, later].map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['nudged', 'nudged']);
+  expect(s.writes).toEqual([draft, '\r', '\x1b[<35;12;7M', '\x1b[I']);
+  expect([first, later].map(id => s.mailbox.log().find(m => m.id === id)?.state)).toEqual(['waiting', 'waiting']);
 });
 
 it.each(['typed', 'paste', 'Enter', 'Escape', 'Ctrl+C'] as const)(
@@ -359,8 +361,10 @@ it('recovers an expired idle line with a zero-width space beside its own text', 
   };
   await s.tick();
   expect(s.session.hasUnconfirmedMail).toBe(true);
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   s.paint(draft + '\u200b', false);
+  await s.tick();
   await s.tick();
   expect(s.writes.at(-1)).toBe('\x7f');
   s.observed.write = data => {
@@ -387,13 +391,16 @@ it('clears the proved body after removing its trailing invisible and redelivers 
     paint();
   };
   await s.tick();
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   contaminated = true;
   paint();
   const later = s.send();
   await s.tick();
+  await s.tick();
   expect(s.writes.at(-1)).toBe('\x7f');
-  expect(s.writes.filter(data => data === '\r')).toHaveLength(2);
+  expect(s.writes.filter(data => data === '\r')).toHaveLength(1);
+  await s.tick(); // The repaired line must itself pass two post-expiry scans.
   expect(s.writes).not.toContain('\x15');
   await s.tick();
   expect(s.writes).toContain('\x15');
@@ -414,7 +421,8 @@ it('recovers an expired line whose rendered editor retains a stray control byte'
   };
   await s.tick();
   expect(s.session.hasUnconfirmedMail).toBe(true);
-  s.session['expireMail']('confirmation-timeout');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
   const renderer = s.session['renderer'];
   const styledLines = renderer.styledLines.bind(renderer);
   const styledSpy = vi.spyOn(renderer, 'styledLines').mockImplementation(options => {
@@ -431,6 +439,7 @@ it('recovers an expired line whose rendered editor retains a stray control byte'
     else { draft = data === '\x15' ? '' : data; s.paint(draft, false); }
   };
   s.paint(draft, false);
+  await s.tick();
   await s.tick();
   expect(s.writes.at(-1)).toBe('\x7f');
   for (let i = 0; i < 4; i++) await s.tick();
@@ -543,13 +552,13 @@ it.each([false, true])('retains idle ownership evidence past release, intervenin
   s.paint(body, false);
   s.observed.write = data => {
     if (data === '\r') s.paint('', false, false, body);
-    else { body = data; s.paint(body, false); }
+    else { body = data === '\x15' ? '' : data; s.paint(body, false); }
   };
   for (let i = 0; i < 3; i++) await s.tick();
   expect(s.audits.filter(entry => entry.action === 'nudge-released')).toHaveLength(1);
   if (person) expect(s.writes).toEqual([...before, 'x']);
   else {
-    expect(s.writes.slice(before.length)).toEqual(['\r', expect.stringContaining(later), '\r']);
+    expect(s.writes.slice(before.length)).toEqual(['\x15', expect.stringContaining(later), '\r']);
     expect([first, later].map(id => s.mailbox.log().find(entry => entry.id === id)?.state)).toEqual(['nudged', 'nudged']);
   }
 });

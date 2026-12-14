@@ -13,6 +13,15 @@ import type { TestDaemon } from './helpers.js';
 
 export const nudgeExitArgs = ['--import', new URL('../fixtures/nudge-fixture-exit.mjs', import.meta.url).href];
 
+/** Advance monotonic receipt deadlines between scans while a real PTY keeps its normal timers. */
+export function mailReceiptClock() {
+  const now = performance.now.bind(performance);
+  let offset = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + offset);
+  onTestFinished(() => clock.mockRestore());
+  return (ms: number) => { offset += ms; };
+}
+
 /** Set up the visibly echoed draft required by the clear-on-submit scenarios. */
 export function echoBeforeSubmit(session: Session, queued = false) {
   const write = session['writeData'].bind(session);

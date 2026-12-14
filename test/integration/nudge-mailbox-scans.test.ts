@@ -8,7 +8,7 @@ import { Mailbox } from '../../src/core/mailbox.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { line, peers } from './acceptance-nudges.js';
-import { echoBeforeSubmit, mailFixture, nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
+import { echoBeforeSubmit, mailFixture, mailReceiptClock, nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
 
 function replay(agent: 'claude' | 'codex' | 'generic', write: (data: string) => void) {
   let output: (frame: string) => void = () => {};
@@ -102,16 +102,20 @@ it('protects a buffered person draft when a busy Codex turn ends', async () => {
 });
 
 it('retains ownership of an exact untouched line across an empty input request', async () => {
+  const advanceReceipt = mailReceiptClock();
   const f = await mailFixture('withhold');
   echoBeforeSubmit(f.session);
   const mail = await f.send();
   await f.unconfirmed(mail.id);
-  await expect.poll(f.input).toBe(mail.line + '\r\r');
+  const first = mail.line + '\r';
+  await expect.poll(f.input).toBe(first);
   const empty = await api(f.td.port, f.td.token, '/sessions/' + f.session.id + '/input', { body: { data: '' } });
   expect(empty.status).toBe(200);
   writeFileSync(f.file + '.accept', '');
+  advanceReceipt(31_000);
   await f.confirmed(mail.id);
-  await expect.poll(f.input).toBe(mail.line + '\r\r\r');
+  const recovered = first + '\x15' + first;
+  await expect.poll(f.input).toBe(recovered);
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
   // Restore withholding before the second message can trigger a scan.
   unlinkSync(f.file + '.accept');
@@ -120,17 +124,19 @@ it('retains ownership of an exact untouched line across an empty input request',
   await eventually(async () => {
     if (!f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id))) await f.tick();
     return f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id));
-  }, 40_000, 100, 'second mail to remain unconfirmed after its retry',
+  }, 40_000, 100, 'second mail to remain unconfirmed after its Enter',
   () => ({ audits: f.audit('nudge').concat(f.audit('nudge-unconfirmed')),
     input: f.input(), pending: f.session.hasUnconfirmedMail,
     accepted: existsSync(f.file + '.accept'),
     states: f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]) }));
-  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r');
+  const second = later.line + '\r';
+  await expect.poll(f.input).toBe(recovered + second);
   writeFileSync(f.file + '.accept', '');
+  advanceReceipt(31_000);
   await f.confirmed(later.id);
   const states = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]);
   expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id], [later.id]]);
-  await expect.poll(f.input).toBe(mail.line + '\r\r\r' + later.line + '\r\r\r');
+  await expect.poll(f.input).toBe(recovered + second + '\x15' + second);
   expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
 }, 90_000);
 

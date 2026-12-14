@@ -60,7 +60,7 @@ describe.each(modules)('%s mailbox', agent => {
 
 it.each([
   ['mailbox', 1], ['mailbox', 2], ['parent notice', 1],
-] as const)('counts every accepted %s Enter when the viewer interrupts after key %i', async (path, interruptAt) => {
+] as const)('counts the accepted %s bytes in the slot the viewer interrupts after Enter %i', async (path, interruptAt) => {
   const f = recordedSession('claude', { cols: 128, rows: 24 });
   const paint = (body: string) => f.bytes(frame('claude', 128, 'word', body));
   const mail = recordedMailbox(f.session);
@@ -81,15 +81,28 @@ it.each([
   let viewer: Promise<string> | undefined;
   f.observed.write = data => {
     if (data === waiting.line) paint(data);
-    if (data === '\r' && ++keys === interruptAt) viewer = f.session.write('v', { humanInput: true });
+    else if (data === '\x15') paint('');
+    else if (data === '\r') {
+      if (++keys === interruptAt) viewer = f.session.write('v', { humanInput: true });
+      else paint(waiting.line);
+    }
   };
-  const scan = mail.tick();
-  await vi.advanceTimersByTimeAsync(5000);
-  await scan;
+  const tick = async () => {
+    const scan = mail.tick();
+    await vi.advanceTimersByTimeAsync(5000);
+    await scan;
+  };
+  await tick();
+  if (interruptAt === 2) {
+    expect(f.writes).toEqual([waiting.line, '\r']);
+    await vi.advanceTimersByTimeAsync(31_000);
+    for (let i = 0; i < 4; i++) await tick(); // Expiry, two observations, fresh delivery.
+  }
   await viewer;
-  expect(f.writes).toEqual([waiting.line, ...Array<string>(interruptAt).fill('\r'), 'v']);
-  const interrupted = { reason: 'other-input-arrived', acceptedChars: waiting.line.length + interruptAt };
-  expect.soft(await delivery.mock.results[0]!.value).toMatchObject({ outcome: 'wait', ...interrupted });
+  const prior = interruptAt === 2 ? [waiting.line, '\r', '\x15'] : [];
+  expect(f.writes).toEqual([...prior, waiting.line, '\r', 'v']);
+  const interrupted = { reason: 'other-input-arrived', acceptedChars: waiting.line.length + 1 };
+  expect.soft(await delivery.mock.results.at(-1)!.value).toMatchObject({ outcome: 'wait', ...interrupted });
   expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { ...interrupted, messageIds: waiting.ids, count: 1 } });
 });
 

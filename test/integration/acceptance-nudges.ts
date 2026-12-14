@@ -133,8 +133,8 @@ export async function station(mode = 'acceptance-idle', initial = peers, manualS
     expect(outbox.status).toBe(200);
     return (outbox.body['messages'] as { id: string; state: string }[]).find(entry => entry.id === id)?.state;
   }
-  async function inbox() {
-    writeFileSync(readSignal, 'read');
+  async function inbox(markRead = true) {
+    writeFileSync(readSignal, markRead ? 'read' : 'peek');
     await expect.poll(() => existsSync(readSignal + '.result'), poll).toBe(true);
     return JSON.parse(read(readSignal + '.result')) as { messages: { id: string; text: string }[] };
   }

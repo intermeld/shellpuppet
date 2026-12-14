@@ -139,6 +139,7 @@ let read = false;
 setInterval(async () => {
   if (read || !fs.existsSync(readSignal)) return;
   read = true;
-  const limit = fs.readFileSync(readSignal, 'utf8') === 'read-one' ? '?limit=1' : '';
-  publish(`${readSignal}.result`, await get('inbox' + limit));
+  const request = fs.readFileSync(readSignal, 'utf8');
+  const query = request === 'read-one' ? '?limit=1' : request === 'peek' ? '?markRead=false' : '';
+  publish(`${readSignal}.result`, await get('inbox' + query));
 }, 50).unref();

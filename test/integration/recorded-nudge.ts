@@ -81,7 +81,7 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   };
   const peekInbox = () => queueMicrotask(() => {
     const entries = mailbox.inbox(session.id, { markRead: false });
-    session.noteInboxRead(entries.map(entry => entry.id));
+    mailbox.markNudged(session.noteInboxRead(entries.map(entry => entry.id)));
   });
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
