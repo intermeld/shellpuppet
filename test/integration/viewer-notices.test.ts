@@ -151,62 +151,117 @@ describe.each(['viewer', 'dashboard'])('%s waiting notice', mode => {
 
   it('uses the pane height and scrolls a long list to its last option', async context => {
     if (!browser) { context.skip(); return; }
+    const optionCount = 120;
+    let phase = 'resize the pane';
+    const measurements: Record<string, unknown> = {};
+    let touchAttempt = 0;
     const result = await withNoticePage(browser, mode, async ({ evaluate, send }, ids) => {
       await send('Emulation.setScrollbarsHidden', { hidden: false });
       await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 560, deviceScaleFactor: 1, mobile: false });
       await evaluate(`void Object.assign(window, parts(${JSON.stringify(ids[0])}))`);
-      await evaluate(`window.showOptions = count => {
-        const frame = { ...socket.prompt, options: Array.from({length:count}, (_,i) => 'Synthetic option ' + (i+1)) };
-        socket.dispatchEvent(new MessageEvent('message', {data:JSON.stringify(frame)}));
-      }`);
+      await evaluate(`(() => {
+        window.showOptions = count => {
+          const frame = { ...socket.prompt, options: Array.from({length:count}, (_,i) => 'Synthetic option ' + (i+1)) };
+          socket.dispatchEvent(new MessageEvent('message', {data:JSON.stringify(frame)}));
+          window.renderedLast = alert.querySelector('li:last-child');
+        };
+        window.noticeInputEvents = { scroll: 0, touchstart: 0, touchend: 0, touchcancel: 0 };
+        for (const type of Object.keys(noticeInputEvents)) {
+          stack.addEventListener(type, () => noticeInputEvents[type]++, { passive: true });
+        }
+      })()`);
       const measure = () => evaluate(`(() => {
         const box = stack.getBoundingClientRect(), viewport = stack.parentElement.getBoundingClientRect();
-        const last = alert.querySelector('li:last-child').getBoundingClientRect(), css = getComputedStyle(stack);
+        const lastOption = alert.querySelector('li:last-child'), last = lastOption?.getBoundingClientRect();
+        const css = getComputedStyle(stack), heading = button.getBoundingClientRect();
+        const atEnd = stack.scrollTop + stack.clientHeight >= stack.scrollHeight - 1;
+        const lastVisible = !!last && last.bottom <= box.bottom + 1 && last.top >= box.top;
         return { beyondThird: box.height > viewport.height / 3, fits: stack.scrollHeight === stack.clientHeight,
           overflow: css.overflowY, gutter: stack.offsetWidth - stack.clientWidth - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth),
-          offset: stack.scrollTop, lastVisible: last.bottom <= box.bottom + 1 && last.top >= box.top,
-          top: Math.abs(box.top - viewport.top) <= 1, heading: button.getBoundingClientRect().bottom <= box.top + 1 };
-      })()`);
+          offset: stack.scrollTop, atEnd, lastVisible, optionCount: lastOption?.parentElement.childElementCount ?? 0,
+          sameLastOption: lastOption === window.renderedLast,
+          top: Math.abs(box.top - viewport.top) <= 1, heading: heading.height > 0 && heading.bottom <= box.top + 1,
+          viewportSize: [innerWidth, innerHeight], paneSize: [viewport.width, viewport.height], stackBounds: [box.top, box.bottom],
+          lastBounds: last ? [last.top, last.bottom] : null, clientHeight: stack.clientHeight, scrollHeight: stack.scrollHeight,
+          fonts: document.fonts.status, alertHidden: alert.hidden, touchAction: css.touchAction,
+          events: { ...noticeInputEvents } };
+      })()`) as Promise<{ offset: number; atEnd: boolean; lastVisible: boolean; optionCount: number }>;
+      const sample = async (description: string) => {
+        const state = await measure();
+        measurements[description] = state;
+        return state;
+      };
+      const waitFor = async (description: string, matches: (state: Awaited<ReturnType<typeof measure>>) => boolean) => {
+        phase = description;
+        let state!: Awaited<ReturnType<typeof measure>>;
+        await eventually(async () => {
+          state = await sample(description);
+          return matches(state);
+        }, 15_000, 30, description);
+        return state;
+      };
+      const reachedEnd = (state: Awaited<ReturnType<typeof measure>>) =>
+        state.atEnd && state.lastVisible && state.optionCount === optionCount;
+
+      await eventually(async () => {
+        const size = await evaluate('[innerWidth, innerHeight]') as [number, number];
+        measurements[phase] = size;
+        return size[0] === 430 && size[1] === 560;
+      }, 15_000, 30, phase);
       // Find the first natural list taller than one third; keep the viewport fixed afterwards.
       await evaluate(`for (let count = 2; count <= 80; count++) {
         showOptions(count);
         if (stack.scrollHeight > stack.parentElement.clientHeight / 3 + 4) break;
       }`);
       await evaluate('stack.scrollTop = 99999');
-      const fits = await measure();
+      const fits = await sample('fits');
       await send('Emulation.setTouchEmulationEnabled', { enabled: true });
       const hitNotice = () => evaluate(`(() => {
         const r = alert.querySelector('.question').getBoundingClientRect();
         return stack.contains(document.elementFromPoint(r.left + 4, r.top + 4));
       })()`);
       const passive = await hitNotice();
-      await evaluate('showOptions(120)');
-      const long = await measure();
+      await evaluate(`showOptions(${optionCount})`);
+      const long = await sample('long');
       const point = await evaluate('(() => { const r = stack.getBoundingClientRect(); return { x: r.x + 25, y: r.y + 25 }; })()') as { x: number; y: number };
+      phase = 'dispatch the wheel';
       await send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY: 10000 });
-      await eventually(async () => await evaluate('stack.scrollTop + stack.clientHeight >= stack.scrollHeight - 1') === true);
-      const scrolled = await measure();
+      const scrolled = await waitFor('wheel reaches the last option', reachedEnd);
 
+      phase = 'reset for touch';
       await evaluate('stack.scrollTop = 0');
-      const swipe = await evaluate(`(() => {
-        const r = stack.getBoundingClientRect();
-        return { x: r.left + r.width / 2, start: r.top + r.height * 0.85, distance: r.height * 0.7 };
-      })()`) as { x: number; start: number; distance: number };
-      for (let attempt = 0; attempt < 20; attempt++) {
+      await waitFor('touch starts at the top', state => state.offset === 0);
+      phase = 'notice can receive a native swipe';
+      let swipe!: { x: number; start: number; distance: number; hitNotice: boolean; scrollable: boolean; coarse: boolean };
+      await eventually(async () => {
+        swipe = await evaluate(`(() => {
+          const r = stack.getBoundingClientRect(), x = r.left + r.width / 2, start = r.top + r.height * 0.85;
+          return { x, start, distance: r.height * 0.7, hitNotice: stack.contains(document.elementFromPoint(x, start)),
+            scrollable: stack.classList.contains('scrollable'), coarse: matchMedia('(any-pointer: coarse)').matches };
+        })()`) as typeof swipe;
+        measurements[phase] = swipe;
+        return swipe.hitNotice && swipe.scrollable && swipe.coarse;
+      }, 15_000, 30, phase);
+      let touched = await sample('before touch');
+      while (touchAttempt < 20 && !reachedEnd(touched)) {
+        touchAttempt++;
+        phase = 'dispatch a swipe';
+        const before = await sample('before swipe');
         const touch = (fraction: number) => [{ x: swipe.x, y: swipe.start - swipe.distance * fraction }];
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(0) });
         for (const fraction of [0.25, 0.5, 0.75, 1]) {
           await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(fraction) });
         }
         await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-        if (await evaluate('stack.scrollTop === 0 || stack.scrollTop + stack.clientHeight >= stack.scrollHeight - 1')) break;
+        // DevTools can acknowledge touchEnd before native scrolling is reflected in scrollTop.
+        touched = await waitFor('swipe advances the notice', state => reachedEnd(state) || state.offset > before.offset);
       }
-      return { fits, passive, long, scrolled, touched: await measure() };
-    });
-    expect(result).toMatchObject({ fits: { beyondThird: true, fits: true, gutter: 0, offset: 0, lastVisible: true, top: true },
+      return { fits, passive, long, scrolled, touched };
+    }, { failureFacts: () => ({ phase, touchAttempt, measurements }) });
+    expect(result, JSON.stringify({ touchAttempt, measurements })).toMatchObject({ fits: { beyondThird: true, fits: true, gutter: 0, offset: 0, lastVisible: true, top: true },
       passive: false, long: { fits: false, overflow: 'auto', lastVisible: false, top: true },
-      scrolled: { lastVisible: true, heading: true }, touched: { lastVisible: true, heading: true } });
+      scrolled: { atEnd: true, lastVisible: true, heading: true, optionCount },
+      touched: { atEnd: true, lastVisible: true, heading: true, optionCount } });
   }, 230_000);
 
   it('keeps the same prompt folded and reachable by Tab after a held replay leaves focus on the body', async context => {
