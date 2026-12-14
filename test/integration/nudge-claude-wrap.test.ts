@@ -233,6 +233,39 @@ it.each([
   expect(f.writes).toEqual([reviewed.line, '\r']);
 });
 
+it('accepts a late busy queue receipt during the hold without writing another key', async () => {
+  const cols = 170;
+  const f = recordedSession('claude', { cols, rows: 26 });
+  f.bytes(frame(cols, [''], true));
+  await advance(f.settle());
+  const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  f.observed.write = data => f.bytes(frame(cols, [data === '\r' ? 'Press up to edit queued messages' : data], true));
+  expect((await scan()).outcome).toBe('wait');
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(await scan()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
+  f.bytes('\x1b[2J\x1b[H' + [claudeTurn(reviewed.line), '  ⎿  Queued · ctrl+x ctrl+s to send now',
+    '', '✻ Thinking… (35s)', rule, '❯\u00a0\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m', rule,
+    '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n'));
+  expect(await scan()).toMatchObject({ outcome: 'sent', ids: reviewed.ids, queued: true });
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+});
+
+it('keeps Enter withheld when the same line is already echoed above the busy editor', async () => {
+  const cols = 170;
+  const f = recordedSession('claude', { cols, rows: 26 });
+  const echo = [claudeTurn(reviewed.line)];
+  f.bytes(frame(cols, [''], true, echo));
+  await advance(f.settle());
+  f.observed.write = data => f.bytes(frame(cols, [data], true, echo));
+  const events: string[] = [];
+  await advance(f.session.deliverMailNudge({ ...reviewed, report: (action, _queued, reason) => {
+    if (action === 'nudge-pending' && reason) events.push(reason);
+  } }, () => f.session.lastChangeAt() + 2000));
+  expect(f.writes).toEqual([reviewed.line]);
+  expect(events).toEqual(['pending-submit']);
+});
+
 function boundaryFrames(cols: number) {
   const original = wordRows(reviewed.line, cols);
   const boundary = original[0]!.length;

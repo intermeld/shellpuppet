@@ -783,6 +783,14 @@ empty and the agent gives no sign of submission, the mail stays waiting.
 For an agent with an identifiable queue entry, the daemon keeps watching for
 the submitted line. A later scan can confirm it without typing it again.
 For other agents the next scan that finds the composer available can retry.
+After a busy Claude Code Enter, the daemon never pastes those messages again
+while the queue receipt is uncertain. An unconfirmed attempt becomes a held
+nudge after 30 seconds. The normal held-mail notice applies after five minutes.
+A late queue receipt or inbox read can settle the attempt. If the editor clears
+or the hold reaches ten minutes, any unconfirmed IDs stay in the inbox and are
+excluded from automatic nudges. A nudge still visible in the editor is reported
+as `occupied-own-line` and can be addressed from the viewer. Later mail can
+reach the session once its input box clears.
 When Hermes queues mail with Tab, a finishing turn can leave the line in its
 idle composer. For up to 1,500 milliseconds after Tab, mail scans and due
 schedules leave that delivery pending while the composer is empty or unclear.

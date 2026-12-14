@@ -11,7 +11,7 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now, messaging);
-  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts', submitted?: string) => {
+  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts', submitted?: string, hideCursor = false) => {
     const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
     const cursor = 2 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
     const cut = wordWrap && draft.length > cols - 4 ? draft.lastIndexOf(' ', cols - 4) : -1;
@@ -20,14 +20,14 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
     const cursorX = cut > 0 ? editor[1]!.length + 1 : 1 + cursor % cols;
     f.bytes('\x1b[2J\x1b[H' + [submitted ? claudeTurn(submitted) : '❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
       rule, ...editor, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
-      `\x1b[${cursorY};${cursorX}H`);
+      `\x1b[${cursorY};${cursorX}H\x1b[?25${hideCursor ? 'l' : 'h'}`);
   };
   const tick = async () => {
     const scan = mail.tick();
     await vi.advanceTimersByTimeAsync(2000);
     await scan;
   };
-  const settle = async (busy: boolean, draft = '', status = '  ? for shortcuts') => {
+  const settle = async (busy: boolean, draft = '', status = '  ? for shortcuts', owned = false) => {
     paint(busy, draft, status);
     const drained = f.session.snapshot();
     await vi.advanceTimersByTimeAsync(1);
@@ -35,7 +35,7 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
     f.session.nudgeState(Date.now(), undefined, true);
     await vi.advanceTimersByTimeAsync(2000);
     expect(f.session.nudgeState(Date.now(), undefined, true)).toMatchObject(
-      draft ? { ready: false, reason: 'draft' } : { ready: true, queued: busy });
+      draft ? { ready: false, reason: owned ? 'occupied-own-line' : 'draft' } : { ready: true, queued: busy });
   };
   const notice = (child: string, kind: 'permission' | 'prompt' = 'permission', phase: 'first' | 'reminder' = 'first') => {
     mail.mailbox.register({ kind: 'session', id: child, name: child });
@@ -106,6 +106,89 @@ it.each([1_000, 30_000])('reselects an unfinished busy paste at an idle prompt w
   expect(s.state(first)).toBe('nudged');
   expect(s.audits.find(a => a.action === 'nudge-expired')?.meta).toMatchObject({ messageIds: [first], reason: 'empty-composer' });
   expect(s.writes.slice(1)).toEqual([expect.stringContaining(later), '\r']);
+});
+
+it('does not paste the same busy batch after its unproved queue hint disappears', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 }, 170);
+  await s.settle(true);
+  const first = s.send();
+  s.observed.write = data => {
+    if (data === '\r') s.paint(true, 'Press up to edit queued messages');
+    else s.paint(true, data);
+  };
+  await s.tick();
+  const body = s.writes[0]!;
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+  expect(s.audits).toContainEqual({ action: 'nudge-pending', meta: {
+    messageIds: [first], count: 1, queued: true, reason: 'pending-confirmation',
+  } });
+
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  await s.settle(true);
+  s.observed.write = data => s.paint(true, data, undefined, body);
+  await s.tick();
+  expect(s.writes).toEqual([body, '\r']);
+  expect(s.state(first)).toBe('waiting');
+
+  const later = s.send();
+  s.accepts(true);
+  await s.tick();
+  expect(s.writes).toEqual([body, '\r', expect.stringContaining(later), '\r']);
+  expect(s.writes[2]).not.toContain(first);
+  expect(s.state(later)).toBe('nudged');
+});
+
+it('keeps an unsubmitted busy line owned after expiry, release and an inbox read', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 }, 170);
+  await s.settle(true);
+  const first = s.send();
+  s.observed.write = data => s.paint(true, data, undefined, undefined, true);
+  await s.tick();
+  expect(s.writes).toEqual([expect.stringContaining(first)]);
+  expect(s.audits).toContainEqual({ action: 'nudge-pending', meta: {
+    messageIds: [first], count: 1, queued: true, reason: 'pending-submit',
+  } });
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  s.mailbox.inbox(s.session.id);
+  s.session.noteInboxRead([first]);
+  await vi.advanceTimersByTimeAsync(600_000);
+
+  const later = s.send();
+  s.paint(false, s.writes[0], undefined, undefined, true);
+  await s.tick();
+  expect(s.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [later], count: 1, reason: 'occupied-own-line' } });
+  expect(s.writes).toHaveLength(1);
+
+  await s.settle(true);
+  s.accepts(true);
+  await s.tick();
+  expect(s.writes).toEqual([expect.stringContaining(first), expect.stringContaining(later), '\r']);
+  expect(s.state(later)).toBe('nudged');
+});
+
+it('retires the waiting IDs of a submitted busy batch when its notice is withdrawn', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 });
+  await s.settle(true);
+  const first = s.send();
+  const noticeId = s.notice('child');
+  s.observed.write = data => s.paint(true, data === '\r' ? 'Press up to edit queued messages' : data);
+  await s.tick();
+  const [body] = s.writes;
+  expect(body).toContain(first);
+  expect(body).toContain(noticeId);
+  expect(s.writes).toEqual([body, '\r']);
+
+  s.mailbox.end('child');
+  await s.settle(true);
+  const later = s.send();
+  s.accepts(true);
+  await s.tick();
+  await s.tick();
+  expect(s.writes).toEqual([body, '\r', expect.stringContaining(later), '\r']);
+  expect(s.writes[2]).not.toContain(first);
+  expect([first, noticeId, later].map(s.state)).toEqual(['waiting', 'withdrawn', 'nudged']);
 });
 
 it.each(['  2 background tasks', '  ⏵⏵ auto mode on · 2 background tasks'])(
@@ -322,7 +405,7 @@ it.each([false, true])('handles a withdrawn notice restored after confirmation, 
     await s.session.writeBinary(Buffer.from(restored));
     await vi.advanceTimersByTimeAsync(11_000);
   }
-  await s.settle(false, restored);
+  await s.settle(false, restored, undefined, !edited);
   const later = s.notice('gamma');
   s.accepts(false);
   await s.tick();
@@ -362,7 +445,7 @@ it('clears a restored peer nudge once its original batch has been read', async (
   expect(s.state(first)).toBe('nudged');
   s.mailbox.inbox(s.session.id);
   const restored = s.writes[0]!;
-  await s.settle(false, restored);
+  await s.settle(false, restored, undefined, true);
   const later = s.send();
   s.accepts(false);
   await s.tick();
