@@ -527,7 +527,10 @@ message whom, and a clock.
   copies, can allow reuse.
 - After `m4294967295` the search continues at `m1`. It skips ids held by
   mailbox history, pending reads, typed nudges, channel offers and parent
-  notice audit retries. If every id is held, the send returns HTTP 409 and can be retried after
+  notice audit retries. A new held-mail summary reserves one message id.
+  Coalescing updates that entry in place. If a callback evicts the entry,
+  its id stays held until the update or withdrawal finishes publishing.
+  If every id is held, the send returns HTTP 409 and can be retried after
   space becomes available. Inbox, outbox and nudge selection retain send
   order across the wrap. A private per-run send order breaks ties in the
   unread age list.

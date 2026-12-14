@@ -193,6 +193,50 @@ it('reports a conflict when every message id is held', async () => {
   } finally { await td.stop(); }
 });
 
+it('reserves a held-mail notice in both copies before publication and skips it while unread or withdrawn', async () => {
+  const home = makeTempHome();
+  writeFileSync(join(home, 'message-sequence.json'), '1');
+  let now = 1000;
+  const td = await startTestDaemon({ home, messageIdLimit: 3, now: () => now, monotonicNow: () => now,
+    messaging: { enabled: true, allow: ['parent-child', { group: 'team', members: ['parent', 'temporary'] }] } });
+  try {
+    const box = td.daemon['mailbox'];
+    const parent = box.claim('parent');
+    const headers = { 'x-shellpuppet-claim': parent.claimId, 'x-shellpuppet-claim-secret': parent.secret };
+    const started = await api(td.port, td.token, '/sessions', { headers, body: {
+      command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, cwd: home, openViewer: false,
+    } });
+    expect(started.status, JSON.stringify(started.body)).toBe(200);
+    const child = String(started.body.id);
+    const send = () => box.send(parent.claimId, box.participant(child)!.name, 'peer').id;
+    expect(send()).toBe('m2');
+    const temporary = box.claim('temporary');
+    expect(box.send(parent.claimId, 'temporary', 'disposable').id).toBe('m3');
+    box.inbox(temporary.claimId);
+    box.end(temporary.claimId);
+    expect(send()).toBe('m1');
+
+    const copies: unknown[] = [];
+    box.on('message', event => {
+      if (event.to.id !== parent.claimId) return;
+      for (const name of ['message-sequence.json', 'message-sequence.backup.json']) {
+        copies.push(JSON.parse(readFileSync(join(home, name), 'utf8')));
+      }
+    });
+    box.observeNudgeHold(child, 'draft');
+    now += 300_000;
+    box.observeNudgeHold(child, 'draft');
+    expect(box.inbox(parent.claimId, { markRead: false })).toMatchObject([
+      { id: 'm3', state: 'waiting', notice: { kind: 'mail-held' } },
+    ]);
+    expect(copies).toEqual([{ cycle: '1', value: 3 }, { cycle: '1', value: 3 }]);
+    expect(send).toThrow(/all message ids are held/i);
+    box.inbox(child);
+    expect(box.outbox(child)).toMatchObject([{ id: 'm3', state: 'withdrawn', withdrawalReason: 'hold-cleared' }]);
+    expect(send).toThrow(/all message ids are held/i);
+  } finally { await td.stop(); }
+}, 120_000);
+
 it('holds a peer id until a woken waiter has returned its message', async () => {
   const td = await startTestDaemon({ messageIdLimit: 1,
     messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'first', 'second'] }] } });
