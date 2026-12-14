@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildNudgeBatch } from '../../src/core/mailbox.js';
 import { UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { claudeTurn } from '../integration/nudge-frame.js';
 import { batch, recordedMailbox, recordedSession } from '../integration/recorded-nudge.js';
@@ -52,6 +53,35 @@ it('sends one idle Enter when the clear and inbox receipt arrive late', async ()
   await f.scan();
   expect(f.waiting()).toEqual([]);
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+});
+
+it.each([true, false])('offers the unread sibling after an inbox read during the paste (markRead %s)', async markRead => {
+  const f = await station(240);
+  const sibling = f.mail.send();
+  const original = buildNudgeBatch(f.mail.mailbox.waitingNudges(f.session.id, 'typed')).line;
+  const siblingLine = batch.line.replace('m1', sibling);
+  let readBeforePending = false;
+  f.observed.write = data => {
+    f.bytes(frame([], data === '\r' ? '' : data));
+    if (data === original) queueMicrotask(() => {
+      readBeforePending = !f.session.hasUnconfirmedMail;
+      const entries = f.mail.mailbox.inbox(f.session.id, { limit: 1, markRead });
+      expect(entries.map(entry => entry.id)).toEqual([f.id]);
+      f.session.noteInboxRead(entries.map(entry => entry.id));
+    });
+    if (data === '\r' && f.writes.includes(siblingLine)) f.mail.peekInbox();
+  };
+  await f.scan();
+  expect(readBeforePending).toBe(true);
+  expect(f.writes).toEqual([original, '\r']);
+  expect(f.waiting()).toEqual([sibling]);
+  expect(f.session.hasPendingMailOperation).toBe(false);
+  await f.scan();
+  expect(f.writes).toEqual([original, '\r', siblingLine, '\r']);
+  expect(f.waiting()).toEqual([]);
+  expect(f.mail.deliveryOutcomes).toEqual((markRead ? [sibling] : [f.id, sibling]).map(id => ({
+    action: 'nudge', meta: { messageIds: [id], count: 1 },
+  })));
 });
 
 it.each(['first input slot', 'expired scan'])('keeps a delayed permission prompt free of input (%s)', async phase => {

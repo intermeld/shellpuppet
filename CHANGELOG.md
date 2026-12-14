@@ -17,6 +17,7 @@ version may change behaviour, and every such change is listed here.
 - Session ids keep counting up across daemon restarts. Using an earlier id tells you that the session has ended and leaves live sessions untouched. (Fixes #426)
 - On Windows, `--enter` waits through PowerShell startup messages and submits the command at the shell's own prompt, including when the command or prompt wraps before the declared agent starts. It withholds Enter while another console program has the input. (Fixes #422)
 - At an idle Claude Code prompt, ShellPuppet sends one Enter for a mailbox nudge and leaves the editor alone. If the recipient does not read the mail within 30 seconds, or up to three minutes during a running turn with an empty editor, it holds further nudges. After five minutes on hold, the parent or oldest waiting sender gets a notice to check the session. A matching inbox read releases the hold immediately. After ten minutes on hold, the original mail stays available to read without another automatic nudge.
+- If idle Claude Code reads its inbox while the nudge is being pasted, ShellPuppet finishes the paste once and can deliver later mail without waiting for a second read of the same message. (Fixes #297)
 
 ## [0.5.19] - 2026-12-13
 

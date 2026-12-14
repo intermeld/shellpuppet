@@ -581,7 +581,9 @@ message whom, and a clock.
   a retained line with a trailing newline or invisible character. Repainting
   the editor cannot establish where the next key would go.
   An authenticated inbox read by the recipient confirms the selected IDs it
-  returns. The receipt window is 30 seconds from Enter. While a scan sees a
+  returns. If the read arrives during the paste, the normal editor checks still
+  govern its first Enter. Once that Enter is written, those IDs require no
+  second read. The receipt window is 30 seconds from Enter. While a scan sees a
   running turn with an empty editor, it keeps the submitted IDs pending up
   to 180 seconds from the same Enter. A return to idle restores the original
   30-second deadline.
