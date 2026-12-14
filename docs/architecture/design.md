@@ -572,7 +572,9 @@ message whom, and a clock.
   For both idle and busy Claude Code composers the daemon waits for the exact body and
   its insertion point to paint before writing Enter. The visible terminal
   cursor or a single reverse-video caret must be at the end of the last
-  editor row. A missing or ambiguous caret holds the key. Waiting for the
+  editor row. For a titled rule, the grey rails frame the composer regardless
+  of the title's ink. The daemon compares the wrapped body through the
+  final continuation row. A missing or ambiguous caret holds the key. Waiting for the
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
   Claude Code can accept an idle Enter and repaint the old line before
@@ -597,7 +599,11 @@ message whom, and a clock.
   held-mail notice. The retired messages remain waiting in the inbox.
   Rate-limited scans also check these deadlines. New arrivals, editor repaints
   and viewer input cannot restart the hold's clock. After release, other
-  waiting mail can use the ordinary delivery checks.
+  waiting mail can use the ordinary delivery checks. A proved idle nudge can
+  still occupy the editor before the first Enter or after the hold releases.
+  Outside the receipt hold, the daemon reports `occupied-own-line` until the
+  editor clears or other input intervenes. Ownership alone never authorises
+  an editing or submit key.
   During a running turn, Enter can enqueue the line while the editor still
   shows its old contents. The daemon sends the key once in that input slot. A single retry during the turn needs a
   later scan and a fresh paint of the current input box. The renderer tracks

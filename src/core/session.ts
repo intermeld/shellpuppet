@@ -989,6 +989,8 @@ export class Session implements WaitTarget {
   private mailSlotTimedOut = false;
   /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
   private lastMail?: MailAttempt;
+  /** Ownership of the last complete paste outlives its submit and recovery state. */
+  private lastMailBody?: MailAttempt;
   /** An observed inbox read survives editor cleanup until the serial delivery callback runs. */
   private inboxReceipt?: { attempt: MailAttempt; ids: Set<string>; readDuringPaste?: ReadonlySet<string> };
   private confirmedMailVersion = 0;
@@ -1585,6 +1587,7 @@ export class Session implements WaitTarget {
   private notePersonInput(data: string | Buffer): void {
     if (this.busyMailHold) this.releaseBusyMail(this.busyMailHold.attempt);
     this.lastMail = undefined;
+    this.lastMailBody = undefined;
     this.expiredMail = undefined;
     const pending = this.unconfirmedNudge;
     if (!firstIdleTurn(pending) && !pending?.receiptOnly) this.expireMail('other-input-arrived');
@@ -1974,7 +1977,7 @@ export class Session implements WaitTarget {
     }
     this.releaseBusyMailIfDue();
     if (this.busyMailHold) return UNCONFIRMED_OWN_LINE;
-    if (this.busyMailOccupiesEditor()) return OCCUPIED_OWN_LINE;
+    if (!firstIdleTurn(this.unconfirmedNudge) && this.mailOccupiesEditor()) return OCCUPIED_OWN_LINE;
   }
 
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
@@ -1986,7 +1989,7 @@ export class Session implements WaitTarget {
     // On timeout this batch still includes the IDs selected before release.
     if (held || hadHold) return Promise.resolve({ outcome: 'wait', reason: held });
     if (this.releaseBusyMailIfDue()) return Promise.resolve({ outcome: 'wait',
-      reason: this.busyMailOccupiesEditor() ? OCCUPIED_OWN_LINE : undefined });
+      reason: this.mailOccupiesEditor() ? OCCUPIED_OWN_LINE : undefined });
     if (!this.painted) return Promise.resolve({ outcome: 'wait', reason: 'unpainted' });
     if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
       return Promise.resolve({ outcome: 'unknown' });
@@ -2116,7 +2119,7 @@ export class Session implements WaitTarget {
       }
       else {
         this.markStaleMail(owned, true);
-        const held = this.busyMailOccupiesEditor() ? OCCUPIED_OWN_LINE :
+        const held = this.mailOccupiesEditor(owned) ? OCCUPIED_OWN_LINE :
           owned.released ? 'expired-line-ownership-unproved' : 'expired-line';
         this.submitGuard?.signal.throwIfAborted();
         if (owned.cancelled && !owned.current && owned.lastKey?.output === this.outputVersion) {
@@ -2320,6 +2323,7 @@ export class Session implements WaitTarget {
           if (chunk.length) this.reportInputRevision++;
           const first = input.acceptedChars === 0;
           input.acceptedChars += chunk.length;
+          if (input.acceptedChars === batch.line.length && this.agentModule?.nudge?.ownsMailDraft) this.lastMailBody = attempt;
           if (first) {
             this.lastMail = attempt;
             batch.report?.('nudge-typed', state.queued);
@@ -2649,7 +2653,7 @@ export class Session implements WaitTarget {
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
         requireDraftEnd: module.requireIdleMailEcho === 'at-caret' || transcript !== undefined ||
           (attempt.startedQueued && module.queuedLine !== undefined) }) === 'ready';
-    const ownDraft = stagedDraft !== undefined || exact || this.busyMailOccupiesEditor(attempt, view) ||
+    const ownDraft = stagedDraft !== undefined || exact || this.mailOccupiesEditor(attempt, view) ||
       (safe && attempt.placeholdersBefore !== undefined &&
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
@@ -2674,9 +2678,9 @@ export class Session implements WaitTarget {
     return { turnStarted, queued, safe, exact, ownDraft, empty, acknowledged, receipt, stagedDraft, retained, transcript, freshEditor, retryReady, prompt };
   }
 
-  private busyMailOccupiesEditor(attempt = this.lastMail, view?: ReturnType<Session['nudgeView']>): boolean {
+  private mailOccupiesEditor(attempt = this.lastMailBody, view?: ReturnType<Session['nudgeView']>): boolean {
     const nudge = this.agentModule?.nudge;
-    if (!nudge?.ownsMailDraft || !attempt || (!attempt.startedQueued && !submittedBusyMail(attempt)) || attempt.lastKey?.idleTurn ||
+    if (!nudge?.ownsMailDraft || !attempt || attempt !== this.lastMailBody ||
       attempt.editRevision !== this.promptInputRevision || this.renderer.hasPendingWrites) return false;
     return nudge.ownsMailDraft({ ...(view ?? this.nudgeView()), mailbox: true,
       mailBodyUncontested: attempt.ptyWriteRevision === this.ptyWriteRevision }, attempt.line);
@@ -2804,7 +2808,7 @@ export class Session implements WaitTarget {
       composerUnchangedMs: now - this.nudgeComposerSince,
     });
     if (mailbox && !verdict.ready && (verdict.reason === 'draft' || verdict.reason === 'busy') &&
-      this.busyMailOccupiesEditor(this.lastMail, view)) {
+      this.mailOccupiesEditor(this.lastMailBody, view)) {
       return { ready: false, reason: OCCUPIED_OWN_LINE, queued: false, paneQuiet: pane !== undefined, regionKey: key };
     }
     const queued = verdict.ready && verdict.queued === true;
