@@ -787,18 +787,19 @@ physical comparison. An external column change gives an open episode one
 second for the grid to settle. If the grid returns to its previous width and
 the original decision rows are restored, the episode and waiting age continue.
 
-A wider snapshot defers prompt observations while the daemon owns the temporary
-grid. After restoration, the prompt scanner allows one second for the original
+A wider snapshot defers prompt observations once the temporary grid is applied.
+While growth is queued behind a submission, prompt scans continue at the original
+size. After restoration, the prompt scanner allows one second for the original
 grid to repaint before comparing the decision with the open episode. The
 snapshot returns when its grid is restored. A later deliberate geometry choice
 ends the temporary grid's ownership, and its drawing is compared at the chosen width.
-The first wider read or external column change starts a five-second deadline
-for the child. Further geometry changes keep that deadline until a scan completes.
-A wider read in progress may finish, and another growth waits for the overdue
-scan. At the deadline the scanner uses the exact decision rows at the restored
-width when they are available. If the frame may still show the wide drawing,
-the grid gets a single settle window before the scanner compares its physical
-rows. Further reads cannot extend that window.
+The first applied temporary growth or external column change starts a five-second
+deadline for the child. Further geometry changes keep that deadline until a scan
+completes. A wider read in progress may finish, and another growth waits for the
+overdue scan. At the deadline the scanner uses the exact decision rows at the
+restored width when they are available. If the frame may still show the wide
+drawing, the grid gets a single settle window before the scanner compares its
+physical rows. Further reads cannot extend that window.
 
 A Claude Code trust question keeps its waiting age when the terminal wraps
 the text. If Claude redraws the question with a different hard break at the

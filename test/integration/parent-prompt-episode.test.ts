@@ -8,7 +8,7 @@ let td: TestDaemon;
 let time: number;
 afterEach(async () => { await td?.stop(); });
 
-type Agent = 'claude' | 'opencode';
+type Agent = 'claude' | 'opencode' | 'muse';
 
 async function start(agent: Agent, pty?: IPty, initiallyWaiting = true) {
   time = 1000;
@@ -43,15 +43,19 @@ async function startPermission(agent: Agent, initiallyWaiting = true) {
   const paint = (command: readonly string[] | null) => {
     const rows = command === null ? [] : agent === 'opencode'
       ? ['  ┃  △ Permission required', ...command.map(row => '  ┃  ' + row), '  ┃   Allow once   Always allow   Reject']
-      : [' Bash command', '', ...command.map(row => '   ' + row), '', ' Do you want to proceed?',
-        ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel'];
+      : agent === 'muse'
+        ? ['── Voice input (Alt+V to start) ──', 'Would you like to run the following command?',
+          ...command.map(row => '  ' + row), '⟩ 1. Yes, proceed (y)', '  2. No, and tell Muse Code what to do differently (esc)']
+        : [' Bash command', '', ...command.map(row => '   ' + row), '', ' Do you want to proceed?',
+          ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel'];
     output('\x1b[2J\x1b[H' + rows.join('\r\n'));
   };
   const pty = {
     pid: 99_999_999, cols: 80, rows: 24, process: 'synthetic', handleFlowControl: false,
     onData: (fn: (data: string) => void) => {
       output = fn;
-      queueMicrotask(() => initiallyWaiting ? paint(original) : output('Ready'));
+      const ready = agent === 'muse' ? '── Voice input (Alt+V to start) ──\r\n❯ ' : 'Ready';
+      queueMicrotask(() => initiallyWaiting ? paint(original) : output(ready));
       return { dispose() {} };
     },
     onExit: () => ({ dispose() {} }),
@@ -63,6 +67,35 @@ async function startPermission(agent: Agent, initiallyWaiting = true) {
   const grid = (cols: number) => eventually(() => child.session.cols === cols, 5000, 10, `grid width ${cols}`);
   return { ...child, original, paint, wider, grid };
 }
+
+it('reports a new Muse permission by the deadline while a wider resize stays queued', async () => {
+  const { session, paint, wider, scan, history } = await startPermission('muse', false);
+  expect(history()).toHaveLength(0);
+  let release = (): void => undefined;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  session['submissionsQueued']++;
+  session['writeChain'] = blocked;
+  const pending = wider();
+  try {
+    await eventually(() => session['writeChain'] !== blocked, 5000, 10, 'wider resize queued behind submit');
+    expect(session.cols).toBe(80);
+    paint(['$ node --version']);
+    time += 5000;
+    await scan();
+    const atDeadline = history().map(m => [m.notice?.phase, m.notice?.kind]);
+    time += 1000;
+    await scan();
+    expect(session.cols).toBe(80);
+    expect(atDeadline).toEqual([['first', 'permission']]);
+    expect(history()).toHaveLength(1);
+  } finally {
+    session['submissionsQueued']--;
+    release();
+    await pending;
+  }
+  expect(await pending).toMatchObject({ status: 200, body: { cols: 200, restored: true } });
+  expect(session.cols).toBe(80);
+});
 
 it('reports a new OpenCode permission within five seconds while wider reads continue', async () => {
   const { session, original, paint, wider, grid, scan, history } = await startPermission('opencode', false);

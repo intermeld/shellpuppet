@@ -767,7 +767,7 @@ export class Daemon {
     id: number; realId: number; order: number; eligible: boolean
   }>();
   private readonly widerReads = new Map<string, {
-    abort: AbortController; done: Promise<void>; isTemporary: () => boolean; defersPrompt: () => boolean;
+    abort: AbortController; done: Promise<void>; isTemporary: () => boolean;
   }>();
   /** Subscribers to the daemon-wide event stream (`/events`). */
   private readonly eventSockets = new Map<WebSocket, string | undefined>();
@@ -4224,19 +4224,17 @@ export class Daemon {
         const changesSize = target.cols !== original.cols || target.rows !== original.rows;
         const ownsGeometry = () => (this.geometryEpoch.get(id) ?? 0) === epoch;
         let grew = false;
-        const defersPrompt = () => changesSize && ownsGeometry();
-        const isTemporary = () => defersPrompt() && session.cols === target.cols && session.rows === target.rows;
+        const isTemporary = () => grew && ownsGeometry() && session.cols === target.cols && session.rows === target.rows;
         if (changesSize && this.promptGeometryDeadlineReached(id)) {
           json(res, 409, { error: 'A prompt scan must finish before the grid can grow again.' });
           return;
         }
-        if (changesSize) this.deferPromptGeometry(session, 'read');
         const abort = new AbortController();
         let finish = (): void => undefined;
         const done = new Promise<void>((resolve) => { finish = resolve; });
         const onClose = (): void => { if (!res.writableEnded) abort.abort(); };
         res.on('close', onClose);
-        this.widerReads.set(id, { abort, done, isTemporary, defersPrompt });
+        this.widerReads.set(id, { abort, done, isTemporary });
         let payload: Record<string, unknown> | null = null;
         let restored = true;
         let readError: unknown;
@@ -4244,7 +4242,11 @@ export class Daemon {
         try {
           if (changesSize) {
             await session.resize(target.cols, target.rows, {
-              temporarySignal: abort.signal, shouldApply: ownsGeometry, onApplied: () => { grew = true; },
+              temporarySignal: abort.signal, shouldApply: ownsGeometry,
+              onApplied: () => {
+                grew = true;
+                this.deferPromptGeometry(session, 'read', original.cols);
+              },
             });
             if (grew) announce();
           }
@@ -5399,15 +5401,15 @@ export class Daemon {
     this.promptGraceTimers.set(id, timer);
   }
 
-  private deferPromptGeometry(session: Session, change: 'read' | 'restore' | 'external'): void {
+  private deferPromptGeometry(session: Session, change: 'read' | 'restore' | 'external', cols = session.cols): void {
     const now = this.monotonic();
     const grace = this.promptGeometryGrace.get(session.id) ?? {
-      cols: session.cols, deadline: now + MAX_PROMPT_GEOMETRY_DEFERRAL_MS, until: now,
+      cols, deadline: now + MAX_PROMPT_GEOMETRY_DEFERRAL_MS, until: now,
     };
     this.promptGeometryGrace.set(session.id, grace);
     if (change === 'read') return;
 
-    grace.cols = session.cols;
+    grace.cols = cols;
     if (change === 'restore' || now < grace.deadline) {
       grace.until = now + REPORT_REPAINT_GRACE_MS;
       if (change === 'restore') grace.restoredOutput = session.reportOutputRevision;
@@ -5426,7 +5428,7 @@ export class Daemon {
   }
 
   private promptScanDeferred(session: Session): boolean {
-    if (this.widerReads.get(session.id)?.defersPrompt()) return true;
+    if (this.widerReads.get(session.id)?.isTemporary()) return true;
     const grace = this.promptGeometryGrace.get(session.id);
     if (grace === undefined) return false;
     const remaining = Math.min(grace.until, grace.deadline) - this.monotonic();
@@ -6197,7 +6199,7 @@ export class Daemon {
     // grid before treating a different drawing as a new decision.
     const previousCols = this.promptGeometryGrace.get(sessionId)?.cols ?? this.promptObservedCols.get(session);
     if (options.resync !== false && previousCols !== undefined && previousCols !== session.cols &&
-        !this.widerReads.get(sessionId)?.defersPrompt()) {
+        !this.widerReads.get(sessionId)?.isTemporary()) {
       this.deferPromptGeometry(session, 'external');
     }
     for (const [ws, sync] of this.sessionSockets.get(sessionId) ?? []) {
