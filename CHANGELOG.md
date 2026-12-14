@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Filtered screenshots work on still screens containing no-break spaces, including Claude Code's input box. If the browser rows differ from the frozen screen, ShellPuppet withholds the screenshot and reports the row mismatch. (Fixes #452)
 - Waiting mail reaches idle Hermes sessions after a skill review, including when the footer shows a cold cache or clips the turn time. Hiding reasoning keeps the input box and footer visible.
 - Session ids keep counting up across daemon restarts. Using an earlier id tells you that the session has ended and leaves live sessions untouched. (Fixes #426)
 - On Windows, `--enter` waits through PowerShell startup messages and submits the command at the shell's own prompt, including when the command or prompt wraps before the declared agent starts. It withholds Enter while another console program has the input. (Fixes #422)

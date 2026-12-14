@@ -354,8 +354,15 @@ in the reading agent's context.
   `terminal_wait` and `terminal_screenshot`) and `terminal_result` leave out what a program's
   signature recognises as its reasoning. Those readers refuse a session with
   no signature; a value of `hideReasoning` other than true or false is refused,
-  and a result that cannot be found is refused rather than replaced. Filtered screenshots cover hidden rows before capture, and filtered
-  session lists omit waiting prompt questions. The viewer and the events stream
+  and a result that cannot be found is refused rather than replaced. Filtered
+  screenshots cover hidden rows before capture and check that the browser's
+  original rows match the frozen terminal rows. Xterm draws U+0020 (space) and
+  U+00A0 (no-break space) as one blank cell per character in fixed, preformatted
+  rows, and its DOM renderer can use U+00A0 for a decorated U+0020 cell. The
+  comparison maps those two spaces to U+0020, removes right-hand padding made
+  of those spaces and ignores blank rows at the bottom. All other characters
+  and row positions must match. Filtered session lists omit waiting prompt
+  questions. The viewer and the events stream
   show the whole screen. What the filter cannot promise is that every reasoning line is
   recognised: a program that draws its reasoning in a shape its signature
   does not describe, or a new version that changes the shape, shows it, and a

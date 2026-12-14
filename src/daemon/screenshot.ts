@@ -376,14 +376,15 @@ function connect(endpoint: string, deadline: number): Promise<WebSocket> {
   });
 }
 
-/** Rows as the daemon snapshot shapes them: right-trimmed, blank tail dropped. */
-function normaliseRows(value: unknown): string[] {
-  const rows = Array.isArray(value)
-    ? value.map((row) =>
-        String(row).split(String.fromCharCode(0xa0)).join(' ').replace(/\s+$/, ''),
-      )
-    : [];
-  while (rows.length > 0 && rows[rows.length - 1] === '') rows.pop();
+/**
+ * Xterm uses U+00A0 for underlined or overlined space cells in the DOM. Both
+ * U+0020 and U+00A0 occupy one blank cell in its preformatted rows. Keep
+ * other characters, interior rows and the number of spaces before text.
+ * Only unfiltered screenshot output uses broader right trimming.
+ */
+export function normaliseScreenshotRows(lines: readonly string[], rightPadding = / +$/): string[] {
+  const rows = lines.map(line => line.replace(/\u00a0/g, ' ').replace(rightPadding, ''));
+  while (rows.at(-1) === '') rows.pop();
   return rows;
 }
 
@@ -612,6 +613,10 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
       },
       sessionId,
     );
+    const browserRows = rows.result.value;
+    if (!Array.isArray(browserRows) || browserRows.some(row => typeof row !== 'string')) {
+      throw new Error('The browser did not return viewport rows.');
+    }
     if (options.hiddenRows !== undefined && options.hiddenRows.length > 0) {
       await evaluate(`window.__shellpuppetCoverRows(${JSON.stringify(options.hiddenRows)})`);
     }
@@ -633,7 +638,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
       // IHDR is always the first chunk: width and height at bytes 16 and 20.
       width: png.readUInt32BE(16),
       height: png.readUInt32BE(20),
-      rows: normaliseRows(rows.result.value),
+      rows: normaliseScreenshotRows(browserRows, options.hiddenRows === undefined ? /\s+$/ : undefined),
       ...(probed === undefined ? {} : { probe: probed }),
     };
   } catch (error) {
