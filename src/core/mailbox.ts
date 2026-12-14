@@ -934,13 +934,13 @@ export class Mailbox extends EventEmitter {
 
   /** Report each waiting message on a reason change and every five minutes thereafter. */
   observeNudgeHold(readerId: string, reason: string, route: 'typed' | 'typed-owned' = 'typed',
-    awaitingInbox?: readonly string[], idleHoldAgeMs?: number): string[] {
+    awaitingInbox?: readonly string[], ownHold?: { reason: typeof UNCONFIRMED_OWN_LINE | typeof OCCUPIED_OWN_LINE; ageMs: number }): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
     const now = this.now();
     const waiting = this.messages.filter(m => m.toId === readerId && m.state === 'waiting');
     if (recipient.kind === 'session' && this.deps.onHeldMail) {
-      this.observeInputHold(recipient, reason, waiting, route, now, idleHoldAgeMs);
+      this.observeInputHold(recipient, ownHold?.reason ?? reason, waiting, route, now, ownHold?.ageMs);
     }
     if (reason === 'unknown-composer') {
       recipient.unknownComposerSince ??= now;
@@ -953,8 +953,8 @@ export class Mailbox extends EventEmitter {
   }
 
   private observeInputHold(recipient: ParticipantRecord, rawReason: string, waiting: StoredMessage[],
-    route: 'typed' | 'typed-owned', now: number, idleHoldAgeMs?: number): void {
-    const reason = inputHold(idleHoldAgeMs === undefined ? rawReason : UNCONFIRMED_OWN_LINE);
+    route: 'typed' | 'typed-owned', now: number, holdAgeMs?: number): void {
+    const reason = inputHold(rawReason);
     if (reason === undefined) {
       // An intervening delivery check cannot establish five continuous minutes
       // of blocked input, or re-arm a notice already sent for that same hold.
@@ -969,7 +969,7 @@ export class Mailbox extends EventEmitter {
     let hold = recipient.inputHold;
     if (!hold || hold.reason !== reason || hold.noticeOnly !== noticeOnly) {
       this.clearInputHold(recipient);
-      const since = observedAt - (idleHoldAgeMs ?? 0);
+      const since = observedAt - (holdAgeMs ?? 0);
       recipient.inputHold = hold = { reason, since, order: ++this.holdOrder, noticeOnly, reported: false };
     }
     const ageMs = observedAt - hold.since;

@@ -7,7 +7,9 @@ import { framedComposerVisible } from '../input.js';
 
 /** Claude Code draws the rules above and below its composer in this grey. */
 const RULE_INK = '#888888';
+const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
+const PROMPT = /^❯(?:[ \u00a0]|$)/u;
 
 function ruleInk(line: StyledLine): boolean {
   // The title can have its own ink. The rule on both sides still has to
@@ -21,7 +23,9 @@ function ruleInk(line: StyledLine): boolean {
 }
 
 export function composerVisible(view: NudgeView): boolean {
-  return framedComposerVisible(reading, view, undefined, line => TITLED_RULE.test(line.text) && ruleInk(line));
+  const first = lastMatchingRow(view.rows, PROMPT);
+  return TITLED_RULE.test(view.rows[first - 1] ?? '') ? editorBounds(view, first) !== undefined :
+    framedComposerVisible(reading, view);
 }
 
 /**
@@ -89,20 +93,34 @@ function queueFooter(rows: readonly StyledLine[]): boolean {
     (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
 }
 
-function editorBounds(view: NudgeView) {
+function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT)) {
   const { styled } = view;
-  if (!styled) return;
-  const first = lastMatchingRow(view.rows, /^❯(?:[ \u00a0]|$)/u);
+  if (!styled || styled.length !== view.rows.length || styled[first]?.text !== view.rows[first]) return;
   const top = styled[first - 1];
-  if (!top || !ruleInk(top) || !(/^─{10,}$/u.test(top.text) || TITLED_RULE.test(top.text))) return;
-  const bottom = styled.findIndex((row, y) => y > first && /^─{10,}$/u.test(row.text) && ruleInk(row));
-  if (bottom < 0) return;
+  if (!top || top.text !== view.rows[first - 1] || !ruleInk(top)) return;
+  const titled = TITLED_RULE.test(top.text);
+  if (!titled && !PLAIN_RULE.test(top.text)) return;
+  const bottom = titled ? lastMatchingRow(view.rows, PLAIN_RULE) :
+    styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
+  const lower = styled[bottom];
+  if (bottom <= first || !lower || lower.text !== view.rows[bottom] || !ruleInk(lower)) return;
   const footer = styled.slice(bottom + 1).filter(row => row.text.trim() !== '');
   if (footer.length && !queueFooter(footer)) {
     // The idle mode line can stand alone, or show just the background task count.
     const status = footer.at(-1)!.text.trimEnd();
     if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
       (!CLAUDE_MODE_LINE.test(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
+  }
+  if (titled) {
+    // A title also appears in quoted output. Require the bottom frame to
+    // meet its footer and the caret to be on one of its live input rows.
+    if (!footer.length || styled.slice(bottom + 1, bottom + 1 + footer.length).some(row => row.text.trim() === '') ||
+      stringWidth(top.text) !== lower.text.length || styled.slice(first, bottom).some(row =>
+        PLAIN_RULE.test(row.text) && ruleInk(row))) return;
+    const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : view.cursor;
+    if (!caret || caret.y < first || caret.y >= bottom || caret.x < 2) return;
+    const row = view.untrimmedRow?.(caret.y);
+    if (!row || row.text.trimEnd() !== styled[caret.y]!.text || caret.x > stringWidth(row.text)) return;
   }
   return { first, bottom };
 }
@@ -129,7 +147,10 @@ export function ownsMailDraft(view: NudgeView, line: string): boolean {
 /** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
 function editorCaret(view: NudgeView, first: number, bottom: number) {
   if (!view.cursorHidden) return view.cursor;
-  if (!view.mailBodyUncontested) return;
+  if (view.mailBodyUncontested) return paintedEditorCaret(view, first, bottom);
+}
+
+function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {
   let caret;
   for (let y = first; y < bottom; y++) {
     const row = view.untrimmedRow?.(y, true);
@@ -204,8 +225,11 @@ export function activeUsageLimit(view: NudgeView): boolean {
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
+  const first = lastMatchingRow(view.rows, PROMPT);
+  const titled = TITLED_RULE.test(view.rows[first - 1] ?? '');
+  const bounds = titled || (view.expectedDraft && view.mailbox && view.requireDraftEnd) ? editorBounds(view, first) : undefined;
+  if (titled && !bounds) return 'unknown';
   if (view.expectedDraft && view.mailbox && view.requireDraftEnd) {
-    const bounds = editorBounds(view);
     const cursor = bounds && editorCaret(view, bounds.first, bounds.bottom);
     if (!bounds || !cursor || cursor.y !== bounds.bottom - 1 || cursor.x < stringWidth(view.rows[cursor.y]!)) return 'draft';
     return readComposer({ ...view, cursor });
@@ -228,7 +252,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     // Anything else there, a panel or a choice, blocks a queued nudge.
     queueFooter,
     // The rule above the composer may carry the session's title in the same grey.
-    ruleRows: [/^─{10,}$/u, TITLED_RULE],
+    ruleRows: [PLAIN_RULE, TITLED_RULE],
     ruleInk,
   });
 }

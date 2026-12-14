@@ -3341,7 +3341,9 @@ export class Daemon {
   private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number },
     route?: 'typed' | 'typed-owned'): 'wait' {
     const session = this.manager.get(id);
-    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, session?.mailHoldAgeMs)) {
+    const timing = session?.mailHoldTiming;
+    const ownHold = timing?.reason === reason || timing?.reason === UNCONFIRMED_OWN_LINE ? timing : undefined;
+    for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, ownHold)) {
       this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
         ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
@@ -3405,8 +3407,8 @@ export class Daemon {
         }
         if (action === 'nudge-retired') this.mailbox.assignNudge(selected.ids, 'released');
         if (action === 'nudge-released') {
-          if (reason === UNCONFIRMED_OWN_LINE) this.mailbox.assignNudge(selected.ids, 'released');
-          this.mailbox.clearOwnLineHold(id, UNCONFIRMED_OWN_LINE);
+          if (reason === UNCONFIRMED_OWN_LINE || reason === OCCUPIED_OWN_LINE) this.mailbox.assignNudge(selected.ids, 'released');
+          this.mailbox.clearOwnLineHold(id, reason === OCCUPIED_OWN_LINE ? reason : UNCONFIRMED_OWN_LINE);
         }
         record(action, selected.ids, queued, reason);
         if (action === 'nudge-expired' && reason === UNCONFIRMED_OWN_LINE) this.recordNudgeHold(id, reason);

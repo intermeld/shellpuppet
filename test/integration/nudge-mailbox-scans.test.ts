@@ -120,7 +120,10 @@ it('keeps the same idle submit and hold across an empty input request', async ()
     });
   }
   advanceReceipt(600_000);
-  await eventually(async () => { await f.tick(); return f.audit('nudge-released').length === 1; });
+  await eventually(async () => {
+    await f.tick();
+    return f.audit('nudge-released').filter(entry => entry.meta?.reason === UNCONFIRMED_OWN_LINE).length === 1;
+  });
   await f.tick();
   expect(f.input()).toBe(first);
   expect(f.audit('nudge')).toEqual([]);
