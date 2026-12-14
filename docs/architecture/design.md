@@ -536,7 +536,7 @@ message whom, and a clock.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
   daemon keeps checking a partial echo on later scans. It clears its exact
-  line and waits for the empty composer to repaint. Intervening input gives
+  unsent line and waits for the empty composer to repaint. Intervening input gives
   control of the draft to the person typing.
   The first accepted body write records `nudge-typed` with the batch IDs.
   Submit keys and retries are recorded separately. If a busy paste disappears
@@ -567,9 +567,8 @@ message whom, and a clock.
   first observed or changed after that read can open another notice, at least
   five minutes after the previous notice opened. The audit records additions,
   removals and decisions to suppress a send.
-  A withdrawn notice
-  can be cleared if the program restores the exact last line and no other
-  input has intervened. The stale decision records `nudge-pending-stale`.
+  A withdrawn notice submitted during a busy turn can be cleared if the program restores the
+  exact last line and no other input has intervened. The stale decision records `nudge-pending-stale`.
   For both idle and busy Claude Code composers the daemon waits for the exact body and
   its insertion point to paint before writing Enter. The visible terminal
   cursor or a single reverse-video caret must be at the end of the last
@@ -577,29 +576,24 @@ message whom, and a clock.
   paint prevents the terminal delivering the unread body and Enter together,
   which Claude Code can insert as a multiline paste.
   Claude Code can accept an idle Enter and repaint the old line before
-  the terminal shows the new turn or its permission prompt. That Enter is
-  the attempt's only submit key. An authenticated inbox read by the recipient
-  confirms the selected IDs returned by that read. After 30 seconds
-  a delivery scan can expire the idle Enter. If the drained frame shows a
-  running turn with an empty editor, the scan keeps the submitted IDs pending
-  without recording a hold against them. Once the editor returns to idle,
-  the next scan applies the original 30-second deadline. Each Enter has a
-  three-minute upper limit, including on a terminal that keeps showing a
-  running turn. A read after expiry immediately releases the old line for
-  cleanup and allows selection of the remaining waiting IDs. This includes
-  a non-marking read, which leaves its returned messages unread in the inbox.
-  To recover a dropped idle Enter after expiry, two scans at least three
-  seconds apart must each find the exact body and end caret in an idle
-  editor repainted since Enter, with no running turn, prompt or dialog.
-  A failed observation restarts the interval. Any intervening input write
-  revokes ownership. If Enter left a provable trailing newline or invisible
-  character, two scans must agree on that suffix before Backspace. The
-  repaired body then starts its own pair of exact observations.
-  Once both scans qualify, the daemon clears its own line, proves the
-  empty idle editor, selects the current waiting IDs and
-  types a fresh body. Its exact echo and end caret must paint before the
-  new Enter. That Enter starts its own receipt window. If another turn
-  hides the line, recovery waits for its return or the recipient's read.
+  the terminal shows the new turn or its permission prompt. After the first
+  Enter the daemon sends no further input for that idle attempt. This includes
+  a retained line with a trailing newline or invisible character. Repainting
+  the editor cannot establish where the next key would go.
+  An authenticated inbox read by the recipient confirms the selected IDs it
+  returns. The receipt window is 30 seconds from Enter. While a scan sees a
+  running turn with an empty editor, it keeps the submitted IDs pending up
+  to 180 seconds from the same Enter. A return to idle restores the original
+  30-second deadline.
+  At expiry the daemon records `nudge-expired` and holds waiting mail for
+  the session with the `nudge-held` reason `unconfirmed-own-line`. A matching
+  late read releases the hold immediately, including a non-marking read.
+  Only the returned IDs are settled. Otherwise the first delivery scan after
+  ten minutes records `nudge-released` and retires the submitted IDs from
+  automatic nudge selection. Those messages remain waiting in the inbox.
+  Rate-limited scans also check these deadlines. New arrivals, editor repaints
+  and viewer input cannot restart the hold's clock. After release, other
+  waiting mail can use the ordinary delivery checks.
   During a running turn, Enter can enqueue the line while the editor still
   shows its old contents. The daemon sends the key once in that input slot. A retry needs a
   later scan and a fresh paint of the current input box. The renderer tracks
@@ -615,7 +609,7 @@ message whom, and a clock.
   rows, the running spinner and its optional effort row can separate the
   marker from the upper editor rule. Both the visible marker count and the
   count attached to this line must increase from the frame before Enter.
-  Claude Code can retain an idle or queued body with an extra cursor row or a trailing
+  Claude Code can retain a queued body with an extra cursor row or a trailing
   invisible character after Enter. Recovery requires the exact body seen before
   Enter and the same body in the framed editor, with the cursor at its end.
   When Claude Code hides the terminal cursor, its single reverse-video caret
@@ -626,16 +620,12 @@ message whom, and a clock.
   removes a visual row. Before another Ctrl+U, a later scan must see a new
   frame with the caret at the end of a strictly shorter, exact prefix of the
   original body. Any intervening PTY write after Backspace or Ctrl+U, including
-  a viewer mouse report, stops further edits to that draft. Restored peer
+  a viewer mouse report, stops further edits to that draft. Restored busy
   nudges use the same checks. An inbox read leaves recovery on the scan list
   even when the last waiting message has gone. An empty repaint allows fresh delivery.
   If the daemon cannot prove ownership or confirm the clear, it leaves the
   editor alone. Ten minutes after expiry, the next scan records `nudge-released`.
-  When the attempt started idle, later mail still checks the saved line, caret
-  and input revisions. Unproved ownership holds each waiting ID with the audit
-  reason `expired-line-ownership-unproved`. A later proved frame can resume
-  recovery. A person's input revokes the saved ownership even if they restore
-  the same text. Attempts that started busy return to ordinary delivery gates.
+  Attempts that started busy return to ordinary delivery checks.
 - The channel rechecks selected notices before dispatch and again before
   confirming delivery. A withdrawn notice is not marked nudged.
 - An opted-in Claude Code connection can receive the same batch on a private
