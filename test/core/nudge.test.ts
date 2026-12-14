@@ -205,12 +205,17 @@ describe('nudge readiness', () => {
       const rows = screen.styled!;
       const composerAt = rows.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
       const top = rows[composerAt - 1]!;
-      const titled = `${'─'.repeat(top.text.length - 12)} my-chair ─`;
+      const title = ' my-chair ─';
+      const titled = '─'.repeat(top.text.length - title.length) + title;
       const marked = rows.map((row, i) => {
         if (i === composerAt - 1) return { ...row, text: titled };
         return i === composerAt || i === composerAt + 1 ? { ...row, wrapped: true } : row;
       });
-      const view = { ...screen, rows: marked.map((row) => row.text), styled: marked };
+      const view = { ...screen, rows: marked.map((row) => row.text), styled: marked,
+        cursor: { y: composerAt, x: 2 }, untrimmedRow: (y: number) => {
+          const row = marked[y];
+          return row && { ...row, text: row.text.padEnd(top.text.length) };
+        } };
       expect(nudgeVerdict(claude, view)).toEqual({ ready: true });
       // The same rules in typed ink are not the frame.
       const typed = marked.map((row, i) => (i === composerAt - 1 || i === composerAt + 1
