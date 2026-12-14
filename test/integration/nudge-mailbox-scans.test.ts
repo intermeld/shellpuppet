@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { Session } from '../../src/core/session.js';
+import { Session, UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
 import { Mailbox } from '../../src/core/mailbox.js';
@@ -101,7 +101,7 @@ it('protects a buffered person draft when a busy Codex turn ends', async () => {
   } finally { await f.session.kill(); }
 });
 
-it('retains ownership of an exact untouched line across an empty input request', async () => {
+it('keeps the same idle submit and hold across an empty input request', async () => {
   const advanceReceipt = mailReceiptClock();
   const f = await mailFixture('withhold');
   echoBeforeSubmit(f.session);
@@ -111,34 +111,22 @@ it('retains ownership of an exact untouched line across an empty input request',
   await expect.poll(f.input).toBe(first);
   const empty = await api(f.td.port, f.td.token, '/sessions/' + f.session.id + '/input', { body: { data: '' } });
   expect(empty.status).toBe(200);
-  writeFileSync(f.file + '.accept', '');
-  advanceReceipt(31_000);
-  await f.confirmed(mail.id);
-  const recovered = first + '\x15' + first;
-  await expect.poll(f.input).toBe(recovered);
-  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id]]);
-  // Restore withholding before the second message can trigger a scan.
-  unlinkSync(f.file + '.accept');
-  expect(existsSync(f.file + '.accept')).toBe(false);
   const later = await f.send();
-  await eventually(async () => {
-    if (!f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id))) await f.tick();
-    return f.audit('nudge-unconfirmed').some(entry => entry.meta.messageIds.includes(later.id));
-  }, 40_000, 100, 'second mail to remain unconfirmed after its Enter',
-  () => ({ audits: f.audit('nudge').concat(f.audit('nudge-unconfirmed')),
-    input: f.input(), pending: f.session.hasUnconfirmedMail,
-    accepted: existsSync(f.file + '.accept'),
-    states: f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]) }));
-  const second = later.line + '\r';
-  await expect.poll(f.input).toBe(recovered + second);
-  writeFileSync(f.file + '.accept', '');
   advanceReceipt(31_000);
-  await f.confirmed(later.id);
+  await eventually(async () => { await f.tick(); return f.session.hasOwnedExpiredMail; });
+  for (const id of [mail.id, later.id]) {
+    expect(f.audit('nudge-held').map(entry => entry.meta)).toContainEqual({
+      messageIds: [id], reason: UNCONFIRMED_OWN_LINE, count: 1,
+    });
+  }
+  advanceReceipt(600_000);
+  await eventually(async () => { await f.tick(); return f.audit('nudge-released').length === 1; });
+  await f.tick();
+  expect(f.input()).toBe(first);
+  expect(f.audit('nudge')).toEqual([]);
   const states = f.td.daemon['mailbox'].inbox(f.session.id, { markRead: false }).map(m => [m.id, m.state]);
-  expect(f.audit('nudge').map(entry => entry.meta.messageIds)).toEqual([[mail.id], [later.id]]);
-  await expect.poll(f.input).toBe(recovered + second + '\x15' + second);
-  expect(states).toEqual([[mail.id, 'nudged'], [later.id, 'nudged']]);
-}, 90_000);
+  expect(states).toEqual([[mail.id, 'waiting'], [later.id, 'waiting']]);
+});
 
 it('names each ID marked by a confirmed nudge', async () => {
   const f = await mailFixture('ready');

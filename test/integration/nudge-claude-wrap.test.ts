@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
 import { claudeTurn } from './nudge-frame.js';
 import { recordedSession } from './recorded-nudge.js';
@@ -278,7 +279,7 @@ for (const cols of [105, 80]) {
         await scan();
       }
       if (phase === 'before expired clear') {
-        expect(await scan()).toMatchObject({ reason: 'expired-line' });
+        expect(await scan()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
         await vi.advanceTimersByTimeAsync(3_000);
       }
       // A terminal report reaches the PTY without ending the existing mail attempt.
@@ -307,7 +308,7 @@ for (const cols of [105, 80]) {
     expect(f.writes).toEqual([line, '\x1b[I', '\r']);
   });
 
-  it(`clears one proved row of an untouched expired word wrap at ${cols} columns`, async () => {
+  it(`holds an untouched expired word wrap at ${cols} columns`, async () => {
     const f = await station(cols);
     const { original } = boundaryFrames(cols);
     f.observed.write = data => f.bytes(frame(cols, data === '\x15' ? [''] : original));
@@ -316,10 +317,10 @@ for (const cols of [105, 80]) {
     await vi.advanceTimersByTimeAsync(31_000);
     await scan();
     const before = [...f.writes];
-    expect(await scan()).toMatchObject({ reason: 'expired-line' });
+    expect(await scan()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(await scan()).toMatchObject({ reason: 'expired-line-cleared' });
-    expect(f.writes).toEqual([...before, '\x15']);
+    expect(await scan()).toMatchObject({ reason: UNCONFIRMED_OWN_LINE });
+    expect(f.writes).toEqual(before);
   });
 
   it.each(cases)(`submits the $name on its first attempt at ${cols} columns`, async ({ mail, rows105, rows80 }) => {

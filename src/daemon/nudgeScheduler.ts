@@ -12,6 +12,8 @@ export class NudgeScheduler {
     intervalMs: number;
     perMinute: number;
     deliveryMode?(id: string): 'channel' | 'channel-wait' | 'typed' | 'both';
+    /** A key-free receipt deadline still runs when delivery is rate limited. */
+    checkIdleMailDeadline?(id: string): string | undefined;
     held?(id: string, reason: string): void;
     /** Charge a typed write or reserve a channel dispatch. Undo only a definite pre-handoff failure. */
     deliver(id: string, onWrite: () => () => void, channel: boolean): Promise<'sent' | 'wait' | 'done'>;
@@ -49,8 +51,10 @@ export class NudgeScheduler {
         : mode === 'typed' && available !== 'both' && now - (this.lastSent.get(id) ?? -Infinity) < this.options.intervalMs ? 'nudge-interval'
         : this.sentTimes.length >= this.options.perMinute ? 'rate-limit' : undefined;
       if (limit) {
-        if (requested.held !== limit) this.options.held?.(id, limit);
-        requested.held = limit;
+        const mailHold = this.options.checkIdleMailDeadline?.(id);
+        const reason = mailHold ?? limit;
+        if (mailHold || requested.held !== reason) this.options.held?.(id, reason);
+        requested.held = reason;
         continue;
       }
       requested.held = undefined;

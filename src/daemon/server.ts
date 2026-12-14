@@ -39,6 +39,7 @@ import {
   MailNudgeWriteError, PersonInputQueued, SessionInputFailedError,
   SessionProgramEndedError,
   TemporaryResizeNotReadyError,
+  UNCONFIRMED_OWN_LINE,
   WindowsWithoutConPTYError,
   credentialShapedNames,
   submitOutcome,
@@ -1002,6 +1003,7 @@ export class Daemon {
         if (mode === 'channel' && this.mailbox.waitingNudges(id, 'channel').length) return this.hasTypedNudge(id) ? 'both' : mode;
         return this.hasTypedNudge(id) ? 'typed' : mode;
       },
+      checkIdleMailDeadline: id => this.manager.get(id)?.checkIdleMailDeadline(),
       held: (id, reason) => this.recordNudgeHold(id, reason),
       deliver: async (id, onWrite, channel) => {
         if (channel) return this.deliverChannelNudge(id, onWrite);
@@ -3378,7 +3380,9 @@ export class Daemon {
       finished: this.mailbox.nudgeBatchFinished(selected.ids),
       report: (action: string, queued: boolean, reason?: string) => {
         if (action === 'nudge-typed') this.mailbox.assignNudge(selected.ids, 'typed');
+        if (action === 'nudge-released' && reason === UNCONFIRMED_OWN_LINE) this.mailbox.assignNudge(selected.ids, 'released');
         record(action, selected.ids, queued, reason);
+        if (action === 'nudge-expired' && reason === UNCONFIRMED_OWN_LINE) this.recordNudgeHold(id, reason);
       },
       ...(waiting.some(entry => entry.notice) && { current: this.mailbox.noticeNudgeGuard(id) }),
     };

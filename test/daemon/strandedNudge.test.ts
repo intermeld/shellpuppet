@@ -182,8 +182,16 @@ it('reports a continuing hold, relinquishes the unproved draft, and delivers at 
   expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
 });
 
-it.each(['busy', 'idle'] as const)('rechecks the remaining wrapped prefix of a restored %s peer nudge', async phase => {
-  const s = await stranded('', { restoredPeer: phase });
+it('leaves a confirmed wrapped idle line alone when the program restores it', async () => {
+  const s = await stranded('', { restoredPeer: 'idle' });
+  for (let i = 0; i < 3; i++) await s.tick();
+  expect(s.writes).toEqual([s.original, '\r']);
+  expect(s.draft()).toBe(s.original);
+  expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('waiting');
+});
+
+it('rechecks the remaining wrapped prefix of a restored busy peer nudge', async () => {
+  const s = await stranded('', { restoredPeer: 'busy' });
   await s.tick();
   expect(s.writes).toEqual([s.original, '\r', '\x15']);
   expect(s.draft()).toBe(s.prefix);
