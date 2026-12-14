@@ -505,7 +505,9 @@ message whom, and a clock.
   An interrupted reservation can leave a gap. From the first wrap onwards
   each copy also records the wrap count as a decimal string. On restart the
   daemon takes the newest valid reservation by wrap count, then by message
-  number, and repairs the other copy.
+  number, and repairs the other copy. A send returns HTTP 500 if home
+  verification fails, HTTP 409 if the daemon has lost ownership, and HTTP
+  503 with a repair step if the counter files cannot be read or written.
 - With both copies missing or invalid, the daemon reads the plain audit files
   once. Rotation names determine the order. Named archives, including dated
   rotations, come first in filename order, followed by `audit.log.N` rotations
@@ -522,7 +524,7 @@ message whom, and a clock.
   copies, can allow reuse.
 - After `m4294967295` the search continues at `m1`. It skips ids held by
   mailbox history, pending reads, typed nudges, channel offers and parent
-  notice audit retries. If every id is held, the send can be retried after
+  notice audit retries. If every id is held, the send returns HTTP 409 and can be retried after
   space becomes available. Inbox, outbox and nudge selection retain send
   order across the wrap. A private per-run send order breaks ties in the
   unread age list.

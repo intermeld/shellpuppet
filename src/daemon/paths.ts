@@ -226,7 +226,12 @@ export async function prepareSequenceRecord(home: VerifiedHome, name: string) {
   };
   const discard = () => {
     close();
-    if (matches()) fs.unlinkSync(temporary);
+    try {
+      if (matches()) fs.unlinkSync(temporary);
+    } catch (error) {
+      // Leave the name alone if the directory can no longer be verified.
+      if (!(error instanceof HomeIdentityError)) throw error;
+    }
   };
   try {
     for (const args of privateFileAclArgs(temporary, security)) {
@@ -362,6 +367,10 @@ export interface VerifiedHome {
 
 export class HomeIdentityError extends Error {}
 export class HomeOwnershipError extends Error {}
+
+export function isHomeError(error: unknown): error is HomeIdentityError | HomeOwnershipError {
+  return error instanceof HomeIdentityError || error instanceof HomeOwnershipError;
+}
 
 function directoryOf(home: string | VerifiedHome): string {
   return typeof home === 'string' ? home : home.homePath;

@@ -100,7 +100,7 @@ import {
 } from './screenshot.js';
 import type { ViewerLaunchConfig } from './viewerLauncher.js';
 import type { Auditor } from './audit.js';
-import { MessageIds } from './messageIds.js';
+import { MessageIds, MessageIdsHeldError } from './messageIds.js';
 import { IdUnavailableError } from './idSequence.js';
 import { SessionIds } from './sessionIds.js';
 import {
@@ -108,6 +108,7 @@ import {
   hasRestartEvidence,
   HomeIdentityError,
   HomeOwnershipError,
+  isHomeError,
   readHomeRecord,
   daemonStatePath,
   writePrivateRecord,
@@ -960,6 +961,12 @@ export class Daemon {
         }
         const body = noticeBody(meta, { id: child.id, label: child.label || null, cwd: child.cwd,
           agent: child.agent, kind: e.kind, ageMs: age, options: e.options }, recipient.id);
+        if (this.messageIds && !this.messageIds.ready) {
+          // Parent notices send synchronously and retry on their existing timer.
+          void this.messageIds.recover().catch((error: unknown) => {
+            if (!isHomeError(error)) this.logger.warn('Message id recovery pending.', { error: String(error) });
+          });
+        }
         this.mailbox.send(child.id, recipient.name, body, undefined, {
           recipient: recipient.id, notice: meta, reserved,
           inserted: messageId => {
@@ -1217,15 +1224,13 @@ export class Daemon {
 
   private async closeMessageIds(): Promise<void> {
     try { await this.messageIds?.close(); }
-    catch (error) { this.logger.warn('Message sequence cleanup failed.', { error: String(error) }); }
+    catch (error) {
+      if (!isHomeError(error)) this.logger.warn('Message sequence cleanup failed.', { error: String(error) });
+    }
   }
 
   private allocateMessageId(): string {
     if (!this.messageIds) throw new IdUnavailableError('The daemon is starting. Retry the send.');
-    if (!this.messageIds.ready) {
-      // Parent notices send synchronously and retry on their existing timer.
-      void this.messageIds.recover().catch((error: unknown) => this.logger.warn('Message id recovery pending.', { error: String(error) }));
-    }
     return this.messageIds.next(() => {
       const held = this.mailbox.heldMessageIds();
       this.manager.collectMailIds(held);
@@ -1326,6 +1331,7 @@ export class Daemon {
       this.messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' }, this.options.messageIdLimit);
       try { await this.messageIds.recover(); await this.messageIds.prepare(); } catch (error) {
+        if (!(error instanceof IdUnavailableError)) throw error;
         this.logger.warn('Message id recovery pending.', { error: String(error) });
       }
       try { await this.sessionIds.recover(); } catch (error) {
@@ -4663,7 +4669,10 @@ export class Daemon {
 
       json(res, 404, { error: 'Not found.', path: url.pathname });
     } catch (error) {
-      if (error instanceof HomeOwnershipError) { json(res, 409, { error: error.message }); return; }
+      if (error instanceof HomeIdentityError && segments[0] === 'messages') {
+        json(res, 500, { error: error.message }); return;
+      }
+      if (error instanceof HomeOwnershipError || error instanceof MessageIdsHeldError) { json(res, 409, { error: error.message }); return; }
       if (error instanceof ClaimAuditError) { json(res, 503, { error: error.message }); return; }
       if (error instanceof MailboxError) {
         const status = error.code === 'unknown-name' ? 404 :
