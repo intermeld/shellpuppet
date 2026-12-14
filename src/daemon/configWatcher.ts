@@ -76,7 +76,9 @@ export class ConfigPermissions {
   verifiedHome(): string {
     if (!this.secured) throw new HomeIdentityError(permissionProblem);
     const { directory, spelling, stat } = this.secured;
-    const current = fileStat(directory);
+    let current;
+    try { current = fileStat(directory); }
+    catch (error) { throw new HomeIdentityError(permissionProblem, { cause: error }); }
     if (!current?.isDirectory() || stat.dev !== current.dev || stat.ino !== current.ino) throw new HomeIdentityError(permissionProblem);
     if (spelling !== directory && !namesDirectory(spelling, stat)) throw new HomeIdentityError(permissionProblem);
     return directory;
