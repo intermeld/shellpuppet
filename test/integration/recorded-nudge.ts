@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { IPty } from 'node-pty';
 import { expect, onTestFinished } from 'vitest';
-import { Session } from '../../src/core/session.js';
+import { Session, type SessionDeps } from '../../src/core/session.js';
 import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { NudgeScheduler } from '../../src/daemon/nudgeScheduler.js';
@@ -13,7 +13,7 @@ const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [
   mimo: [95, 28], qoder: [80, 24], muse: [94, 47], opencode: [120, 34], generic: [80, 24] } as const;
 
 export function recordedSession(agent: keyof typeof sizes = 'claude',
-  options?: { cols: number; rows: number; waitReady?: boolean }) {
+  options?: { cols: number; rows: number; waitReady?: boolean }, deps?: Pick<SessionDeps, 'activeMailIds'>) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];
@@ -28,7 +28,7 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
     resize() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
   const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols, rows, ...options },
-    { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+    { platform: 'linux', spawn: () => pty, pidWaitMs: 0, ...deps });
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
     readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
@@ -82,7 +82,7 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   };
   const peekInbox = () => queueMicrotask(() => {
     const entries = mailbox.inbox(session.id, { markRead: false });
-    mailbox.markNudged(session.noteInboxRead(entries.map(entry => entry.id)));
+    session.noteInboxRead(entries.map(entry => entry.id), late => { mailbox.markNudged(late); });
   });
   const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
     message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);

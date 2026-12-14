@@ -1785,17 +1785,17 @@ export class Session implements WaitTarget {
     return echo;
   }
 
-  /** Record the authenticated read. Return late IDs that a non-marking read should retire from nudge selection. */
-  noteInboxRead(ids: readonly string[]): readonly string[] {
+  /** Record the authenticated read and settle late IDs while their attempt remains held. */
+  noteInboxRead(ids: readonly string[], settleLateRead?: (ids: readonly string[]) => void): void {
     const attempt = this.unconfirmedNudge ?? this.idleMailHold?.attempt ?? this.busyMailHold?.attempt ?? this.expiredMail ?? this.lastMail;
-    if (!attempt || !ids.length) return [];
+    if (!attempt || !ids.length) return;
     const returned = attempt.ids.filter(id => ids.includes(id));
-    if (!returned.length) return [];
+    if (!returned.length) return;
     if (!attempt.lastKey && this.agentModule?.nudge?.idleMailEditor && attempt === this.lastMail &&
       attempt !== this.expiredMail && !attempt.cancelled) {
       const read = attempt.readDuringPaste ??= new Set<string>();
       for (const id of returned) read.add(id);
-      return [];
+      return;
     }
     const turn = attempt.lastKey?.idleTurn;
     const observing = turn && (!attempt.cancelled || firstIdleTurn(attempt));
@@ -1809,18 +1809,17 @@ export class Session implements WaitTarget {
       performance.now() < mailReceiptDeadline(attempt)) {
       const receipt = this.inboxReceipt ??= { attempt, ids: new Set<string>() };
       for (const id of returned) receipt.ids.add(id);
-      return [];
+      return;
     }
     if (busySubmit && (attempt === this.unconfirmedNudge || attempt === this.busyMailHold?.attempt)) {
-      this.releaseMail(attempt, UNCONFIRMED_OWN_LINE);
-      return returned;
+      this.releaseMail(attempt, UNCONFIRMED_OWN_LINE, () => settleLateRead?.(returned));
+      return;
     }
     if (observing && attempt === this.unconfirmedNudge && !this.inboxReceipt) this.expireMail('confirmation-timeout');
     if (this.idleMailHold?.attempt === attempt || this.expiredMail === attempt) {
-      this.releaseMail(attempt, 'inbox-read');
-      return returned;
+      this.releaseMail(attempt, 'inbox-read', () => settleLateRead?.(returned));
+      return;
     }
-    return [];
   }
 
   private takeInboxReceipt(queued = false): MailNudgeResult | undefined {
@@ -1850,7 +1849,10 @@ export class Session implements WaitTarget {
   collectMailIds(held: Set<string>): void {
     collectBatchIds(this.unconfirmedNudge, held);
     collectBatchIds(this.expiredMail, held);
+    collectBatchIds(this.idleMailHold?.attempt, held);
+    collectBatchIds(this.busyMailHold?.attempt, held);
     collectBatchIds(this.lastMail, held);
+    // Both receipt sets contain only ids from the attempt.
     collectBatchIds(this.inboxReceipt?.attempt, held);
   }
 
@@ -1908,21 +1910,30 @@ export class Session implements WaitTarget {
   }
 
   private releaseMail(attempt: MailAttempt, reason: typeof UNCONFIRMED_OWN_LINE | typeof OCCUPIED_OWN_LINE |
-    'queue-receipt' | 'inbox-read' | 'expired-line-timeout'): void {
-    attempt.released = true;
-    if (this.unconfirmedNudge === attempt) this.unconfirmedNudge = undefined;
-    if (this.expiredMail === attempt) this.expiredMail = undefined;
-    if (this.idleMailHold?.attempt === attempt) this.idleMailHold = undefined;
-    if (this.busyMailHold?.attempt === attempt) this.busyMailHold = undefined;
-    if (this.inboxReceipt?.attempt === attempt) this.inboxReceipt = undefined;
-    if (this.lastMail === attempt) this.lastMail = undefined;
-    if (this.lastMailBody?.attempt === attempt) {
-      const { line, editRevision, ptyWriteRevision } = attempt;
-      this.releasedMailBody = { line, editRevision, ptyWriteRevision };
-      this.lastMailBody = undefined;
+    'queue-receipt' | 'inbox-read' | 'expired-line-timeout', settleLateRead?: () => void): void {
+    // A release report can synchronously withdraw a notice and select another ID.
+    const heldIds = new Set<string>();
+    collectBatchIds(attempt, heldIds);
+    this.activeMailIds?.add(heldIds);
+    try {
+      attempt.released = true;
+      if (this.unconfirmedNudge === attempt) this.unconfirmedNudge = undefined;
+      if (this.expiredMail === attempt) this.expiredMail = undefined;
+      if (this.idleMailHold?.attempt === attempt) this.idleMailHold = undefined;
+      if (this.busyMailHold?.attempt === attempt) this.busyMailHold = undefined;
+      if (this.inboxReceipt?.attempt === attempt) this.inboxReceipt = undefined;
+      if (this.lastMail === attempt) this.lastMail = undefined;
+      if (this.lastMailBody?.attempt === attempt) {
+        const { line, editRevision, ptyWriteRevision } = attempt;
+        this.releasedMailBody = { line, editRevision, ptyWriteRevision };
+        this.lastMailBody = undefined;
+      }
+      this.confirmedMailVersion++;
+      attempt.report?.('nudge-released', attempt.queued, reason);
+      settleLateRead?.();
+    } finally {
+      this.activeMailIds?.delete(heldIds);
     }
-    this.confirmedMailVersion++;
-    attempt.report?.('nudge-released', attempt.queued, reason);
   }
 
   private releaseMailIfDue(): boolean {
