@@ -35,6 +35,7 @@ function noticeFields(fields: Pick<NoticeFields, 'id' | 'label' | 'cwd' | 'agent
 }
 
 const holdReasons: Record<HeldMail['reason'], string> = {
+  'unconfirmed-own-line': 'the ShellPuppet nudge is still unconfirmed',
   'unknown-composer': 'the input box could not be recognised',
   busy: 'the agent is busy',
   draft: 'the input box contains a draft',

@@ -586,11 +586,13 @@ message whom, and a clock.
   to 180 seconds from the same Enter. A return to idle restores the original
   30-second deadline.
   At expiry the daemon records `nudge-expired` and holds waiting mail for
-  the session with the `nudge-held` reason `unconfirmed-own-line`. A matching
-  late read releases the hold immediately, including a non-marking read.
+  the session with the `nudge-held` reason `unconfirmed-own-line`. The five-minute
+  held-mail notice clock starts at this expiry. A matching late read releases
+  the hold immediately, including a non-marking read.
   Only the returned IDs are settled. Otherwise the first delivery scan after
   ten minutes records `nudge-released` and retires the submitted IDs from
-  automatic nudge selection. Those messages remain waiting in the inbox.
+  automatic nudge selection. Either release removes the session from any unread
+  held-mail notice. The retired messages remain waiting in the inbox.
   Rate-limited scans also check these deadlines. New arrivals, editor repaints
   and viewer input cannot restart the hold's clock. After release, other
   waiting mail can use the ordinary delivery checks.
