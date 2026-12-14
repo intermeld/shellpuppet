@@ -789,8 +789,11 @@ nudge after 30 seconds. The normal held-mail notice applies after five minutes.
 A late queue receipt or inbox read can settle the attempt. If the editor clears
 or the hold reaches ten minutes, any unconfirmed IDs stay in the inbox and are
 excluded from automatic nudges. A nudge still visible in the editor is reported
-as `occupied-own-line` and can be addressed from the viewer. Later mail can
-reach the session once its input box clears.
+as `occupied-own-line`. From the first hold on that body, the held-mail notice
+applies at five minutes and the daemon releases ownership at ten minutes.
+If the old line remains, the daemon leaves it alone and reports that the input
+box is occupied. Later mail can reach the session as soon as the input box
+clears and the ordinary delivery checks allow a new nudge.
 When Hermes queues mail with Tab, a finishing turn can leave the line in its
 idle composer. For up to 1,500 milliseconds after Tab, mail scans and due
 schedules leave that delivery pending while the composer is empty or unclear.

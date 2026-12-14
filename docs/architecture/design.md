@@ -409,8 +409,9 @@ screen, has stayed unchanged for the quiet period; the spinner and timer above
 it may keep repainting. A draft during a turn stays busy. Claude Code and Muse Code also need
 the rows under the composer to be exactly their own footer (Claude: its model line and
 mode line in its own wording; Muse: its model line alone, so a background-task list makes the
-nudge wait); a dialog painted there is never typed into. A panel that copies an agent's own
-footer wording exactly would not be told apart. Grok Build paints its
+nudge wait); a dialog painted there is never typed into. A titled Claude Code frame must be
+the bottom editor, directly above its footer, with a visible or reverse-video caret on an
+input row. A footer elsewhere on the screen cannot establish editor identity. Grok Build paints its
 frame and footer rows to the full width, so xterm marks each following row as a
 wrap; once the frame and footer are matched, the Grok module ignores those marks.
 The composer is empty only
@@ -601,9 +602,8 @@ message whom, and a clock.
   and viewer input cannot restart the hold's clock. After release, other
   waiting mail can use the ordinary delivery checks. A proved idle nudge can
   still occupy the editor before the first Enter or after the hold releases.
-  Outside the receipt hold, the daemon reports `occupied-own-line` until the
-  editor clears or other input intervenes. Ownership alone never authorises
-  an editing or submit key.
+  When the old body fills the editor, the daemon can report `occupied-own-line`.
+  Ownership alone never authorises an editing or submit key.
   During a running turn, Enter can enqueue the line while the editor still
   shows its old contents. The daemon sends the key once in that input slot. A single retry during the turn needs a
   later scan and a fresh paint of the current input box. The renderer tracks
@@ -619,12 +619,16 @@ message whom, and a clock.
   live session sender gets the held-mail notice after five minutes. After ten
   minutes, or at an earlier release without a queue receipt, the unconfirmed
   IDs remain in the inbox and are retired from automatic nudge selection.
-  The expired busy Enter adds no keystrokes while the batch is unresolved. A body proved to be in the
-  composer still belongs to the daemon after release, even if the insertion
-  point is hidden. A full editor with that body holds later mail as
-  `occupied-own-line` and can prompt a held-mail notice. A clear editor can
-  take later mail on the next eligible scan. Intervening editing input
-  ends the daemon's claim to the body.
+  The expired busy Enter adds no keystrokes while the batch is unresolved.
+  An editor still showing a proved daemon body can hold later mail as
+  `occupied-own-line`. The clock starts when the daemon first holds mail on
+  that evidence, including while a receipt or recovery hold is active. After
+  five minutes the standard held-mail notice applies. At ten minutes the daemon
+  records `nudge-released`, withdraws any unread notice for the hold and retires
+  the old batch from automatic nudges. If the same line remains, the daemon
+  observes it as `input-occupied` and leaves the editor alone. A clear editor
+  can take later mail on the next eligible scan. Intervening editing input
+  ends the daemon's association with the body.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and
   a new queue marker immediately below the complete echoed line. Only blank
