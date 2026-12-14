@@ -778,16 +778,25 @@ repaint can leave an old wrap flag, so the renderer requires forward output
 on a clean viewport before confirming a continuation. The latest observation
 supplies the wrap evidence and detector signature for the next width change.
 
-At a fixed width the daemon compares the displayed decision one physical row
-at a time. Clearing the screen and moving the cursor home can produce identical
+At a width already seen in the open episode, the daemon compares the displayed
+decision one physical row at a time against the last accepted drawing at that
+width. Clearing the screen and moving the cursor home can produce identical
 cells with different wrap flags and detector signatures. Those repaints keep
 one episode and its original waiting age. A height-only resize uses the same
-physical comparison.
+physical comparison. An external column change gives an open episode one
+second for the grid to settle. If the grid returns to its previous width and
+the original decision rows are restored, the episode and waiting age continue.
+
+A wider snapshot defers prompt observations while the daemon owns the temporary
+grid. After restoration, the prompt scanner allows one second for the original
+grid to repaint before comparing the decision with the open episode. The
+snapshot returns when its grid is restored. A later deliberate geometry choice
+ends the temporary grid's ownership, and its drawing is compared at the chosen width.
 
 A Claude Code trust question keeps its waiting age when the terminal wraps
 the text. If Claude redraws the question with a different hard break at the
-new width, the parent receives one new first notice and the waiting age starts
-again (#322).
+new width and the grid settles there, the parent receives one new first notice
+and the waiting age starts again (#322).
 
 A recognised permission carries the fixed notice kind `permission`. Other
 answerable prompts carry `prompt`. Grok uses the box bars and the painted

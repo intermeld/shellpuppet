@@ -1,19 +1,29 @@
 import path from 'node:path';
+import type { IPty } from 'node-pty';
 import { afterEach, expect, it } from 'vitest';
-import { api, claimFixtureParent, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import type { SessionDeps } from '../../src/core/session.js';
+import { api, claimFixtureParent, connectWs, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 let td: TestDaemon;
 let time: number;
 afterEach(async () => { await td?.stop(); });
 
-async function start(agent: 'claude' | 'opencode') {
+type Agent = 'claude' | 'opencode';
+
+async function start(agent: Agent, pty?: IPty) {
   time = 1000;
   td = await startTestDaemon({ now: () => time, monotonicNow: () => time, promptScanIntervalMs: 300_000,
     messaging: { enabled: true, allow: ['parent-child'] } });
+  if (pty) {
+    const manager = td.daemon['manager'] as unknown as { sessionDeps: SessionDeps };
+    manager.sessionDeps = { ...manager.sessionDeps, platform: 'linux', spawn: () => pty,
+      treeKiller: () => Promise.resolve(null) };
+  }
   td.daemon['notices'].configure(1);
   const headers = await claimFixtureParent(td.port, td.token);
   const child = await api(td.port, td.token, '/sessions', { headers, body: { agent, shell: false, command: process.execPath,
-    args: [path.join(repoRoot, 'test', 'fixtures', 'episode-prompt.mjs'), agent], cols: 112, rows: 26, cwd: td.home } });
+    args: [path.join(repoRoot, 'test', 'fixtures', 'episode-prompt.mjs'), agent],
+    cols: pty?.cols ?? 112, rows: pty?.rows ?? 26, cwd: td.home } });
   expect(child.status).toBe(200);
   const id = String(child.body.id);
   const session = td.daemon['manager'].get(id)!;
@@ -27,7 +37,103 @@ async function start(agent: 'claude' | 'opencode') {
   return { id, session, scan, history, age };
 }
 
-it('opens one new Claude trust episode per width change that redraws a hard break', async () => {
+async function startPermission(agent: Agent) {
+  const original = ['inspect', 'sample.txt'];
+  let output: (data: string) => void = () => {};
+  const paint = (command: readonly string[] | null) => {
+    const rows = command === null ? [] : agent === 'opencode'
+      ? ['  ┃  △ Permission required', ...command.map(row => '  ┃  ' + row), '  ┃   Allow once   Always allow   Reject']
+      : [' Bash command', '', ...command.map(row => '   ' + row), '', ' Do you want to proceed?',
+        ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel'];
+    output('\x1b[2J\x1b[H' + rows.join('\r\n'));
+  };
+  const pty = {
+    pid: 99_999_999, cols: 80, rows: 24, process: 'synthetic', handleFlowControl: false,
+    onData: (fn: (data: string) => void) => { output = fn; queueMicrotask(() => paint(original)); return { dispose() {} }; },
+    onExit: () => ({ dispose() {} }),
+    resize(cols: number, rows: number) { Object.assign(this, { cols, rows }); },
+    write() {}, clear() {}, kill() {}, pause() {}, resume() {},
+  } satisfies IPty;
+  const child = await start(agent, pty);
+  const wider = () => api(td.port, td.token, `/sessions/${child.id}/snapshot?wider=200x24&widerTimeout=500`);
+  const grid = (cols: number) => eventually(() => child.session.cols === cols, 5000, 10, `grid width ${cols}`);
+  return { ...child, original, paint, wider, grid };
+}
+
+it.each(['opencode', 'claude'] as const)('keeps one %s permission notice through ten wider reads', async agent => {
+  const { session, original, paint, wider, grid, scan, history, age } = await startPermission(agent);
+  const first = history()[0]!.notice!.episode;
+  for (let read = 0; read < 10; read++) {
+    time += 1000;
+    const pending = wider();
+    await grid(200);
+    paint(read === 0 ? null : [original.join(' ')]);
+    await session.snapshot();
+    td.daemon['refreshWaitingReport'](session);
+    await scan();
+    if (read === 0) {
+      time += 1100;
+      await scan();
+    }
+    await grid(80);
+    // The restore may expose either a blank or the old wide drawing before the TUI repaints.
+    paint(read % 2 === 0 ? null : [original.join(' ')]);
+    await scan();
+    paint(original);
+    expect(await pending).toMatchObject({ status: 200, body: { cols: 200, restored: true } });
+    await scan();
+  }
+  time += 1000;
+  await scan();
+  expect(history().map(m => [m.notice?.phase, m.notice?.episode, m.withdrawalReason]))
+    .toEqual([['first', first, undefined]]);
+  expect(await age()).toBe(12_100);
+});
+
+it('keeps one permission notice through a viewer bounce from 80 to 83 and back', async () => {
+  const { id, original, paint, scan, history, age } = await startPermission('opencode');
+  const first = history()[0]!.notice!.episode;
+  const viewer = await connectWs(td.port, id, td.token);
+  try {
+    await viewer.waitForControl(frame => frame['type'] === 'geometry' && frame['cols'] === 80);
+    for (const cols of [83, 80]) {
+      time += 100;
+      const received = viewer.controls().length;
+      viewer.ws.send(JSON.stringify({ type: 'resize', cols, rows: 24, take: true }));
+      await eventually(() => viewer.controls().slice(received).some(frame => frame['type'] === 'geometry' && frame['cols'] === cols));
+      paint(cols === 83 ? [original.join(' ')] : original);
+      await scan();
+    }
+    time += 1100;
+    await scan();
+    expect(history().map(m => [m.notice?.phase, m.notice?.episode])).toEqual([['first', first]]);
+    expect(await age()).toBe(1300);
+  } finally {
+    viewer.close();
+  }
+});
+
+it.each(['during', 'after'] as const)('reports a different decision painted %s a wider read', async when => {
+  const { original, paint, wider, grid, scan, history, age } = await startPermission('opencode');
+  const first = history()[0]!.notice!.episode!;
+  const replacement = ['inspect', 'replacement.txt'];
+  time += 1000;
+  const pending = wider();
+  await grid(200);
+  paint([(when === 'during' ? replacement : original).join(' ')]);
+  await scan();
+  await grid(80);
+  paint(when === 'during' ? replacement : original);
+  expect(await pending).toMatchObject({ status: 200, body: { restored: true } });
+  if (when === 'after') paint(replacement);
+  time += 1000;
+  await scan();
+  expect(history().map(m => [m.notice?.phase, m.notice?.episode, m.withdrawalReason]))
+    .toEqual([['first', first, 'episode-replaced'], ['first', first + 1, undefined]]);
+  expect(await age()).toBe(0);
+});
+
+it('opens one new Claude trust episode per lasting width change that redraws a hard break', async () => {
   const { id, session, scan, history, age } = await start('claude');
   const first = history()[0]!.notice!.episode!;
   const expected = [['first', first], ['reminder', first]];
@@ -44,6 +150,7 @@ it('opens one new Claude trust episode per width change that redraws a hard brea
     expect(resize.status).toBe(200);
     const text = cols === 83 ? 'folder?\n Review the files' : 'folder? Review the files';
     await eventually(() => session.getScreen().includes(text));
+    time += 1000;
     await scan();
     expect(td.daemon['promptStates'].get(id)).toMatchObject({ since: 1000, alerted: true });
     expected.push(['first', first + step + 1]);
