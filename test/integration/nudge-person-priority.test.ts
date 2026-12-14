@@ -59,8 +59,9 @@ describe.each(modules)('%s mailbox', agent => {
 });
 
 it.each([
-  ['mailbox', 1], ['mailbox', 2], ['parent notice', 1],
-] as const)('counts the accepted %s bytes in the slot the viewer interrupts after Enter %i', async (path, interruptAt) => {
+  { path: 'mailbox', afterRelease: false }, { path: 'mailbox', afterRelease: true },
+  { path: 'parent notice', afterRelease: false },
+] as const)('counts accepted $path bytes when the viewer interrupts after Enter (prior hold released: $afterRelease)', async ({ path, afterRelease }) => {
   const f = recordedSession('claude', { cols: 128, rows: 24 });
   const paint = (body: string) => f.bytes(frame('claude', 128, 'word', body));
   const mail = recordedMailbox(f.session);
@@ -71,19 +72,18 @@ it.each([
       notice: { phase: 'first', kind: 'permission', episode: 1, parentRevision: 1 } });
     mail.queue();
   }
-  const waiting = buildNudgeBatch(mail.mailbox.waitingNudges(f.session.id, 'typed'));
+  let waiting = buildNudgeBatch(mail.mailbox.waitingNudges(f.session.id, 'typed'));
   const delivery = vi.spyOn(f.session, 'deliverMailNudge');
   paint('');
   const settled = f.settle();
   await vi.advanceTimersByTimeAsync(2000);
   await settled;
-  let keys = 0;
+  let interrupt = !afterRelease;
   let viewer: Promise<string> | undefined;
   f.observed.write = data => {
     if (data === waiting.line) paint(data);
-    else if (data === '\x15') paint('');
     else if (data === '\r') {
-      if (++keys === interruptAt) viewer = f.session.write('v', { humanInput: true });
+      if (interrupt) viewer = f.session.write('v', { humanInput: true });
       else paint(waiting.line);
     }
   };
@@ -92,14 +92,27 @@ it.each([
     await vi.advanceTimersByTimeAsync(5000);
     await scan;
   };
-  await tick();
-  if (interruptAt === 2) {
-    expect(f.writes).toEqual([waiting.line, '\r']);
+  const prior: string[] = [];
+  if (afterRelease) {
+    await tick();
+    prior.push(waiting.line, '\r');
+    mail.send();
     await vi.advanceTimersByTimeAsync(31_000);
-    for (let i = 0; i < 4; i++) await tick(); // Expiry, two observations, fresh delivery.
+    await tick();
+    await tick();
+    expect(f.session.pendingMailReason).toBe('unconfirmed-own-line');
+    expect(f.writes).toEqual(prior);
+    const entries = mail.mailbox.inbox(f.session.id, { limit: 1 });
+    expect(entries.map(entry => entry.id)).toEqual(waiting.ids);
+    f.session.noteInboxRead(entries.map(entry => entry.id));
+    expect(f.session.hasOwnedExpiredMail).toBe(false);
+    waiting = buildNudgeBatch(mail.mailbox.waitingNudges(f.session.id, 'typed'));
+    paint(''); // The programme clears the first editor line after the read.
+    await vi.advanceTimersByTimeAsync(2000);
+    interrupt = true;
   }
+  await tick();
   await viewer;
-  const prior = interruptAt === 2 ? [waiting.line, '\r', '\x15'] : [];
   expect(f.writes).toEqual([...prior, waiting.line, '\r', 'v']);
   const interrupted = { reason: 'other-input-arrived', acceptedChars: waiting.line.length + 1 };
   expect.soft(await delivery.mock.results.at(-1)!.value).toMatchObject({ outcome: 'wait', ...interrupted });
