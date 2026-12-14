@@ -1,10 +1,17 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
+import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
 import { MessageIds } from '../../src/daemon/messageIds.js';
+import { HomeIdentityError, HomeOwnershipError } from '../../src/daemon/paths.js';
 import * as audit from '../../src/daemon/sessionAudit.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const primary = 'message-sequence.json';
 const backup = 'message-sequence.backup.json';
@@ -18,6 +25,43 @@ const read = (name: string) => readFileSync(join(home, name), 'utf8');
 beforeEach(() => { warn.mockClear(); home = mkdtempSync(join(tmpdir(), 'message-ids-')); });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 30_000 });
+
+it('preserves a home verification failure during recovery and an ownership refusal before publication', async () => {
+  const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
+  const verifiedHome = vi.fn(() => home).mockImplementationOnce(() => { throw identity; });
+  const assertOwner = vi.fn(() => {});
+  const ids = new MessageIds({ homePath: home, verifiedHome }, assertOwner, NULL_LOGGER, {});
+  await expect(ids.recover()).rejects.toBe(identity);
+  await ids.recover();
+  const refusal = new HomeOwnershipError('This daemon no longer owns the discovery record.');
+  assertOwner.mockImplementationOnce(() => { throw refusal; });
+  expect(() => ids.next(held)).toThrow(refusal);
+  for (const name of [primary, backup]) expect(existsSync(join(home, name))).toBe(false);
+  expect(ids.next(held)).toBe('m1');
+});
+
+it.runIf(process.platform === 'win32')('refuses admission when preparing a counter file fails home verification', async () => {
+  const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
+  const ids = new MessageIds({ homePath: home, verifiedHome: () => { throw identity; } }, () => {}, NULL_LOGGER, {});
+  const send = vi.fn();
+  await expect(ids.admit(send)).rejects.toBe(identity);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('treats an unreadable home directory as a verification failure when reserving an id', async () => {
+  const permissions = new ConfigPermissions(home);
+  try {
+    await permissions.secureHome();
+    const ids = new MessageIds(permissions, () => {}, NULL_LOGGER, {});
+    await ids.recover();
+    vi.mocked(lstatSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('Cannot inspect the home directory.'), { code: 'EACCES' });
+    });
+    expect(() => ids.next(held)).toThrow(HomeIdentityError);
+    expect(existsSync(join(home, primary))).toBe(false);
+    expect(ids.next(held)).toBe('m1');
+  } finally { permissions.close(); }
+});
 
 it('repairs either copy without consulting damaged audit history, including a partial wrap', async () => {
   mkdirSync(join(home, 'audit.log.1'));
