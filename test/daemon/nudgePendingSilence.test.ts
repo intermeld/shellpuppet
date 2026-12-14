@@ -150,6 +150,9 @@ it('accounts for two arrivals within ten seconds of an unconfirmed submit withou
   await s.settle(false);
   s.accepts(false);
   await s.tick();
+  expect(s.writes).toEqual(writes);
+  s.paint(false, writes[0]);
+  for (let i = 0; i < 5; i++) await s.tick();
   expect([first, second, third].map(s.state)).toEqual(['nudged', 'nudged', 'nudged']);
 });
 

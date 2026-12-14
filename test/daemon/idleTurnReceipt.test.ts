@@ -31,6 +31,22 @@ async function station(width = cols) {
     waiting: () => mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id) };
 }
 
+// Start with an expired attempt and an exact retained line. Each scan advances
+// the fake clock by two seconds. The clear itself must precede a new paste.
+async function recover(f: Awaited<ReturnType<typeof station>>, accept: () => void) {
+  f.observed.write = data => {
+    if (data === '\r') accept();
+    else f.bytes(frame([], data === '\x15' ? '' : data));
+  };
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\x15']);
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\x15', batch.line, '\r']);
+}
+
 it('sends one idle Enter when the clear and inbox receipt arrive late', async () => {
   const f = await station();
   const turns = ['❯ earlier request'];
@@ -51,6 +67,44 @@ it('sends one idle Enter when the clear and inbox receipt arrive late', async ()
   await f.scan();
   expect(f.waiting()).toEqual([]);
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+});
+
+it.each(['first input slot', 'expired scan'])('keeps a delayed permission prompt free of input (%s)', async phase => {
+  const f = await station();
+  const prompt = '\x1b[2J\x1b[H? Allow this action? (Use arrow keys)\r\n> Allow\r\n  Cancel';
+  let consumed = false;
+  let dialogOpen = false;
+  const dialogInput: string[] = [];
+  f.observed.write = data => {
+    if (dialogOpen) dialogInput.push(data);
+    else if (data === batch.line) f.bytes(frame([], data));
+    else if (data === '\r' && !consumed) {
+      consumed = true;
+      if (phase === 'first input slot') {
+        setTimeout(() => f.bytes(frame([], batch.line)), 20);
+        setTimeout(() => { dialogOpen = true; }, 200);
+        setTimeout(() => f.bytes(prompt), 900);
+      }
+    }
+  };
+  await f.scan(); // The recorder accepts the first Enter without an inbox read.
+  if (phase === 'expired scan') {
+    await vi.advanceTimersByTimeAsync(31_000);
+    await f.scan();
+    expect(f.session.hasOwnedExpiredMail).toBe(true);
+    f.bytes(frame([], batch.line));
+    dialogOpen = true;
+    setTimeout(() => f.bytes(prompt), 900);
+  }
+  await f.scan();
+  expect(f.session.answerablePrompt((await f.session.snapshot()).screen)?.options).toEqual(['Allow', 'Cancel']);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  await f.scan();
+  expect(consumed).toBe(true);
+  expect(dialogInput).toEqual([]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.waiting()).toEqual([f.id]);
 });
 
 it.each([45_000, 90_000])('confirms a running turn on its inbox read %i ms after Enter', async delay => {
@@ -126,8 +180,7 @@ it('gives a running turn the same receipt window after a checked recovery Enter'
   await f.scan();
   expect(f.session.hasOwnedExpiredMail).toBe(true);
   f.bytes(frame([], batch.line));
-  f.observed.write = () => f.bytes(frame([], '', true));
-  await f.scan();
+  await recover(f, () => f.bytes(frame([], '', true)));
   await vi.advanceTimersByTimeAsync(45_000);
   await f.scan();
   expect(f.session.hasUnconfirmedMail).toBe(true);
@@ -135,7 +188,7 @@ it('gives a running turn the same receipt window after a checked recovery Enter'
   f.mail.peekInbox();
   await f.scan();
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+  expect(f.writes).toEqual([batch.line, '\r', '\x15', batch.line, '\r']);
 });
 
 it.each(['pending', 'expired'])('requires a fresh editor before retrying idle mail (%s)', async phase => {
@@ -150,15 +203,17 @@ it.each(['pending', 'expired'])('requires a fresh editor before retrying idle ma
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(f.waiting()).toEqual([f.id]);
 
+  if (phase === 'pending') {
+    await vi.advanceTimersByTimeAsync(31_000);
+    await f.scan();
+  }
   f.bytes(frame([], batch.line));
-  f.observed.write = data => { if (data === '\r') f.mail.peekInbox(); };
+  await recover(f, () => f.mail.peekInbox());
   await f.scan();
-  await f.scan();
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
   expect(f.waiting()).toEqual([]);
 });
 
-it('retries a dropped idle Enter after settling and consumes that repaint only once (#392)', async () => {
+it('recovers a dropped idle Enter only after expiry and two separated idle scans (#392)', async () => {
   const f = await station();
   const enters: number[] = [];
   f.observed.write = data => {
@@ -169,13 +224,87 @@ it('retries a dropped idle Enter after settling and consumes that repaint only o
     }
   };
   await f.scan();
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  expect(enters[1]! - enters[0]!).toBeGreaterThanOrEqual(300);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await vi.advanceTimersByTimeAsync(enters[0]! + 29_990 - performance.now());
   await f.scan();
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  f.mail.peekInbox();
+  expect(f.writes).toEqual([batch.line, '\r']);
   await f.scan();
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  await recover(f, () => f.mail.peekInbox());
   expect(f.waiting()).toEqual([]);
+});
+
+it.each(['running turn', 'moved caret', 'personal draft', 'PTY write'])(
+  'discards the first idle observation after a %s', async kind => {
+    const f = await station();
+    f.observed.write = data => {
+      if (data === batch.line || data === '\r') f.bytes(frame([], batch.line));
+    };
+    await f.scan();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await f.scan();
+    await f.scan();
+    const report = '\x1b[I';
+    if (kind === 'PTY write') await f.session.writeBinary(Buffer.from(report), { terminalReport: true });
+    else if (kind === 'moved caret') f.bytes('\x1b[1D');
+    else f.bytes(frame([], kind === 'personal draft' ? 'my text' : batch.line, kind === 'running turn'));
+    await f.scan();
+    f.bytes(frame([], batch.line));
+    if (kind === 'PTY write') {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await f.scan();
+      expect(f.writes).toEqual([batch.line, '\r', report]);
+    } else await recover(f, () => f.mail.peekInbox());
+  });
+
+it.each(['between scans', 'after the clear', 'during the fresh paste'])(
+  'ends recovery on a late non-marking inbox read %s', async phase => {
+    const f = await station();
+    f.observed.write = data => f.bytes(frame([], data === '\x15' ? '' : batch.line));
+    await f.scan();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await f.scan(); // Expire, then take the first observation.
+    await f.scan();
+    if (phase !== 'between scans') {
+      await vi.advanceTimersByTimeAsync(3_000);
+      await f.scan();
+      expect(f.writes.at(-1)).toBe('\x15');
+    }
+    if (phase === 'during the fresh paste') {
+      f.observed.write = data => {
+        f.bytes(frame([], data === '\x15' ? '' : data));
+        if (data === batch.line) f.mail.peekInbox();
+      };
+      await f.scan();
+    } else f.mail.peekInbox();
+    await f.scan();
+    await f.scan();
+    expect(f.waiting()).toEqual([]);
+    expect(f.writes.filter(key => key === '\r')).toHaveLength(1);
+    expect(f.writes.filter(key => key === batch.line)).toHaveLength(phase === 'during the fresh paste' ? 2 : 1);
+  });
+
+it.each(['running turn', 'different draft'])('withholds the fresh Enter when recovery encounters a %s', async changed => {
+  const f = await station();
+  f.observed.write = () => f.bytes(frame([], batch.line));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(3_000);
+  f.observed.write = data => {
+    if (data === '\x15') f.bytes(frame([]));
+    if (data === batch.line) f.bytes(frame([], changed === 'different draft' ? 'my draft' : data, changed === 'running turn'));
+  };
+  await f.scan();
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\x15', batch.line]);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await f.scan();
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r', '\x15', batch.line]);
+  expect(f.waiting()).toEqual([f.id]);
 });
 
 it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout', 'already finished'] as const)(
@@ -199,10 +328,11 @@ it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout',
     await f.scan();
     expect(f.waiting()).toEqual([f.id]);
     expect(f.writes).toEqual([batch.line, '\r']);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await f.scan();
     f.bytes(frame(['❯ scheduled reminder'], batch.line));
     const accepted = frame(['❯ scheduled reminder', '', claudeTurn(batch.line), '']);
-    f.observed.write = () => f.bytes(kind === 'past confirmation timeout' ? frame(['❯ another reminder'], '', true) : accepted);
-    await f.scan();
+    await recover(f, () => f.bytes(kind === 'past confirmation timeout' ? frame(['❯ another reminder'], '', true) : accepted));
     if (kind === 'past confirmation timeout') {
       await f.scan();
       expect(f.waiting()).toEqual([f.id]);
@@ -213,7 +343,7 @@ it.each(['review probe', 'captured scheduled turn', 'past confirmation timeout',
     expect(f.mail.deliveryOutcomes).toEqual([]);
     f.mail.peekInbox();
     await f.scan();
-    expect(f.writes).toEqual([batch.line, '\r', '\r']);
+    expect(f.writes).toEqual([batch.line, '\r', '\x15', batch.line, '\r']);
     expect(f.waiting()).toEqual([]);
     expect(f.session.hasPendingMailOperation).toBe(false);
     expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
@@ -278,21 +408,20 @@ it('cleans a partially read batch on restoration and types only its remaining ID
     ({ action: 'nudge', meta: { messageIds: [id], count: 1 } })));
 });
 
-it('allows a full read window after a late checked retry', async () => {
+it('accepts the original receipt when the draft returns just before expiry', async () => {
   const f = await station();
   f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ other task'], '', true) : frame([], data));
   await f.scan();
   await vi.advanceTimersByTimeAsync(25_000);
   f.bytes(frame([], batch.line));
   await f.scan();
-  expect(f.writes).toEqual([batch.line, '\r', '\r']);
-  await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.writes).toEqual([batch.line, '\r']);
   f.mail.peekInbox();
   await f.scan();
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
 });
 
-it('can reoffer waiting mail at a settled empty editor after the recovery window', async () => {
+it('requires the retained line even after the recovery hold times out', async () => {
   const f = await station();
   f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ scheduled reminder'], '', true) :
     frame(['❯ earlier request'], data));
@@ -305,13 +434,10 @@ it('can reoffer waiting mail at a settled empty editor after the recovery window
   expect(f.waiting()).toEqual([f.id]);
   expect(f.writes).toEqual([batch.line, '\r']);
   f.bytes(frame(['❯ scheduled reminder']));
-  f.observed.write = data => f.bytes(data === '\r' ? frame([claudeTurn(batch.line), '']) :
-    frame(['❯ scheduled reminder'], data));
   await f.scan();
-  f.mail.peekInbox();
   await f.scan();
-  expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
-  expect(f.waiting()).toEqual([]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.waiting()).toEqual([f.id]);
 });
 
 it('releases an expired line immediately on a matching late read and cleans it if restored', async () => {

@@ -273,9 +273,13 @@ for (const cols of [105, 80]) {
       const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
       f.observed.write = data => f.bytes(frame(cols, phase === 'between scans' && data === reviewed.line ? ['[Shell'] : original));
       await scan();
-      if (phase !== 'between scans') f.session['expireMail']('confirmation-timeout');
+      if (phase !== 'between scans') {
+        await vi.advanceTimersByTimeAsync(31_000);
+        await scan();
+      }
       if (phase === 'before expired clear') {
-        expect(await scan()).toMatchObject({ reason: 'pending-confirmation' });
+        expect(await scan()).toMatchObject({ reason: 'expired-line' });
+        await vi.advanceTimersByTimeAsync(3_000);
       }
       // A terminal report reaches the PTY without ending the existing mail attempt.
       const report = '\x1b[I';
@@ -303,17 +307,19 @@ for (const cols of [105, 80]) {
     expect(f.writes).toEqual([line, '\x1b[I', '\r']);
   });
 
-  it(`keeps its checked retry and clear for an untouched expired word wrap at ${cols} columns`, async () => {
+  it(`clears one proved row of an untouched expired word wrap at ${cols} columns`, async () => {
     const f = await station(cols);
     const { original } = boundaryFrames(cols);
     f.observed.write = data => f.bytes(frame(cols, data === '\x15' ? [''] : original));
     const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
     await scan();
-    f.session['expireMail']('confirmation-timeout');
+    await vi.advanceTimersByTimeAsync(31_000);
+    await scan();
     const before = [...f.writes];
-    expect(await scan()).toMatchObject({ reason: 'pending-confirmation' });
+    expect(await scan()).toMatchObject({ reason: 'expired-line' });
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(await scan()).toMatchObject({ reason: 'expired-line-cleared' });
-    expect(f.writes).toEqual([...before, '\r', '\x15']);
+    expect(f.writes).toEqual([...before, '\x15']);
   });
 
   it.each(cases)(`submits the $name on its first attempt at ${cols} columns`, async ({ mail, rows105, rows80 }) => {
