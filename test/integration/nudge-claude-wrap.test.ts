@@ -107,6 +107,25 @@ it.each(['visible', 'painted'] as const)('submits the 112-column titled idle edi
   expect(result).toMatchObject({ outcome: 'sent', ids: branchBatch.ids, queued: false });
   expect((await scan()).outcome).toBe('wait');
   expect(f.writes).toEqual([branchBatch.line, '\r']);
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).reason).toBe('occupied-own-line');
+});
+
+it('keeps the unsent 112-column idle line owned through release without a proved end caret', async () => {
+  const f = await station(branchWidth);
+  const scan = () => advance(f.session.deliverMailNudge(branchBatch, () => f.session.lastChangeAt() + 2000));
+  f.observed.write = () => f.bytes(branchDraft('inside'));
+  expect((await scan()).outcome).toBe('wait');
+  expect(f.writes).toEqual([branchBatch.line]);
+  f.bytes(branchDraft('hidden'));
+  await vi.advanceTimersByTimeAsync(31_000);
+  await scan();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(await scan()).toMatchObject({ outcome: 'wait', reason: 'occupied-own-line' });
+  expect(f.writes).toEqual([branchBatch.line]);
+  await advance(f.session.write('x', { humanInput: true }));
+  await advance(f.session.snapshot());
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).reason).toBe('draft');
+  expect(f.writes).toEqual([branchBatch.line, 'x']);
 });
 
 it('waits for an inbox read when another identical wrapped prompt scrolls into view', async () => {
