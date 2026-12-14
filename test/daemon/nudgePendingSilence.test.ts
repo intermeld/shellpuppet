@@ -139,7 +139,7 @@ it('does not paste the same busy batch after its unproved queue hint disappears'
   expect(s.state(later)).toBe('nudged');
 });
 
-it('keeps an unsubmitted busy line owned after expiry, release and an inbox read', async () => {
+it('releases a stranded busy line ten minutes from its first hold and delivers later mail when the box clears', async () => {
   const s = station({ nudgeIntervalMs: 1_000 }, 170);
   await s.settle(true);
   const first = s.send();
@@ -153,12 +153,18 @@ it('keeps an unsubmitted busy line owned after expiry, release and an inbox read
   await s.tick();
   s.mailbox.inbox(s.session.id);
   s.session.noteInboxRead([first]);
-  await vi.advanceTimersByTimeAsync(600_000);
-
   const later = s.send();
   s.paint(false, s.writes[0], undefined, undefined, true);
   await s.tick();
   expect(s.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [later], count: 1, reason: 'occupied-own-line' } });
+
+  await vi.advanceTimersByTimeAsync(600_000);
+  s.paint(false, s.writes[0]); // A now-provable end caret cannot reclaim the released line.
+  await s.tick();
+  expect(s.audits.filter(a => a.action === 'nudge-released' &&
+    (a.meta as { reason?: string }).reason === 'occupied-own-line')).toHaveLength(1);
+  await s.tick();
+  expect(s.audits.at(-1)).toEqual({ action: 'nudge-held', meta: { messageIds: [later], count: 1, reason: 'input-occupied' } });
   expect(s.writes).toHaveLength(1);
 
   await s.settle(true);
@@ -216,7 +222,10 @@ it('audits idle expiry and release even when the nudge interval exceeds both dea
   });
   await vi.advanceTimersByTimeAsync(600_000);
   await s.tick();
-  expect(s.audits.filter(a => a.action === 'nudge-released')).toHaveLength(1);
+  expect(s.audits.filter(a => a.action === 'nudge-released')).toEqual([
+    { action: 'nudge-released', meta: { messageIds: [first], count: 1, reason: 'occupied-own-line' } },
+    { action: 'nudge-released', meta: { messageIds: [first], count: 1, reason: UNCONFIRMED_OWN_LINE } },
+  ]);
   expect(s.mailbox.waitingNudges(s.session.id, 'typed').map(entry => entry.id)).toEqual([later]);
   expect([first, later].map(s.state)).toEqual(['waiting', 'waiting']);
   expect(s.writes).toEqual([expect.stringContaining(first), '\r']);

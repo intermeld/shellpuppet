@@ -493,7 +493,8 @@ it('bounds repeated clear and redelivery when every Enter is ignored', async () 
     for (let step = 0; step < 5; step++) await f.scan();
   }
   const enters = f.writes.filter(value => value === '\r').length;
-  const releases = mail.audits.filter(entry => entry.action === 'nudge-released').length;
+  const releases = mail.audits.filter(entry => entry.action === 'nudge-released' &&
+    (entry.meta as { reason?: string }).reason === UNCONFIRMED_OWN_LINE).length;
   expect(performance.now() - began).toBeGreaterThan(600_000);
   expect({ enters, releases }).toEqual({ enters: 1, releases: 1 });
   expect(f.writes).toEqual([batch.line, '\r']);
