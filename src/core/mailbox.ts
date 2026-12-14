@@ -693,13 +693,14 @@ export class Mailbox extends EventEmitter {
         ageMs: now - hold.since, holdReason: hold.reason });
     const open = group.open;
     if (open) {
-      this.refreshHeldNotice(to);
-      decide('coalesced', 'unread-notice', open.id);
-      if (group.open === open) {
-        this.publishDisposition(open, true);
-        this.wake(open);
-      }
-      return;
+      return this.publish([open], () => {
+        this.refreshHeldNotice(to);
+        decide('coalesced', 'unread-notice', open.id);
+        if (group.open === open) {
+          this.publishDisposition(open, true);
+          this.wake(open);
+        }
+      });
     }
     if (hold.order <= group.readThrough) return decide('skipped', 'hold-predates-read');
     if (now - group.lastOpened < NUDGE_HOLD_REPEAT_MS) {
@@ -734,16 +735,18 @@ export class Mailbox extends EventEmitter {
     detachHeldMember(group, member);
     const message = group.open;
     if (!message) return;
-    if (group.members.size) {
-      this.refreshHeldNotice(to);
-      this.deps.onHeldMailDecision?.(id, { ...member.notice, recipient, messageId: message.id, outcome: 'coalesced', reason });
-      if (group.open === message) this.publishDisposition(message, true);
-    } else {
-      delete group.open;
-      message.state = 'withdrawn';
-      message.withdrawalReason = reason;
-      this.publishDisposition(message);
-    }
+    this.publish([message], () => {
+      if (group.members.size) {
+        this.refreshHeldNotice(to);
+        this.deps.onHeldMailDecision?.(id, { ...member.notice, recipient, messageId: message.id, outcome: 'coalesced', reason });
+        if (group.open === message) this.publishDisposition(message, true);
+      } else {
+        delete group.open;
+        message.state = 'withdrawn';
+        message.withdrawalReason = reason;
+        this.publishDisposition(message);
+      }
+    });
   }
 
   private refreshHeldNotice(to: ParticipantRecord, notifyRemoval = false): void {
@@ -1056,7 +1059,8 @@ export class Mailbox extends EventEmitter {
   }
 
   private refreshedUnreadFor(reader: ParticipantRecord, from?: string): StoredMessage[] {
-    if (reader.heldMail?.open) this.refreshHeldNotice(reader, true);
+    const open = reader.heldMail?.open;
+    if (open) this.publish([open], () => this.refreshHeldNotice(reader, true));
     return this.unreadFor(reader.id, from);
   }
 

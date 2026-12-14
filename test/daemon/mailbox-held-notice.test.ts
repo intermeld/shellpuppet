@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { buildNudge, MAX_INBOX_BYTES, MAX_MESSAGE_BYTES } from '../../src/core/mailbox.js';
+import { buildNudge, MAX_INBOX_BYTES, MAX_INBOX_MESSAGES, MAX_MESSAGE_BYTES } from '../../src/core/mailbox.js';
 import type { Session } from '../../src/core/session.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
@@ -615,8 +615,49 @@ it('recovers a separate audit for each new summary that included an ongoing hold
     await f.scan(id, (i + 2) * fiveMinutes);
     ids.push(f.box.inbox(parent)[0]!.id);
   }
+  f.box.end(parent);
+  const pendingIds = () => {
+    const held = new Set<string>();
+    f.daemon['notices'].collectMailIds(held);
+    return [...held];
+  };
+  expect(ids.every(id => !f.box.heldMessageIds().has(id))).toBe(true);
+  expect(pendingIds()).toEqual(ids);
   f.audit.mockReset();
   await f.scan(first, fiveMinutes * 4);
   f.tickNotices();
   expect(f.decisions(first).map(d => d?.messageId)).toEqual(ids);
+  expect(pendingIds()).toEqual([]);
+});
+
+it.each(['coalesced', 'hold-cleared', 'not-allowed'])('holds an evicted notice id throughout a %s notification', async reason => {
+  const f = fixture(), parent = f.session('parent'), first = f.session('first', parent), second = f.session('second', parent);
+  for (const child of [first, second]) {
+    f.send(parent, child);
+    await f.scan(child, 0);
+  }
+  await f.scan(first, fiveMinutes);
+  const id = f.notices(parent)[0]!.id;
+  if (reason !== 'coalesced') {
+    for (let i = 1; i < MAX_INBOX_MESSAGES; i++) f.send(second, parent);
+  }
+  const heldAfterEviction: boolean[] = [];
+  f.box.on('state', event => {
+    if (event.id !== id || !(event.updated || event.state === 'withdrawn')) return;
+    if (event.updated) {
+      f.box.inbox(parent);
+      f.box.end(parent);
+    } else {
+      f.send(second, parent); // Evicts the withdrawn entry from the full inbox.
+    }
+    if (!f.box.log().some(message => message.id === id)) heldAfterEviction.push(f.box.heldMessageIds().has(id));
+  });
+  if (reason === 'coalesced') await f.scan(second, fiveMinutes);
+  else if (reason === 'hold-cleared') f.box.inbox(first);
+  else {
+    f.box.configure(true, (from, to) => from.id !== first || to.id !== parent, new Set());
+    f.notices(parent);
+  }
+  expect(heldAfterEviction).toEqual([true]);
+  expect(f.box.heldMessageIds().has(id)).toBe(false);
 });
