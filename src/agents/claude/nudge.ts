@@ -7,10 +7,17 @@ import { framedComposerVisible } from '../input.js';
 
 /** Claude Code draws the rules above and below its composer in this grey. */
 const RULE_INK = '#888888';
-const TITLED_RULE = /^─{10,} \S(?:.*\S)? ─{1,}$/u;
+const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 
 function ruleInk(line: StyledLine): boolean {
-  return line.spans.length > 0 && line.spans.every(span => span.fg === RULE_INK && !span.dim);
+  // The title can have its own ink. The rule on both sides still has to
+  // match, so a full-width titled row can identify the editor below it.
+  const titled = TITLED_RULE.exec(line.text);
+  const titleStart = titled?.[1]?.length ?? line.text.length;
+  const titleEnd = titled ? line.text.length - titled[2]!.length : titleStart;
+  if (titled && (line.spans[0]?.from !== 0 || (line.spans.at(-1)?.to ?? 0) < line.text.length)) return false;
+  return line.spans.length > 0 && line.spans.every(span =>
+    (span.from >= titleStart && span.to <= titleEnd) || (span.fg === RULE_INK && !span.dim));
 }
 
 export function composerVisible(view: NudgeView): boolean {
