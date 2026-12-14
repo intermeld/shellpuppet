@@ -28,7 +28,7 @@
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { NUDGE_QUIET_MS } from './nudge.js';
+import { NUDGE_QUIET_MS, UNCONFIRMED_OWN_LINE } from './nudge.js';
 
 /** A participant name: 1 to 40 letters, digits, dots, underscores or hyphens. */
 export const NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
@@ -82,11 +82,11 @@ function unread(state: MessageState): boolean {
 
 export type PauseKind = 'permission' | 'prompt' | 'stalled';
 
-// Only observed input conditions warrant a manual check. Delivery bookkeeping
-// (for example a rate limit or a pending submit) has its own per-message audit.
+// An input condition or an expired idle submission can warrant a manual check.
 function inputHold(reason: string) {
   switch (reason) {
     case 'unpainted': case 'unknown-composer': return 'unknown-composer';
+    case UNCONFIRMED_OWN_LINE: return reason;
     case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input': return reason;
     default: return undefined;
   }
@@ -934,12 +934,14 @@ export class Mailbox extends EventEmitter {
 
   /** Report each waiting message on a reason change and every five minutes thereafter. */
   observeNudgeHold(readerId: string, reason: string, route: 'typed' | 'typed-owned' = 'typed',
-    awaitingInbox?: readonly string[]): string[] {
+    awaitingInbox?: readonly string[], idleHoldAgeMs?: number): string[] {
     const recipient = this.participants.get(readerId);
     if (!recipient) return [];
     const now = this.now();
     const waiting = this.messages.filter(m => m.toId === readerId && m.state === 'waiting');
-    if (recipient.kind === 'session' && this.deps.onHeldMail) this.observeInputHold(recipient, reason, waiting, route, now);
+    if (recipient.kind === 'session' && this.deps.onHeldMail) {
+      this.observeInputHold(recipient, reason, waiting, route, now, idleHoldAgeMs);
+    }
     if (reason === 'unknown-composer') {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
@@ -951,22 +953,24 @@ export class Mailbox extends EventEmitter {
   }
 
   private observeInputHold(recipient: ParticipantRecord, rawReason: string, waiting: StoredMessage[],
-    route: 'typed' | 'typed-owned', now: number): void {
-    const reason = inputHold(rawReason);
+    route: 'typed' | 'typed-owned', now: number, idleHoldAgeMs?: number): void {
+    const reason = inputHold(idleHoldAgeMs === undefined ? rawReason : UNCONFIRMED_OWN_LINE);
     if (reason === undefined) {
       // An intervening delivery check cannot establish five continuous minutes
       // of blocked input, or re-arm a notice already sent for that same hold.
       if (!recipient.inputHold?.reported) delete recipient.inputHold;
       return;
     }
-    const eligible = waiting.filter(m => m.nudgeOwner !== 'channel' && (route === 'typed' || m.nudgeOwner === 'typed'));
+    const eligible = waiting.filter(m => m.nudgeOwner !== 'channel' && m.nudgeOwner !== 'released' &&
+      (route === 'typed' || m.nudgeOwner === 'typed'));
     if (!eligible.length) return;
     const noticeOnly = eligible.every(m => m.notice);
     const observedAt = this.deps.monotonicNow?.() ?? now;
     let hold = recipient.inputHold;
     if (!hold || hold.reason !== reason || hold.noticeOnly !== noticeOnly) {
       this.clearInputHold(recipient);
-      recipient.inputHold = hold = { reason, since: observedAt, order: ++this.holdOrder, noticeOnly, reported: false };
+      const since = observedAt - (idleHoldAgeMs ?? 0);
+      recipient.inputHold = hold = { reason, since, order: ++this.holdOrder, noticeOnly, reported: false };
     }
     const ageMs = observedAt - hold.since;
     if (hold.reported && (hold.retryAt === undefined || observedAt < hold.retryAt)) return;
@@ -985,7 +989,13 @@ export class Mailbox extends EventEmitter {
     const recipient = this.participants.get(id);
     const hold = recipient?.inputHold;
     if (recipient && hold && !this.messages.some(m => m.toId === id && m.state === 'waiting' &&
-      m.nudgeOwner !== 'channel' && !!m.notice === hold.noticeOnly)) this.clearInputHold(recipient);
+      m.nudgeOwner !== 'channel' && m.nudgeOwner !== 'released' && !!m.notice === hold.noticeOnly)) this.clearInputHold(recipient);
+  }
+
+  /** A late read or the ten-minute release ends this hold even when other mail is waiting. */
+  clearIdleMailHold(id: string): void {
+    const recipient = this.participants.get(id);
+    if (recipient?.inputHold?.reason === UNCONFIRMED_OWN_LINE) this.clearInputHold(recipient);
   }
 
   private clearInputHold(recipient: ParticipantRecord): void {

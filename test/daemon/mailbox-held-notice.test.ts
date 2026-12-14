@@ -6,6 +6,7 @@ import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
+import { recordedSession } from '../integration/recorded-nudge.js';
 
 const fiveMinutes = 300_000;
 
@@ -38,7 +39,8 @@ function fixture() {
   const decisions = (id: string) => audit.mock.calls.filter(([, action, subject, meta]) =>
     action === 'parent-notice' && subject === id && meta?.kind === 'mail-held' && meta.outcome !== 'withdrawn')
     .map(([, , , fields]) => fields);
-  return { daemon, box, session, send, scan, notices, decisions, audit, tickNotices: () => daemon['notices'].tick() };
+  const tickNudges = (at: number) => { time = at; return daemon['nudges'].tick(); };
+  return { daemon, box, session, send, scan, notices, decisions, audit, tickNudges, tickNotices: () => daemon['notices'].tick() };
 }
 
 it('sends one actionable parent notice at five minutes, even as waiting messages change', async () => {
@@ -67,6 +69,67 @@ it('sends one actionable parent notice at five minutes, even as waiting messages
   expect(f.notices(parent)).toEqual([]);
   expect(f.notices(sender)).toEqual([]);
   expect(f.decisions(child)).toMatchObject([{ recipient: parent, outcome: 'accepted', reason: 'live-parent' }]);
+});
+
+it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter to the %s until release', async route => {
+  vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = fixture(), pty = recordedSession();
+  const parent = route === 'parent' ? f.session('parent') : undefined;
+  const oldest = f.session('oldest'), newer = f.session('newer');
+  const child = f.session(pty.session.id, parent);
+  pty.session.parent = parent;
+  f.daemon['manager']['sessions'].set(child, pty.session);
+  // Both the rate-limited and ordinary scheduler paths must service the notice.
+  f.daemon['nudges'].setLimits(parent ? 900_000 : 1, 20);
+  const ready = pty.prepare();
+  await vi.advanceTimersByTimeAsync(2000);
+  await ready;
+  const id = f.send(oldest, child);
+  const body = buildNudge(f.box.waitingNudges(child, 'typed'));
+  pty.observed.write = data => { if (data === body) pty.line(body); };
+  const first = f.tickNudges(Date.now());
+  await vi.advanceTimersByTimeAsync(2000);
+  await first;
+  expect(pty.writes).toEqual([body, '\r']);
+
+  const scanAfter = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await f.tickNudges(Date.now());
+  };
+  await scanAfter(30_000);
+  expect(pty.session.pendingMailReason).toBe('unconfirmed-own-line');
+  const later = f.send(newer, child);
+  const recipient = parent ?? oldest;
+  await scanAfter(fiveMinutes - 1);
+  expect(f.notices(recipient)).toEqual([]);
+  await scanAfter(1);
+  const [notice] = f.notices(recipient);
+  expect(notice).toMatchObject({ from: { id: child }, notice: { kind: 'mail-held' } });
+  expect(notice!.text).toMatch(/ShellPuppet.*nudge.*unconfirmed/i);
+  expect(notice!.text).toMatch(/submit the nudge if needed/i);
+  await scanAfter(fiveMinutes - 1);
+  expect(f.notices(recipient).map(m => m.id)).toEqual([notice!.id]);
+  expect(f.decisions(child)).toMatchObject([{ recipient, ageMs: fiveMinutes, holdReason: 'unconfirmed-own-line',
+    reason: parent ? 'live-parent' : 'oldest-sender' }]);
+  expect(f.notices(newer)).toEqual([]);
+  if (parent) {
+    expect(f.notices(oldest)).toEqual([]);
+    const req = { method: 'GET', headers: {} } as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    await f.daemon['callerContext'].run(child, () => f.daemon['handleMessages'](req, res as unknown as ServerResponse,
+      new URL('http://localhost/messages/inbox?markRead=false&limit=1'), ['messages', 'inbox'], 'client'));
+    expect(f.box.log().find(m => m.id === id)?.state).toBe('nudged');
+  } else {
+    await scanAfter(1);
+    expect(f.box.log().find(m => m.id === id)?.state).toBe('waiting');
+  }
+  expect(f.notices(recipient)).toEqual([]);
+  expect(f.box.log().filter(m => m.notice)).toMatchObject([
+    { id: notice!.id, state: 'withdrawn', withdrawalReason: 'hold-cleared' },
+  ]);
+  expect(f.box.waitingNudges(child, 'typed').map(m => m.id)).toEqual([later]);
+  expect(pty.writes).toEqual([body, '\r']);
 });
 
 it.each(['read', 'nudged'])('starts a new five minutes after waiting mail is %s between scans', async state => {

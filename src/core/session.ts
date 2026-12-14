@@ -20,7 +20,7 @@ import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { powerShellInputOwner } from './powerShellInputOwner.js';
 import { acquireProcessNameReader } from './windowsProcessName.js';
-import { nudgeVerdict, NUDGE_QUIET_MS } from './nudge.js';
+import { nudgeVerdict, NUDGE_QUIET_MS, UNCONFIRMED_OWN_LINE } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
@@ -280,7 +280,7 @@ const MAIL_CLEANUP_MS = 2000;
 const MAIL_PENDING_MS = 30_000;
 /** The slowest observed Enter-to-inbox interval was 88 s. Bound even a stuck running turn. */
 const MAIL_RUNNING_RECEIPT_MS = 180_000;
-export const UNCONFIRMED_OWN_LINE = 'unconfirmed-own-line';
+export { UNCONFIRMED_OWN_LINE };
 const MAIL_RECOVERY_MS = 10 * 60_000;
 /** A signal can be pending until Linux next schedules its target. Observe exit, with a bound. */
 const ROOT_EXIT_VERIFY_MS = 1000;
@@ -973,7 +973,7 @@ export class Session implements WaitTarget {
   private expiredMail?: MailAttempt & { releaseAt: number; released?: 'timeout' | 'inbox-read'; clearOutput?: number;
     lastEdit?: RetainedDraftEdit & { ptyWriteRevision: number } };
   /** An idle Enter owns a receipt deadline and a hold, never a right to edit the terminal. */
-  private idleMailHold?: { attempt: MailAttempt; releaseAt: number };
+  private idleMailHold?: { attempt: MailAttempt; since: number };
   /** An abandoned input slot cannot write when the preceding operation eventually finishes. */
   private mailSlotTimedOut = false;
   /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
@@ -1850,12 +1850,17 @@ export class Session implements WaitTarget {
     return attempt?.pendingReason ?? (attempt?.audited ? 'pending-confirmation' : undefined);
   }
 
+  /** Age the notice from receipt expiry, including when another delivery route is scanned. */
+  get idleMailHoldAgeMs(): number | undefined {
+    if (this.idleMailHold) return performance.now() - this.idleMailHold.since;
+  }
+
   private expireMail(reason: string): void {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
     if (attempt && firstIdleTurn(attempt) && (reason === 'confirmation-timeout' || reason === 'renderer-timeout')) {
       this.confirmedMailVersion++; // Invalidate batches already selected for the writer.
-      this.idleMailHold = { attempt, releaseAt: performance.now() + MAIL_RECOVERY_MS };
+      this.idleMailHold = { attempt, since: performance.now() };
       attempt.report?.('nudge-expired', attempt.queued, UNCONFIRMED_OWN_LINE);
       return;
     }
@@ -1881,7 +1886,7 @@ export class Session implements WaitTarget {
     const hold = this.idleMailHold;
     if (!hold) return;
     this.markStaleMail(hold.attempt, false);
-    if (performance.now() < hold.releaseAt) return UNCONFIRMED_OWN_LINE;
+    if (performance.now() - hold.since < MAIL_RECOVERY_MS) return UNCONFIRMED_OWN_LINE;
     this.idleMailHold = undefined;
     this.confirmedMailVersion++;
     hold.attempt.report?.('nudge-released', false, UNCONFIRMED_OWN_LINE);
