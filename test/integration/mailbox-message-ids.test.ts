@@ -1,9 +1,13 @@
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { NULL_LOGGER } from '../../src/core/types.js';
 import { createAuditor } from '../../src/daemon/audit.js';
-import { api, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
+import { MessageIds } from '../../src/daemon/messageIds.js';
+import { HomeIdentityError } from '../../src/daemon/paths.js';
+import { Daemon } from '../../src/daemon/server.js';
+import { api, makeTempHome, removeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
 
 async function sender(td: TestDaemon) {
   const claim = async (name: string) => {
@@ -62,6 +66,50 @@ it('refuses a send with repair instructions and resumes on the same daemon after
     renameSync(backup, join(home, 'preserved-directory'));
     expect(await peer.send('after repair')).toBe('m13');
   } finally { await td.stop(); }
+});
+
+it.each([
+  { refusal: 'home verification', status: 500, error: 'Cannot verify owner-only permissions.' },
+  { refusal: 'ownership', status: 409, error: 'This daemon no longer owns the discovery record.' },
+])('keeps HTTP $status during recovery and reservation after $refusal fails', async ({ refusal, status, error }) => {
+  const home = makeTempHome();
+  const primary = join(home, 'message-sequence.json');
+  mkdirSync(primary);
+  const warn = vi.fn(), logError = vi.fn();
+  const td = await startTestDaemon({ home, logger: { ...NULL_LOGGER, warn, error: logError },
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  try {
+    const peer = await sender(td);
+    const refusedSend = async () => {
+      warn.mockClear();
+      const check = refusal === 'ownership' ? vi.spyOn(td.daemon['homeOwner']!, 'held').mockReturnValue(false) :
+        vi.spyOn(td.daemon['configPermissions']!, 'verifiedHome').mockImplementation(() => { throw new HomeIdentityError(error); });
+      try {
+        expect.soft(await peer.post('refused')).toEqual({ status, body: { error } });
+        expect.soft(warn).not.toHaveBeenCalled();
+        expect.soft(logError).not.toHaveBeenCalled();
+      } finally { check.mockRestore(); }
+    };
+    await refusedSend();
+    expect((await peer.outbox()).body.messages).toEqual([]);
+    renameSync(primary, join(home, 'preserved-directory'));
+    expect(await peer.send('after recovery')).toBe('m1');
+    await refusedSend();
+    for (const name of [primary, join(home, 'message-sequence.backup.json')]) expect(readFileSync(name, 'utf8')).toBe('1');
+    expect((await peer.outbox()).body.messages).toHaveLength(1);
+    expect(await peer.send('after reservation refusal')).toBe('m2');
+  } finally { await td.stop(); }
+}, 120_000);
+
+it('stops startup if message id recovery fails home verification', async () => {
+  const home = makeTempHome();
+  const daemon = new Daemon({ home, logger: NULL_LOGGER });
+  const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
+  const recover = vi.spyOn(MessageIds.prototype, 'recover').mockRejectedValueOnce(identity);
+  try {
+    await expect(daemon.start()).rejects.toBe(identity);
+    expect(daemon['server'].listening).toBe(false);
+  } finally { recover.mockRestore(); await daemon.stop(); removeTempHome(home); }
 });
 
 it('recovers the post-wrap position from the daemon audit after both copies are lost', async () => {
@@ -129,6 +177,19 @@ it('wraps around retained history and pending parent audits while reads and nudg
     expect(box.log().map(entry => [entry.id, entry.state])).toEqual([
       ['m3', 'not-delivered'], ['m5', 'withdrawn'], ['m6', 'read'], ['m1', 'read'], ['m4', 'read'],
     ]);
+  } finally { await td.stop(); }
+});
+
+it('reports a conflict when every message id is held', async () => {
+  const td = await startTestDaemon({ messageIdLimit: 1,
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  try {
+    const peer = await sender(td);
+    expect(await peer.send('first')).toBe('m1');
+    const response = await peer.post('still held');
+    expect(response.status).toBe(409);
+    expect(response.body.error).toMatch(/all message ids are held/i);
+    expect((await peer.outbox()).body.messages).toHaveLength(1);
   } finally { await td.stop(); }
 });
 

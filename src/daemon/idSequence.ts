@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { NULL_LOGGER, type Logger } from '../core/types.js';
-import { writePrivateRecord, HomeIdentityError, HomeOwnershipError, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
+import { writePrivateRecord, isHomeError, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
 import { fields, scanIdAudit, sessionNumber, type AuditRowVisitor } from './sessionAudit.js';
 import { auditFileOrder, recoverMessagePosition } from './messageAudit.js';
 
@@ -14,7 +14,7 @@ const missing = Symbol('missing record');
 export class IdUnavailableError extends Error {}
 
 function readFailure(name: string, error: unknown): Error {
-  if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof IdUnavailableError) return error;
+  if (isHomeError(error) || error instanceof IdUnavailableError) return error;
   return new IdUnavailableError(`${name} is unreadable. Restore read access to ${name} in the ShellPuppet home and retry. Keep the sequence copies and audit history.`, { cause: error });
 }
 
@@ -200,7 +200,7 @@ export abstract class IdSequence {
       if (prepared) prepared.write(record, this.assertOwner);
       else writePrivateRecord(file, record, this.assertOwner, true);
     } catch (error) {
-      if (error instanceof HomeIdentityError || error instanceof HomeOwnershipError || error instanceof IdUnavailableError) throw error;
+      if (isHomeError(error) || error instanceof IdUnavailableError) throw error;
       const code = (error as NodeJS.ErrnoException).code;
       let repair = `Restore write access to ${name} and its directory, and release any file lock`;
       if (code === 'ENOSPC' || code === 'EDQUOT') repair = 'The volume is full. Free space in the volume or quota';

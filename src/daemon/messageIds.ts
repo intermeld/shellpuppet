@@ -1,8 +1,10 @@
 import type { Logger } from '../core/types.js';
-import { prepareSequenceRecord, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
+import { isHomeError, prepareSequenceRecord, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
 import { IdSequence, IdUnavailableError } from './idSequence.js';
 
 const maximum = 0xffff_ffff;
+
+export class MessageIdsHeldError extends Error {}
 
 export class MessageIds extends IdSequence {
   private staged?: Map<string, PreparedSequenceRecord>;
@@ -26,7 +28,10 @@ export class MessageIds extends IdSequence {
     // mailbox checks run again after every asynchronous permission check.
     while (process.platform === 'win32' && !this.closed && !this.staged) {
       try { await this.prepare(); }
-      catch { break; } // Admission reports policy errors first and retries the ordinary private writer.
+      catch (error) {
+        if (!(error instanceof IdUnavailableError)) throw error;
+        break; // A counter-file fault can still be retried with the ordinary private writer.
+      }
     }
     send();
   }
@@ -36,10 +41,12 @@ export class MessageIds extends IdSequence {
     const results = await Promise.allSettled(this.records.map(async name => {
       pair.set(name, await prepareSequenceRecord(this.home, name));
     }));
-    const failure = results.find(result => result.status === 'rejected');
-    if (failure || this.closed) {
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length || this.closed) {
       for (const record of pair.values()) record.discard();
-      if (failure) throw new IdUnavailableError('Cannot prepare message-sequence.json and message-sequence.backup.json. Restore write access to the private home, check free space and retry.', { cause: failure.reason });
+      const homeFailure = failures.find(failure => isHomeError(failure.reason));
+      if (homeFailure) throw homeFailure.reason;
+      if (failures[0]) throw new IdUnavailableError('Cannot prepare message-sequence.json and message-sequence.backup.json. Restore write access to the private home, check free space and retry.', { cause: failures[0].reason });
     } else this.staged = pair;
   }
 
@@ -61,19 +68,15 @@ export class MessageIds extends IdSequence {
       const first = next;
       while (held.has('m' + String(next))) {
         next = advance(next);
-        if (next === first) throw new IdUnavailableError('All message ids are held. Retry after mailbox history or pending deliveries have been released.');
+        if (next === first) throw new MessageIdsHeldError('All message ids are held. Retry after mailbox history or pending deliveries have been released.');
       }
     }
     const pair = this.staged;
     this.staged = undefined;
     try { this.reserve(next, next <= this.last ? this.cycle + 1n : this.cycle, pair); }
-    finally {
-      if (pair) {
-        for (const record of pair.values()) record.discard();
-        // A later send retries preparation if this background attempt fails.
-        void this.prepare().catch(() => {});
-      }
-    }
+    finally { if (pair) for (const record of pair.values()) record.discard(); }
+    // Refill only after a successful reservation. A later send can retry preparation.
+    if (pair) void this.prepare().catch(() => {});
     return 'm' + String(next);
   }
 }
