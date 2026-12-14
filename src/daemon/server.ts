@@ -95,6 +95,7 @@ import {
   MIN_CAPTURE_TIMEOUT_MS,
   captureProfileRoot,
   captureViewer,
+  normaliseScreenshotRows,
   sweepCaptureProfiles,
 } from './screenshot.js';
 import type { ViewerLaunchConfig } from './viewerLauncher.js';
@@ -4040,8 +4041,7 @@ export class Daemon {
           }
           redactedRows = new Map<number, string>();
           const visibleRows = view.lines.length - view.firstVisible;
-          expectedRows = view.lines.slice(view.firstVisible).map((line) => line.text.replace(/\s+$/, ''));
-          while (expectedRows.length > 0 && expectedRows.at(-1) === '') expectedRows.pop();
+          expectedRows = normaliseScreenshotRows(view.lines.slice(view.firstVisible).map(line => line.text));
           filtered.lines.forEach((line, index) => {
             if (!filtered.markers[index]) return;
             const from = filtered.rows[index]!;
@@ -4073,7 +4073,7 @@ export class Daemon {
             const diagnostics = rowDifferenceDiagnostics(expectedRows, capture.rows);
             this.logger.warn('filtered screenshot rows differ', { id, ...diagnostics });
             json(res, 409, {
-              error: 'The screen changed before its filtered picture could be taken. Try again.',
+              error: 'The browser rows differ from the frozen screen. The filtered screenshot was withheld.',
               diagnostics,
             });
             return;

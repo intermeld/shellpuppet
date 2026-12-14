@@ -110,6 +110,41 @@ function horizontalDetail(png: Buffer, top: number, bottom: number): number {
 }
 
 describe('filtered screenshot in Chromium', () => {
+  it('photographs a still prompt with both literal and renderer-generated no-break spaces', async (context) => {
+    if (browser === null) { context.skip(); return; }
+    const prompt = '❯\u00a0Synthetic message';
+    const transcript = '─── A界 e\u0301 █';
+    const fixture = path.join(td.home, 'still-spaces.ansi');
+    fs.writeFileSync(fixture, `${transcript}\r\n❯\x1b[4m \x1b[0mUnderlined space\r\n${prompt}`);
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: process.execPath,
+      args: ['-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(fixture)}, 'utf8')); setInterval(() => {}, 500)`],
+      shell: false, agent: 'claude', cols: 80, rows: 24,
+    } });
+    const id = String(started.body['id']);
+    await eventually(async () => {
+      const snap = await api(td.port, td.token, `/sessions/${id}/snapshot`);
+      return String(snap.body['screen']).includes(`❯ Underlined space\n${prompt}`);
+    }, 30_000);
+
+    const probe = `Array.from(document.querySelectorAll('.xterm-rows > div')).slice(0, 3)
+      .map(row => row.textContent.replace(/ +$/, ''))`;
+    referenceCaptures.set(id, async options => {
+      const capture = await captureViewer({ ...options, setupTimeoutMs: 90_000, probe });
+      expect(capture.probe).toEqual([transcript, '❯\u00a0Underlined space', prompt]);
+      expect(capture.rows).toEqual([transcript, '❯ Underlined space', '❯ Synthetic message']);
+      return capture;
+    });
+    try {
+      const shot = await api(td.port, td.token, `/sessions/${id}/screenshot`, { body: { hideReasoning: true } });
+      expectPhotograph(shot);
+      expect(shot.body['lines']).toEqual([transcript, '❯ Underlined space', '❯ Synthetic message']);
+    } finally {
+      referenceCaptures.delete(id);
+      await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' });
+    }
+  }, pairTestTimeout);
+
   it('matches a watched inline TUI after a wrapped row is deleted', async (context) => {
     if (browser === null) { context.skip(); return; }
     const dashboardUrls: string[] = [];
@@ -324,6 +359,51 @@ describe('filtered screenshot in Chromium', () => {
 });
 
 describe('the screenshot capture credential', () => {
+  const hidden = ` │ ${SECRET}`;
+  const visible = ' ▪ Synthetic answer';
+  it.each([
+    { name: 'a same-length glyph change', drawn: [hidden, ' ▪ Synthetic answｅr'], firstColumn: 17 },
+    { name: 'reasoning moved to an uncovered row', drawn: [visible, hidden], firstColumn: 1 },
+  ])('refuses a filtered picture with $name', async ({ drawn, firstColumn }) => {
+    const warnings: Record<string, unknown>[] = [];
+    let covered: readonly number[] | undefined;
+    const shooter = await startTestDaemon({
+      viewer: { browserPath: process.execPath },
+      logger: { ...NULL_LOGGER, warn: (_message, meta) => { warnings.push(meta ?? {}); } },
+      capture: options => {
+        covered = options.hiddenRows;
+        return Promise.resolve({ png: Buffer.from('unverified image'), width: 800, height: 600, rows: drawn });
+      },
+    });
+    try {
+      const fixture = path.join(shooter.home, 'still-reasoning.ansi');
+      fs.writeFileSync(fixture, `${hidden}\r\n${visible.replace('Synthetic answer', 'Synthetic\u00a0answer')}`);
+      const started = await api(shooter.port, shooter.token, '/sessions', { body: {
+        command: process.execPath,
+        args: ['-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(fixture)}, 'utf8')); setInterval(() => {}, 500)`],
+        shell: false, agent: 'qoder', cols: 80, rows: 24,
+      } });
+      const id = String(started.body['id']);
+      await eventually(async () => String((await api(shooter.port, shooter.token, `/sessions/${id}/snapshot`))
+        .body['screen']).includes('Synthetic\u00a0answer'), 30_000);
+      const shot = await api(shooter.port, shooter.token, `/sessions/${id}/screenshot`, { body: { hideReasoning: true } });
+      expect(covered).toEqual([0]);
+      expect(shot.status).toBe(409);
+      expect(shot.body).not.toHaveProperty('png');
+      expect(shot.body).not.toHaveProperty('lines');
+      const diagnostics = shot.body['diagnostics'] as { differingRows: unknown[] };
+      expect(diagnostics).toMatchObject({ expectedRowCount: 2, actualRowCount: 2 });
+      expect(diagnostics.differingRows).toContainEqual({
+        row: 1, expectedLength: visible.length, actualLength: drawn[1]!.length, firstColumn,
+      });
+      expect(shot.body['error']).toBe('The browser rows differ from the frozen screen. The filtered screenshot was withheld.');
+      expect(warnings).toContainEqual({ id, ...diagnostics });
+      expect(JSON.stringify(shot.body) + JSON.stringify(warnings)).not.toContain(SECRET);
+    } finally {
+      await shooter.stop();
+    }
+  }, 90_000);
+
   it('refuses a filtered picture when the browser reports different rows', async () => {
     const warnings: Record<string, unknown>[] = [];
     const shooter = await startTestDaemon({
