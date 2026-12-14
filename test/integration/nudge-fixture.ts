@@ -111,7 +111,7 @@ export async function mailFixture(mode = 'ready', options: { now?: () => number;
   const file = join(home, 'recipient.input');
   const input = () => existsSync(file) ? readFileSync(file, 'utf8') : '';
   const audit = (action: string) => readFileSync(auditLogPath(home), 'utf8').trim().split('\n')
-    .map(row => JSON.parse(row) as { action: string; meta: { messageIds: string[] } })
+    .map(row => JSON.parse(row) as { action: string; meta: { messageIds: string[]; reason?: string } })
     .filter(row => row.action === action);
   const tick = () => td.daemon['nudges'].tick();
   const scanUntil = (decided: () => boolean) => eventually(async () => {

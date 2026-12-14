@@ -19,7 +19,7 @@ export function line(id: string) {
 }
 
 export type Proof = Record<string, string>;
-type Audit = { action: string; session?: string; time: string; meta?: { data?: string } };
+type Audit = { action: string; session?: string; time: string; meta?: { data?: string; reason?: string } };
 type Reload = { revision: number; outcome: string; lastAccepted: string | null };
 
 export async function station(mode = 'acceptance-idle', initial = peers, manualScans = false) {
