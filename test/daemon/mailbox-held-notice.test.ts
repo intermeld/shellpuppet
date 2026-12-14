@@ -179,7 +179,51 @@ it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to 
   await scanAfter(fiveMinutes);
   expect(f.box.waitingNudges(child, 'typed').map(m => m.id)).toEqual([later]);
   expect(f.box.log().find(m => m.id === id)?.state).toBe('waiting');
-  expect(pty.session.nudgeState(Date.now(), undefined, true).reason).toBe('occupied-own-line');
+  expect(pty.session.nudgeState(Date.now(), undefined, true).reason).toBe('input-occupied');
+  expect(pty.writes).toEqual([body, '\r']);
+});
+
+it('notices an occupied line at five minutes and withdraws the notice at ten minutes during rate limiting', async () => {
+  vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = fixture(), pty = recordedSession();
+  const parent = f.session('parent');
+  const child = f.session(pty.session.id, parent);
+  pty.session.parent = parent;
+  f.daemon['manager']['sessions'].set(child, pty.session);
+
+  const ready = pty.prepare();
+  await vi.advanceTimersByTimeAsync(2000);
+  await ready;
+  f.daemon['nudges'].setLimits(900_000, 20);
+  const first = f.send(parent, child);
+  const body = buildNudge(f.box.waitingNudges(child, 'typed'));
+  pty.observed.write = data => {
+    if (data === body) pty.line(body);
+    else pty.readInbox([first]);
+  };
+  const send = f.tickNudges(Date.now());
+  await vi.advanceTimersByTimeAsync(2000);
+  await send;
+  expect(pty.writes).toEqual([body, '\r']);
+
+  f.send(parent, child);
+  await f.tickNudges(Date.now());
+  const scanAfter = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await f.tickNudges(Date.now());
+  };
+  await scanAfter(fiveMinutes - 1);
+  expect(f.notices(parent)).toEqual([]);
+  await scanAfter(1);
+  expect(f.decisions(child)).toMatchObject([{ recipient: parent, ageMs: fiveMinutes, holdReason: 'occupied-own-line' }]);
+  expect(f.notices(parent)[0]?.text).toContain('a ShellPuppet nudge still occupies the input box');
+  pty.line(body);
+  await scanAfter(fiveMinutes);
+  expect(f.notices(parent)).toEqual([]);
+  expect(f.audit.mock.calls.filter(([, action, , meta]) => action === 'nudge-released' && meta?.reason === 'occupied-own-line'))
+    .toHaveLength(1);
+  expect(pty.session.nudgeState(Date.now(), undefined, true).reason).toBe('input-occupied');
   expect(pty.writes).toEqual([body, '\r']);
 });
 

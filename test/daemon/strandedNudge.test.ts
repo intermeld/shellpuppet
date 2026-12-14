@@ -42,10 +42,11 @@ async function stranded(suffix: string, options: {
       if (caret !== 'missing') editor[editor.length - 1] +=
         caret === 'selection' ? '\x1b[7m  \x1b[27m' : block;
     }
-    f.bytes('\x1b[2J\x1b[H' + [submitted ? claudeTurn(wrap(submitted).join('\r\n  ')) : '❯ an earlier task', busy ? '✻ Thinking… (5s)' : '● Finished',
+    const turn = submitted ? claudeTurn(wrap(submitted).join('\r\n  ')).split('\r\n') : ['❯ an earlier task'];
+    f.bytes('\x1b[2J\x1b[H' + [...turn, busy ? '✻ Thinking… (5s)' : '● Finished',
       grey('─'.repeat(cols - 13) + ' demo title ─'), ...editor, rule,
       '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') +
-      (options.paintedCaret ? '\x1b[?25l\x1b[4;3H' : `\x1b[${3 + rows.length};${1 + x}H`));
+      (options.paintedCaret && draft ? '\x1b[?25l\x1b[4;3H' : `\x1b[?25h\x1b[${turn.length + 2 + rows.length};${1 + x}H`));
   };
   const tick = async () => {
     const pending = m.tick();

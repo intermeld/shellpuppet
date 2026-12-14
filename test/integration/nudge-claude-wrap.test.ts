@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCONFIRMED_OWN_LINE } from '../../src/core/session.js';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
+import { claude } from '../../src/agents/claude/index.js';
+import { composerVisible, ownsMailDraft, readiness } from '../../src/agents/claude/nudge.js';
+import { nudgeVerdict } from '../../src/core/nudge.js';
 import { claudeTurn } from './nudge-frame.js';
 import { recordedSession } from './recorded-nudge.js';
 
@@ -80,18 +83,53 @@ const branchWidth = 112;
 const branchBatch = buildNudgeBatch([message('m9001', 'fixture-claude-wrap-reviewer-01')]);
 const branchRows = wordRows(branchBatch.line, branchWidth);
 
-function branchDraft(caret: 'visible' | 'painted' | 'hidden' | 'inside', pieces = branchRows) {
+it('rejects the reviewer’s quoted titled panel even when it includes the Claude footer', () => {
+  const title = ' Branched session (Branch) ';
+  const left = '─'.repeat(branchWidth - title.length - 1);
+  const rule = '─'.repeat(branchWidth);
+  const ink = (from: number, to: number, fg: string | null = null, dim = false) => ({
+    from, to, fg, dim, bg: null, bold: false, inverse: false, italic: false,
+  });
+  const rows = ['● Quoted panel, no active editor', left + title + '─', '❯\u00a0', rule,
+    '  Haiku 5.5 high ███████░░░ 66%', '  ? for shortcuts'];
+  const styled = rows.map((row, i) => ({ text: row, spans: i === 1 ? [ink(0, left.length, '#888888'),
+    ink(left.length, row.length - 1, null, true), ink(row.length - 1, row.length, '#888888')] :
+    [ink(0, row.length, i === 3 ? '#888888' : null)] }));
+  const view = { rows, styled, cursor: { y: 0, x: 0 }, cursorHidden: false, viewportCols: branchWidth,
+    viewportRows: 24, mailbox: true, unchangedMs: 2000, composerUnchangedMs: 2000 };
+  expect(readiness(view)).toBe('unknown');
+  expect(nudgeVerdict(claude, view)).toEqual({ ready: false, reason: 'unknown' });
+  expect(composerVisible({ ...view, cursor: { y: 2, x: 2 } })).toBe(false);
+  const body = '[ShellPuppet] Message m1 is waiting.';
+  const copied = rows.map((row, i) => i === 2 ? '❯\u00a0' + body : row);
+  expect(ownsMailDraft({ ...view, rows: copied, styled: styled.map((row, i) => i === 2 ?
+    { text: copied[i]!, spans: [ink(0, copied[i]!.length)] } : row), mailBodyUncontested: true }, body)).toBe(false);
+});
+
+function branchDraft(caret: 'visible' | 'painted' | 'inside', pieces = branchRows) {
   const grey = '\x1b[38;2;136;136;136m';
   const title = ' Branched session (Branch) ';
   const top = grey + '─'.repeat(branchWidth - title.length - 1) + '\x1b[0;2m' + title + '\x1b[0m' + grey + '─\x1b[0m';
   const bottom = grey + '─'.repeat(branchWidth) + '\x1b[0m';
   const editor = pieces.map((row, i) => ((i ? '  ' : '❯\u00a0') + row).padEnd(branchWidth)).join('');
   const end = `\x1b[${pieces.length + 1};${pieces.at(-1)!.length + (caret === 'inside' ? 2 : 3)}H`;
-  const cursor = caret === 'painted' ? end + '\x1b[7m \x1b[0m\x1b[?25l\x1b[1;1H' :
-    end + (caret === 'hidden' ? '\x1b[?25l' : '\x1b[?25h');
+  const cursor = caret === 'painted' ? end + '\x1b[7m \x1b[0m\x1b[?25l\x1b[1;1H' : end + '\x1b[?25h';
   return '\x1b[2J\x1b[H' + top + editor + bottom + '\r\n  Haiku 5.5 high ███████░░░ 66%\r\n' +
     '  ⏵⏵ auto mode on · 7 background tasks' + cursor;
 }
+
+it('rejects an on-screen titled frame with the caret outside or output below its footer', async () => {
+  const f = await station(branchWidth);
+  for (const replay of [branchDraft('visible', ['']) + '\x1b[1;1H',
+    branchDraft('visible', ['']) + '\x1b[6;1H● More output\x1b[2;3H']) {
+    f.bytes(replay);
+    await advance(f.session.snapshot());
+    const view = f.session['nudgeView']();
+    expect(composerVisible(view)).toBe(false);
+    expect(readiness(view)).toBe('unknown');
+    expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).ready).toBe(false);
+  }
+});
 
 it.each(['visible', 'painted'] as const)('submits the 112-column titled idle editor at its %s end caret', async caret => {
   expect(branchRows.map(row => row.length)).toEqual([107, 5]);
@@ -107,20 +145,20 @@ it.each(['visible', 'painted'] as const)('submits the 112-column titled idle edi
   expect(result).toMatchObject({ outcome: 'sent', ids: branchBatch.ids, queued: false });
   expect((await scan()).outcome).toBe('wait');
   expect(f.writes).toEqual([branchBatch.line, '\r']);
+  expect(composerVisible(f.session['nudgeView']())).toBe(true);
   expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).reason).toBe('occupied-own-line');
 });
 
-it('keeps the unsent 112-column idle line owned through release without a proved end caret', async () => {
+it('releases the unsent 112-column idle line without a proved end caret and protects a later person edit', async () => {
   const f = await station(branchWidth);
   const scan = () => advance(f.session.deliverMailNudge(branchBatch, () => f.session.lastChangeAt() + 2000));
   f.observed.write = () => f.bytes(branchDraft('inside'));
   expect((await scan()).outcome).toBe('wait');
   expect(f.writes).toEqual([branchBatch.line]);
-  f.bytes(branchDraft('hidden'));
   await vi.advanceTimersByTimeAsync(31_000);
-  await scan();
-  await vi.advanceTimersByTimeAsync(600_000);
   expect(await scan()).toMatchObject({ outcome: 'wait', reason: 'occupied-own-line' });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(await scan()).toMatchObject({ outcome: 'wait', reason: 'input-occupied' });
   expect(f.writes).toEqual([branchBatch.line]);
   await advance(f.session.write('x', { humanInput: true }));
   await advance(f.session.snapshot());
