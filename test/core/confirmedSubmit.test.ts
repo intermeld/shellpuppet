@@ -318,6 +318,7 @@ it.each(['restored viewer draft', 'transcript copy'])('omits an idle flag for a 
   const daemon = Object.create(Daemon.prototype) as Daemon;
   Object.assign(daemon, { manager: { list: () => [f.session.summary()], get: () => f.session },
     reload: { state: { schedules: { read: () => [] } } }, nudges: { tick() {} }, promptGraceTimers: new Map(), promptStates: new Map(),
+    widerReads: new Map(), promptGeometryGrace: new Map(), promptScans: new Map(), promptObservedCols: new WeakMap(),
     startingIds: new Set(), waitingReports: new Map(), options: {}, now: () => now, updateFeedSession() {} });
   await daemon['scanForPromptStalls']();
   expect(f.session.summary()).not.toHaveProperty('unsubmittedInput');
