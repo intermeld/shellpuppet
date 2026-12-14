@@ -68,7 +68,7 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   const sender = mailbox.claim('sender');
   const daemon = Object.create(Daemon.prototype) as Daemon;
   const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: messaging.nudgeIntervalMs ?? 1, perMinute: 20,
-    checkIdleMailDeadline: () => session.checkIdleMailDeadline(),
+    checkMailDeadline: () => session.checkMailDeadline(),
     held: (id, reason) => daemon['recordNudgeHold'](id, reason),
     deliver: (id, wrote) => daemon['deliverNudge'](id, wrote) });
   const audits: { action: string; meta: unknown }[] = [];
