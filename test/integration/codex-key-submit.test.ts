@@ -133,25 +133,25 @@ it('writes Enter in queue order with an empty input request behind it', async ()
   expect(f.writes.filter(w => w.data).map(w => w.data)).toEqual([line, '\r']);
 });
 
-it('writes and completes an in-window Enter while paste and confirmation timers are stopped', async () => {
+it('writes and completes an in-window Enter before paste or confirmation timers can fire', async () => {
   const f = await composer();
-  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const now = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
   await type();
   await session['renderer'].flush();
   const screen = vi.spyOn(session, 'getScreen');
   const viewport = vi.spyOn(session['renderer'], 'styledLines');
-  const completed = vi.fn();
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const enter = session.writeEnter().then(completed);
+  const enter = session.writeEnter();
   try {
-    await new Promise<void>(resolve => setImmediate(resolve));
+    // From this promise continuation, Node drains the queued write's promise
+    // jobs before the nextTick callback, and runs both before dispatching timers.
+    const beforeTimers = new Promise<void>(resolve => process.nextTick(resolve));
+    expect(await Promise.race([enter, beforeTimers])).toBe(warning);
     expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
-    expect(completed).toHaveBeenCalledWith(warning);
     expect(screen).not.toHaveBeenCalled();
     expect(viewport).not.toHaveBeenCalled();
   } finally {
-    await vi.runAllTimersAsync();
-    vi.useRealTimers();
+    clock.mockRestore();
     await enter;
   }
 });
