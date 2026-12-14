@@ -526,8 +526,9 @@ message whom, and a clock.
   Missing or out-of-order issuance records, or rolling back both sequence
   copies, can allow reuse.
 - After `m4294967295` the search continues at `m1`. It skips ids held by
-  mailbox history, pending reads, typed nudges, channel offers and parent
-  notice audit retries. A new held-mail summary reserves one message id.
+  mailbox history, pending reads, typed nudges, idle receipt holds and their
+  release callbacks, channel offers and parent notice audit retries. A new
+  held-mail summary reserves one message id.
   Coalescing updates that entry in place. If a callback evicts the entry,
   its id stays held until the update or withdrawal finishes publishing.
   If every id is held, the send returns HTTP 409 and can be retried after

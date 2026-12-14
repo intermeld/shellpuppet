@@ -23,7 +23,7 @@ function fixture() {
   const session = (id: string, parent?: string) => {
     const label = 'name-' + id;
     const s = { id, label, cwd: home, agent: 'generic', parent, parentRevision: 1,
-      pendingSchedule: () => undefined, deliverMailNudge: () => Promise.resolve(block === 'unknown-composer' ?
+      pendingSchedule: () => undefined, collectMailIds() {}, deliverMailNudge: () => Promise.resolve(block === 'unknown-composer' ?
         { outcome: 'unknown' } : { outcome: 'wait', reason: block }) };
     daemon['manager']['sessions'].set(id, s as unknown as Session);
     box.register({ kind: 'session', id, name: label });
@@ -74,7 +74,14 @@ it('sends one actionable parent notice at five minutes, even as waiting messages
 it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter to the %s until release', async route => {
   vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
-  const f = fixture(), pty = recordedSession();
+  const f = fixture();
+  const manager = f.daemon['manager'];
+  const pty = recordedSession('claude', undefined, { activeMailIds: manager['activeMailIds'] });
+  const deliveryIds = () => {
+    const ids = new Set<string>();
+    manager.collectMailIds(ids);
+    return ids;
+  };
   const parent = route === 'parent' ? f.session('parent') : undefined;
   const oldest = f.session('oldest'), newer = f.session('newer');
   const child = f.session(pty.session.id, parent);
@@ -99,6 +106,7 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
   };
   await scanAfter(30_000);
   expect(pty.session.pendingMailReason).toBe('unconfirmed-own-line');
+  expect.soft(deliveryIds()).toEqual(new Set([id]));
   const later = f.send(newer, child);
   const recipient = parent ?? oldest;
   await scanAfter(fiveMinutes - 1);
@@ -113,6 +121,10 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
   expect(f.decisions(child)).toMatchObject([{ recipient, ageMs: fiveMinutes, holdReason: 'unconfirmed-own-line',
     reason: parent ? 'live-parent' : 'oldest-sender' }]);
   expect(f.notices(newer)).toEqual([]);
+  const idsDuringWithdrawal: Set<string>[] = [];
+  f.box.on('state', event => {
+    if (event.id === notice!.id && event.state === 'withdrawn') idsDuringWithdrawal.push(deliveryIds());
+  });
   if (parent) {
     expect(f.notices(oldest)).toEqual([]);
     const req = { method: 'GET', headers: {} } as IncomingMessage;
@@ -130,6 +142,8 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
   ]);
   expect(f.box.waitingNudges(child, 'typed').map(m => m.id)).toEqual([later]);
   expect(pty.writes).toEqual([body, '\r']);
+  expect(idsDuringWithdrawal).toEqual([new Set([id])]);
+  expect(deliveryIds()).toEqual(new Set());
 });
 
 it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to the %s and retires its batch', async route => {
