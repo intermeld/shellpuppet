@@ -75,6 +75,39 @@ async function deliver(cols: number, batch: { line: string; ids: string[] }, pie
 }
 
 const reviewed = buildNudgeBatch([message('m901', 'synthetic-review-sender')]);
+const branchWidth = 112;
+// Same word lengths and separator as the observed line, with a synthetic sender and ID.
+const branchBatch = buildNudgeBatch([message('m9001', 'fixture-claude-wrap-reviewer-01')]);
+const branchRows = wordRows(branchBatch.line, branchWidth);
+
+function branchDraft(caret: 'visible' | 'painted' | 'hidden' | 'inside', pieces = branchRows) {
+  const grey = '\x1b[38;2;136;136;136m';
+  const title = ' Branched session (Branch) ';
+  const top = grey + '─'.repeat(branchWidth - title.length - 1) + '\x1b[0;2m' + title + '\x1b[0m' + grey + '─\x1b[0m';
+  const bottom = grey + '─'.repeat(branchWidth) + '\x1b[0m';
+  const editor = pieces.map((row, i) => ((i ? '  ' : '❯\u00a0') + row).padEnd(branchWidth)).join('');
+  const end = `\x1b[${pieces.length + 1};${pieces.at(-1)!.length + (caret === 'inside' ? 2 : 3)}H`;
+  const cursor = caret === 'painted' ? end + '\x1b[7m \x1b[0m\x1b[?25l\x1b[1;1H' :
+    end + (caret === 'hidden' ? '\x1b[?25l' : '\x1b[?25h');
+  return '\x1b[2J\x1b[H' + top + editor + bottom + '\r\n  Haiku 5.5 high ███████░░░ 66%\r\n' +
+    '  ⏵⏵ auto mode on · 7 background tasks' + cursor;
+}
+
+it.each(['visible', 'painted'] as const)('submits the 112-column titled idle editor at its %s end caret', async caret => {
+  expect(branchRows.map(row => row.length)).toEqual([107, 5]);
+  expect(branchRows[1]).toBe('tool.');
+  const f = await station(branchWidth);
+  f.observed.write = data => {
+    if (data === branchBatch.line) f.bytes(branchDraft(caret));
+    if (data === '\r') f.readInbox(branchBatch.ids);
+  };
+  const scan = () => advance(f.session.deliverMailNudge(branchBatch, () => f.session.lastChangeAt() + 2000));
+  const result = await scan();
+  expect(f.writes).toEqual([branchBatch.line, '\r']);
+  expect(result).toMatchObject({ outcome: 'sent', ids: branchBatch.ids, queued: false });
+  expect((await scan()).outcome).toBe('wait');
+  expect(f.writes).toEqual([branchBatch.line, '\r']);
+});
 
 it('waits for an inbox read when another identical wrapped prompt scrolls into view', async () => {
   const cols = 80;
