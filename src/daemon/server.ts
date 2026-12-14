@@ -3396,10 +3396,12 @@ export class Daemon {
       this.audit.record('daemon', action, id, { messageIds, count: messageIds.length, ...(queued && { queued }), ...(reason && { reason }) });
     let result;
     try {
-      result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued) => {
+      result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued, readDuringPaste) => {
         if (!live()) return;
-        this.mailbox.markNudged(confirmed);
-        record('nudge', confirmed, queued);
+        const nudged = this.mailbox.markNudged(confirmed);
+        // A marking read during the paste already settled the message before Enter.
+        const delivered = readDuringPaste ? confirmed.filter(id => !readDuringPaste.has(id) || nudged.includes(id)) : confirmed;
+        if (delivered.length) record('nudge', delivered, queued);
         if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
       }, () => this.reload?.state.messaging.nudgeWhenBusy !== 'hold', (messageIds, typedChars) => {
         if (live()) this.audit.record('daemon', 'nudge-aborted', id, { reason: 'cleanup-timeout',

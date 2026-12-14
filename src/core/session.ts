@@ -105,6 +105,8 @@ interface MailAttempt extends MailNudge {
   receiptOnly?: boolean;
   /** The bounded wait for a readable editor expired before a submit key was sent. */
   cleanupTimedOut?: boolean;
+  /** The recipient saw these IDs while the first submit was still pending. */
+  readDuringPaste?: Set<string>;
   lastKey?: { output: number; draftSeen: boolean; exact?: boolean; retried: boolean; repaintUntil?: number; receiptBefore?: boolean;
     idleTurn?: { prompt?: string; receiptUntil: number; interrupted?: true; running?: boolean };
     busyEnter?: { settleUntil: number; transcript: QueueTranscript } };
@@ -141,7 +143,8 @@ function mailReceiptDeadline(attempt: MailAttempt): number {
 }
 
 type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string; acceptedChars?: number } | { outcome: 'done' } |
-  { outcome: 'sent' | 'unconfirmed'; ids: string[]; queued: boolean };
+  { outcome: 'sent'; ids: string[]; queued: boolean; readDuringPaste?: ReadonlySet<string> } |
+  { outcome: 'unconfirmed'; ids: string[]; queued: boolean };
 
 export class MailNudgeWriteError extends Error {
   constructor(readonly typedChars: number, cause: unknown) {
@@ -979,7 +982,7 @@ export class Session implements WaitTarget {
   /** A TUI can restore a submitted line when its turn ends. Only the last untouched body is ours. */
   private lastMail?: MailAttempt;
   /** An observed inbox read survives editor cleanup until the serial delivery callback runs. */
-  private inboxReceipt?: { attempt: MailAttempt; ids: Set<string> };
+  private inboxReceipt?: { attempt: MailAttempt; ids: Set<string>; readDuringPaste?: ReadonlySet<string> };
   private confirmedMailVersion = 0;
   /** Non-empty input from a person or nudge, excluding terminal reports. */
   private promptInputRevision = 0;
@@ -1762,10 +1765,15 @@ export class Session implements WaitTarget {
 
   /** Record the authenticated read. Return late IDs that a non-marking read should retire from nudge selection. */
   noteInboxRead(ids: readonly string[]): readonly string[] {
-    const attempt = this.unconfirmedNudge ?? this.idleMailHold?.attempt ?? this.expiredMail;
+    const attempt = this.unconfirmedNudge ?? this.idleMailHold?.attempt ?? this.expiredMail ?? this.lastMail;
     if (!attempt || !ids.length) return [];
     const returned = attempt.ids.filter(id => ids.includes(id));
     if (!returned.length) return [];
+    if (!attempt.lastKey && this.agentModule?.nudge?.idleMailEditor && attempt === this.lastMail && !attempt.cancelled) {
+      const read = attempt.readDuringPaste ??= new Set<string>();
+      for (const id of returned) read.add(id);
+      return [];
+    }
     const turn = attempt.lastKey?.idleTurn;
     const observing = turn && (!attempt.cancelled || firstIdleTurn(attempt));
     if (observing && !this.idleMailHold && attempt === this.unconfirmedNudge && firstIdleTurn(attempt) &&
@@ -1805,7 +1813,9 @@ export class Session implements WaitTarget {
     attempt.cancelled ??= {};
     if (attempt === this.unconfirmedNudge) this.unconfirmedNudge = undefined;
     if (attempt === this.expiredMail) this.expiredMail = undefined;
-    return { outcome: 'sent', ids: [...ids], queued: false };
+    const readDuringPaste = receipt.readDuringPaste && new Set([...receipt.readDuringPaste].filter(id => !ids.has(id)));
+    return { outcome: 'sent', ids: [...ids, ...(readDuringPaste ?? [])], queued: false,
+      ...(readDuringPaste?.size && { readDuringPaste }) };
   }
 
   get hasUnconfirmedMail(): boolean {
@@ -1894,7 +1904,7 @@ export class Session implements WaitTarget {
 
   /** A null batch only observes the previous submit. It cannot type a body or retry a key. */
   deliverMailNudge(batch: MailNudge | null, now: () => number, onWrite?: () => void,
-    onConfirmed?: (ids: string[], queued: boolean) => void, mayQueue = () => true,
+    onConfirmed?: (ids: string[], queued: boolean, readDuringPaste?: ReadonlySet<string>) => void, mayQueue = () => true,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
     const hadHold = !!this.idleMailHold;
     const held = this.checkIdleMailDeadline();
@@ -1942,7 +1952,7 @@ export class Session implements WaitTarget {
         }
       }
       if (result.outcome === 'sent') {
-        try { onConfirmed?.(result.ids, result.queued); }
+        try { onConfirmed?.(result.ids, result.queued, result.readDuringPaste); }
         finally { this.confirmedMailVersion++; }
       }
       if (result.outcome === 'wait' && result.reason === 'other-input-arrived') result.acceptedChars = input.acceptedChars;
@@ -2475,6 +2485,11 @@ export class Session implements WaitTarget {
       receiptBefore: attempt.queued ? before.receipt : undefined,
       idleTurn,
       busyEnter: before.transcript && { settleUntil: confirmUntil, transcript: before.transcript } };
+    if (idleTurn && !attempt.lastKey.retried && attempt.readDuringPaste) {
+      // Finish the proved paste once. The recipient already saw these IDs
+      // and a subsequent inbox request may no longer return them.
+      this.inboxReceipt = { attempt, ids: new Set(), readDuringPaste: attempt.readDuringPaste };
+    }
     attempt.report?.(attempt.lastKey.retried ? 'nudge-retried' : 'nudge-submitted', attempt.queued);
     onWrite?.();
     let exact = before.exact;
