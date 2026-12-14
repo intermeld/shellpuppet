@@ -698,6 +698,7 @@ export class Daemon {
   private readonly waitingReports = new Map<string, {
     serial: number; signature: string; decision?: VisibleDecision; cols: number; preview?: PermissionPreview; kind: PauseKind; since: number; originalTime: number;
     input: number; resize: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
+    decisionsByWidth: Map<number, string>;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
   private reload?: ConfigReload;
@@ -756,7 +757,9 @@ export class Daemon {
   private readonly dashboardLayouts = new WeakMap<WebSocket, {
     id: number; realId: number; order: number; eligible: boolean
   }>();
-  private readonly widerReads = new Map<string, { abort: AbortController; done: Promise<void>; isTemporary: () => boolean }>();
+  private readonly widerReads = new Map<string, {
+    abort: AbortController; done: Promise<void>; isTemporary: () => boolean; defersPrompt: () => boolean;
+  }>();
   /** Subscribers to the daemon-wide event stream (`/events`). */
   private readonly eventSockets = new Map<WebSocket, string | undefined>();
   /**
@@ -815,6 +818,7 @@ export class Daemon {
   private foreignOwnerReported: number | null = null;
   private promptScanTimer: NodeJS.Timeout | null = null;
   private readonly promptGraceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly promptGeometryGrace = new Map<string, { cols: number; until: number }>();
   private promptScanRunning = false;
   private stopPromise: Promise<void> | null = null;
   private readonly stopObservers = new Map<http.ServerResponse, number>();
@@ -942,7 +946,8 @@ export class Daemon {
         if (!recipient || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
           throw new MailboxError('unknown-name', 'The parent link ended.');
         }
-        if (child.noticeObservationPending) return 'screen-pending';
+        if (child.noticeObservationPending ||
+            ((e.kind === 'prompt' || e.kind === 'permission') && this.promptObservationDeferred(child))) return 'screen-pending';
         if (meta.phase !== 'handover' && e.kind === 'stalled') {
           if (this.stallReports.get(child.id)?.serial !== e.serial || child.getStalled()?.since !== this.stallReports.get(child.id)?.since) {
             this.notices.close(e.serial);
@@ -3228,6 +3233,7 @@ export class Daemon {
     }
     this.notices.end(id);
     this.clearPromptGraceCheck(id);
+    this.promptGeometryGrace.delete(id);
     this.promptStates.delete(id);
     this.waitingReports.delete(id);
     this.stallReports.delete(id);
@@ -4196,17 +4202,22 @@ export class Daemon {
         const target = { cols: Math.max(cols, original.cols), rows: Math.max(rows, original.rows) };
         const epoch = this.geometryEpoch.get(id) ?? 0;
         const announce = (): void => { if (!session.exited) this.announceGeometry(id, session); };
-        const isTemporary = () => (target.cols !== original.cols || target.rows !== original.rows) &&
-          session.cols === target.cols && session.rows === target.rows && (this.geometryEpoch.get(id) ?? 0) === epoch;
-        this.widerReads.set(id, { abort, done, isTemporary });
+        const changesSize = target.cols !== original.cols || target.rows !== original.rows;
+        const ownsGeometry = () => (this.geometryEpoch.get(id) ?? 0) === epoch;
+        let grew = false;
+        const defersPrompt = () => changesSize && ownsGeometry();
+        const isTemporary = () => defersPrompt() && session.cols === target.cols && session.rows === target.rows;
+        this.widerReads.set(id, { abort, done, isTemporary, defersPrompt });
         let payload: Record<string, unknown> | null = null;
         let restored = true;
         let readError: unknown;
         this.audit.record(actor, 'wider-read', id, { requested, original });
         try {
-          if (target.cols !== original.cols || target.rows !== original.rows) {
-            await session.resize(target.cols, target.rows, { temporarySignal: abort.signal });
-            announce();
+          if (changesSize) {
+            await session.resize(target.cols, target.rows, {
+              temporarySignal: abort.signal, shouldApply: ownsGeometry, onApplied: () => { grew = true; },
+            });
+            if (grew) announce();
           }
           const settled = await session.waitFor({ quiet: 250 }, {
             timeout,
@@ -4224,13 +4235,18 @@ export class Daemon {
           try {
             // Only a deliberate geometry act wins. A departing controller does
             // not choose a new size; keep the control state its departure left.
-            const mayRestore = (): boolean => (this.geometryEpoch.get(id) ?? 0) === epoch &&
+            const mayRestore = (): boolean => ownsGeometry() &&
               this.manager.get(id) === session && !session.isKilled &&
               !session.geometryHeld && !session.exited &&
               session.cols === target.cols && session.rows === target.rows;
-            restored = target.cols === original.cols && target.rows === original.rows
-              ? mayRestore()
-              : await session.resizeIfCurrent(original.cols, original.rows, mayRestore, announce);
+            const onRestore = (): void => {
+              // Reflow exposes the wide drawing until the program repaints.
+              if (!this.stopping && !session.exited) this.deferPromptGeometry(session);
+              announce();
+            };
+            restored = changesSize
+              ? await session.resizeIfCurrent(original.cols, original.rows, mayRestore, onRestore)
+              : mayRestore();
           } catch (error) {
             // node-pty can record the program's code before the exit event.
             if (error instanceof SessionProgramEndedError || readError === undefined) readError = error;
@@ -4238,6 +4254,7 @@ export class Daemon {
           } finally {
             res.off('close', onClose);
             this.widerReads.delete(id);
+            if (grew && !restored && !this.stopping && !session.exited) this.schedulePromptGraceCheck(id, 0);
             finish();
           }
         }
@@ -5284,7 +5301,8 @@ export class Daemon {
   private watchStalls(session: Session): void {
     const observe = (stalled: ReturnType<Session['getStalled']>) => {
       if (stalled && (session.exited || session.isKilled)) return;
-      if (stalled?.reason === 'server-lost') this.clearWaitingReport(session.id);
+      const coversPrompt = stalled?.reason === 'server-lost' && !this.promptObservationDeferred(session);
+      if (coversPrompt) this.clearWaitingReport(session.id);
       const old = this.stallReports.get(session.id);
       if (old?.since !== stalled?.since) {
         if (old) this.notices.close(old.serial);
@@ -5296,7 +5314,7 @@ export class Daemon {
           this.openNotice(session, serial, 'stalled', this.monotonic() - (session.stallAgeMs?.() ?? Math.max(0, this.now() - originalTime)), originalTime);
         }
       }
-      if (stalled?.reason === 'server-lost') {
+      if (coversPrompt) {
         // The covered dialog cannot be answered. End its old alert now so the
         // next scan cannot leave a waiting badge beside the stall notice.
         const held = this.promptStates.get(session.id);
@@ -5330,7 +5348,7 @@ export class Daemon {
     if (this.promptGraceTimers.has(id)) return;
     const timer = setTimeout(() => {
       this.promptGraceTimers.delete(id);
-      if (this.stopPromise !== null || !this.promptStates.has(id)) return;
+      if (this.stopPromise !== null || !this.manager.get(id)) return;
       if (this.promptScanRunning) {
         this.schedulePromptGraceCheck(id, 25);
         return;
@@ -5346,6 +5364,24 @@ export class Daemon {
     }, delayMs);
     timer.unref();
     this.promptGraceTimers.set(id, timer);
+  }
+
+  private deferPromptGeometry(session: Session): void {
+    this.promptGeometryGrace.set(session.id, { cols: session.cols, until: this.monotonic() + REPORT_REPAINT_GRACE_MS });
+    this.schedulePromptGraceCheck(session.id, REPORT_REPAINT_GRACE_MS);
+  }
+
+  private promptObservationDeferred(session: Session): boolean {
+    if (this.widerReads.get(session.id)?.defersPrompt()) return true;
+    const grace = this.promptGeometryGrace.get(session.id);
+    if (grace === undefined) return false;
+    const remaining = grace.until - this.monotonic();
+    if (remaining > 0) {
+      this.schedulePromptGraceCheck(session.id, remaining);
+      return true;
+    }
+    this.promptGeometryGrace.delete(session.id);
+    return false;
   }
 
   /**
@@ -5370,6 +5406,7 @@ export class Daemon {
       const session = this.manager.get(summary.id);
       if (session === undefined || session.exited) continue;
       if (this.startingIds.has(session.id)) continue;
+      if (this.promptObservationDeferred(session)) continue;
 
       let detected: DetectedPrompt | null;
       const report = this.waitingReports.get(session.id);
@@ -5379,6 +5416,7 @@ export class Daemon {
       try {
         let snapshot = await session.snapshot(true);
         if (session.exited || session.isKilled || this.manager.get(session.id) !== session) continue;
+        if (this.promptObservationDeferred(session)) continue;
         if (scheduled.has(session.id)) session.nudgeState(this.now());
         if (this.waitingReports.get(session.id) !== report ||
             (snapshot.promptFrame?.resizeRevision ?? resize) !== session.reportResizeRevision) {
@@ -5420,6 +5458,7 @@ export class Daemon {
   }
 
   private refreshWaitingReport(child: Session): void {
+    if (this.promptObservationDeferred(child)) return;
     const reconcile = () => {
       const input = child.reportInputRevision;
       const prompt = child.answerablePrompt(child.getScreen(false), undefined, undefined, false);
@@ -5449,15 +5488,17 @@ export class Daemon {
       session.onlyReportViewInput?.(old.input, input);
     const sameInput = old && (old.input === input || viewInput ||
       (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)));
-    const sameDecision = old?.decision && decision && (old.cols === cols
-      ? old.decision.exact === decision.exact
+    const previousAtWidth = old?.decisionsByWidth.get(cols);
+    const sameDecision = old?.decision && decision && (previousAtWidth !== undefined
+      ? previousAtWidth === decision.exact
       : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision));
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
       old.resize = resize;
       old.input = input;
-      // The next resize must use the evidence from the most recent repaint.
+      // Comparisons at new widths use the evidence from the most recent repaint.
       old.decision = decision;
+      old.decisionsByWidth.set(cols, decision.exact);
       old.signature = prompt.signature;
       old.preview = preview;
       old.missing = false;
@@ -5466,8 +5507,10 @@ export class Daemon {
       return old;
     }
     this.clearWaitingReport(session.id, 'episode-replaced');
+    const decisionsByWidth = new Map<number, string>();
+    if (decision) decisionsByWidth.set(cols, decision.exact);
     const report = { serial: ++this.serial, since: now, originalTime: this.now(), signature: prompt.signature, decision, cols, preview, kind,
-      input, resize, multipleOptions: prompt.options.length > 1, missing: false, carryUntil: 0 } as const;
+      input, resize, multipleOptions: prompt.options.length > 1, missing: false, carryUntil: 0, decisionsByWidth } as const;
     this.waitingReports.set(session.id, report);
     this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
     return report;
@@ -5493,6 +5536,7 @@ export class Daemon {
 
   private updatePromptState(session: Session, detected: DetectedPrompt | null, ruleRemoved = false, input = session.reportInputRevision,
     resize = session.reportResizeRevision, cols = session.cols): void {
+    if (this.promptObservationDeferred(session)) return;
     const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
     const previous = this.promptStates.get(session.id);
     if (ruleRemoved) this.clearWaitingReport(session.id);
@@ -6076,6 +6120,13 @@ export class Daemon {
     session: Session,
     options: { resync?: boolean; clientResize?: boolean; acceptedTakeId?: number } = {},
   ): void {
+    // Leave time for a viewer resize to bounce back to the open episode's
+    // grid before treating a different drawing as a new decision.
+    const previousCols = this.promptGeometryGrace.get(sessionId)?.cols ?? this.waitingReports.get(sessionId)?.cols;
+    if (options.resync !== false && previousCols !== undefined && previousCols !== session.cols &&
+        !this.widerReads.get(sessionId)?.defersPrompt()) {
+      this.deferPromptGeometry(session);
+    }
     for (const [ws, sync] of this.sessionSockets.get(sessionId) ?? []) {
       if (ws.readyState === ws.OPEN) {
         ws.send(JSON.stringify({ ...this.geometryFrame(session, ws),
