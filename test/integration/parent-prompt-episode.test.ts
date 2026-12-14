@@ -10,7 +10,7 @@ afterEach(async () => { await td?.stop(); });
 
 type Agent = 'claude' | 'opencode';
 
-async function start(agent: Agent, pty?: IPty) {
+async function start(agent: Agent, pty?: IPty, initiallyWaiting = true) {
   time = 1000;
   td = await startTestDaemon({ now: () => time, monotonicNow: () => time, promptScanIntervalMs: 300_000,
     messaging: { enabled: true, allow: ['parent-child'] } });
@@ -33,11 +33,11 @@ async function start(agent: Agent, pty?: IPty) {
     const list = await api(td.port, td.token, '/sessions?waitingOnly=true');
     return (list.body.sessions as { id: string; waitingMs: number }[]).find(row => row.id === id)?.waitingMs;
   };
-  await eventually(async () => { await scan(); return history().length === 1; });
+  if (initiallyWaiting) await eventually(async () => { await scan(); return history().length === 1; });
   return { id, session, scan, history, age };
 }
 
-async function startPermission(agent: Agent) {
+async function startPermission(agent: Agent, initiallyWaiting = true) {
   const original = ['inspect', 'sample.txt'];
   let output: (data: string) => void = () => {};
   const paint = (command: readonly string[] | null) => {
@@ -49,16 +49,79 @@ async function startPermission(agent: Agent) {
   };
   const pty = {
     pid: 99_999_999, cols: 80, rows: 24, process: 'synthetic', handleFlowControl: false,
-    onData: (fn: (data: string) => void) => { output = fn; queueMicrotask(() => paint(original)); return { dispose() {} }; },
+    onData: (fn: (data: string) => void) => {
+      output = fn;
+      queueMicrotask(() => initiallyWaiting ? paint(original) : output('Ready'));
+      return { dispose() {} };
+    },
     onExit: () => ({ dispose() {} }),
     resize(cols: number, rows: number) { Object.assign(this, { cols, rows }); },
     write() {}, clear() {}, kill() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const child = await start(agent, pty);
+  const child = await start(agent, pty, initiallyWaiting);
   const wider = () => api(td.port, td.token, `/sessions/${child.id}/snapshot?wider=200x24&widerTimeout=500`);
   const grid = (cols: number) => eventually(() => child.session.cols === cols, 5000, 10, `grid width ${cols}`);
   return { ...child, original, paint, wider, grid };
 }
+
+it('reports a new OpenCode permission within five seconds while wider reads continue', async () => {
+  const { session, original, paint, wider, grid, scan, history } = await startPermission('opencode', false);
+  const began = time;
+  expect(history()).toHaveLength(0);
+  for (let read = 0; read < 20; read++) {
+    const pending = wider();
+    await grid(200);
+    paint([original.join(' ')]);
+    expect(await pending).toMatchObject({ status: 200, body: { cols: 200, restored: true } });
+    expect(session.cols).toBe(80);
+    paint(original);
+    time += 850;
+    await scan();
+    if (time - began >= 5000) {
+      expect(history().map(m => [m.notice?.phase, m.withdrawalReason])).toEqual([['first', undefined]]);
+    } else expect(history()).toHaveLength(0);
+  }
+  time += 1000;
+  await scan();
+  expect(history().map(m => [m.notice?.phase, m.withdrawalReason])).toEqual([['first', undefined]]);
+});
+
+it('scans after the read that crosses the deadline before letting the next read grow', async () => {
+  const { original, paint, wider, grid, scan, history } = await startPermission('opencode', false);
+  const pending = wider();
+  await grid(200);
+  paint([original.join(' ')]);
+  time += 5000;
+  await scan();
+  expect(history()).toHaveLength(0);
+  expect(await pending).toMatchObject({ status: 200, body: { restored: true } });
+  paint(original);
+
+  const next = wider();
+  await grid(200);
+  const observedBeforeGrowth = history().map(m => [m.notice?.phase, m.withdrawalReason]);
+  expect(await next).toMatchObject({ status: 200, body: { restored: true } });
+  expect(observedBeforeGrowth).toEqual([['first', undefined]]);
+});
+
+it('gives a wide drawing exposed by restore one settle window at the deadline', async () => {
+  const { original, paint, wider, grid, scan, history, age } = await startPermission('opencode');
+  const first = history()[0]!.notice!.episode;
+  const pending = wider();
+  await grid(200);
+  paint([original.join(' ')]);
+  time += 5000;
+  expect(await pending).toMatchObject({ status: 200, body: { restored: true } });
+  await scan();
+  expect(history().map(m => [m.notice?.phase, m.notice?.episode, m.withdrawalReason]))
+    .toEqual([['first', first, undefined]]);
+
+  paint(original);
+  await scan();
+  expect(history().map(m => [m.notice?.phase, m.notice?.episode, m.withdrawalReason]))
+    .toEqual([['first', first, undefined]]);
+  expect(await age()).toBe(5000);
+});
 
 it.each(['opencode', 'claude'] as const)('keeps one %s permission notice through ten wider reads', async agent => {
   const { session, original, paint, wider, grid, scan, history, age } = await startPermission(agent);
@@ -108,6 +171,27 @@ it('keeps one permission notice through a viewer bounce from 80 to 83 and back',
     await scan();
     expect(history().map(m => [m.notice?.phase, m.notice?.episode])).toEqual([['first', first]]);
     expect(await age()).toBe(1300);
+  } finally {
+    viewer.close();
+  }
+});
+
+it('counts external column changes towards the same prompt scan deadline', async () => {
+  const { id, original, paint, scan, history } = await startPermission('opencode', false);
+  const began = time;
+  const viewer = await connectWs(td.port, id, td.token);
+  try {
+    await viewer.waitForControl(frame => frame['type'] === 'geometry' && frame['cols'] === 80);
+    for (const cols of [83, 80, 83, 80, 83, 80]) {
+      const received = viewer.controls().length;
+      viewer.ws.send(JSON.stringify({ type: 'resize', cols, rows: 24, take: true }));
+      await eventually(() => viewer.controls().slice(received).some(frame => frame['type'] === 'geometry' && frame['cols'] === cols));
+      paint(original);
+      time += 900;
+      await scan();
+      expect(history()).toHaveLength(time - began >= 5000 ? 1 : 0);
+    }
+    expect(history()[0]!.notice?.phase).toBe('first');
   } finally {
     viewer.close();
   }

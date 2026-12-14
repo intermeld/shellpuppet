@@ -1480,6 +1480,7 @@ export class Session implements WaitTarget {
 
   // ------------------------------------------------------------- WaitTarget
   get noticeObservationPending(): boolean { return this.renderer.hasPendingWrites || this.stallScheduled !== null; }
+  get reportOutputRevision(): number { return this.outputVersion; }
 
   getScreen(observe = true): string {
     return this.renderer.snapshot(observe).screen;
