@@ -5,7 +5,7 @@ import { buildNudgeBatch } from '../../src/core/mailbox.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { MessageIds } from '../../src/daemon/messageIds.js';
-import { HomeIdentityError } from '../../src/daemon/paths.js';
+import { HomeIdentityError, HomeOwnershipError } from '../../src/daemon/paths.js';
 import * as audit from '../../src/daemon/sessionAudit.js';
 import { api, eventually, makeTempHome, readyMailbox, startTestDaemon, type TestDaemon } from './helpers.js';
 
@@ -138,6 +138,73 @@ it('bounds an early send without publishing it when the audit scan later finishe
     expect((await peer.outbox()).body.messages).toHaveLength(1);
   } finally { release(); scans.mockRestore(); await td.stop(); }
 });
+
+function scanGate() {
+  let enter!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  return { entered, release, hold() { enter(); return wait; } };
+}
+
+it('keeps a stopped daemon from publishing after its successor takes over during message id recovery', async () => {
+  const home = makeTempHome();
+  const options = { home, messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } };
+  const copies = ['message-sequence.json', 'message-sequence.backup.json'].map(name => join(home, name));
+  writeFileSync(join(home, 'audit.log.1'), '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
+  const first = scanGate(), second = scanGate();
+  const gates = [first, second];
+  const scan = audit.scanIdAudit;
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (fd, visit) => {
+    // Each daemon reaches the first rotation before either can scan another file.
+    if (visit !== 'session') await gates.shift()?.hold();
+    return scan(fd, visit);
+  });
+  const unhandled = vi.fn(), published = vi.fn();
+  process.on('unhandledRejection', unhandled);
+  const starting = startTestDaemon(options);
+  let successor: TestDaemon | undefined;
+  try {
+    // An awaited scan would otherwise deadlock start-up behind our own gate.
+    expect(await Promise.race([starting.then(() => 'started'), first.entered.then(() => 'scanning')])).toBe('started');
+    const original = await starting;
+    await first.entered;
+    const peer = await sender(original);
+    original.daemon['mailbox'].on('message', published);
+    const recovery = vi.spyOn(original.daemon['messageIds']!, 'recover');
+    // Shutdown can close the HTTP socket while the handler still awaits recovery.
+    const pending = peer.post('old owner').then(reply => reply.status, () => 'disconnected');
+    await eventually(() => recovery.mock.calls.length === 1);
+    expect(recovery.mock.settledResults[0]?.type).toBe('incomplete');
+    await original.daemon.stop({ restart: true });
+    expect(original.daemon['homeOwner']).toBeUndefined();
+    expect(copies.map(file => existsSync(file))).toEqual([false, false]);
+
+    successor = await startTestDaemon(options);
+    await second.entered;
+    // Keep the successor from repairing either copy until the old scan has settled.
+    first.release();
+    await eventually(() => recovery.mock.settledResults[0]?.type !== 'incomplete');
+    expect(recovery.mock.settledResults[0]).toMatchObject({ type: 'rejected', value: expect.any(HomeOwnershipError) as unknown });
+    expect([503, 'disconnected']).toContain(await pending);
+    expect(copies.map(file => existsSync(file))).toEqual([false, false]);
+
+    second.release();
+    const next = await sender(successor);
+    expect([await next.send('first'), await next.send('second')]).toEqual(['m74', 'm75']);
+    expect((await next.outbox()).body.messages).toMatchObject([{ id: 'm74' }, { id: 'm75' }]);
+    expect(copies.map(file => readFileSync(file, 'utf8'))).toEqual(['75', '75']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(published).not.toHaveBeenCalled();
+    expect(original.daemon['mailbox'].log()).toEqual([]);
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    first.release();
+    second.release();
+    scans.mockRestore();
+    process.off('unhandledRejection', unhandled);
+    await (successor ?? await starting).stop();
+  }
+}, 120_000);
 
 it('keeps a background home verification failure distinct on the first send', async () => {
   const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
