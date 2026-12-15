@@ -431,7 +431,7 @@ it('retries identical dimensions after one native automatic resize failure', asy
       drive: true, probeOnly: true, beforeNavigateScript: gridMode, timeoutMs: 60_000,
       probe: `!!${stream(id)}`,
       interact: async ({ evaluate }) => {
-        await eventually(async () => Number(await evaluate(`${stream(id)}.geometry.at(-1).refusedTakeId`)) === 1);
+        await eventually(async () => Number(await evaluate(`${stream(id)}.geometry.at(-1)?.refusedTakeId`)) === 1);
         expect(await evaluate(badge(id))).toBe('83×25 (following)');
         expect((await api(port, token, `/sessions/${id}/snapshot`)).body).toMatchObject({ cols: 83, rows: 25 });
         const first = await evaluate(`${stream(id)}.resizes[0]`) as { cols: number; rows: number; takeId: number };

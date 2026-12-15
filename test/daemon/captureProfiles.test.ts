@@ -30,8 +30,8 @@ function recordingLogger(): { logger: Logger; warnings: string[] } {
   const logger: Logger = {
     debug: () => undefined,
     info: () => undefined,
-    warn: (message) => warnings.push(message),
-    error: (message) => warnings.push(message),
+    warn: (message, meta) => warnings.push(message + JSON.stringify(meta ?? {})),
+    error: (message, meta) => warnings.push(message + JSON.stringify(meta ?? {})),
   };
   return { logger, warnings };
 }
@@ -76,6 +76,8 @@ describe('removeCaptureProfile', () => {
     await expect.poll(() => calls, { timeout: 5_000 }).toBe(3);
     await expect.poll(() => warnings.length, { timeout: 5_000 }).toBe(1);
     expect(warnings[0]).toContain('next daemon start');
+    expect(warnings[0]).not.toContain(dir);
+    expect(warnings[0]).not.toContain('EBUSY');
     expect(fs.existsSync(dir)).toBe(true);
   });
 });
