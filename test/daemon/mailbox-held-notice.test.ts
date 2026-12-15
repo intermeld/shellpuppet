@@ -149,7 +149,14 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
 it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to the %s and retires its batch', async route => {
   vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
-  const f = fixture(), pty = recordedSession('claude', { cols: 170, rows: 24 });
+  const f = fixture();
+  const manager = f.daemon['manager'];
+  const pty = recordedSession('claude', { cols: 170, rows: 24 }, { activeMailIds: manager['activeMailIds'] });
+  const deliveryIds = () => {
+    const ids = new Set<string>();
+    manager.collectMailIds(ids);
+    return ids;
+  };
   const parent = route === 'parent' ? f.session('parent') : undefined;
   const oldest = f.session('oldest');
   const child = f.session(pty.session.id, parent);
@@ -179,6 +186,7 @@ it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to 
     await f.tickNudges(Date.now());
   };
   await scanAfter(30_000);
+  expect(deliveryIds()).toEqual(new Set([id]));
   await scanAfter(fiveMinutes - 1);
   const notified = parent ?? oldest;
   expect(f.notices(notified)).toEqual([]);
@@ -190,7 +198,13 @@ it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to 
     reason: parent ? 'live-parent' : 'oldest-sender' }]);
 
   const later = f.send(oldest, child);
+  const idsDuringWithdrawal: Set<string>[] = [];
+  f.box.on('state', event => {
+    if (event.id === notice!.id && event.state === 'withdrawn') idsDuringWithdrawal.push(deliveryIds());
+  });
   await scanAfter(fiveMinutes);
+  expect(idsDuringWithdrawal).toEqual([new Set([id])]);
+  expect(deliveryIds()).toEqual(new Set());
   expect(f.box.waitingNudges(child, 'typed').map(m => m.id)).toEqual([later]);
   expect(f.box.log().find(m => m.id === id)?.state).toBe('waiting');
   expect(pty.session.nudgeState(Date.now(), undefined, true).reason).toBe('input-occupied');

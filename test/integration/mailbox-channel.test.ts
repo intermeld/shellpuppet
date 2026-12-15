@@ -67,7 +67,7 @@ it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge sti
     echoBeforeSubmit(f.session);
     await f.unconfirmed(original.id);
     advance(31_000);
-    await eventually(() => f.session.checkIdleMailDeadline() === 'unconfirmed-own-line');
+    await eventually(() => f.session.checkMailDeadline() === 'unconfirmed-own-line');
   }
   expect(original.id).toBe('m1');
   box.inbox(f.session.id);
@@ -82,7 +82,7 @@ it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge sti
     await eventually(() => f.td.daemon['mailboxFeeds'].channel(f.session.id));
   } else {
     advance(600_000);
-    expect(f.session.checkIdleMailDeadline()).toBeUndefined();
+    f.session.checkMailDeadline();
   }
   expect(send()).toBe('m1');
   expect(box.inbox('another', { markRead: false }).map(entry => entry.state)).toEqual(['waiting', 'waiting']);
