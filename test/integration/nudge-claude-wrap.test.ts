@@ -210,13 +210,18 @@ it('requires ink on the wrapped editor before retrying and accepts a repaint of 
 });
 
 const prMode = '  ⏵⏵ auto mode on · PR #27';
+const partialPr = '  ⏵⏵ auto mode on · PR #';
 
 describe.each(['idle', 'busy'])('%s Claude composer', phase => {
   for (const cols of [80, 112, 170]) {
-    it(`withholds the paste with a gap below the rule at ${cols} columns`, async () => {
+    it.each([
+      { kind: 'gap below the rule', footer: ['', model, prMode] },
+      { kind: 'truncated PR alone', footer: [partialPr] },
+      { kind: 'truncated PR below the model', footer: [model, partialPr] },
+    ])(`withholds the paste with a $kind at ${cols} columns`, async ({ footer }) => {
       const busy = phase === 'busy';
       const f = recordedSession('claude', { cols, rows: 24 });
-      f.bytes(frame(cols, [''], busy, [], ['', model, prMode]));
+      f.bytes(frame(cols, [''], busy, [], footer));
       await advance(f.session.snapshot());
       f.session.nudgeState(f.session.lastChangeAt());
       const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
@@ -255,6 +260,8 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
       { kind: 'missing model', partial: [prMode] },
       { kind: 'gap above the mode', partial: [model, '', prMode] },
       { kind: 'gap below the rule', partial: ['', model, prMode] },
+      { kind: 'truncated PR alone', partial: [partialPr] },
+      { kind: 'truncated PR below the model', partial: [model, partialPr] },
     ])(`withholds Enter with a $kind at ${cols} columns`, async ({ partial }) => {
       const busy = phase === 'busy';
       const batch = { ids: ['m1'], line: '[ShellPuppet] Message m1 is waiting.' };

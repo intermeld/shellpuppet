@@ -68,7 +68,7 @@ export interface ReadingNudgeRule {
    * painted below the composer could hold the input focus.
    */
   queueFooter?: (rows: readonly StyledLine[], contiguous: boolean) => boolean;
-  /** Optional footer check before typing into an empty idle composer. */
+  /** Check the idle footer before typing and before accepting an expected draft. */
   idleFooter?: (rows: readonly StyledLine[], contiguous: boolean) => boolean;
   /** A wrapped owned mailbox draft can displace this module's footer below the viewport. */
   clippedFooterOnWrappedDraft?: boolean;
@@ -406,6 +406,12 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     if (!framedByRules(lines, at, below, rule) || rule.queueFooter === undefined ||
       (!ownedDraftWithClippedFooter && !rule.queueFooter(footer, contiguous))) return 'busy';
   }
+  const clear = view.expectedDraft === undefined && rowClear(region.rows[0]!, rule, view.exactEmpty) &&
+    region.rows.slice(1).every(line => line.text.trim() === '');
+  if (!busy && rule.idleFooter && (clear || view.expectedDraft !== undefined)) {
+    const { rows: footer, contiguous } = footerBelow(lines, at + region.rows.length);
+    if (!rule.idleFooter(footer, contiguous)) return clear ? 'unknown' : 'draft';
+  }
   if (view.expectedDraft !== undefined) {
     // A rotating hint can spell the expected words, but it is never typed input
     // when the module proves that hint ink cannot be used for a person's draft.
@@ -421,8 +427,6 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     return !busy && view.suggestionBeforePaste != null &&
       rule.matchesPastedDraft?.(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
   }
-  const clear = rowClear(region.rows[0]!, rule, view.exactEmpty) &&
-    region.rows.slice(1).every(line => line.text.trim() === '');
   if (!clear && !busy && !view.exactEmpty && rule.suggestedPrompt && view.suggestionBeforePaste !== null) {
     const suggestion = rule.suggestedPrompt(region.rows, at, view);
     if (suggestion === 'unknown' && view.suggestionBeforePaste === undefined) return 'unknown';
@@ -433,9 +437,5 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   }
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';
-  if (clear && rule.idleFooter) {
-    const { rows: footer, contiguous } = footerBelow(lines, at + region.rows.length);
-    if (!rule.idleFooter(footer, contiguous)) return 'unknown';
-  }
   return clear ? 'ready' : 'draft';
 }
