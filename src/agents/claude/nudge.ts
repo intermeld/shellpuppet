@@ -1,5 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, footerBelow, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -107,15 +107,21 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
   return result;
 }
 
-function queueFooter(rows: readonly StyledLine[], view: NudgeView): boolean {
+function queueFooter(rows: readonly StyledLine[], contiguous: boolean): boolean {
   if (!rows.length || rows.length > 2 || !CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd())) return false;
   if (rows.length === 1) return true;
   const mode = rows[1]!.text.trimEnd();
-  if (STANDALONE_MODE_LINE.test(mode)) return true;
-  // Both callers skip blank rows. A PR or other extra item needs the model
-  // immediately above the mode line on the screen, even during a repaint.
-  const last = lastMatchingRow(view.rows, /\S/u);
-  return view.rows[last - 1] === rows[0]!.text && modeLine(mode);
+  // Extended items need the lower rule, model and mode on consecutive rows.
+  return STANDALONE_MODE_LINE.test(mode) || (contiguous && modeLine(mode));
+}
+
+/** A plain idle composer needs no footer, but an extended mode must be fully painted before paste. */
+function idleFooter(rows: readonly StyledLine[], contiguous: boolean): boolean {
+  if (queueFooter(rows, contiguous)) return true;
+  return !rows.some(row => {
+    const text = row.text.trimEnd();
+    return !STANDALONE_MODE_LINE.test(text) && modeLine(text);
+  });
 }
 
 function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT)) {
@@ -129,8 +135,8 @@ function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT
     styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
   const lower = styled[bottom];
   if (bottom <= first || !lower || lower.text !== view.rows[bottom] || !ruleInk(lower)) return;
-  const footer = styled.slice(bottom + 1).filter(row => row.text.trim() !== '');
-  if (footer.length && !queueFooter(footer, view)) {
+  const { rows: footer, contiguous } = footerBelow(styled, bottom);
+  if (footer.length && !queueFooter(footer, contiguous)) {
     // The idle mode line can stand alone, or show just the background task count.
     const status = footer.at(-1)!.text.trimEnd();
     if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
@@ -139,7 +145,7 @@ function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT
   if (titled) {
     // A title also appears in quoted output. Require the bottom frame to
     // meet its footer and the caret to be on one of its live input rows.
-    if (!footer.length || styled.slice(bottom + 1, bottom + 1 + footer.length).some(row => row.text.trim() === '') ||
+    if (!footer.length || !contiguous ||
       stringWidth(top.text) !== lower.text.length || styled.slice(first, bottom).some(row =>
         PLAIN_RULE.test(row.text) && ruleInk(row))) return;
     const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : view.cursor;
@@ -275,7 +281,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     // Under the lower rule Claude Code paints exactly its model line, ending in its
     // context bar and percentage, then at most one mode line in its own wording.
     // Anything else there, a panel or a choice, blocks a queued nudge.
-    queueFooter: rows => queueFooter(rows, view),
+    queueFooter, idleFooter,
     // The rule above the composer may carry the session's title in the same grey.
     ruleRows: [PLAIN_RULE, TITLED_RULE],
     ruleInk,

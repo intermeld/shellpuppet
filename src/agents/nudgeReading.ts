@@ -63,12 +63,13 @@ export interface ReadingNudgeRule {
   /** The module has already proved that this busy composer owns the live frame. */
   composerFramed?: boolean;
   /**
-   * The program's own footer below the composer's lower rule, judged as a whole:
-   * the non-blank rows in order. A queued nudge needs it to be exactly the
-   * program's footer: a panel or dialog painted below the composer could hold
-   * the input focus.
+   * Judge the non-blank rows below the lower rule as a whole. Contiguous
+   * rows start directly under the rule with no gaps. A panel or dialog
+   * painted below the composer could hold the input focus.
    */
-  queueFooter?: (rows: readonly StyledLine[]) => boolean;
+  queueFooter?: (rows: readonly StyledLine[], contiguous: boolean) => boolean;
+  /** Optional footer check before typing into an empty idle composer. */
+  idleFooter?: (rows: readonly StyledLine[], contiguous: boolean) => boolean;
   /** A wrapped owned mailbox draft can displace this module's footer below the viewport. */
   clippedFooterOnWrappedDraft?: boolean;
 }
@@ -360,6 +361,13 @@ function framedByRules(lines: readonly StyledLine[], at: number, below: number, 
   return isRule(lines[at - 1]) && isRule(lines[below]);
 }
 
+/** Ignore trailing blank rows, but record any gap before or within the footer. */
+export function footerBelow(lines: readonly StyledLine[], lowerRule: number) {
+  const physical = lines.slice(lowerRule + 1);
+  const rows = physical.filter(row => row.text.trim() !== '');
+  return { rows, contiguous: rows.every((row, i) => row === physical[i]) };
+}
+
 export function readingReadiness(view: NudgeView, reading: AgentSignature, rule: ReadingNudgeRule): NudgeReadiness {
   const composer = pattern(reading.composer.text);
   if (composer === null) return 'unknown';
@@ -388,7 +396,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   }
   if (busy && rule.composerFramed !== true) {
     const below = at + region.rows.length;
-    const footer = lines.slice(below + 1).filter((line) => line.text.trim() !== '');
+    const { rows: footer, contiguous } = footerBelow(lines, below);
     // A wrapped input can push the model footer below the viewport. The
     // original empty frame was already checked before typing; accept only our
     // complete draft between the same rules when no replacement panel appears.
@@ -396,7 +404,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
       view.expectedDraft !== undefined &&
       region.rows.length > 1 && footer.length === 0;
     if (!framedByRules(lines, at, below, rule) || rule.queueFooter === undefined ||
-      (!ownedDraftWithClippedFooter && !rule.queueFooter(footer))) return 'busy';
+      (!ownedDraftWithClippedFooter && !rule.queueFooter(footer, contiguous))) return 'busy';
   }
   if (view.expectedDraft !== undefined) {
     // A rotating hint can spell the expected words, but it is never typed input
@@ -425,5 +433,9 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
   }
   // A draft during a running turn waits: the person may be typing a reply.
   if (busy) return clear ? 'queue' : 'busy';
+  if (clear && rule.idleFooter) {
+    const { rows: footer, contiguous } = footerBelow(lines, at + region.rows.length);
+    if (!rule.idleFooter(footer, contiguous)) return 'unknown';
+  }
   return clear ? 'ready' : 'draft';
 }
