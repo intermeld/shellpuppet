@@ -278,4 +278,66 @@ describe('the viewer page in a browser', () => {
       } finally { intercepted.mockRestore(); }
     },
   );
+
+  it('releases the cover observer after proof and pane disposal', async context => {
+    if (browser === null) { context.skip(); return; }
+    const started = await api(td.port, td.token, '/sessions', { body: {
+      command: process.execPath,
+      args: ['-e', "process.stdout.write('PROOF LIFETIME\\n'); setInterval(() => {}, 500)"],
+      shell: false, cols: 80, rows: 24, hold: true,
+    } });
+    expect(started.status).toBe(200);
+    const id = String(started.body['id']);
+    const ready = await api(td.port, td.token, `/sessions/${id}/wait?text=PROOF%20LIFETIME&timeout=30000`);
+    expect(ready.body['matched']).toBe(true);
+    const instrument = `(() => {
+      window.__coverDisconnects = 0;
+      const observe = MutationObserver.prototype.observe;
+      const disconnect = MutationObserver.prototype.disconnect;
+      MutationObserver.prototype.observe = function (target, options) {
+        if (target instanceof Element && target.style.zIndex === '2147483647') this.__coverProof = true;
+        return observe.call(this, target, options);
+      };
+      MutationObserver.prototype.disconnect = function () {
+        if (this.__coverProof) window.__coverDisconnects++;
+        return disconnect.call(this);
+      };
+      Object.defineProperty(window, 'ShellPuppetPane', { configurable: true, set(value) {
+        const create = value.create;
+        value.create = (config) => {
+          const pane = create(config);
+          window.__capturePane = pane;
+          return pane;
+        };
+        Object.defineProperty(window, 'ShellPuppetPane', { value, configurable: true, writable: true });
+      } });
+    })()`;
+    const capture = await captureViewer({ browser, viewerUrl: String(started.body['viewerUrl']),
+      width: 900, height: 600, hiddenRows: [0], timeoutMs: 45_000,
+      probeOnly: true, probe: '!!window.__capturePane', beforeNavigateScript: instrument,
+      interact: ({ evaluate }) => evaluate(`(() => {
+        const first = window.__shellpuppetCoverRows([0]);
+        const beforeProof = window.__coverDisconnects;
+        const proof = window.__shellpuppetCoveredRows();
+        const afterProof = window.__coverDisconnects;
+        const later = window.__shellpuppetCoveredRows();
+        window.__shellpuppetCoverRows([0]);
+        const beforeDisposal = window.__coverDisconnects;
+        window.__capturePane.destroy();
+        return { first, proof, later, beforeProof, afterProof, beforeDisposal,
+          afterDisposal: window.__coverDisconnects,
+          globalsGone: !window.__shellpuppetCoverRows && !window.__shellpuppetCoveredRows &&
+            !window.__shellpuppetReleaseCoverProof };
+      })()`),
+    });
+    const proof = capture.probe as { first: number[]; proof: { indices: number[]; invalidated: boolean };
+      later: { indices: number[]; invalidated: boolean }; beforeProof: number; afterProof: number;
+      beforeDisposal: number; afterDisposal: number; globalsGone: boolean };
+    expect(proof.first).toEqual([0]);
+    expect(proof.proof).toEqual({ indices: [0], invalidated: false });
+    expect.soft(proof.afterProof).toBe(proof.beforeProof + 1);
+    expect.soft(proof.later).toEqual({ indices: [], invalidated: true });
+    expect.soft(proof.afterDisposal).toBe(proof.beforeDisposal + 1);
+    expect(proof.globalsGone).toBe(true);
+  }, 90_000);
 });
