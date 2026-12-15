@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createAuditor } from '../../src/daemon/audit.js';
@@ -75,6 +76,30 @@ function addPeers(daemon: Fixture): void {
   daemon.mailbox.register({ kind: 'session', id: 's2', name: 'beta' });
 }
 
+const emptyStateProbe = `(() => {
+  const view = document.getElementById('messages-view');
+  const toggle = document.getElementById('messages-toggle');
+  const empty = document.getElementById('messages-empty');
+  if (view?.hidden && toggle) toggle.click();
+  const reply = {
+    assetsReady: window.__shellpuppetAssetsReady === true,
+    dashboardStarted: window.__shellpuppetDashboardStarted === true,
+    viewPresent: !!view, togglePresent: !!toggle, emptyPresent: !!empty,
+    viewVisible: !!view && !view.hidden,
+    emptyVisible: !!empty && !empty.hidden,
+    emptyTextMatches: empty?.textContent === 'No messages yet.',
+    paneCount: document.querySelectorAll('#panes .pane').length,
+    connected: document.getElementById('connection')?.textContent === 'Connected',
+    streamCount: window.__dashboardDiagnostics?.streams.length ?? 0,
+  };
+  const ready = reply.assetsReady && reply.dashboardStarted && reply.viewPresent &&
+    reply.togglePresent && reply.emptyPresent && reply.viewVisible &&
+    reply.emptyVisible && reply.emptyTextMatches;
+  if (ready) return reply;
+  window.__emptyStateProbeStart ??= performance.now();
+  return performance.now() - window.__emptyStateProbeStart >= 55_000 ? reply : null;
+})()`;
+
 describe('dashboard message access', () => {
   it('labels a member claim as outside in the Messages view', async (context) => {
     const browser = await findBrowser();
@@ -85,7 +110,7 @@ describe('dashboard message access', () => {
     daemon.mailbox.send(claim.claimId, 'beta', 'hello');
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
       drive: true, timeoutMs: 60_000,
-      probe: `(() => { if (document.getElementById('messages-view').hidden) document.getElementById('messages-toggle')?.click();
+      probe: `(() => { if (document.getElementById('messages-view')?.hidden) document.getElementById('messages-toggle')?.click();
         const row = document.querySelector('#messages-list button');
         const options = [...document.querySelectorAll('#messages-filter option')].map(item => item.textContent);
         return row?.textContent.includes('alpha (outside claim)') &&
@@ -255,6 +280,18 @@ describe('dashboard message access', () => {
 });
 
 describe('dashboard message presentation', () => {
+  it('waits while the dashboard DOM is incomplete', () => {
+    const document = { getElementById: () => null, querySelectorAll: () => [] };
+    const window = {};
+    let now = 0;
+    const page = { document, window, performance: { now: () => now } };
+    expect(runInNewContext(emptyStateProbe, page)).toBeNull();
+    now = 55_001;
+    expect(runInNewContext(emptyStateProbe, page)).toMatchObject({
+      assetsReady: false, dashboardStarted: false, viewPresent: false,
+      emptyPresent: false, paneCount: 0, connected: false, streamCount: 0,
+    });
+  });
   it('coalesces a burst of feed updates into a bounded number of history requests', async (context) => {
     const browser = await findBrowser();
     if (!browser) { context.skip(); return; }
@@ -401,7 +438,7 @@ describe('dashboard message presentation', () => {
         }
         const badge = document.querySelector('[data-session="s2"] .pane-message-count');
         if (!badge || badge.hidden || badge.textContent !== '1 message') return null;
-        if (document.getElementById('messages-view').hidden) badge.click();
+        if (document.getElementById('messages-view')?.hidden) badge.click();
         const row = document.querySelector('#messages-list button');
         if (!row) return null;
         if (!row.textContent.includes('nudged')) return null;
@@ -454,11 +491,15 @@ describe('dashboard message presentation', () => {
     const daemon = await fixture();
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 800, height: 600,
       drive: true, timeoutMs: 60_000,
-      probe: `(() => { if (document.getElementById('messages-view').hidden) document.getElementById('messages-toggle')?.click();
-        return !document.getElementById('messages-empty').hidden &&
-          document.getElementById('messages-empty').textContent === 'No messages yet.' || null; })()`,
+      probe: emptyStateProbe,
     });
-    expect(shot.probe).toBe(true);
+    const reply = shot.probe as Record<string, boolean | number>;
+    const conditions = ['assetsReady', 'dashboardStarted', 'viewPresent', 'togglePresent',
+      'emptyPresent', 'viewVisible', 'emptyVisible', 'emptyTextMatches'];
+    const falseConditions = conditions.filter((condition) => reply[condition] !== true);
+    expect(falseConditions, JSON.stringify({ probeReply: reply, falseConditions,
+      paneState: { count: reply['paneCount'], connected: reply['connected'],
+        streamCount: reply['streamCount'] } })).toEqual([]);
   }, 90_000);
 
   it('shows a plain off message', async (context) => {
@@ -467,7 +508,7 @@ describe('dashboard message presentation', () => {
     const daemon = await fixture(false);
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 800, height: 600,
       drive: true, timeoutMs: 60_000,
-      probe: `(() => { if (document.getElementById('messages-view').hidden) document.getElementById('messages-toggle')?.click();
+      probe: `(() => { if (document.getElementById('messages-view')?.hidden) document.getElementById('messages-toggle')?.click();
         const off = document.getElementById('messages-off');
         return off && !off.hidden && off.textContent.includes('Messaging is off.') &&
           off.querySelector('a')?.href.includes('configuration.md') || null; })()`,
