@@ -1250,6 +1250,29 @@ it.each([
   } finally { await renderer.dispose(); }
 });
 
+it.each([true, false])('reads a wrapped Grok question and only reflows a confirmed break on resize (clear = %s)', async clear => {
+  const f = fixture(), child = renderedChild(f, 'grok', 34), renderer = child['renderer'];
+  const question = 'Allow access to /project/release-notes.txt?';
+  const frame = ['  │', '\x1b[48;2;64;64;64m  │  > ' + question + '\x1b[0m', '  │  │ inspect sample',
+    '  │  a Apply', '  │', '  │  1 (●) Once', '  │  2 (○) Deny', '  │', '  1/2:select  │  a:Apply'].join('\r\n');
+  const draw = async (prefix: string) => {
+    await renderer.write(prefix + frame);
+    const prompt = child.answerablePrompt(child.getScreen());
+    expect(prompt).toMatchObject({ question, notice: { kind: 'permission' }, selectedOption: 0 });
+    f.daemon['updatePromptState'](child, prompt);
+  };
+  try {
+    await draw(clear ? '\x1b[2J\x1b[H' : '\x1b[H');
+    expect(renderer.promptRows()[2]?.wrapped).toBe(true);
+    expect(renderer.promptRows()[2]?.confirmedWrap === true).toBe(clear);
+    f.time(10000);
+    await child.resize(80, 24);
+    await draw('\x1b[2J\x1b[H');
+    expect(f.history().map(m => m.notice?.episode)).toEqual(clear ? [1] : [1, 2]);
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(clear ? 5000 : 0);
+  } finally { await renderer.dispose(); }
+});
+
 it('keeps a wrapped Grok clock outside the decision and the entire wrapped option inside it', async () => {
   const f = fixture(), child = renderedChild(f, 'grok', 34), renderer = child['renderer'];
   const frame = ['   ♦ Run filtered tests… 15s 36m13s ↓172k [↓][stop]', '  │', '  │  > Allow?', '  │  │ inspect sample',

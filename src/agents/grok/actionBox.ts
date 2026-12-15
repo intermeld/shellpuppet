@@ -77,6 +77,8 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
 
   // A physical wrap has box background right from column zero. A repainted
   // box row has its own margin and bar, even if xterm still calls it wrapped.
+  // This evidence lets us read the box after a cursor move. Episode comparison
+  // still requires confirmedWrap before joining rows across widths.
   const inkRow = (index: number): StyledLine | undefined => {
     const line = lines[index];
     if (typeof line !== 'string') return line;
@@ -87,7 +89,7 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
     let start = end;
     while (start > 0) {
       const line = inkRow(start);
-      if (!line?.confirmedWrap || boxBody(line) !== undefined || (line.text !== '' && line.spans.length === 0) ||
+      if (!line?.wrapped || boxBody(line) !== undefined || (line.text !== '' && line.spans.length === 0) ||
           line.spans.some(span => span.bg !== '#404040')) break;
       start--;
     }
