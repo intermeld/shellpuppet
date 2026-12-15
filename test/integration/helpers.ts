@@ -109,6 +109,12 @@ export async function startTestDaemon(
   };
 }
 
+/** Fixtures that seed the mailbox synchronously bypass HTTP send admission. */
+export async function readyMailbox(td: TestDaemon) {
+  await td.daemon['messageIds']!.recover();
+  return td.daemon['mailbox'];
+}
+
 /** Obtain real starter credentials from a private daemon running in another process. */
 export async function claimFixtureParent(port: number, token: string): Promise<Record<string, string>> {
   const result = await api(port, token, '/messages/claims', { body: { name: 'fixture-' + randomUUID().slice(0, 12) } });

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
@@ -6,8 +6,8 @@ import { NULL_LOGGER } from '../../src/core/types.js';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { MessageIds } from '../../src/daemon/messageIds.js';
 import { HomeIdentityError } from '../../src/daemon/paths.js';
-import { Daemon } from '../../src/daemon/server.js';
-import { api, makeTempHome, removeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
+import * as audit from '../../src/daemon/sessionAudit.js';
+import { api, eventually, makeTempHome, readyMailbox, startTestDaemon, type TestDaemon } from './helpers.js';
 
 async function sender(td: TestDaemon) {
   const claim = async (name: string) => {
@@ -101,15 +101,55 @@ it.each([
   } finally { await td.stop(); }
 }, 120_000);
 
-it('stops startup if message id recovery fails home verification', async () => {
-  const home = makeTempHome();
-  const daemon = new Daemon({ home, logger: NULL_LOGGER });
-  const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
-  const recover = vi.spyOn(MessageIds.prototype, 'recover').mockRejectedValueOnce(identity);
+it('finishes start-up before message id recovery and private file preparation', async () => {
+  const recover = vi.spyOn(MessageIds.prototype, 'recover');
+  const prepare = vi.spyOn(MessageIds.prototype, 'prepare');
+  const started = vi.fn();
+  const td = await startTestDaemon({ logger: { ...NULL_LOGGER, info(message) {
+    if (message === 'daemon started') started();
+  } } });
   try {
-    await expect(daemon.start()).rejects.toBe(identity);
-    expect(daemon['server'].listening).toBe(false);
-  } finally { recover.mockRestore(); await daemon.stop(); removeTempHome(home); }
+    await eventually(() => prepare.mock.calls.length > 0);
+    expect(started).toHaveBeenCalledBefore(recover);
+    expect(recover).toHaveBeenCalledBefore(prepare);
+  } finally { recover.mockRestore(); prepare.mockRestore(); await td.stop(); }
+});
+
+it('bounds an early send without publishing it when the audit scan later finishes', async () => {
+  const home = makeTempHome();
+  writeFileSync(join(home, 'audit.log.1'), '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const scan = audit.scanIdAudit;
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (fd, visit) => {
+    if (visit !== 'session') await gate;
+    return scan(fd, visit);
+  });
+  const td = await startTestDaemon({ home, messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  try {
+    const peer = await sender(td);
+    expect(await peer.post('too soon')).toEqual({
+      status: 503, body: { error: 'Message id recovery is pending. Retry the send.' },
+    });
+    expect(existsSync(join(home, 'message-sequence.json'))).toBe(false);
+    expect(existsSync(join(home, 'message-sequence.backup.json'))).toBe(false);
+    release();
+    expect(await peer.send('retry')).toBe('m74');
+    expect((await peer.outbox()).body.messages).toHaveLength(1);
+  } finally { release(); scans.mockRestore(); await td.stop(); }
+});
+
+it('keeps a background home verification failure distinct on the first send', async () => {
+  const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
+  const recover = vi.spyOn(MessageIds.prototype, 'recover').mockRejectedValue(identity);
+  const td = await startTestDaemon({ messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  try {
+    const peer = await sender(td);
+    expect(await peer.post('refused')).toEqual({ status: 500, body: { error: identity.message } });
+    expect((await peer.outbox()).body.messages).toEqual([]);
+    recover.mockRestore();
+    expect(await peer.send('after repair')).toBe('m1');
+  } finally { recover.mockRestore(); await td.stop(); }
 });
 
 it('recovers the post-wrap position from the daemon audit after both copies are lost', async () => {
@@ -136,7 +176,7 @@ it('wraps around retained history and pending parent audits while reads and nudg
       if (action === 'parent-notice') throw new Error('audit unavailable');
     } } });
   try {
-    const box = td.daemon['mailbox'];
+    const box = await readyMailbox(td);
     const sender = box.claim('sender').claimId;
     const reader = box.claim('reader').claimId;
     let temporary = box.claim('temporary').claimId;
@@ -200,7 +240,7 @@ it('reserves a held-mail notice in both copies before publication and skips it w
   const td = await startTestDaemon({ home, messageIdLimit: 3, now: () => now, monotonicNow: () => now,
     messaging: { enabled: true, allow: ['parent-child', { group: 'team', members: ['parent', 'temporary'] }] } });
   try {
-    const box = td.daemon['mailbox'];
+    const box = await readyMailbox(td);
     const parent = box.claim('parent');
     const headers = { 'x-shellpuppet-claim': parent.claimId, 'x-shellpuppet-claim-secret': parent.secret };
     const started = await api(td.port, td.token, '/sessions', { headers, body: {
@@ -241,7 +281,7 @@ it('holds a peer id until a woken waiter has returned its message', async () => 
   const td = await startTestDaemon({ messageIdLimit: 1,
     messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'first', 'second'] }] } });
   try {
-    const box = td.daemon['mailbox'];
+    const box = await readyMailbox(td);
     const sender = box.claim('sender').claimId;
     const first = box.claim('first').claimId;
     box.claim('second');

@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, readyMailbox, repoRoot, startTestDaemon } from './helpers.js';
 import { peers, station } from './acceptance-nudges.js';
 import { mailFixture } from './nudge-fixture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
@@ -87,7 +87,7 @@ it('keeps accepted content visible in owner History after switch-off', async con
       return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'fixture' });
     } });
   try {
-    const box = td.daemon['mailbox'];
+    const box = await readyMailbox(td);
     const alpha = box.claim('alpha'); box.claim('beta');
     box.send(alpha.claimId, 'beta', 'history entry');
     const accepted = td.daemon['reload']!.status.lastAccepted;

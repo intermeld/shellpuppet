@@ -9,7 +9,7 @@ import { createAuditor } from '../../src/daemon/audit.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import type { Mailbox } from '../../src/core/mailbox.js';
 import { captureDashboard } from './dashboardCapture.js';
-import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, readyMailbox, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 type Fixture = TestDaemon & { urls: string[]; mailbox: Mailbox };
@@ -26,7 +26,7 @@ async function fixture(enabled = true, members?: string[], previousMessage?: num
     ] },
     launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'mock' }); },
   });
-  const mailbox = (daemon.daemon as unknown as { mailbox: Mailbox }).mailbox;
+  const mailbox = await readyMailbox(daemon);
   // These cases seed message history directly to exercise its presentation.
   // Permission and reserved-name rules have their own focused tests.
   const seeded = mailbox as unknown as { reservedNames: Set<string>; policy: () => boolean };
