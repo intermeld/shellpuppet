@@ -38,7 +38,7 @@ async function startSession(cols = 83, rows = 25, agent?: string) {
 }
 
 const gridMode = `localStorage.setItem('shellpuppet.dashboard', JSON.stringify({ mode: 'grid' }))`;
-const stream = (id: string) => `window.__dashboardDiagnostics.streams.find(entry => entry.url.endsWith('/sessions/${id}/stream'))`;
+const stream = (id: string) => `window.__dashboardDiagnostics?.streams?.find(entry => entry.url.endsWith('/sessions/${id}/stream'))`;
 const badge = (id: string) => `document.querySelector('.pane[data-session="${id}"] .pane-size')?.textContent`;
 
 it('reloads a dashboard after its pane script fails to load once', async context => {

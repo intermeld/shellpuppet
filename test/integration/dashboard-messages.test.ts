@@ -307,7 +307,7 @@ describe('dashboard message presentation', () => {
         };
       })()`,
       probe: `(() => {
-        const feed = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events'));
+        const feed = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
         if (!feed || !feed.windowState || !window.__messageFetches) return null;
         if (!window.__burstAt) {
           window.__burstAt = Date.now();
@@ -332,7 +332,7 @@ describe('dashboard message presentation', () => {
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 800, height: 600,
       drive: true, timeoutMs: 60_000,
       probe: `(() => {
-        const feeds = window.__dashboardDiagnostics.streams.filter(s => s.url.endsWith('/dashboard/events'));
+        const feeds = window.__dashboardDiagnostics?.streams?.filter(s => s.url.endsWith('/dashboard/events')) || [];
         const feed = feeds.at(-1);
         if (!feed || !feed.windowState) return null;
         if (!feed.__injectedPeer) {
@@ -426,7 +426,7 @@ describe('dashboard message presentation', () => {
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
       drive: true, timeoutMs: 60_000,
       probe: `(() => {
-        const entry = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events'));
+        const entry = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
         const feed = entry?.socket;
         if (!feed || !entry.windowState || !document.querySelector('#messages-toggle')) return null;
         if (!window.__injectedPeers) {
@@ -444,13 +444,16 @@ describe('dashboard message presentation', () => {
         if (!row.textContent.includes('nudged')) return null;
         row.click();
         const detail = document.getElementById('messages-detail');
+        if (!detail) return null;
         if (!detail.textContent.includes('\\\\u001b[31m')) return null;
         const text = detail.textContent;
         const html = detail.querySelector('img,script,a')?.tagName || null;
         const ran = window.__messageRan || 0;
-        const filter = document.getElementById('messages-filter').value;
-        document.getElementById('messages-filter').value = 'group:team';
-        document.getElementById('messages-filter').dispatchEvent(new Event('change'));
+        const selector = document.getElementById('messages-filter');
+        if (!selector) return null;
+        const filter = selector.value;
+        selector.value = 'group:team';
+        selector.dispatchEvent(new Event('change'));
         return JSON.stringify({ filter, groupCount: document.querySelectorAll('#messages-list button').length,
           count: document.querySelectorAll('#messages-list button').length,
           text, html, ran });
@@ -469,7 +472,7 @@ describe('dashboard message presentation', () => {
     const cleared = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
       drive: true, timeoutMs: 60_000,
       probe: `(() => {
-        const entry = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events'));
+        const entry = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
         if (!entry || !entry.windowState) return null;
         if (!window.__injectedPeers) {
           window.__injectedPeers = true;

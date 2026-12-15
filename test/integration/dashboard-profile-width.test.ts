@@ -56,7 +56,7 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
     const result = await captureDashboard({ browser, viewerUrl, width: 1280, height: 800, drive: true, probeOnly: true,
       timeoutMs: 60_000, beforeNavigateScript: `localStorage.setItem('shellpuppet.dashboard.recentFolders',
         JSON.stringify({ selected: [${JSON.stringify('root:0:' + folder)}] }));`,
-      probe: "document.getElementById('profile')?.value === 'plain' && !document.getElementById('start').disabled",
+    probe: "document.getElementById('profile')?.value === 'plain' && document.getElementById('start')?.disabled === false",
       interact: async ({ evaluate, send }) => {
         const choose = (name: string) => evaluate(`(() => {
           const profile = document.getElementById('profile');
@@ -134,7 +134,7 @@ it.for([
       const nativeFetch = window.fetch.bind(window);
       window.fetch = (url, options) => url === '/dashboard/profiles'
         ? Promise.resolve(Response.json({ profiles: ${JSON.stringify(profiles)} })) : nativeFetch(url, options);`,
-    probe: "document.getElementById('profile')?.value === 'purpose' && !document.getElementById('start').disabled",
+    probe: "document.getElementById('profile')?.value === 'purpose' && document.getElementById('start')?.disabled === false",
     interact: async ({ send, evaluate }) => {
       const press = async (key: string, windowsVirtualKeyCode: number) => {
         for (const type of ['rawKeyDown', 'keyUp']) {
@@ -186,7 +186,7 @@ it('fits two panes at 256 CSS pixels and the Shortcut chord at 120 CSS pixels', 
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
   const result = await captureHeader(browser, { width: 256,
-    probe: "!document.getElementById('watch-only')?.hidden && !document.getElementById('designated-window').disabled",
+    probe: "document.getElementById('watch-only')?.hidden === false && document.getElementById('designated-window')?.disabled === false",
     interact: async ({ send, evaluate }) => {
       const modes = await evaluate(`(() => {
         const diagnostics = window.__dashboardDiagnostics;
@@ -226,7 +226,7 @@ it('wraps the ShellPuppet heading inside a 100 CSS pixel viewport', async contex
   if (!browser) { context.skip(); return; }
   const font = readFileSync(new URL('../fixtures/floor-metrics.ttf', import.meta.url)).toString('base64');
   const result = await captureHeader(browser, { width: 100,
-    probe: "document.getElementById('watch-only')?.hidden === false && !document.getElementById('designated-window').disabled",
+    probe: "document.getElementById('watch-only')?.hidden === false && document.getElementById('designated-window')?.disabled === false",
     interact: ({ evaluate }) => evaluate(`(async () => {
       function sample() {
         const heading = document.querySelector('header h1');

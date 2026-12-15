@@ -284,7 +284,7 @@ for (const autoFit of [true, false]) it(`fits equal grids after the font loads w
   const sessions = [await start(), await start()];
   await captureDashboard({ browser, viewerUrl: await open(), width: 1800, height: 700,
     drive: true, probeOnly: true, setupTimeoutMs: 45_000, timeoutMs: 120_000, beforeNavigateScript: fontInstrument,
-    probe: 'window.__clients?.size === 2 && __dashboardDiagnostics.streams.filter(s => s.geometry.at(-1)?.control === "yours").length === 2',
+    probe: 'window.__clients?.size === 2 && window.__dashboardDiagnostics?.streams?.filter(s => s.geometry.at(-1)?.control === "yours").length === 2',
     interact: async ({ evaluate }) => {
       if (!autoFit) await evaluate("document.getElementById('auto-fit').click()");
       // Initial fits can be acknowledged at different sizes. Give both panes

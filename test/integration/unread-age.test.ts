@@ -158,15 +158,18 @@ describe('owner unread-by-age view', () => {
         drive: true, timeoutMs: 60_000,
         probe: `(() => {
           const view = document.getElementById('messages-view');
-          if (view.hidden) document.getElementById('messages-toggle')?.click();
+          const toggle = document.getElementById('messages-toggle');
           const tab = document.getElementById('messages-unread-age');
-          if (tab.getAttribute('aria-pressed') !== 'true') tab.click();
           const list = document.getElementById('messages-list');
+          const detail = document.getElementById('messages-detail');
+          const filter = document.getElementById('messages-filter-wrap');
+          if (!view || !toggle || !tab || !list || !detail || !filter) return null;
+          if (view.hidden) toggle.click();
+          if (tab.getAttribute('aria-pressed') !== 'true') tab.click();
           const row = list.querySelector('.unread-age-row');
           if (!row || !row.textContent.includes(${JSON.stringify(sent.id)})) return null;
           return JSON.stringify({ row: row.textContent, list: list.textContent,
-            detailHidden: document.getElementById('messages-detail').hidden,
-            filterHidden: document.getElementById('messages-filter-wrap').hidden });
+            detailHidden: detail.hidden, filterHidden: filter.hidden });
         })()`,
       });
       const observed = JSON.parse(String(shot.probe)) as { row: string; list: string;

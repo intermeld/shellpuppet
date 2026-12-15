@@ -121,7 +121,7 @@ it.skipIf(!browser)('delivers default mouse clicks above column 95 in viewer and
         probe: `(async () => {
           const point = () => {
             const term = window.mouseTerm;
-            if (!term || term.cols !== 120 || term.modes.mouseTrackingMode === 'none' ||
+            if (!term?.element || term.cols !== 120 || term.modes.mouseTrackingMode === 'none' ||
                 document.fonts.status !== 'loaded' ||
                 !term.element.querySelector('.xterm-rows')?.textContent.includes('READY')) return null;
             const screen = term.element.querySelector('.xterm-screen');
