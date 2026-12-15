@@ -470,7 +470,7 @@ describe('live refusal regressions', () => {
       expect(state).toBeDefined();
       await session.write('x');
       await draw(changed);
-      await settleStall();
+      await settleWithCheck();
       expect(session.getStalled()).toBeUndefined();
       expect(transitions).toEqual([state, undefined]);
     });
@@ -623,7 +623,7 @@ describe('live refusal regressions', () => {
     await draw(refusal);
     await session.write('x');
     await draw(refusal.replace('⎘ copy', '⎘ copied'));
-    await settleStall();
+    await settleWithCheck();
     expect(session.getStalled()).toBeUndefined();
     expect(transitions).toEqual([]);
   });

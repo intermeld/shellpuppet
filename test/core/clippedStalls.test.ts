@@ -3,7 +3,7 @@ import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
-import { detectStall, signatureFor } from '../../src/core/reasoning.js';
+import { detectStall, signatureFor, STALL_SETTLE_MS } from '../../src/core/reasoning.js';
 import type { StallState } from '../../src/core/types.js';
 import { advance, settleStall, settleWithCheck, STALL_CHECK_MS, useStallClock } from './stallClock.js';
 
@@ -110,7 +110,7 @@ for (const end of ['refusal replaced', 'new footer', 'busy', 'prompt', 'new tran
       await advance(100);
       expect(session.getStalled()).toBe(state);
     } else if (end !== 'white suggestion' && end !== 'missing error row') expect(session.getStalled()).toBeUndefined();
-    await settleStall();
+    await settleWithCheck();
     expect(session.getStalled()).toBeUndefined();
     expect(transitions).toEqual([state, undefined]);
     if (end === 'input') {
@@ -135,10 +135,14 @@ it('does not discover a new notice with the long user-turn boundary outside the 
 it('does not finish settling a notice after its user-turn boundary is clipped', async () => {
   const { session, transitions, draw } = make();
   await draw(refusal);
-  await advance(400);
+  const beforeClipMs = 400;
+  await advance(beforeClipMs);
   await session.resize(80, 24);
   const row = (await session.viewportLines()).findIndex(line => line.includes('╹')) + 1;
   await draw(edge(row));
+  // At the original deadline the clipped frame could be mistaken for a new
+  // candidate. Allow time for that second candidate to settle too.
+  await advance(STALL_SETTLE_MS - beforeClipMs);
   await settleWithCheck();
   expect(session.getStalled()).toBeUndefined();
   expect(transitions).toEqual([]);
