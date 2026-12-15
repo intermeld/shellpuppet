@@ -61,7 +61,8 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
       targetId: 'fresh-' + created, sessionId: params.targetId, loaderId: 'viewer',
       result: { value: method === 'Runtime.evaluate' && params.expression?.includes('querySelectorAll') ? []
         : method === 'Runtime.evaluate' && params.expression?.includes('__shellpuppetCoverRows') ? [0]
-          : method === 'Runtime.evaluate' && params.expression?.includes('__shellpuppetCoveredRows') ? [0] : true },
+          : method === 'Runtime.evaluate' && params.expression?.includes('__shellpuppetCoveredRows')
+            ? { indices: [0], invalidated: false } : true },
     } })), delay);
   }
 } }));
@@ -251,7 +252,19 @@ it('withholds the PNG if the covers disappear before it is returned', async () =
   replyOverride = (method, expression) => method === 'Page.captureScreenshot'
     ? { result: { data: Buffer.alloc(24).toString('base64') } }
     : method === 'Runtime.evaluate' && expression?.includes('__shellpuppetCoveredRows')
-      ? { result: { result: { value: [] } } } : undefined;
+      ? { result: { result: { value: { indices: [], invalidated: true } } } } : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await capture).toContain('capture stage=cover hidden rows');
+  expect(commands).toContain('Page.captureScreenshot');
+});
+
+it('withholds the PNG when the post-capture proof omits its invalidation flag', async () => {
+  replyOverride = (method, expression) => method === 'Page.captureScreenshot'
+    ? { result: { data: Buffer.alloc(24).toString('base64') } }
+    : method === 'Runtime.evaluate' && expression?.includes('__shellpuppetCoveredRows')
+      ? { result: { result: { value: { indices: [0] } } } } : undefined;
   const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
     hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
   await vi.advanceTimersByTimeAsync(999);

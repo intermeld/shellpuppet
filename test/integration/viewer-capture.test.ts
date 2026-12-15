@@ -17,8 +17,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { captureViewer } from '../../src/daemon/screenshot.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DevTools, captureViewer } from '../../src/daemon/screenshot.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
@@ -213,4 +213,69 @@ describe('the viewer page in a browser', () => {
     expect(bad.status).toBe(400);
     expect(String(bad.body['error'])).toContain('between 200 and 4000');
   });
+
+  it.for(['detach', 'hide', 'move'] as const)(
+    'withholds pixels after a cover is changed and restored during capture: %s',
+    { timeout: 90_000 }, async (change, context) => {
+      if (browser === null) { context.skip(); return; }
+      const started = await api(td.port, td.token, '/sessions', { body: {
+        command: process.execPath,
+        args: ['-e', "process.stdout.write('COVER PROOF\\n'); setInterval(() => {}, 500)"],
+        shell: false, cols: 80, rows: 24, hold: true,
+      } });
+      expect(started.status).toBe(200);
+      const id = String(started.body['id']);
+      const ready = await api(td.port, td.token, `/sessions/${id}/wait?text=COVER%20PROOF&timeout=30000`);
+      expect(ready.body['matched']).toBe(true);
+
+      const mutation = `(() => {
+        const cover = document.body.querySelector('div[style*="2147483647"]');
+        if (!cover) return false;
+        if (${JSON.stringify(change)} === 'detach') {
+          const parent = cover.parentNode;
+          const next = cover.nextSibling;
+          cover.remove();
+          parent.insertBefore(cover, next);
+        } else if (${JSON.stringify(change)} === 'hide') {
+          const previous = cover.style.display;
+          cover.style.display = 'none';
+          cover.style.display = previous;
+        } else {
+          const previous = cover.style.top;
+          cover.style.top = '-1000px';
+          cover.style.top = previous;
+        }
+        return cover.isConnected;
+      })()`;
+      // The wrapper calls the original method with its capture client as `this`.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const originalSend = DevTools.prototype.send;
+      let changed = false;
+      const intercepted = vi.spyOn(DevTools.prototype, 'send').mockImplementation(
+        function <T>(this: DevTools, method: string, params: Record<string, unknown> = {},
+          sessionId?: string, deadline?: number): Promise<T> {
+          if (method !== 'Page.captureScreenshot') {
+            return originalSend.call(this, method, params, sessionId, deadline) as Promise<T>;
+          }
+          return (async () => {
+            // Hold the command reply while the page loses and regains coverage.
+            const shot = await originalSend.call(this, method, params, sessionId, deadline);
+            const reply = await originalSend.call(this, 'Runtime.evaluate',
+              { expression: mutation, returnByValue: true }, sessionId, deadline) as {
+              result?: { value?: unknown }; exceptionDetails?: unknown;
+            };
+            changed = reply.exceptionDetails === undefined && reply.result?.value === true;
+            return shot as T;
+          })();
+        },
+      );
+      try {
+        const outcome = await captureViewer({ browser, viewerUrl: String(started.body['viewerUrl']),
+          width: 900, height: 600, hiddenRows: [0], timeoutMs: 45_000 })
+          .then(() => 'pixels returned', (error: unknown) => String(error));
+        expect(changed).toBe(true);
+        expect(outcome).toContain('capture stage=cover hidden rows');
+      } finally { intercepted.mockRestore(); }
+    },
+  );
 });
