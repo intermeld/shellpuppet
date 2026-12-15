@@ -320,6 +320,32 @@ async function redeem(
   return { ...page, headers: { ...page.headers, 'set-cookie': first.headers['set-cookie'] } };
 }
 
+it('records input on a dashboard stream with its dashboard credential', async () => {
+  const daemon = await startDash();
+  const id = await startQuiet(daemon, 'dashboard-input');
+  const { grant } = await openDashboard(daemon);
+  const page = await redeem(daemon, grant);
+  expect(page.status).toBe(200);
+  const cookie = cookiePair(page.headers);
+  const proof = csrfMeta(page.body) ?? '';
+  const ws = await openSocket(daemon.port, `/sessions/${id}/stream`, cookie, proof);
+  try {
+    ws.send('dashboard-typed');
+    const auditPath = path.join(daemon.home, 'audit.log');
+    await eventually(() => fs.readFileSync(auditPath, 'utf8').split('\n').some(row => {
+      if (!row) return false;
+      const entry = JSON.parse(row) as { action: string; session?: string; credential?: string };
+      return entry.action === 'input' && entry.session === id;
+    }));
+    const inputs = fs.readFileSync(auditPath, 'utf8').split('\n').filter(Boolean)
+      .map(row => JSON.parse(row) as { action: string; session?: string; actor: string; credential?: string })
+      .filter(entry => entry.action === 'input' && entry.session === id);
+    expect(inputs).toEqual([expect.objectContaining({ actor: 'dashboard', credential: 'dashboard' })]);
+  } finally {
+    ws.close();
+  }
+});
+
 describe('an unauthenticated caller learns nothing and starts nothing', () => {
   it('serves an empty dashboard page and refuses the new calls', async () => {
     const daemon = await startDash({ dashboardFontSize: 17 });

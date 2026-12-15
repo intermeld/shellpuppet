@@ -635,6 +635,16 @@ daemon noticing a session has held a prompt unanswered; `grant-mint` is a
 viewer link being made, `grant-redeem` the page loading it, and `ws-connect`
 the stream itself opening: three events, kept apart in the log.)
 
+Every `input`, `key`, `report` and `resize` entry has a top-level `credential` field:
+`client` for an authenticated HTTP client or client-token socket, `viewer` for
+a viewer-grant socket, and `dashboard` for a dashboard-cookie socket. Scheduled
+input and typed mailbox nudge events use `daemon`. This field describes the
+credential accepted by the daemon, independently of the `actor` label. HTTP
+clients may supply an actor label such as `cli` or `mcp:<client>`, but the
+names `dashboard`, `viewer` and `daemon` are reserved, including case or
+surrounding-space variants, and rejected with HTTP 400. A viewer link grants a viewer credential; it does not prove that a person
+used it. Only the dashboard credential identifies input from the dashboard.
+
 Typed input stays private. Each typed input entry records its character count.
 A new client's authenticated `X-ShellPuppet-Submit` header adds only
 `submitMode`, the derived outcome and any fixed withholding reason. A written
