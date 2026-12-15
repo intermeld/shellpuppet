@@ -173,6 +173,41 @@ describe('what lies below a busy composer', () => {
     expect(claude.nudge!.readiness(claudeBusy([status, modes[1]!, '  Choose an option']))).toBe('busy');
   });
 
+  it.each([
+    '⏵⏵ auto mode on (shift+tab to cycle) · ← for agents',
+    '⏸ manual mode on · ? for shortcuts · ← for agents',
+    '⏸ manual mode on',
+    "⏵⏵ don't ask on (shift+tab to cycle)",
+    '-- INSERT -- ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents',
+    '⏵⏵ accept edits on · 1 shell · PR #123 · 2 teammates',
+    '⏸ plan mode on · 1 worktree · 2 background tasks · ↓ to manage',
+    '⏵⏵ bypass permissions on · 1 agent · PR #1 · esc to interrupt',
+    '← for agents · ? for shortcuts',
+    '? for shortcuts · PR #42',
+  ])('recognises Claude Code footer items in %s', mode => {
+    const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
+    expect(claude.nudge!.readiness(claudeBusy([status, '  ' + mode]))).toBe('queue');
+  });
+
+  it.each([
+    '  PR #42 · 1 shell',
+    '  ⏵⏵ select mode on · PR #42',
+    '  -- VISUAL -- ⏸ plan mode on (shift+tab to cycle)',
+    '  ⏵⏵ auto mode on · PR #42 Allow access',
+    '  ⏵⏵ auto mode on · PR #xyz',
+    '  ⏵⏵ auto mode on · PR #42 · 1. Continue',
+    '  ⏵⏵ auto mode on · PR #42 · 2 options',
+    '  ⏵⏵ auto mode on · Choose a branch · 1 shell',
+    '  ⏵⏵ auto mode on · PR #42 · ctrl+y to approve access',
+    '  ⏵⏵ auto mode on · PR #42 · git status',
+    '  ⏵⏵ auto mode on · PR #42 ·  · 1 shell',
+    '  ⏵⏵ auto mode on·PR #42',
+    '  ? for shortcuts · Select a task',
+  ])('blocks a queue when the Claude Code footer contains %s', row => {
+    const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
+    expect(claude.nudge!.readiness(claudeBusy([status, row]))).toBe('busy');
+  });
+
   it('never queues when a panel is painted below the composer', () => {
     expect(claude.nudge!.readiness(claudeBusy(panel))).toBe('busy');
     expect(muse.nudge!.readiness(museBusy(panel))).toBe('busy');

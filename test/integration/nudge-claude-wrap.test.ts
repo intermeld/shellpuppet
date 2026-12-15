@@ -38,12 +38,12 @@ function wordRows(line: string, cols: number): string[] {
   return [...rows, row];
 }
 
-function frame(cols: number, pieces: string[], busy = false, transcript: string[] = []) {
+function frame(cols: number, pieces: string[], busy = false, transcript: string[] = [], mode = '? for shortcuts') {
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   const editor = pieces.map((piece, i) => ((i ? '  ' : '❯\u00a0') + piece).padEnd(cols));
   const cursor = `\x1b[${transcript.length + 1 + Number(busy) + pieces.length};${3 + pieces.at(-1)!.length}H`;
   return '\x1b[2J\x1b[H' + transcript.map(row => row + '\r\n').join('') + (busy ? '✻ Thinking… (3s)\r\n' : '') + rule + editor.join('') + rule +
-    '\r\n  Haiku 4.5 ░░░░░░░░░░ 0%\r\n  ? for shortcuts' + cursor;
+    '\r\n  Haiku 4.5 ░░░░░░░░░░ 0%\r\n  ' + mode + cursor;
 }
 
 beforeEach(() => vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
@@ -208,6 +208,30 @@ it('requires ink on the wrapped editor before retrying and accepts a repaint of 
 });
 
 describe.each(['idle', 'busy'])('%s Claude composer', phase => {
+  for (const cols of [80, 112, 170]) {
+    it.each([
+      { mode: '⏵⏵ auto mode on · PR #42', update: false },
+      { mode: '⏵⏵ auto mode on · PR #42 · 2 shells', update: true },
+      { mode: '⏵⏵ auto mode on · 2 shells', update: true },
+    ])(`delivers at ${cols} columns with $mode (update $update)`, async ({ mode, update }) => {
+      const busy = phase === 'busy';
+      const f = recordedSession('claude', { cols, rows: 24 });
+      const above = busy ? ['✻ Thinking… (3s)'] : [];
+      if (update) above.push('✔ Update installed · Restart to update'.padStart(cols - 2));
+      const paint = (pieces: string[]) => f.bytes(frame(cols, pieces, false, above, mode));
+      paint(['']);
+      await advance(f.session.snapshot());
+      f.session.nudgeState(f.session.lastChangeAt());
+      f.observed.write = data => {
+        if (!busy && data === '\r') f.readInbox(reviewed.ids);
+        paint(data === '\r' ? [''] : wordRows(data, cols));
+      };
+      const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+      expect(f.writes).toEqual([reviewed.line, '\r']);
+      expect(result).toMatchObject({ outcome: 'sent', ids: reviewed.ids, queued: busy });
+    });
+  }
+
   const carets = ['missing', 'two', 'visible before end', 'visible on another row', 'painted end', 'visible end'] as const;
   it.each(carets)('checks the insertion point before the first Enter (%s)', async caret => {
     const busy = phase === 'busy';
