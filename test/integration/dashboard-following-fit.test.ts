@@ -172,7 +172,9 @@ it('registers a reconnecting layout and retries one stale layout refusal', async
     await driver.waitForControl(frame => frame.control === 'yours');
     await captureDashboard({ browser, viewerUrl: await open(), width: 1600, height: 1000,
       drive: true, probeOnly: true, beforeNavigateScript: `${gridMode};${captureWire}`, timeoutMs: 60_000,
-      probe: `!!${stream(id)}`,
+      // The empty profile list reveals a hint that can wrap the header. Let
+      // the first socket register the resulting pane size before reconnecting.
+      probe: `!!${stream(id)} && document.getElementById('watch-only')?.hidden === false`,
       interact: async ({ evaluate, send }) => {
         await eventually(async () => await evaluate(badge(id)) === '83×25 (following)');
         const firstLayout = `window.__fitWire.filter(frame => frame.index === 1 &&
