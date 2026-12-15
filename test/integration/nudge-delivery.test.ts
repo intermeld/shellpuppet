@@ -82,9 +82,11 @@ describe('fixed message nudges through a real terminal', () => {
       expect(reports).toBeGreaterThan(12);
       expect(fs.readFileSync(input, 'utf8')).toContain(`${line}\r`);
       const audit = fs.readFileSync(auditLogPath(home), 'utf8').split('\n').filter(Boolean)
-        .map(row => JSON.parse(row) as { action: string; actor: string; session?: string });
+        .map(row => JSON.parse(row) as { action: string; actor: string; session?: string; credential?: string });
       expect(audit.some(entry => entry.session === id && entry.action === 'report' && entry.actor === 'client')).toBe(true);
       expect(audit.some(entry => entry.session === id && entry.action === 'input' && entry.actor === 'client')).toBe(false);
+      expect(audit.some(entry => entry.session === id && entry.action === 'nudge-typed' &&
+        entry.actor === 'daemon' && entry.credential === 'daemon')).toBe(true);
     } finally {
       if (flood !== undefined) clearInterval(flood);
       viewer?.close();

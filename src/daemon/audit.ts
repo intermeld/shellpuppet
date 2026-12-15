@@ -24,6 +24,7 @@ export interface Auditor {
     session?: string,
     meta?: Record<string, unknown>,
     callerSession?: string,
+    credential?: 'client' | 'viewer' | 'dashboard' | 'daemon',
   ): void;
 }
 
@@ -44,11 +45,12 @@ export function createAuditor(
 ): Auditor {
   const file = auditLogPath(home);
   let warned = false;
-  const append: Auditor['record'] = (actor, action, session, meta, callerSession) => {
+  const append: Auditor['record'] = (actor, action, session, meta, callerSession, credential) => {
     const entry = {
       time: new Date().toISOString(),
       actor,
       action,
+      ...(credential !== undefined ? { credential } : {}),
       ...(callerSession !== undefined ? { callerSession } : {}),
       ...(session !== undefined ? { session } : {}),
       ...(meta !== undefined ? { meta } : {}),

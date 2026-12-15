@@ -28,6 +28,7 @@ interface AuditLine {
   time: string;
   actor: string;
   action: string;
+  credential?: string;
   session?: string;
   meta?: Record<string, unknown>;
 }
@@ -94,6 +95,7 @@ describe('audit log (§4.5)', () => {
     const lines = readAudit(td.home);
     const input = lines.find((l) => l.action === 'input');
     expect(input?.actor).toBe('cli');
+    expect(input?.credential).toBe('client');
     expect(input?.session).toBe(id);
     expect(input?.meta).toEqual({ chars: SECRET.length });
     expect(input?.meta?.['data']).toBeUndefined();
@@ -101,6 +103,7 @@ describe('audit log (§4.5)', () => {
     const start = lines.find((l) => l.action === 'start');
     expect(start?.meta?.['command']).toBe(process.execPath); // commands ARE audited
     expect(lines.find((l) => l.action === 'key')?.meta?.['key']).toBe('enter');
+    expect(lines.find((l) => l.action === 'key')?.credential).toBe('client');
     expect(lines.some((l) => l.action === 'kill')).toBe(true);
   });
 
@@ -129,7 +132,7 @@ describe('audit log (§4.5)', () => {
     const td = await auditedDaemon(false);
     const { id, viewerUrl } = await startSpin(td);
     const cookie = await redeemViewerUrl(viewerUrl);
-    const ws = await connectWsWithCookie(td.port, id, cookie);
+    const ws = await connectWs(td.port, id, '', { cookie, 'x-shellpuppet-actor': 'dashboard' });
     ws.ws.send('typed-by-human');
     await eventually(() =>
       readAudit(td.home).some((l) => l.action === 'input' && l.actor === 'viewer'),
@@ -141,6 +144,7 @@ describe('audit log (§4.5)', () => {
     expect(lines.some((l) => l.action === 'ws-connect' && l.actor === 'viewer')).toBe(true);
     const humanInput = lines.find((l) => l.action === 'input' && l.actor === 'viewer');
     expect(humanInput?.meta?.['chars']).toBe('typed-by-human'.length);
+    expect(humanInput?.credential).toBe('viewer');
     expect(fs.readFileSync(auditLogPath(td.home), 'utf8')).not.toContain('typed-by-human');
   });
 
@@ -161,8 +165,26 @@ describe('audit log (§4.5)', () => {
     const lines = readAudit(td.home).filter((l) => l.session === id);
     expect(lines.some((l) => l.action === 'ws-connect' && l.actor === 'client')).toBe(true);
     expect(lines.some((l) => l.action === 'ws-close' && l.actor === 'client')).toBe(true);
+    expect(lines.find((l) => l.action === 'input' && l.actor === 'client')?.credential).toBe('client');
     // And nothing about this socket was filed under the human.
     expect(lines.some((l) => l.actor === 'viewer')).toBe(false);
+  });
+
+  it('refuses reserved HTTP actor names before a client can write input', async () => {
+    const td = await auditedDaemon(false);
+    const { id } = await startSpin(td);
+    for (const actor of ['dashboard', 'viewer', 'daemon', ' Dashboard ']) {
+      const response = await api(td.port, td.token, `/sessions/${id}/input`, {
+        body: { data: `forged-${actor}` }, headers: { 'x-shellpuppet-actor': actor },
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(readAudit(td.home).filter(line => line.action === 'input')).toEqual([]);
+    const accepted = await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: 'client-input' } });
+    expect(accepted.status).toBe(200);
+    expect(readAudit(td.home).filter(line => line.action === 'input')).toEqual([
+      expect.objectContaining({ actor: 'client', credential: 'client' }),
+    ]);
   });
 
   it('records a geometry change over HTTP with its actor, grid and hold', async () => {
@@ -258,6 +280,7 @@ describe("audit log: the viewer's terminal answering the program (§4.5, §5)", 
     const records = readAudit(td.home).filter(line => line.session === id &&
       (line.action === 'report' || line.action === 'input'));
     expect(records).toMatchObject([{ actor: 'client', action: 'report', meta: { kind: 'mouse', chars: mouse.length } }]);
+    expect(records[0]?.credential).toBe('client');
   });
 
   it('forwards a focus report to the program, and files it as a report rather than as a person typing', async () => {
@@ -290,6 +313,7 @@ describe("audit log: the viewer's terminal answering the program (§4.5, §5)", 
     await watcher.waitForData('GOT[ESC[I]');
     // The daemon files the report as the message arrives.
     await eventually(() => sessionLines().some((l) => l.action === 'report'));
+    expect(sessionLines().find((l) => l.action === 'report')?.credential).toBe('viewer');
     // A barrier on the watcher's socket: the agent's own input, echoed back,
     // reaches the watcher after anything the daemon announced while filing
     // the report, which happened in the same step as the filing.

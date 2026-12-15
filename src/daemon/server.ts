@@ -907,12 +907,13 @@ export class Daemon {
     this.audit = {
       captureContent: auditor.captureContent,
       recordRequired: auditor.recordRequired?.bind(auditor),
-      record: (actor, action, session, meta, callerSession) => auditor.record(
-        actor, action, session, meta,
+      record: (actor, action, session, meta, callerSession, credential) => {
         // A session's timers and listeners can inherit the request that created
         // them. Daemon observations must not inherit that caller's identity.
-        callerSession ?? (actor === 'daemon' ? undefined : this.callerContext.getStore()),
-      ),
+        const caller = callerSession ?? (actor === 'daemon' ? undefined : this.callerContext.getStore());
+        if (credential === undefined) auditor.record(actor, action, session, meta, caller);
+        else auditor.record(actor, action, session, meta, caller, credential);
+      },
     };
     this.sessionEnv = options.sessionEnv ?? DEFAULT_SESSION_ENV;
     this.launchProfiles = options.launchProfiles ?? { profiles: [], problems: [] };
@@ -1050,7 +1051,7 @@ export class Daemon {
       (schedule, { sessionId, outcome, reason, acceptedChars }) => this.audit.record('daemon', 'input', sessionId, {
         source: 'schedule', name: schedule.name, session: schedule.session, outcome, reason,
         ...(acceptedChars !== undefined && { acceptedChars }),
-      }));
+      }, undefined, 'daemon'));
     this.mailbox.on('message', (event) => {
       const entry = this.mailbox.log().find((item) => item.id === event.id);
       if (entry !== undefined) this.messageAudit('msg-send', entry);
@@ -3165,6 +3166,11 @@ export class Daemon {
         ? // eslint-disable-next-line no-control-regex
           actorHeader.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64)
         : '') || 'client';
+    if (actor.trim().toLowerCase() === 'dashboard' || actor.trim().toLowerCase() === 'viewer' ||
+        actor.trim().toLowerCase() === 'daemon') {
+      json(res, 400, { error: 'This audit actor name is reserved for an authenticated credential.' });
+      return;
+    }
 
     const caller = this.resolveCallerIdentity(req);
     if (caller.presented && caller.session === undefined) {
@@ -3413,10 +3419,14 @@ export class Daemon {
     const timing = session?.mailHoldTiming;
     const ownHold = timing?.reason === reason || timing?.reason === UNCONFIRMED_OWN_LINE ? timing : undefined;
     for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, ownHold)) {
-      this.audit.record('daemon', 'nudge-held', id, { reason, messageIds: [messageId], count: 1,
+      this.recordNudgeAudit('nudge-held', id, { reason, messageIds: [messageId], count: 1,
         ...(attempt && { acceptedChars: attempt.ids.includes(messageId) ? attempt.acceptedChars : 0 }) });
     }
     return 'wait';
+  }
+
+  private recordNudgeAudit(action: string, id: string, meta: Record<string, unknown>): void {
+    this.audit.record('daemon', action, id, meta, undefined, 'daemon');
   }
 
   private hasTypedNudge(id: string): boolean {
@@ -3430,23 +3440,23 @@ export class Daemon {
     const { ids, line } = buildNudgeBatch(waiting);
     const guard = waiting.some(entry => entry.notice) ? this.mailbox.noticeNudgeGuard(id) : undefined;
     if (guard?.() === false) return this.recordNudgeHold(id, 'notice-changed');
-    this.audit.record('daemon', 'nudge-channel-pending', id, { messageIds: ids, count: ids.length });
+    this.recordNudgeAudit('nudge-channel-pending', id, { messageIds: ids, count: ids.length });
     this.mailbox.assignNudge(ids, 'channel');
     const refund = reserve();
     const outcome = await this.mailboxFeeds.write(id, line, () => {
       if (guard?.() === false) {
-        this.audit.record('daemon', 'nudge-pending-stale', id, { messageIds: ids, count: ids.length, channel: true });
+        this.recordNudgeAudit('nudge-pending-stale', id, { messageIds: ids, count: ids.length, channel: true });
       }
       // Reads or withdrawals during the offer can settle individual members of a batch.
       const confirmed = this.mailbox.markNudged(ids);
-      if (confirmed.length) this.audit.record('daemon', 'nudge', id, { messageIds: confirmed, count: confirmed.length, channel: true });
+      if (confirmed.length) this.recordNudgeAudit('nudge', id, { messageIds: confirmed, count: confirmed.length, channel: true });
     }, [...ids, ...(guard?.ids ?? [])]);
     if (outcome !== 'confirmed') {
       if (outcome === 'not-sent') {
         this.mailbox.assignNudge(ids, undefined);
         refund();
       }
-      this.audit.record('daemon', 'nudge-unconfirmed', id, { messageIds: ids, count: ids.length, channel: true });
+      this.recordNudgeAudit('nudge-unconfirmed', id, { messageIds: ids, count: ids.length, channel: true });
       return this.recordNudgeHold(id, 'channel-unconfirmed');
     }
     return ids.length < waiting.length ? this.recordNudgeHold(id, 'batch-limit') : 'sent';
@@ -3463,7 +3473,7 @@ export class Daemon {
     if (waiting.length === 0 && !session.hasUnconfirmedMail && !session.hasOwnedExpiredMail && !session.hasStaleMail) return 'done';
     if (mode === 'typed' && (waiting.length || session.hasPendingMailOperation)) {
       const reason = this.mailboxFeeds.takeFallback(id);
-      if (reason) this.audit.record('daemon', 'nudge-channel-fallback', id, { reason });
+      if (reason) this.recordNudgeAudit('nudge-channel-fallback', id, { reason });
     }
     const selected = buildNudgeBatch(waiting);
     const batch = confirmOnly ? null : {
@@ -3490,7 +3500,7 @@ export class Daemon {
     const live = () => !session.exited && !session.programEnded && !session.isKilled &&
       this.manager.get(id) === session && this.mailbox.participant(id)?.kind === 'session';
     const record = (action: string, messageIds: string[], queued: boolean, reason?: string) =>
-      this.audit.record('daemon', action, id, { messageIds, count: messageIds.length, ...(queued && { queued }), ...(reason && { reason }) });
+      this.recordNudgeAudit(action, id, { messageIds, count: messageIds.length, ...(queued && { queued }), ...(reason && { reason }) });
     let result;
     try {
       result = await session.deliverMailNudge(batch, () => this.now(), onWrite, (confirmed, queued, readDuringPaste) => {
@@ -3501,7 +3511,7 @@ export class Daemon {
         if (delivered.length) record('nudge', delivered, queued);
         if (this.mailbox.inbox(id, { markRead: false }).some(entry => entry.state === 'waiting')) this.nudges.queue(id);
       }, () => this.reload?.state.messaging.nudgeWhenBusy !== 'hold', (messageIds, typedChars) => {
-        if (live()) this.audit.record('daemon', 'nudge-aborted', id, { reason: 'cleanup-timeout',
+        if (live()) this.recordNudgeAudit('nudge-aborted', id, { reason: 'cleanup-timeout',
           messageIds, count: messageIds.length, pendingBody: true, submitSent: false, typedChars });
       });
     } catch (failure) {
@@ -3510,7 +3520,7 @@ export class Daemon {
         const ids = batch?.ids ?? [];
         const reason = error instanceof SessionInputFailedError ? 'input-failed'
           : error instanceof SessionProgramEndedError ? 'session-ended' : 'write-failed';
-        this.audit.record('daemon', 'nudge-aborted', id, { messageIds: ids, count: ids.length, reason,
+        this.recordNudgeAudit('nudge-aborted', id, { messageIds: ids, count: ids.length, reason,
           pendingBody: true, typedChars: failure.typedChars, submitSent: false });
       }
       if (error instanceof SessionInputFailedError) return hold('input-failed');
@@ -4478,10 +4488,10 @@ export class Daemon {
         const bytes = written.inputBytes ?? data.length;
         if (report !== null) {
           this.audit.record(actor, 'report', id, { kind: report, chars: bytes,
-            ...(this.reload?.state.config.audit?.captureContent ? { data } : {}) });
+            ...(this.reload?.state.config.audit?.captureContent ? { data } : {}) }, undefined, 'client');
         } else {
           this.audit.record(actor, 'input', id, { chars: bytes,
-            ...(submitMode !== undefined ? { submitMode } : submit ? { submit: true } : {}), ...reporting });
+            ...(submitMode !== undefined ? { submitMode } : submit ? { submit: true } : {}), ...reporting }, undefined, 'client');
           // The viewer already announced the input that interrupted this writer.
           if (!written.writeWithheld) this.broadcastControl(id, { type: 'input-source', source: 'agent' });
         }
@@ -4529,7 +4539,7 @@ export class Daemon {
         } catch (error) {
           if (error instanceof PersonInputQueued) {
             const reporting = { outcome: 'withheld', reason: 'other-input-arrived', acceptedChars: error.acceptedChars };
-            this.audit.record(actor, 'key', id, { key, ...reporting });
+            this.audit.record(actor, 'key', id, { key, ...reporting }, undefined, 'client');
             json(res, 409, { error: error.message, ...reporting });
             return;
           }
@@ -4541,7 +4551,7 @@ export class Daemon {
           });
           return;
         }
-        this.audit.record(actor, 'key', id, { key });
+        this.audit.record(actor, 'key', id, { key }, undefined, 'client');
         this.broadcastControl(id, { type: 'input-source', source: 'agent' });
         json(res, 200, { ok: true, key, ...(warning && { warning }) });
         return;
@@ -5233,7 +5243,7 @@ export class Daemon {
       shouldApply: () => hold || session.geometryHeld || !this.isPaneWatched(id),
       onApplied: () => {
         applied = true;
-        this.audit.record(actor, 'resize', id, { cols, rows, hold });
+        this.audit.record(actor, 'resize', id, { cols, rows, hold }, undefined, 'client');
         this.geometryEpoch.set(id, (this.geometryEpoch.get(id) ?? 0) + 1);
         this.explicitResizeRevision.set(id, this.recordGeometryChoice(id));
         this.geometryController.delete(id);
@@ -6690,7 +6700,7 @@ export class Daemon {
                   this.geometryEpoch.set(session.id, (this.geometryEpoch.get(session.id) ?? 0) + 1);
                   if (changedAtApply) this.audit.record(actor, 'resize', session.id, {
                     cols: wanted.cols, rows: wanted.rows, hold: false,
-                  });
+                  }, undefined, credential.kind);
                   if (changedAtApply || handedOver) this.announceGeometry(session.id, session,
                     { resync: changedAtApply, acceptedTakeId: requestId });
                   else ws.send(JSON.stringify({ ...this.geometryFrame(session, ws), acceptedTakeId: requestId }));
@@ -6732,7 +6742,7 @@ export class Daemon {
                 if (changedAtApply) {
                   this.audit.record(actor, 'resize', session.id, {
                     cols: wanted.cols, rows: wanted.rows, hold: false,
-                  });
+                  }, undefined, credential.kind);
                   this.announceGeometry(session.id, session);
                 } else if (handedOver) this.announceGeometry(session.id, session, { resync: false });
                 else if (take === true) ws.send(JSON.stringify(this.geometryFrame(session, ws)));
@@ -6778,7 +6788,7 @@ export class Daemon {
                   if (changed) {
                     this.audit.record(actor, 'resize', session.id, {
                       cols: wanted.cols, rows: wanted.rows, hold: false,
-                    });
+                    }, undefined, credential.kind);
                     this.announceGeometry(session.id, session);
                   } else if (handedOver) this.announceGeometry(session.id, session, { resync: false });
                   else if (take === true) ws.send(JSON.stringify(this.geometryFrame(session, ws)));
@@ -6872,12 +6882,12 @@ export class Daemon {
           kind: report,
           chars: bytes?.length ?? text.length,
           ...(this.reload?.state.config.audit?.captureContent ? { data: bytes === null ? text : bytes.toString('latin1') } : {}),
-        });
+        }, undefined, credential.kind);
         return;
       }
       this.audit.record(actor, 'input', session.id, {
         chars: bytes?.length ?? text.length,
-      });
+      }, undefined, credential.kind);
       this.broadcastControl(session.id, { type: 'input-source', source: 'human' });
     };
     ws.on('message', (message: Buffer | string, isBinary: boolean) => {
