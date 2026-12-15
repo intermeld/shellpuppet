@@ -15,6 +15,7 @@ version may change behaviour, and every such change is listed here.
 
 - Claude Code receives mailbox nudges while idle and during a turn when its mode line shows a linked pull request or several activity counts. (Fixes #460)
 - Browser captures replace a launch page that disappears during DevTools setup before navigating a single-use viewer link.
+- Browser captures replace a missing launch page and can restart the browser once if it stops answering during page creation. Both steps stay within the original time limit and happen before opening the single-use viewer link.
 - Filtered screenshots work on still screens containing no-break spaces, including Claude Code's input box. If the browser rows differ from the frozen screen, ShellPuppet withholds the screenshot and reports the row mismatch. (Fixes #452)
 - A mailbox nudge ShellPuppet typed into Claude Code is never treated as a person's draft. After an unconfirmed Enter during a turn it is not typed a second time; a nudge that wraps below a titled input rule is recognised and submitted; a stranded nudge holds later mail for at most ten minutes, with the usual held-mail notice, and no key is sent for it after release. (Fixes #451)
 - Waiting mail reaches idle Hermes sessions after a skill review, including when the footer shows a cold cache or clips the turn time. Hiding reasoning keeps the input box and footer visible.
