@@ -606,7 +606,15 @@ window.ShellPuppetPane = (() => {
 
     if (redactedCapture) {
       const covers = [];
+      let coverProof = null;
+      const coverRect = (cover) => {
+        const rect = cover.getBoundingClientRect();
+        return [rect.left, rect.top, rect.right, rect.bottom];
+      };
       window.__shellpuppetCoverRows = (hiddenRows) => {
+        coverProof?.observer.disconnect();
+        for (const { cover } of covers) cover.remove();
+        covers.length = 0;
         const rows = container.querySelectorAll('.xterm-rows > div');
         const covered = [];
         for (const index of hiddenRows) {
@@ -622,12 +630,43 @@ window.ShellPuppetPane = (() => {
           cover.textContent = hiddenRows.includes(index - 1) ? '' : 'reasoning hidden';
           document.body.append(cover);
           covered.push(index);
-          covers.push({ index, cover });
+          covers.push({ index, cover, rect: coverRect(cover) });
         }
+        const watched = new Set([document.body, ...covers.map(({ cover }) => cover)]);
+        for (let ancestor = container; ancestor; ancestor = ancestor.parentElement) watched.add(ancestor);
+        const proof = { invalidated: false, observer: null, inspect: null };
+        const inspect = (records) => {
+          for (const record of records) {
+            if (record.type === 'attributes' && watched.has(record.target)) proof.invalidated = true;
+            if (record.type === 'childList' && [...record.removedNodes].some(node =>
+              [...watched].some(watchedNode => node === watchedNode || node.contains(watchedNode)))) {
+              proof.invalidated = true;
+            }
+          }
+        };
+        proof.inspect = inspect;
+        proof.observer = new window.MutationObserver(inspect);
+        proof.observer.observe(document, { childList: true, subtree: true });
+        for (const node of watched) proof.observer.observe(node, { attributes: true });
+        coverProof = proof;
         return covered;
       };
-      window.__shellpuppetCoveredRows = () => covers.filter(({ cover }) => cover.isConnected)
-        .map(({ index }) => index);
+      // This proof covers ShellPuppet's own viewer behaviour. Script with full
+      // control of the page could defeat any in-page proof; the viewer loads no
+      // third-party script.
+      window.__shellpuppetCoveredRows = () => {
+        if (!coverProof) return { indices: [], invalidated: true };
+        coverProof.inspect(coverProof.observer.takeRecords());
+        const indices = covers.filter(({ cover }) => cover.isConnected).map(({ index }) => index);
+        if (covers.some(({ cover, rect }) => {
+          const style = window.getComputedStyle(cover);
+          const current = coverRect(cover);
+          return !cover.isConnected || cover.parentNode !== document.body ||
+            style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) <= 0 ||
+            current.some((edge, index) => edge !== rect[index]);
+        })) coverProof.invalidated = true;
+        return { indices, invalidated: coverProof.invalidated };
+      };
     }
 
     term.onData((data) => {
