@@ -196,6 +196,45 @@ describe('what lies below a framed composer', () => {
     expect(claude.nudge!.readiness(claudeBusy([status, mode]))).toBe('queue');
   });
 
+  for (const cols of [80, 112, 170]) {
+    it.each([
+      '⏵', '⏸ plan mo', '-- INS', '⏵⏵ auto mode on (shift+tab to cy',
+      '⏵⏵ auto mode on · PR #', '⏵⏵ auto mode on · PR #27 ·', '⏵⏵ auto mode on · PR #27 · 3',
+      '⏵⏵ auto mode on · 2 shel', '⏸ plan mode on · 1 background tas', '⏵⏵ accept edits on · 2 agen',
+      '⏵⏵ auto mode on · 3 teamm', '⏵⏵ auto mode on · 1 worktr',
+      'P', 'PR #', '3 shel', '2 background ta', '? for short', '← for ag', 'es', 'esc to inter', '↓ to man',
+      '← for agents · ? for', '? for shortcuts · PR #27 ·',
+    ])(`holds a partial Claude mode line at ${cols} columns (%s)`, partial => {
+      const rule = '─'.repeat(cols);
+      const draft = '[ShellPuppet] Message m1 is waiting.';
+      const model = '  Haiku 4.5 ░░░░░░░░░░ 0%';
+      const mode = '  ' + partial;
+      for (const footer of [[mode], [model, mode]]) {
+        for (const busy of [false, true]) {
+          const above = busy ? ['✻ Thinking… (3s)'] : [];
+          const screen = (text: string) => {
+            const prompt = '❯\u00a0' + text;
+            const view = inked([...above, rule, prompt, rule, ...footer], [rule], '#888888', false);
+            return { ...view, viewportCols: cols, cursor: { y: above.length + 1, x: prompt.length } };
+          };
+          expect(claude.nudge!.readiness(screen(''))).toBe(busy ? 'busy' : 'unknown');
+          const pasted = { ...screen(draft), expectedDraft: draft };
+          expect(claude.nudge!.readiness(pasted)).toBe(busy ? 'busy' : 'draft');
+          expect(claude.nudge!.readiness({ ...pasted, mailbox: true, requireDraftEnd: true })).toBe('draft');
+        }
+      }
+    });
+  }
+
+  it('accepts complete Claude items even when they could be prefixes of longer items', () => {
+    const model = '  Haiku 4.5 ░░░░░░░░░░ 0%';
+    for (const item of ['PR #2', '1 shell', '1 background task', '1 agent', '1 teammate', '1 worktree']) {
+      const footer = [model, '  ⏵⏵ auto mode on · ' + item];
+      expect(claudeIdleDraft(footer), item).toBe('ready');
+      expect(claude.nudge!.readiness(claudeBusy(footer)), item).toBe('queue');
+    }
+  });
+
   it('queues under Claude Code and Muse Code footers', () => {
     expect(claude.nudge!.readiness(claudeBusy(['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ⏵⏵ auto mode on · 1 shell · esc to interrupt']))).toBe('queue');
     expect(claude.nudge!.readiness(claudeBusy(['  Opus 5.5 █░░░░░░░░░ 5%', '  ⏵⏵ auto mode on (shift+tab to cycle)']))).toBe('queue');
