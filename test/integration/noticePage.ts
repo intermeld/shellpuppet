@@ -59,7 +59,7 @@ export const observeNotices = `(() => {
   window.parts = (id) => {
     const root = document.querySelector('[data-session="' + id + '"]') || document;
     const button = root.querySelector('.prompt-toggle');
-    const alert = document.getElementById(button.getAttribute('aria-controls'));
+    const alert = button ? document.getElementById(button.getAttribute('aria-controls')) : null;
     const stack = root.querySelector('#notices, .pane-notices');
     return { root, button, alert, stack, term: terminals.get(id), socket: streams.get(id) };
   };
@@ -123,7 +123,7 @@ export async function withNoticePage(browser: string, mode: string,
         connections = ids.map(id => observeNoticeStream(id, onEvent));
         return Promise.resolve();
       },
-      probe: `${JSON.stringify(ids)}.every(id => terminals.has(id) && streams.get(id)?.prompt && !parts(id).button.hidden)`,
+      probe: `${JSON.stringify(ids)}.every(id => window.terminals?.has(id) && window.streams?.get(id)?.prompt && window.parts?.(id)?.button?.hidden === false)`,
       timeoutProbe: `(() => {
         const ids = ${JSON.stringify(ids)};
         const headingVisible = id => {

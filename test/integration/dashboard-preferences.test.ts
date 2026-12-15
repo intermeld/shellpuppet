@@ -65,7 +65,8 @@ describe('dashboard preferences and errors', () => {
       probe: `(() => {
         if (document.getElementById('connection')?.textContent !== 'Connected' ||
             document.querySelectorAll('.pane-term').length !== 2 ||
-            [...document.querySelectorAll('.pane-term')].some(x => !x.dataset.fontSize)) return null;
+            [...document.querySelectorAll('.pane-term')].some(x => !x.dataset.fontSize || !x.querySelector('.xterm-screen')) ||
+            !document.getElementById('auto-fit') || !document.getElementById('text-larger')) return null;
         if (!localStorage.getItem('dashboard-preferences-reloaded')) {
           document.getElementById('auto-fit').click();
           document.getElementById('text-larger').click();

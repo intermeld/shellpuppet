@@ -99,14 +99,16 @@ it('keeps accepted content visible in owner History after switch-off', async con
     const capture = await captureDashboard({ browser, viewerUrl: urls.at(-1)!, width: 1000, height: 760, drive: true,
       timeoutMs: 30_000, probe: `(() => {
         const area = document.getElementById('messages-view');
-        if (!area) return null;
-        if (area.hidden) document.getElementById('messages-toggle').click();
+        const toggle = document.getElementById('messages-toggle');
+        const off = document.getElementById('messages-off');
+        const detail = document.getElementById('messages-detail');
+        if (!area || !toggle || !off || !detail) return null;
+        if (area.hidden) toggle.click();
         const row = document.querySelector('.message-row');
         if (!row) return null;
         const visible = row.getClientRects().length > 0;
         row.click();
-        return { visible, off: !document.getElementById('messages-off').hidden,
-          text: document.getElementById('messages-detail').textContent };
+        return { visible, off: !off.hidden, text: detail.textContent };
       })()` });
     expect(capture.probe).toMatchObject({ visible: true, off: true, text: 'history entry' });
   } finally { await td.stop(); }

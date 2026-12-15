@@ -153,6 +153,7 @@ function captureFacts(message: string) {
 
 /** Keep browser transport failures separate from assertions made by a responding page. */
 export async function captureViewer({ failureFacts, captureNetwork, ...options }: TestCaptureOptions): ReturnType<typeof capture> {
+  const cpuRate = Number(process.env['SP_TEST_BROWSER_CPU_RATE'] || '1');
   const runnerTemp = process.env['RUNNER_TEMP'];
   const profileRoot = !options.profileRoot && runnerTemp && process.env['SP_CI_CAPTURE_PASS'] === 'isolated'
     ? join(runnerTemp, 'isolated-captures') : undefined;
@@ -162,7 +163,9 @@ export async function captureViewer({ failureFacts, captureNetwork, ...options }
   const network = captureNetwork ? assetNetworkTrace(new URL(options.viewerUrl).origin) : undefined;
   lag.enable();
   try {
-    return await capture({ ...options, ...(profileRoot ? { profileRoot } : {}),
+    return await capture({ ...options,
+      ...(cpuRate > 1 && options.cpuThrottlingRate === undefined ? { cpuThrottlingRate: cpuRate } : {}),
+      ...(profileRoot ? { profileRoot } : {}),
       ...(network ? { beforeNavigate: async (page: Parameters<NonNullable<CaptureOptions['beforeNavigate']>>[0]) => {
         await network.setup(page);
         await options.beforeNavigate?.(page);

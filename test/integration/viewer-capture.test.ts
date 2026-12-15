@@ -175,14 +175,14 @@ describe('the viewer page in a browser', () => {
       // between the two would see the page and the daemon a column apart. The
       // values say how the page was drawn.
       probe:
-        "(() => { const size = document.getElementById('size').textContent; const now = Date.now();" +
+        "(() => { const size = document.getElementById('size')?.textContent; if (!size) return null; const now = Date.now();" +
         ' if (window.__probeSize !== size) { window.__probeSize = size; window.__probeSince = now; return null; }' +
         ' if (now - window.__probeSince < 1500) return null;' +
         ' const parts = size.split(String.fromCharCode(215));' +
         ' const cols = parseInt(parts[0], 10); const rows = parseInt(parts[1], 10);' +
         ' if (!(cols >= 300)) return null;' +
         " const screen = document.querySelector('.xterm-screen');" +
-        ' return JSON.stringify({ cols, rows, screenWidth: screen.offsetWidth, windowWidth: window.innerWidth }); })()',
+        ' return screen ? JSON.stringify({ cols, rows, screenWidth: screen.offsetWidth, windowWidth: window.innerWidth }) : null; })()',
     });
     const probe = JSON.parse(String(capture.probe)) as {
       cols: number;

@@ -475,7 +475,8 @@ it.each([true, false])('focus profile keeps one floor-sized fit with Auto fit %s
         const profile = document.getElementById('profile');
         if (document.getElementById('connection')?.textContent !== 'Connected' ||
             !profile?.querySelector('option[value="focus-shell"]') ||
-            document.getElementById('start')?.disabled) return null;
+            document.getElementById('start')?.disabled !== false ||
+            (!${String(enabled)} && !document.getElementById('auto-fit'))) return null;
         state.started = Date.now();
         if (!${String(enabled)}) document.getElementById('auto-fit').click();
         profile.value = 'focus-shell';
@@ -485,10 +486,10 @@ it.each([true, false])('focus profile keeps one floor-sized fit with Auto fit %s
       }
       const card = document.querySelector('.pane');
       if (!card || !card.querySelector('.pane-size')?.textContent.includes('×')) return null;
-      if (window.__resizes.length === 0) return null;
+      const tile = card.querySelector('.pane-term');
+      if (!tile || !window.__resizes?.length || typeof Terminal !== 'function' || typeof window.FitAddon?.FitAddon !== 'function') return null;
       if (!state.firstResizeAt) state.firstResizeAt = Date.now();
       if (Date.now() - state.firstResizeAt < ${FIT_SETTLE_MS}) return null;
-      const tile = card.querySelector('.pane-term');
       const host = document.createElement('div');
       host.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;width:' + tile.clientWidth +
         'px;height:' + tile.clientHeight + 'px';
@@ -597,8 +598,8 @@ it('clears a same-size Fit request and sends no repeat take across three relayou
       });
     })()`,
     probe: `(() => {
-      const stream = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/stream') && s.socket.readyState === 1);
-      return window.__fit.passes > 0 && stream?.geometry.at(-1)?.control === 'yours';
+      const stream = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/stream') && s.socket.readyState === 1);
+      return window.__fit?.passes > 0 && stream?.geometry.at(-1)?.control === 'yours';
     })()`,
     interact: async ({ evaluate }) => {
       await evaluate('document.fonts.ready.then(() => true)');
@@ -724,7 +725,7 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
     })()`,
     probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
       document.querySelectorAll('.pane-size').length === 6 &&
-      [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics.streams.some(entry =>
+      [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics?.streams?.some(entry =>
         entry.url.endsWith('/sessions/' + pane.dataset.session + '/stream') &&
         entry.socket.readyState === 1 && entry.geometry.at(-1)?.control === 'yours')) ? true : null)()`,
     interact: async ({ evaluate, send, openPage }) => {
@@ -848,7 +849,7 @@ it('takes only the final grid when two window assignments arrive in separate ste
     drive: true, probeOnly: true, timeoutMs: 120_000,
     probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
       document.querySelectorAll('.pane-size').length === 6 &&
-      [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics.streams.some(entry =>
+      [...document.querySelectorAll('.pane')].every(pane => window.__dashboardDiagnostics?.streams?.some(entry =>
         entry.url.endsWith('/sessions/' + pane.dataset.session + '/stream') &&
         entry.socket.readyState === 1 && entry.geometry.at(-1)?.control === 'yours')) ? true : null)()`,
     interact: async ({ evaluate, send, openPage }) => {

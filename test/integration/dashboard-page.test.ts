@@ -121,8 +121,8 @@ describe('passive dashboard page', () => {
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(), width: 900, height: 720,
       drive: true, timeoutMs: 120_000,
       probe: `(() => {
-        const feed = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events'))?.socket;
-        if (!feed || document.getElementById('designated-window').disabled) return null;
+        const feed = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'))?.socket;
+        if (!feed || document.getElementById('designated-window')?.disabled !== false) return null;
         document.getElementById('focus').click();
         const first = { id: 'one', label: 'one', cols: 100, rows: 30 };
         window.__dashboardDiagnostics.snapshot(feed, [first]);
@@ -163,7 +163,7 @@ describe('passive dashboard page', () => {
           if (url === '/v1/supervised/dashboard/launch') return Promise.resolve(Response.json({ id: 'two', open: 'focus' }));
           return nativeFetch(url, options);
         };`,
-      probe: `document.getElementById('profile')?.value === 'shell' && !document.getElementById('start').disabled`,
+      probe: `document.getElementById('profile')?.value === 'shell' && document.getElementById('start')?.disabled === false`,
       interact: async ({ evaluate }) => evaluate(`(async () => {
         const feed = window.__dashboardDiagnostics.streams.find(s => s.url.endsWith('/dashboard/events')).socket;
         window.__dashboardDiagnostics.snapshot(feed, [
@@ -214,8 +214,8 @@ describe('passive dashboard page', () => {
     const capture = captureDashboard({ browser, viewerUrl: url, width: 1920, height: 1080,
       drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
       probe: `(() => {
-        const seen = window.__dashboardDiagnostics.paneCounts;
-        if (seen.join(',') !== '2,3,2') return null;
+        const seen = window.__dashboardDiagnostics?.paneCounts;
+        if (seen?.join(',') !== '2,3,2') return null;
         return JSON.stringify({ seen, ids: [...document.querySelectorAll('.pane')].map(p => p.dataset.session),
           sockets: window.__dashSockets.map(s => ({ url: s.url, protocol: s.protocol })),
           labels: [...document.querySelectorAll('.pane-label')].map(e => e.textContent),
@@ -263,8 +263,8 @@ describe('passive dashboard page', () => {
         };
       })()`,
       probe: `(() => {
-        const seen = window.__dashboardDiagnostics.paneCounts;
-        if (seen.join(',') !== '2,3,2') return null;
+        const seen = window.__dashboardDiagnostics?.paneCounts;
+        if (seen?.join(',') !== '2,3,2') return null;
         return JSON.stringify({ ...window.__dashboardTrace, seen });
       })()`,
       });
@@ -348,9 +348,9 @@ describe('passive dashboard page', () => {
     const shot = await captureDashboard({ browser, viewerUrl: url, width: 1920, height: 1080,
       drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
       probe: `(() => {
-        if (!window.__dashSockets) return null;
+        if (!window.__dashSockets || !window.__dashboardDiagnostics) return null;
         const feed = window.__dashSockets.find(s => s.url.endsWith('/dashboard/events'))?.socket;
-        if (!feed || document.getElementById('designated-window').disabled) return null;
+        if (!feed || document.getElementById('designated-window')?.disabled !== false) return null;
         const ids = ['one','two','three','four','five'];
         const summaries = ids.map(id => ({ id, label: id, purpose: '<b>purpose</b>', cols: 100, rows: 30 }));
         const layouts = [];
@@ -441,7 +441,7 @@ describe('passive dashboard page', () => {
       drive: true, timeoutMs: 120_000, beforeNavigateScript: instrument,
       probe: `(async () => {
         const feed = window.__dashSockets?.find(s => s.url.endsWith('/dashboard/events'))?.socket;
-        if (!feed || document.getElementById('designated-window').disabled) return null;
+        if (!feed || document.getElementById('designated-window')?.disabled !== false) return null;
         const sessions = ['one','two'].map(id => ({ id, label: id, cols: 100, rows: 30 }));
         window.__dashboardDiagnostics.snapshot(feed, sessions);
         const auto = document.getElementById('panes').dataset.layout;
@@ -470,7 +470,7 @@ describe('passive dashboard page', () => {
       probe: `(() => {
         const state = (window.__doubleClickProbe ||= { phase: 0 });
         const feed = window.__dashSockets?.find(s => s.url.endsWith('/dashboard/events'))?.socket;
-        if (!feed || document.getElementById('designated-window').disabled) return null;
+        if (!feed || document.getElementById('designated-window')?.disabled !== false) return null;
         if (state.phase === 0) {
           // Connected precedes the initial snapshot. Use the real session
           // list and an explicit Grid layout, including in a whole-file run.
@@ -480,11 +480,10 @@ describe('passive dashboard page', () => {
           state.phase = 1;
         }
         const card = document.querySelector('[data-session=${JSON.stringify(id)}]');
-        if (!card || !card.querySelector('.pane-size')?.textContent.includes('100×30')) {
-          if (state.phase === 1) return null;
-        }
+        if (!card || (state.phase === 1 && !card.querySelector('.pane-size')?.textContent.includes('100×30'))) return null;
         const root = document.getElementById('panes');
         const head = card.querySelector('.pane-label');
+        if (!root || !head || !card.querySelector('.pane-term')) return null;
         const doubleClick = (element) => element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
         if (state.phase === 1) {
           doubleClick(card.querySelector('.pane-term'));

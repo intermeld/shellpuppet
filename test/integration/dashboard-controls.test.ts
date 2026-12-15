@@ -435,7 +435,8 @@ describe('human controls in the browser', () => {
           const area = card(firstId)?.querySelector('.xterm textarea');
           if (document.getElementById('connection')?.textContent !== 'Connected' || !area ||
               ![firstId, secondId].every(id => card(id)?.querySelector('.pane-size')?.textContent.includes('×'))) return null;
-          const feed = window.__sockets.find((entry) => entry.url.endsWith('/dashboard/events'))?.socket;
+          const feed = window.__sockets?.find((entry) => entry.url.endsWith('/dashboard/events'))?.socket;
+          if (!feed) return null;
           feed.onmessage({ data: JSON.stringify({ type: 'session-updated', session: {
             id: secondId, label: 'second', cols: 100, rows: 30,
             waitingOnPrompt: { question: 'ready', options: [], waitingMs: 20000, alerted: true } } }) });
@@ -563,18 +564,24 @@ describe('human controls in the browser', () => {
     const url = await freshDashboardUrl(daemon);
     const timeoutMs = 120_000;
     const deadline = Date.now() + timeoutMs;
+    let interactionStage = 'capture probe';
+    let interactionErrorKind: string | null = null;
     const shot = await captureDashboard({
       browser, viewerUrl: url, width: 1920, height: 1080,
       drive: true, timeoutMs, beforeNavigateScript: instrument,
-      failureFacts: () => ({ expectedPanes: [first, second] }),
+      failureFacts: () => ({ expectedPanes: [first, second], interactionStage, interactionErrorKind }),
       probe: `(() => { try {
         const cards = [...document.querySelectorAll('.pane')];
         if (document.getElementById('connection')?.textContent !== 'Connected' || cards.length !== 2 ||
             !cards.every(pane => pane.querySelector('.pane-size')?.textContent.includes('×'))) return null;
         const firstId = ${JSON.stringify(first)};
         const secondId = ${JSON.stringify(second)};
-        document.getElementById('grid').click();
-        document.querySelector('[data-session="' + firstId + '"] button[aria-label="Pin"]').click();
+        const grid = document.getElementById('grid');
+        if (!grid) return null;
+        grid.click();
+        const pin = document.querySelector('[data-session="' + firstId + '"] button[aria-label="Pin"]');
+        if (!pin) return null;
+        pin.click();
         const feed = window.__sockets.find((entry) => entry.url.endsWith('/dashboard/events'));
         if (feed) feed.socket.close();
         localStorage.setItem('shellpuppet.dashboard', JSON.stringify({
@@ -582,14 +589,37 @@ describe('human controls in the browser', () => {
         }));
         return JSON.stringify({ ok: true });
       } catch (error) { return JSON.stringify({ ok: false, error: String(error) }); } })()`,
-      interact: async ({ evaluate, send }) => {
+      interact: async ({ evaluate, send, onEvent }) => {
+        interactionStage = 'pre-reload evaluation';
         const ready = await evaluate(`JSON.parse(localStorage.getItem('shellpuppet.dashboard') || '{}').order?.[0] === 'gone-session'`);
         if (!ready) return JSON.stringify({ ok: false, phase: 'ready after probe' });
         // Reload only after the first evaluation has replied. A timer inside
         // that evaluation can destroy its own context before DevTools replies.
-        await send('Page.reload');
+        let reloaded = false;
+        let releaseLoad = () => {};
+        let releaseFrame = () => {};
+        let loadTimer: NodeJS.Timeout | undefined;
+        const loaded = new Promise<void>((resolve, reject) => {
+          releaseFrame = onEvent('Page.frameNavigated', ({ frame }) => {
+            if (!(frame as { parentId?: string }).parentId) reloaded = true;
+          });
+          releaseLoad = onEvent('Page.loadEventFired', () => { if (reloaded) resolve(); });
+          loadTimer = setTimeout(() => reject(new Error('Dashboard reload did not load within the capture budget.')),
+            Math.max(0, deadline - Date.now()));
+        });
+        try {
+          interactionStage = 'reload command';
+          await send('Page.reload');
+          interactionStage = 'reload load event';
+          await loaded;
+        } finally {
+          releaseLoad();
+          releaseFrame();
+          if (loadTimer) clearTimeout(loadTimer);
+        }
         while (Date.now() < deadline) {
           try {
+            interactionStage = 'post-reload evaluation';
             const restored = await evaluate(`(() => {
               if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return null;
               const cards = [...document.querySelectorAll('.pane')];
@@ -601,7 +631,10 @@ describe('human controls in the browser', () => {
             })()`);
             if (restored) return restored;
           } catch (error) {
-            if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(String(error))) throw error;
+            if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(String(error))) {
+              interactionErrorKind = error instanceof Error ? error.name : typeof error;
+              throw error;
+            }
           }
           await new Promise(resolve => setTimeout(resolve, 50));
         }

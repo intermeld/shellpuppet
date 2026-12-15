@@ -246,7 +246,9 @@ describe('geometry in the browser (design §5)', () => {
       drive: true,
       timeoutMs: 90_000,
       probe: `(() => {
-        if (!document.querySelector('.xterm-screen') || !document.getElementById('size').textContent) return null;
+        if (!document.querySelector('.xterm-screen') || !document.getElementById('size')?.textContent ||
+            !document.getElementById('wrap') || !document.getElementById('banner') ||
+            !document.getElementById('prompt-alert')) return null;
         const watch = (window.__noticeWatch = window.__noticeWatch || { phase: 0, at: Date.now(), sent: [], original: WebSocket.prototype.send });
         if (watch.phase === 0) {
           WebSocket.prototype.send = function(data) {
@@ -309,7 +311,8 @@ describe('geometry in the browser (design §5)', () => {
         const screen = document.querySelector('.xterm-screen');
         const rowsEl = document.querySelector('#term .xterm-rows');
         if (!screen || !rowsEl) return null;
-        const size = document.getElementById('size').textContent;
+        const size = document.getElementById('size')?.textContent;
+        if (!size) return null;
         // xterm.js applies the font size through a runtime stylesheet rule on
         // the rows, not inline on the terminal element.
         const font = parseFloat(window.getComputedStyle(rowsEl).fontSize);
