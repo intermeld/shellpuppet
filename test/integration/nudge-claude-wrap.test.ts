@@ -38,12 +38,14 @@ function wordRows(line: string, cols: number): string[] {
   return [...rows, row];
 }
 
-function frame(cols: number, pieces: string[], busy = false, transcript: string[] = [], mode = '? for shortcuts') {
+const model = '  Haiku 4.5 ░░░░░░░░░░ 0%';
+
+function frame(cols: number, pieces: string[], busy = false, transcript: string[] = [], footer = [model, '  ? for shortcuts']) {
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   const editor = pieces.map((piece, i) => ((i ? '  ' : '❯\u00a0') + piece).padEnd(cols));
   const cursor = `\x1b[${transcript.length + 1 + Number(busy) + pieces.length};${3 + pieces.at(-1)!.length}H`;
   return '\x1b[2J\x1b[H' + transcript.map(row => row + '\r\n').join('') + (busy ? '✻ Thinking… (3s)\r\n' : '') + rule + editor.join('') + rule +
-    '\r\n  Haiku 4.5 ░░░░░░░░░░ 0%\r\n  ' + mode + cursor;
+    '\r\n' + footer.join('\r\n') + cursor;
 }
 
 beforeEach(() => vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }));
@@ -218,7 +220,7 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
       const f = recordedSession('claude', { cols, rows: 24 });
       const above = busy ? ['✻ Thinking… (3s)'] : [];
       if (update) above.push('✔ Update installed · Restart to update'.padStart(cols - 2));
-      const paint = (pieces: string[]) => f.bytes(frame(cols, pieces, false, above, mode));
+      const paint = (pieces: string[]) => f.bytes(frame(cols, pieces, false, above, [model, '  ' + mode]));
       paint(['']);
       await advance(f.session.snapshot());
       f.session.nudgeState(f.session.lastChangeAt());
@@ -229,6 +231,33 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
       const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
       expect(f.writes).toEqual([reviewed.line, '\r']);
       expect(result).toMatchObject({ outcome: 'sent', ids: reviewed.ids, queued: busy });
+    });
+
+    it.each(['missing', 'separated'])(`withholds Enter when the model row above a PR is %s at ${cols} columns`, async kind => {
+      const busy = phase === 'busy';
+      const batch = { ids: ['m1'], line: '[ShellPuppet] Message m1 is waiting.' };
+      const mode = '  ⏵⏵ auto mode on · PR #27';
+      const partial = kind === 'missing' ? [mode] : [model, '', mode];
+      const f = recordedSession('claude', { cols, rows: 24 });
+      const paint = (draft: string, footer = [model, mode]) => f.bytes(frame(cols, [draft], busy, [], footer));
+      paint('');
+      await advance(f.settle());
+      f.observed.write = data => {
+        if (data === batch.line) paint(data, partial);
+        if (data === '\r') {
+          if (!busy) f.readInbox(batch.ids);
+          paint('');
+        }
+      };
+      const scan = () => advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
+      const result = await scan();
+      expect(f.writes).toEqual([batch.line]);
+      expect(result.outcome).toBe('wait');
+      expect(readiness({ ...f.session['nudgeView'](), expectedDraft: batch.line, mailbox: true, requireDraftEnd: true })).toBe('draft');
+
+      paint(batch.line);
+      expect(await scan()).toMatchObject({ outcome: 'sent', ids: batch.ids, queued: busy });
+      expect(f.writes).toEqual([batch.line, '\r']);
     });
   }
 
