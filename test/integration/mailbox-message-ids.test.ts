@@ -56,9 +56,13 @@ it('refuses a send with repair instructions and resumes on the same daemon after
   const backup = join(home, 'message-sequence.backup.json');
   mkdirSync(backup);
   writeFileSync(join(home, 'message-sequence.json'), '12');
-  const td = await startTestDaemon({ home, messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  const warn = vi.fn();
+  const td = await startTestDaemon({ home, logger: { ...NULL_LOGGER, warn },
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
   try {
     const peer = await sender(td);
+    expect(warn).toHaveBeenCalledWith('Message id recovery pending.',
+      { error: expect.stringMatching(/message-sequence\.backup\.json.*restore/i) as unknown });
     const refusal = await peer.post('before repair');
     expect(refusal.status).toBe(503);
     expect(refusal.body.error).toMatch(/message-sequence\.backup\.json.*restore/i);
@@ -115,6 +119,22 @@ it('finishes start-up before message id recovery and private file preparation', 
   } finally { recover.mockRestore(); prepare.mockRestore(); await td.stop(); }
 });
 
+it.each([false, true])('distinguishes old launcher claims from this run during message id recovery (prior claims: %s)', async prior => {
+  const home = makeTempHome();
+  const claims = join(home, 'launcher-claims.json');
+  const warn = vi.fn();
+  if (prior) writeFileSync(claims, '[]');
+  const td = await startTestDaemon({ home, logger: { ...NULL_LOGGER, warn } });
+  try {
+    // The daemon has started, but its scheduled recovery has not run yet.
+    if (!prior) writeFileSync(claims, '[]');
+    await readyMailbox(td);
+    if (prior) expect(warn).toHaveBeenCalledWith(expect.stringMatching(
+      /message-sequence\.json.*message-sequence\.backup\.json.*recovered message number 0/i));
+    else expect(warn).not.toHaveBeenCalled();
+  } finally { await td.stop(); }
+});
+
 it('bounds an early send without publishing it when the audit scan later finishes', async () => {
   const home = makeTempHome();
   writeFileSync(join(home, 'audit.log.1'), '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
@@ -159,9 +179,9 @@ it('keeps a stopped daemon from publishing after its successor takes over during
     if (visit !== 'session') await gates.shift()?.hold();
     return scan(fd, visit);
   });
-  const unhandled = vi.fn(), published = vi.fn();
+  const unhandled = vi.fn(), published = vi.fn(), warn = vi.fn();
   process.on('unhandledRejection', unhandled);
-  const starting = startTestDaemon(options);
+  const starting = startTestDaemon({ ...options, logger: { ...NULL_LOGGER, warn } });
   let successor: TestDaemon | undefined;
   try {
     // An awaited scan would otherwise deadlock start-up behind our own gate.
@@ -186,6 +206,7 @@ it('keeps a stopped daemon from publishing after its successor takes over during
     await eventually(() => recovery.mock.settledResults[0]?.type !== 'incomplete');
     expect(recovery.mock.settledResults[0]).toMatchObject({ type: 'rejected', value: expect.any(HomeOwnershipError) as unknown });
     expect([503, 'disconnected']).toContain(await pending);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/recovered message number/i));
     expect(copies.map(file => existsSync(file))).toEqual([false, false]);
 
     second.release();

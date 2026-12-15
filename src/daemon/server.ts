@@ -1345,16 +1345,16 @@ export class Daemon {
         this.server.off('connection', refusePending);
       }
       this.publishedState = state;
-      this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger,
-        { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
-      messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
-        { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' }, this.options.messageIdLimit);
+      const boot = { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' };
+      this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger, boot);
       try { await this.sessionIds.recover(); } catch (error) {
         if (!(error instanceof IdUnavailableError)) throw error;
         // A locked snapshot must not withhold the dashboard or restart recovery.
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
       }
+      messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
+        { ...boot, usedHomeAtStart: this.sessionIds.usedHomeAtStart }, this.options.messageIdLimit);
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');

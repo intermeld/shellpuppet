@@ -1,6 +1,6 @@
 import type { Logger } from '../core/types.js';
 import { isHomeError, prepareSequenceRecord, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
-import { IdSequence, IdUnavailableError } from './idSequence.js';
+import { IdSequence, IdUnavailableError, type SequenceBoot } from './idSequence.js';
 
 const maximum = 0xffff_ffff;
 const recoveryWaitMs = 2_000;
@@ -14,7 +14,7 @@ export class MessageIds extends IdSequence {
   private closed = false;
 
   constructor(home: VerifiedHome, assertOwner: () => void, logger: Logger,
-    boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean }, private readonly limit = maximum) {
+    boot: SequenceBoot, private readonly limit = maximum) {
     super('message', limit, home, assertOwner, logger, boot);
     if (!Number.isInteger(limit) || limit < 1 || limit > maximum) throw new RangeError('Invalid message id limit.');
   }

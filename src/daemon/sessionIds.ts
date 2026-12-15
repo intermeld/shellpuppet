@@ -1,11 +1,11 @@
 import { NULL_LOGGER, type Logger } from '../core/types.js';
 import type { VerifiedHome } from './paths.js';
-import { IdSequence, IdUnavailableError } from './idSequence.js';
+import { IdSequence, IdUnavailableError, type SequenceBoot } from './idSequence.js';
 import { sessionNumber } from './sessionAudit.js';
 
 export class SessionIds extends IdSequence {
   constructor(home: VerifiedHome, assertOwner: () => void, logger: Logger = NULL_LOGGER,
-    boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean } = {}) {
+    boot: SequenceBoot = {}) {
     super('session', Number.MAX_SAFE_INTEGER, home, assertOwner, logger, boot);
   }
 

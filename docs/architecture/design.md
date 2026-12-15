@@ -528,6 +528,10 @@ message whom, and a clock.
   issuance records can supply `messageId` or `messageIds`. Reads, nudges
   and withdrawals are references and leave the recovered position unchanged.
   The session id rules for archives, line lengths and warnings apply.
+  Session recovery checks for a previous run before the daemon restores
+  claims. Message recovery uses that check so this run's own records do
+  not trigger a missing counter warning. A daemon that has lost ownership
+  cannot report the result of a pending recovery.
   Renamed or reordered archives fall outside the recovery guarantee. A failed
   audit write can also delay a notice acceptance until after a newer send.
   Missing or out-of-order issuance records, or rolling back both sequence
