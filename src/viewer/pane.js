@@ -605,8 +605,10 @@ window.ShellPuppetPane = (() => {
     });
 
     if (redactedCapture) {
+      const covers = [];
       window.__shellpuppetCoverRows = (hiddenRows) => {
         const rows = container.querySelectorAll('.xterm-rows > div');
+        const covered = [];
         for (const index of hiddenRows) {
           const row = rows[index];
           if (!row) continue;
@@ -619,8 +621,13 @@ window.ShellPuppetPane = (() => {
             'backdrop-filter:blur(20px);color:#d0d0d0;font:11px sans-serif;';
           cover.textContent = hiddenRows.includes(index - 1) ? '' : 'reasoning hidden';
           document.body.append(cover);
+          covered.push(index);
+          covers.push({ index, cover });
         }
+        return covered;
       };
+      window.__shellpuppetCoveredRows = () => covers.filter(({ cover }) => cover.isConnected)
+        .map(({ index }) => index);
     }
 
     term.onData((data) => {
@@ -1187,7 +1194,10 @@ window.ShellPuppetPane = (() => {
             ws.send(JSON.stringify({ type: 'release-grid' }));
           ws.close();
         }
-        if (redactedCapture) delete window.__shellpuppetCoverRows;
+        if (redactedCapture) {
+          delete window.__shellpuppetCoverRows;
+          delete window.__shellpuppetCoveredRows;
+        }
         if (pendingWrites === 0) releaseTerminal();
       },
       setFontOverride(value) {

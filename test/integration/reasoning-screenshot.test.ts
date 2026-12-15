@@ -361,6 +361,28 @@ describe('filtered screenshot in Chromium', () => {
 describe('the screenshot capture credential', () => {
   const hidden = ` │ ${SECRET}`;
   const visible = ' ▪ Synthetic answer';
+  it('keeps browser error text out of the API response and warning', async () => {
+    const warnings: unknown[] = [];
+    const marker = 'vt=SECRET C:\\private\\capture';
+    const shooter = await startTestDaemon({
+      viewer: { browserPath: process.execPath },
+      logger: { ...NULL_LOGGER, warn: (message, meta) => { warnings.push({ message, meta }); } },
+      capture: () => Promise.reject(new Error(marker)),
+    });
+    try {
+      const started = await api(shooter.port, shooter.token, '/sessions', { body: {
+        command: process.execPath, args: ['-e', 'setInterval(() => {}, 500)'],
+        shell: false, agent: 'qoder', cols: 80, rows: 24,
+      } });
+      const id = String(started.body['id']);
+      const shot = await api(shooter.port, shooter.token, `/sessions/${id}/screenshot`, { body: {} });
+      expect(shot.status).toBe(500);
+      expect(String(shot.body['error'])).toContain('Try again');
+      expect(JSON.stringify(shot.body) + JSON.stringify(warnings)).not.toContain(marker);
+      expect(shot.body).not.toHaveProperty('png');
+    } finally { await shooter.stop(); }
+  }, 90_000);
+
   it.each([
     { name: 'a same-length glyph change', drawn: [hidden, ' ▪ Synthetic answｅr'], firstColumn: 17 },
     { name: 'reasoning moved to an uncovered row', drawn: [visible, hidden], firstColumn: 1 },
