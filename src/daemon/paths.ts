@@ -49,6 +49,7 @@ export function daemonStatePath(home: string): string {
 const windowsAclScript = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$aclStage = 'identity'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
 function Is-Private($acl, $flags) {
@@ -76,7 +77,9 @@ function Protect-Item($item, $directory) {
   }
 }
 $dir = [IO.DirectoryInfo]::new($env:SP_PRIVATE_HOME)
+$aclStage = 'home directory ACL'
 Protect-Item $dir $true
+$aclStage = 'private file ACL'
 foreach ($name in ([string]$env:SP_PRIVATE_FILES).Split('|', [StringSplitOptions]::RemoveEmptyEntries)) {
   $item = [IO.FileInfo]::new([IO.Path]::Combine($dir.FullName, $name))
   if ($name -in 'audit.log','daemon.log' -and !$item.Exists) {
@@ -85,8 +88,17 @@ foreach ($name in ([string]$env:SP_PRIVATE_FILES).Split('|', [StringSplitOptions
   }
   if ($item.Exists) { Protect-Item $item $false }
 }
+$aclStage = 'identity result'
 [Console]::Write($sid.Value + '|' + $identity.Owner.Value)
 `;
+
+const homePermissionProblem = 'Could not verify owner-only Windows permissions in the ShellPuppet home.';
+
+/** Keep PowerShell stderr and exception messages, which can name private paths, out of diagnostics. */
+export function windowsHomeFailure(stage: string, reason: string): HomeIdentityError {
+  const detail = `${stage}: ${reason}`;
+  return new HomeIdentityError(`${homePermissionProblem} ${detail}.`, { cause: new Error(detail) });
+}
 
 interface WindowsHome {
   path: string;
@@ -146,9 +158,9 @@ function windowsHomeIdentity(home: string, identity: string): WindowsHome & { la
 function secureWindowsHome(home: string, deadline = Infinity, launchHome?: string,
   files?: string[]): WindowsHome & { launcher?: string } {
   const powershell = systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const timeout = Math.min(20_000, deadline - Date.now());
+  if (timeout <= 0) throw windowsHomeFailure('PowerShell home ACL check', 'deadline expired before starting');
   try {
-    const timeout = Math.min(20_000, deadline - Date.now());
-    if (timeout <= 0) throw new Error('Home permission check deadline expired.');
     const script = launchHome === undefined ? windowsAclScript :
       '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' + windowsAclScript + reserveWindowsLauncher;
     const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
@@ -158,9 +170,15 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
           SP_LAUNCH_HOME: launchHome, SP_SCRIPT_NAME: 'daemon-start-' + randomUUID() + '.mjs',
         }) },
     });
-    return windowsHomeIdentity(home, identity);
-  } catch {
-    throw new HomeIdentityError('Could not verify owner-only Windows permissions in the ShellPuppet home.');
+    try { return windowsHomeIdentity(home, identity); }
+    catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
+  } catch (error) {
+    if (error instanceof HomeIdentityError) throw error;
+    const failure = error as NodeJS.ErrnoException & { status?: number; killed?: boolean };
+    const reason = failure.code === 'ETIMEDOUT' || failure.killed ? 'timed out' :
+      typeof failure.status === 'number' ? `exited with code ${failure.status}` :
+        'could not start or verify the ACL';
+    throw windowsHomeFailure('PowerShell home ACL check', reason);
   }
 }
 
@@ -322,10 +340,13 @@ export async function ensureWatchedHome(home: string, harden: (script: string, e
   const { directory, stat } = prepareHomeDirectory(home);
   if (process.platform !== 'win32') return { directory, stat };
   try {
-    privateWindowsHome = windowsHomeIdentity(directory, await harden(windowsAclScript, windowsHomeEnv(directory)));
+    const identity = await harden(windowsAclScript, windowsHomeEnv(directory));
+    try { privateWindowsHome = windowsHomeIdentity(directory, identity); }
+    catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
     return { directory, stat };
-  } catch {
-    throw new HomeIdentityError('Could not verify owner-only Windows permissions in the ShellPuppet home.');
+  } catch (error) {
+    if (error instanceof HomeIdentityError) throw error;
+    throw windowsHomeFailure('PowerShell home ACL check', 'failed before verification');
   }
 }
 

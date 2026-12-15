@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
-import { configPath, ensureWatchedHome, HomeIdentityError } from './paths.js';
+import { configPath, ensureWatchedHome, HomeIdentityError, windowsHomeFailure } from './paths.js';
 
 export interface ConfigRead {
   text?: string;
@@ -14,6 +14,8 @@ export interface ConfigRead {
 }
 
 const permissionProblem = 'Cannot verify owner-only permissions for config.json or its directory.';
+const homeStartupTimeout = 30_000;
+const aclStages = new Set(['identity', 'home directory ACL', 'private file ACL', 'identity result']);
 const windowsPermissions = `
 function Test-ConfigPermissions([bool]$includeFile) {
 $ErrorActionPreference = 'Stop'
@@ -51,7 +53,7 @@ function namesDirectory(spelling: string, expected: fs.BigIntStats): boolean {
 /** Reuse the Windows ACL reader. Requests check only this daemon's fixed home and config. */
 export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
-  private reply?: (line?: string) => void;
+  private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
 
   constructor(private readonly home: string) {}
@@ -63,7 +65,7 @@ export class ConfigPermissions {
       const secured = await ensureWatchedHome(this.home, (script, env) => {
         this.close();
         this.startReader(env['SP_PRIVATE_HOME']!, script, env);
-        return this.waitForReply(15_000);
+        return this.waitForReply(homeStartupTimeout, 'PowerShell home ACL check');
       });
       // Normalising a path can collapse ".." across a symbolic link.
       // Use that spelling only if it reaches the directory we actually hardened.
@@ -142,7 +144,14 @@ export class ConfigPermissions {
 ${hardening}
 [Console]::WriteLine()
 [Console]::Out.Flush()
-} catch { exit 1 }
+} catch {
+  $stage = if ($aclStage -in @('identity', 'home directory ACL', 'private file ACL', 'identity result')) {
+    $aclStage
+  } else { 'PowerShell home ACL check' }
+  [Console]::WriteLine('ACL_ERROR|' + $stage)
+  [Console]::Out.Flush()
+  exit 1
+}
 `;
     const script = startup + `
 while ($null -ne ($line = [Console]::ReadLine())) {
@@ -153,36 +162,46 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     const child = this.child = spawn(powershell(), argsFor(script), { windowsHide: true, env: { ...aclEnv(directory), ...env }, stdio: 'pipe' });
     child.stderr.resume();
     createInterface({ input: child.stdout }).on('line', line => { if (this.child === child) this.reply?.(line); });
-    const lost = () => { if (this.child === child) this.close(); };
-    child.on('error', lost);
-    child.stdin.on('error', lost);
-    child.once('close', lost);
+    const lost = (reason: string) => {
+      if (this.child === child) this.close(windowsHomeFailure('PowerShell reader', reason));
+    };
+    child.on('error', error => {
+      const code = (error as NodeJS.ErrnoException).code;
+      lost(code && /^[A-Z0-9_]+$/.test(code) ? `could not start (${code})` : 'could not start');
+    });
+    child.stdin.on('error', () => lost('input stream failed'));
+    child.once('close', code => lost(typeof code === 'number' ? `exited with code ${code}` : 'exited before replying'));
     return child;
   }
 
-  private waitForReply(timeout: number): Promise<string> {
+  private waitForReply(timeout: number, stage: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.close(), timeout).unref();
-      this.reply = line => {
+      const timer = setTimeout(() => this.close(windowsHomeFailure(stage, `timed out after ${timeout / 1000} seconds`)), timeout).unref();
+      this.reply = (line, failure) => {
         clearTimeout(timer);
         this.reply = undefined;
-        if (line === undefined) reject(new Error(permissionProblem)); else resolve(line);
+        if (failure) reject(failure);
+        else if (line?.startsWith('ACL_ERROR|')) {
+          const reported = line.slice('ACL_ERROR|'.length);
+          reject(windowsHomeFailure(aclStages.has(reported) ? reported : 'PowerShell home ACL check', 'ACL verification failed'));
+        } else if (line === undefined) reject(windowsHomeFailure(stage, 'reader closed before replying'));
+        else resolve(line);
       };
     });
   }
 
   private async check(includeFile: boolean): Promise<void> {
     const child = this.startReader(this.verifiedHome());
-    const reply = this.waitForReply(10_000);
+    const reply = this.waitForReply(10_000, 'PowerShell config ACL check');
     try { child.stdin.write(includeFile ? '1\n' : '0\n'); }
     catch { this.close(); }
     if (await reply !== '1') throw new Error(permissionProblem);
   }
 
-  close(): void {
+  close(failure?: HomeIdentityError): void {
     const child = this.child;
     this.child = undefined;
-    this.reply?.();
+    this.reply?.(undefined, failure);
     child?.stdin.end();
     child?.kill();
   }
