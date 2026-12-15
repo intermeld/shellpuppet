@@ -503,8 +503,15 @@ message whom, and a clock.
   using the same private, durable writes as session ids. Separate files
   allow the message sequence to wrap independently of the session sequence.
   An interrupted reservation can leave a gap. From the first wrap onwards
-  each copy also records the wrap count as a decimal string. On restart the
-  daemon takes the newest valid reservation by wrap count, then by message
+  each copy also records the wrap count as a decimal string.
+- After logging `daemon started`, the daemon recovers message ids in the
+  background, then prepares empty private files on Windows. Neither step
+  holds up session recovery or the restoration of launcher claims. An early
+  send can start or join the same recovery. It waits up to two seconds for
+  recovery, then returns HTTP 503 if recovery is still pending. The scan
+  continues and the caller can retry. A timed-out send cannot publish later.
+  Synchronous notices cannot reserve an id until recovery finishes either.
+- The daemon takes the newest valid reservation by wrap count, then by message
   number, and repairs the other copy. A send returns HTTP 500 if home
   verification fails, HTTP 409 if the daemon has lost ownership, and HTTP
   503 with a repair step if the counter files cannot be read or written.

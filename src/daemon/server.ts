@@ -1316,6 +1316,7 @@ export class Daemon {
 
     // Hold the home independently of discovery, including while restoring
     // claims and publishing shutdown records. This also serialises takeovers.
+    let messageIds: MessageIds;
     try {
       this.homeOwner = await acquireHomeOwner(permissions, state.port, this.instanceId);
       if (this.stopping) throw new Error('Daemon stopped during startup.');
@@ -1344,12 +1345,8 @@ export class Daemon {
       this.publishedState = state;
       this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' });
-      this.messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
+      messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
         { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' }, this.options.messageIdLimit);
-      try { await this.messageIds.recover(); await this.messageIds.prepare(); } catch (error) {
-        if (!(error instanceof IdUnavailableError)) throw error;
-        this.logger.warn('Message id recovery pending.', { error: String(error) });
-      }
       try { await this.sessionIds.recover(); } catch (error) {
         if (!(error instanceof IdUnavailableError)) throw error;
         // A locked snapshot must not withhold the dashboard or restart recovery.
@@ -1459,6 +1456,15 @@ export class Daemon {
       port: this.portValue,
       pid: process.pid,
       version: this.version,
+    });
+    // Even the synchronous part of recovery can repair a counter on disk.
+    // Leave it and Windows file preparation out of start-up and restart recovery.
+    this.messageIds = messageIds;
+    setImmediate(() => {
+      if (this.stopping) return;
+      void messageIds.recover().then(() => messageIds.prepare()).catch((error: unknown) => {
+        if (!this.stopping && !isHomeError(error)) this.logger.warn('Message id recovery pending.', { error: String(error) });
+      });
     });
     return { port: this.portValue, token: this.tokens.token };
   }
@@ -3741,12 +3747,8 @@ export class Daemon {
         const result = this.mailbox.send(caller, body['to'] as string, body['text'] as string);
         json(res, 201, result);
       };
-      const admit = () => this.messageIds ? this.messageIds.admit(send) : send();
-      try { await admit(); } catch (error) {
-        if (!(error instanceof IdUnavailableError) || !this.messageIds || this.messageIds.ready) throw error;
-        await this.messageIds.recover();
-        await admit();
-      }
+      if (this.messageIds) await this.messageIds.admit(send);
+      else send();
       return;
     }
     if (req.method === 'GET' && route === 'inbox') {
