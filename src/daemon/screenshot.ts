@@ -687,9 +687,12 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     if (options.hiddenRows !== undefined && options.hiddenRows.length > 0) {
       stage = 'cover hidden rows';
       const verified = await evaluate('window.__shellpuppetCoveredRows()');
-      if (!Array.isArray(verified) || verified.length !== options.hiddenRows.length ||
-          verified.some((row, index) => row !== options.hiddenRows![index]) ||
-          !Array.isArray(coveredRows) || coveredRows.some((row, index) => row !== verified[index])) {
+      const proof = verified as { indices?: unknown; invalidated?: unknown } | null;
+      const indices = proof?.indices;
+      if (!proof || proof.invalidated !== false || !Array.isArray(indices) ||
+          indices.length !== options.hiddenRows.length ||
+          indices.some((row, index) => !Number.isInteger(row) || row !== options.hiddenRows![index]) ||
+          !Array.isArray(coveredRows) || coveredRows.some((row, index) => row !== indices[index])) {
         throw new Error('The browser could not confirm hidden row coverage.');
       }
     }
