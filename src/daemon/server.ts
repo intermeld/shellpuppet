@@ -95,6 +95,7 @@ import {
   DEFAULT_CAPTURE_TIMEOUT_MS,
   MAX_CAPTURE_TIMEOUT_MS,
   MIN_CAPTURE_TIMEOUT_MS,
+  CaptureFailure,
   captureProfileRoot,
   captureViewer,
   normaliseScreenshotRows,
@@ -4118,9 +4119,18 @@ export class Daemon {
               : capture.rows.map((line, row) => redactedRows.get(row) ?? line),
           });
         } catch (error) {
-          this.logger.warn('screenshot failed', { id, error: String(error) });
+          const details = error instanceof CaptureFailure
+            ? { stage: error.stage, method: error.method, code: error.code,
+              elapsedMs: error.elapsedMs, remainingMs: error.remainingMs, timings: error.timings }
+            : { stage: 'capture' };
+          this.logger.warn('screenshot failed', { id, ...details });
           json(res, 500, {
-            error: `Could not photograph the viewer: ${String(error)}`,
+            error: error instanceof CaptureFailure && error.stage === 'cover hidden rows'
+              ? 'Could not cover every hidden row. The filtered screenshot was withheld. Try again.'
+              : error instanceof CaptureFailure && error.stage === 'profile cleanup'
+                ? 'Could not remove the capture browser profile. The screenshot was withheld. Try again.'
+                : 'Could not photograph the viewer. Try again; if it repeats, check that the browser can open the viewer.',
+            diagnostics: details,
           });
         } finally {
           // The photographer is gone, so its credential goes with it. A human's

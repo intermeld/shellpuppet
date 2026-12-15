@@ -113,8 +113,9 @@ describe('DevTools client deadline', () => {
     const error = await result as Error;
     expect(error.message).toContain('Page.captureScreenshot returned a DevTools error after 195 ms');
     expect(error.message).toContain('29805 ms remaining');
-    expect(error.message).toContain(JSON.stringify(refusal));
-    expect(error.cause).toEqual(refusal);
+    expect(error.message).toContain('code -32000');
+    expect(error.message).not.toContain(refusal.message);
+    expect(error.cause).toBeUndefined();
     expect(socket.send).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });

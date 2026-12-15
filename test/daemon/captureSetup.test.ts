@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ let navigationMs = 0;
 let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
 let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
 let created = 0;
+let replyOverride: ((method: string, expression?: string) => Record<string, unknown> | undefined) | undefined;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
@@ -46,12 +48,20 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
         error: { code: -32602, message: 'No target with given id' } })));
       return;
     }
+    const override = replyOverride?.(method, params.expression);
+    if (override) {
+      queueMicrotask(() => this.emit('message', JSON.stringify({ id, ...override })));
+      return;
+    }
     const delay = method === 'Page.navigate' ? navigationMs : params.expression === 'interaction' ? 8_000 : 0;
     if (method === 'Page.navigate') setTimeout(() => this.emit('message', JSON.stringify({
       method: 'Page.frameNavigated', sessionId, params: { frame: { loaderId: 'viewer' } },
     })), delay + 1);
     setTimeout(() => this.emit('message', JSON.stringify({ id, result: {
-      targetId: 'fresh-' + created, sessionId: params.targetId, loaderId: 'viewer', result: { value: true },
+      targetId: 'fresh-' + created, sessionId: params.targetId, loaderId: 'viewer',
+      result: { value: method === 'Runtime.evaluate' && params.expression?.includes('querySelectorAll') ? []
+        : method === 'Runtime.evaluate' && params.expression?.includes('__shellpuppetCoverRows') ? [0]
+          : method === 'Runtime.evaluate' && params.expression?.includes('__shellpuppetCoveredRows') ? [0] : true },
     } })), delay);
   }
 } }));
@@ -63,6 +73,7 @@ beforeEach(() => {
   navigationMs = 0;
   stallCommand = undefined;
   failCommand = undefined;
+  replyOverride = undefined;
   vi.useFakeTimers({ now: 0 });
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -138,7 +149,8 @@ it('does not repeat a caller setup error or navigate its one-use viewer grant', 
     width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000,
     beforeNavigate }).catch((error: unknown) => String(error));
   await vi.advanceTimersByTimeAsync(999);
-  expect(await capture).toContain('fixture setup failed');
+  expect(await capture).toContain('capture stage=page setup');
+  expect(await capture).not.toContain('fixture setup failed');
   expect(beforeNavigate).toHaveBeenCalledOnce();
   expect(commands).not.toContain('Page.navigate');
 });
@@ -199,4 +211,97 @@ it.each([
     expect(await outcome).toContain('capture stage=interaction');
     expect(interact).toHaveBeenCalledTimes(1);
   }
+});
+
+it('withholds pixels when covering hidden rows throws in the page', async () => {
+  replyOverride = (method, expression) => method === 'Runtime.evaluate' && expression?.includes('__shellpuppetCoverRows')
+    ? { result: { result: { value: [0] }, exceptionDetails: { text: 'vt=SECRET C:\\private\\capture' } } }
+    : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  const failure = await capture;
+  expect(failure).toContain('capture stage=cover hidden rows');
+  expect(failure).not.toContain('vt=SECRET');
+  expect(commands).not.toContain('Page.captureScreenshot');
+});
+
+it('withholds pixels when the cover omits a requested row', async () => {
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0, 1], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await capture).toContain('capture stage=cover hidden rows');
+  expect(commands).not.toContain('Page.captureScreenshot');
+});
+
+it('withholds pixels when reading viewport rows throws in the page', async () => {
+  replyOverride = (method, expression) => method === 'Runtime.evaluate' && expression?.includes('querySelectorAll')
+    ? { result: { result: { value: ['visible'] }, exceptionDetails: { text: 'vt=SECRET C:\\private\\capture' } } }
+    : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  const failure = await capture;
+  expect(failure).toContain('capture stage=read viewport rows');
+  expect(failure).not.toContain('vt=SECRET');
+  expect(commands).not.toContain('Page.captureScreenshot');
+});
+
+it('withholds the PNG if the covers disappear before it is returned', async () => {
+  replyOverride = (method, expression) => method === 'Page.captureScreenshot'
+    ? { result: { data: Buffer.alloc(24).toString('base64') } }
+    : method === 'Runtime.evaluate' && expression?.includes('__shellpuppetCoveredRows')
+      ? { result: { result: { value: [] } } } : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await capture).toContain('capture stage=cover hidden rows');
+  expect(commands).toContain('Page.captureScreenshot');
+});
+
+it('keeps a replacement page refusal and navigation text out of capture errors', async () => {
+  failCommand = (method, params) => method === 'Target.attachToTarget' && params.targetId === 'initial';
+  replyOverride = method => method === 'Page.enable'
+    ? { error: { code: -32000, message: 'vt=SECRET C:\\private\\capture' } } : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?vt=SECRET',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000 })
+    .catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  const failure = await capture;
+  expect(failure).toContain('code=-32000');
+  expect(failure).not.toContain('vt=SECRET');
+  expect(failure).not.toContain('C:\\private');
+  expect(commands).not.toContain('Page.navigate');
+});
+
+it('keeps navigation error text out of capture errors', async () => {
+  replyOverride = method => method === 'Page.navigate'
+    ? { result: { errorText: 'vt=SECRET C:\\private\\capture' } } : undefined;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?vt=SECRET',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000 })
+    .catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  const failure = await capture;
+  expect(failure).toContain('capture stage=page setup');
+  expect(failure).not.toContain('vt=SECRET');
+  expect(failure).not.toContain('C:\\private');
+});
+
+it('does not start another browser when the old profile stays busy', async () => {
+  stallCommand = method => browsers.length === 1 &&
+    (method === 'Page.enable' || method === 'Target.createTarget');
+  const remove = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(
+    Object.assign(new Error('EBUSY vt=SECRET C:\\private\\capture'), { code: 'EBUSY' }));
+  try {
+    const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?vt=SECRET',
+      width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
+      .catch((error: unknown) => String(error));
+    await vi.advanceTimersByTimeAsync(45_000);
+    await vi.advanceTimersByTimeAsync(100);
+    const failure = await capture;
+    expect(failure).toContain('capture stage=profile cleanup');
+    expect(failure).not.toContain('vt=SECRET');
+    expect(browsers).toEqual(['start', 'stop']);
+    expect(commands).not.toContain('Page.navigate');
+  } finally { remove.mockRestore(); }
 });

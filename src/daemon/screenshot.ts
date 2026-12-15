@@ -144,13 +144,10 @@ export async function removeCaptureProfile(
     try {
       await remove(profileDir);
       return true;
-    } catch (error) {
+    } catch {
       const [delay, ...rest] = left;
       if (delay === undefined) {
-        logger.warn('capture profile not removed; the next daemon start removes it', {
-          profileDir,
-          error: String(error),
-        });
+        logger.warn('capture profile not removed; the next daemon start removes it');
         return false;
       }
       setTimeout(() => void attempt(rest), delay).unref();
@@ -187,11 +184,11 @@ export async function sweepCaptureProfiles(
       if (now - mtimeMs < minAgeMs) continue;
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
       removed += 1;
-    } catch (error) {
-      logger.warn('leftover capture profile not removed', { profileDir: dir, error: String(error) });
+    } catch {
+      logger.warn('leftover capture profile not removed');
     }
   }
-  if (removed > 0) logger.info('removed leftover capture profiles', { root, removed });
+  if (removed > 0) logger.info('removed leftover capture profiles', { removed });
   return removed;
 }
 
@@ -226,7 +223,30 @@ const POLL_MS = 100;
 class CaptureTimeout extends Error {
   constructor(message: string, readonly method?: string) { super(message); }
 }
-class DevToolsError extends Error {}
+class DevToolsError extends Error {
+  constructor(readonly method: string, readonly code: number | null, readonly durationMs: number,
+    readonly remainingMs: number, readonly lostTarget: boolean, readonly lostContext: boolean) {
+    super(`${method} returned a DevTools error after ${durationMs} ms (${remainingMs} ms remaining, code ${String(code)}).`);
+  }
+}
+
+export class CaptureFailure extends Error {
+  constructor(readonly stage: string, readonly method: string | undefined,
+    readonly code: number | null, readonly elapsedMs: number, readonly remainingMs: number,
+    readonly timings: Readonly<Record<string, number>>, readonly reason: string,
+    diagnostics = '') {
+    super(`${reason}; capture stage=${stage}, elapsedMs=${elapsedMs}, remainingMs=${remainingMs}, ` +
+      `method=${method ?? 'none'}, code=${String(code)}, timings=${JSON.stringify(timings)}${diagnostics}`);
+  }
+}
+
+async function requireRemovedProfile(profileDir: string, logger: Logger, started: number,
+  deadline: number, timings: Readonly<Record<string, number>>): Promise<void> {
+  if (await removeCaptureProfile(profileDir, logger)) return;
+  throw new CaptureFailure('profile cleanup', undefined, null, Date.now() - started,
+    Math.max(0, deadline - Date.now()), timings,
+    'The previous browser profile is still in use. Try the capture again.');
+}
 
 /**
  * The smallest DevTools client this needs: request ids in, results out.
@@ -260,9 +280,13 @@ export class DevTools {
       if (waiter === undefined) return;
       this.pending.delete(message.id);
       if (message.error !== undefined) {
-        waiter.reject(new DevToolsError(`${waiter.method} returned a DevTools error after ` +
-          `${String(Date.now() - waiter.started)} ms (${String(Math.max(0, this.deadline - Date.now()))} ms remaining): ` +
-          JSON.stringify(message.error), { cause: message.error }));
+        const returnedError = message.error as typeof message.error | null;
+        const browserMessage = typeof returnedError?.message === 'string' ? returnedError.message : '';
+        waiter.reject(new DevToolsError(waiter.method,
+          Number.isInteger(returnedError?.code) ? returnedError!.code! : null,
+          Date.now() - waiter.started, Math.max(0, this.deadline - Date.now()),
+          /No target with given id|Session with given id not found|Target closed|Inspected target navigated or closed/i.test(browserMessage),
+          /Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(browserMessage)));
       } else {
         waiter.resolve(message.result);
       }
@@ -467,8 +491,7 @@ async function openCapturePage(cdp: DevTools, deadline: number,
     // The launch page is provisional. Under load Chromium can discard it just
     // after announcing it, so attaching or enabling it fails immediately. No
     // viewer grant has been used yet: prepare one fresh target before navigating.
-    const lostTarget = error instanceof DevToolsError &&
-      /No target with given id|Session with given id not found|Target closed|Inspected target navigated or closed/i.test(error.message);
+    const lostTarget = error instanceof DevToolsError && error.lostTarget;
     if (!(error instanceof CaptureTimeout || lostTarget) || Date.now() >= deadline) throw error;
     // Creating a target is a browser command. If even that goes unanswered,
     // leave half the remaining time for a fresh browser before using the grant.
@@ -498,7 +521,7 @@ async function navigateCapturePage(cdp: DevTools, sessionId: string, url: string
   let timer: NodeJS.Timeout | undefined;
   try {
     const reply = await cdp.send<{ loaderId?: string; errorText?: string }>('Page.navigate', { url }, sessionId, deadline);
-    if (reply.errorText) throw new Error('The capture page navigation failed: ' + reply.errorText);
+    if (reply.errorText) throw new Error('The capture page navigation failed.');
     wanted = reply.loaderId;
     if (wanted === undefined || committed.has(wanted)) return;
     await new Promise<void>((resolve, reject) => {
@@ -541,7 +564,6 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
   let cdp: DevTools | null = null;
   let sessionId: string | null = null;
   const timings: Record<string, number> = {};
-  let screenshotResult: Record<string, unknown> | undefined;
   let stage = 'browser start';
   let stalled: Error;
   try {
@@ -568,11 +590,15 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     const activeCdp = cdp;
     const activeSessionId = sessionId;
     const evaluate = async (expression: string): Promise<unknown> => {
-      const evaluated = await activeCdp.send<{ result: { value?: unknown } }>(
+      const evaluated = await activeCdp.send<{ result: { type?: string; value?: unknown }; exceptionDetails?: unknown }>(
         'Runtime.evaluate',
         { expression, returnByValue: true, awaitPromise: true },
         activeSessionId,
       );
+      if (evaluated?.exceptionDetails !== undefined || !evaluated?.result ||
+          !(Object.hasOwn(evaluated.result, 'value') || evaluated.result.type === 'undefined')) {
+        throw new Error('The browser did not complete the page evaluation.');
+      }
       return evaluated.result.value;
     };
 
@@ -592,8 +618,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
         // A probe can reload the page. The evaluation that lands while the
         // document is being replaced has no context yet, and the next poll
         // reads the new document. Any other DevTools error still fails the capture.
-        const message = error instanceof Error ? error.message : '';
-        if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(message)) throw error;
+        if (!(error instanceof DevToolsError && error.lostContext)) throw error;
       }
       if (Date.now() >= deadline) throw new Error('The viewer did not paint in time.');
       await sleep(POLL_MS);
@@ -622,7 +647,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
 
     timings['readyMs'] = Date.now() - started;
     stage = 'read viewport rows';
-    const rows = await cdp.send<{ result: { value?: unknown } }>(
+    const rows = await cdp.send<{ result: { value?: unknown }; exceptionDetails?: unknown }>(
       'Runtime.evaluate',
       {
         expression:
@@ -631,12 +656,22 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
       },
       sessionId,
     );
+    if (rows?.exceptionDetails !== undefined || !rows?.result ||
+        !Object.hasOwn(rows.result, 'value')) {
+      throw new Error('The browser did not return viewport rows.');
+    }
     const browserRows = rows.result.value;
     if (!Array.isArray(browserRows) || browserRows.some(row => typeof row !== 'string')) {
       throw new Error('The browser did not return viewport rows.');
     }
+    let coveredRows: unknown;
     if (options.hiddenRows !== undefined && options.hiddenRows.length > 0) {
-      await evaluate(`window.__shellpuppetCoverRows(${JSON.stringify(options.hiddenRows)})`);
+      stage = 'cover hidden rows';
+      coveredRows = await evaluate(`window.__shellpuppetCoverRows(${JSON.stringify(options.hiddenRows)})`);
+      if (!Array.isArray(coveredRows) || coveredRows.length !== options.hiddenRows.length ||
+          coveredRows.some((row, index) => !Number.isInteger(row) || row !== options.hiddenRows![index])) {
+        throw new Error('The browser could not cover every hidden row.');
+      }
     }
     stage = 'Page.captureScreenshot';
     timings['screenshotStartedMs'] = Date.now() - started;
@@ -646,11 +681,19 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
       sessionId,
     );
     timings['screenshotFinishedMs'] = Date.now() - started;
-    // Describe the reply without retaining terminal pixels in an error log.
-    screenshotResult = { resultType: shot === null ? 'null' : typeof shot,
-      dataType: typeof shot?.data, dataLength: typeof shot?.data === 'string' ? shot.data.length : undefined };
-    await cdp.send('Browser.close').catch(() => undefined);
+    // Reject an incomplete browser reply before decoding pixels.
+    if (typeof shot?.data !== 'string') throw new Error('The browser did not return a PNG.');
     const png = Buffer.from(shot.data, 'base64');
+    if (options.hiddenRows !== undefined && options.hiddenRows.length > 0) {
+      stage = 'cover hidden rows';
+      const verified = await evaluate('window.__shellpuppetCoveredRows()');
+      if (!Array.isArray(verified) || verified.length !== options.hiddenRows.length ||
+          verified.some((row, index) => row !== options.hiddenRows![index]) ||
+          !Array.isArray(coveredRows) || coveredRows.some((row, index) => row !== verified[index])) {
+        throw new Error('The browser could not confirm hidden row coverage.');
+      }
+    }
+    await cdp.send('Browser.close').catch(() => undefined);
     return {
       png,
       // IHDR is always the first chunk: width and height at bytes 16 and 20.
@@ -661,31 +704,39 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     };
   } catch (error) {
     const elapsed = Date.now() - started;
-    const captureDetails = `capture stage=${stage}, elapsedMs=${String(elapsed)}, ` +
-      `remainingMs=${String(Math.max(0, deadline - Date.now()))}, timings=${JSON.stringify(timings)}, ` +
-      `screenshotResult=${JSON.stringify(screenshotResult) ?? 'no reply'}, ` +
-      `browserExitCode=${String(child.exitCode)}, browserSignal=${String(child.signalCode)}, ` +
-      `devToolsState=${String(ws?.readyState)}`;
     let details = options.timeoutProbe === undefined ? '' : '; dashboard diagnostics: page did not answer';
     if (options.timeoutProbe !== undefined && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
       try {
         cdp.extendDeadline(2_000);
-        const response = await cdp.send<{ result: { value?: unknown } }>('Runtime.evaluate',
+        const response = await cdp.send<{ result: { value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate',
           { expression: options.timeoutProbe, returnByValue: true }, sessionId);
-        details = '; dashboard diagnostics: ' + JSON.stringify(response.result.value ?? null);
+        if (response?.exceptionDetails === undefined && response?.result &&
+            Object.hasOwn(response.result, 'value')) {
+          details = '; dashboard diagnostics: page answered';
+        }
       } catch { /* A busy renderer has no page-side facts to report. */ }
     }
-    const failure = new Error(`${String(error)}; ${captureDetails}${details}`, { cause: error });
+    const method = error instanceof DevToolsError || error instanceof CaptureTimeout ? error.method : undefined;
+    const safeMethod = method && /^(?:Target|Page|Runtime|Browser|Emulation|Network)\.[A-Za-z]+$/.test(method)
+      ? method : undefined;
+    const reason = error instanceof CaptureTimeout && safeMethod
+      ? `DevTools did not answer ${safeMethod} in time.`
+      : error instanceof DevToolsError && safeMethod
+        ? `${safeMethod} returned a DevTools error after ${error.durationMs} ms.`
+        : 'The browser capture failed. Try again; if it repeats, check that the browser can open the viewer.';
+    const failure = new CaptureFailure(stage, safeMethod,
+      error instanceof DevToolsError ? error.code : null, elapsed,
+      Math.max(0, deadline - Date.now()), timings, reason, details);
     if (!reserveRestart || stage !== 'page setup' ||
         !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure;
     stalled = failure;
   } finally {
     ws?.close();
     if (child.exitCode === null) child.kill();
-    // The profile can be removed once the browser has let go of it; one it
-    // still holds is tried again later (removeCaptureProfile).
+    // A retained profile withholds the capture and blocks a replacement.
+    // The deferred cleanup retries it after this attempt has ended.
     await Promise.race([exited, sleep(3_000)]);
-    await removeCaptureProfile(profileDir, logger);
+    await requireRemovedProfile(profileDir, logger, started, deadline, timings);
   }
   // Never overlap browsers or renew the original capture budget.
   if (!stopped || Date.now() >= deadline) throw stalled;
