@@ -3,10 +3,9 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import type { Mailbox } from '../../src/core/mailbox.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
-import { api, repoRoot, startTestDaemon } from './helpers.js';
+import { api, readyMailbox, repoRoot, startTestDaemon } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const noNoticeActivity = { deferred: 0, refused: 0, pendingAudits: 0, maxLatenessMs: 0 };
@@ -39,7 +38,7 @@ describe('owner unread-by-age view', () => {
       launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'mock' }); },
     });
     try {
-      const mailbox = (td.daemon as unknown as { mailbox: Mailbox }).mailbox;
+      const mailbox = await readyMailbox(td);
       const sender = mailbox.claim('sender');
       const recipient = mailbox.claim('recipient');
       const other = mailbox.claim('other');
@@ -119,7 +118,7 @@ describe('owner unread-by-age view', () => {
     const td = await startTestDaemon({ messaging: { enabled: true,
       allow: [{ group: 'team', members: ['sender', 'recipient'] }] } });
     try {
-      const mailbox = (td.daemon as unknown as { mailbox: Mailbox }).mailbox;
+      const mailbox = await readyMailbox(td);
       const sender = mailbox.claim('sender');
       mailbox.claim('recipient');
       const sent = mailbox.send(sender.claimId, 'recipient', 'private-cli-text-018');
@@ -149,7 +148,7 @@ describe('owner unread-by-age view', () => {
       launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'mock' }); },
     });
     try {
-      const mailbox = (td.daemon as unknown as { mailbox: Mailbox }).mailbox;
+      const mailbox = await readyMailbox(td);
       const sender = mailbox.claim('sender');
       mailbox.claim('recipient');
       const sent = mailbox.send(sender.claimId, 'recipient', 'private-dashboard-text-62b');

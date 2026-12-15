@@ -42,10 +42,30 @@ it('preserves a home verification failure during recovery and an ownership refus
 
 it.runIf(process.platform === 'win32')('refuses admission when preparing a counter file fails home verification', async () => {
   const identity = new HomeIdentityError('Cannot verify owner-only permissions.');
-  const ids = new MessageIds({ homePath: home, verifiedHome: () => { throw identity; } }, () => {}, NULL_LOGGER, {});
+  const verifiedHome = vi.fn(() => home);
+  const ids = new MessageIds({ homePath: home, verifiedHome }, () => {}, NULL_LOGGER, {});
+  await ids.recover();
+  verifiedHome.mockImplementation(() => { throw identity; });
   const send = vi.fn();
   await expect(ids.admit(send)).rejects.toBe(identity);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('shares a single recovery between the first sends and refuses synchronous allocation until it finishes', async () => {
+  write('audit.log', '{"action":"msg-send","meta":{"messageId":"m27"}}\n');
+  const ids = allocator();
+  const scans = vi.spyOn(audit, 'scanIdAudit');
+  const issued: string[] = [];
+  const send = () => { issued.push(ids.next(held)); };
+  try {
+    const pending = Promise.all([ids.admit(send), ids.admit(send)]);
+    expect(() => ids.next(held)).toThrow(/recovery is pending/i);
+    expect(issued).toEqual([]);
+    await pending;
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(issued).toEqual(['m28', 'm29']);
+    for (const name of [primary, backup]) expect(read(name)).toBe('29');
+  } finally { scans.mockRestore(); await ids.close(); }
 });
 
 it('treats an unreadable home directory as a verification failure when reserving an id', async () => {

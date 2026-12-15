@@ -3,6 +3,8 @@ import { isHomeError, prepareSequenceRecord, type PreparedSequenceRecord, type V
 import { IdSequence, IdUnavailableError } from './idSequence.js';
 
 const maximum = 0xffff_ffff;
+const recoveryWaitMs = 2_000;
+const recoveryPending = 'Message id recovery is pending. Retry the send.';
 
 export class MessageIdsHeldError extends Error {}
 
@@ -24,6 +26,16 @@ export class MessageIds extends IdSequence {
   }
 
   async admit(send: () => void): Promise<void> {
+    if (!this.ready && !this.closed) {
+      // Bound only this request's wait. The shared scan can finish for a
+      // later retry, but a timed-out request must never publish its message.
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([this.recover(), new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new IdUnavailableError(recoveryPending)), recoveryWaitMs);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
     // Several requests can await the same pair. Only one can consume it, and
     // mailbox checks run again after every asynchronous permission check.
     while (process.platform === 'win32' && !this.closed && !this.staged) {
@@ -60,7 +72,7 @@ export class MessageIds extends IdSequence {
 
   next(heldIds: () => ReadonlySet<string>): string {
     if (this.closed) throw new IdUnavailableError('The daemon is stopping. Reconnect and retry the send.');
-    if (this.last === undefined) throw new IdUnavailableError('Message id recovery is pending. Retry the send.');
+    if (this.last === undefined) throw new IdUnavailableError(recoveryPending);
     const advance = (n: number) => n === this.limit ? 1 : n + 1;
     let next = advance(this.last);
     if (this.last === this.limit || this.cycle > 0n) {
