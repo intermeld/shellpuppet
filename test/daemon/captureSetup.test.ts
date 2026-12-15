@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureViewer } from '../../src/daemon/screenshot.js';
 
 const commands: string[] = [];
+const browsers: string[] = [];
 let navigationMs = 0;
 let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
 let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
@@ -17,7 +18,11 @@ vi.mock('node:child_process', async original => ({
     const profile = args.find(arg => arg.startsWith('--user-data-dir='))!.slice('--user-data-dir='.length);
     writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
     const child = new EventEmitter();
-    return Object.assign(child, { exitCode: null, kill: () => child.emit('exit') });
+    browsers.push('start');
+    return Object.assign(child, { exitCode: null, kill: () => {
+      browsers.push('stop');
+      return child.emit('exit');
+    } });
   },
 }));
 
@@ -51,8 +56,15 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
   }
 } }));
 
-beforeEach(() => { commands.length = 0; created = 0; navigationMs = 0; stallCommand = undefined;
-  failCommand = undefined; vi.useFakeTimers({ now: 0 }); });
+beforeEach(() => {
+  commands.length = 0;
+  browsers.length = 0;
+  created = 0;
+  navigationMs = 0;
+  stallCommand = undefined;
+  failCommand = undefined;
+  vi.useFakeTimers({ now: 0 });
+});
 afterEach(() => { vi.useRealTimers(); });
 
 it('replaces a blank target that never enables its page before navigating once', async () => {
@@ -74,8 +86,43 @@ it('uses the registered page even when discovery omits the command reply', async
   expect(created).toBe(0);
 });
 
+it.each([true, false])('keeps the original deadline when a stalled browser is replaced (second browser answers: %s)', async answers => {
+  stallCommand = method => (!answers || browsers.length === 1) &&
+    (method === 'Page.enable' || method === 'Target.createTarget');
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+    width: 100, height: 800, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
+    .then(result => result.probe, (error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(45_000);
+  // Profile cleanup between browsers uses the real file system.
+  await vi.waitFor(() => expect(browsers.length).toBeGreaterThan(2));
+  await vi.advanceTimersByTimeAsync(60_000 - Date.now());
+  const result = await capture;
+  if (answers) {
+    expect(result).toBe(true);
+    expect(commands.filter(method => method === 'Page.navigate')).toHaveLength(1);
+  } else {
+    expect(result).toContain('Target.createTarget in time');
+    expect(result).toContain('elapsedMs=60000, remainingMs=0');
+    expect(commands).not.toContain('Page.navigate');
+  }
+  expect(browsers).toEqual(['start', 'stop', 'start', 'stop']);
+});
+
+it('never restarts the browser for an unanswered secondary target after navigation', async () => {
+  stallCommand = method => method === 'Target.createTarget';
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000,
+    interact: ({ openPage }) => openPage({ url: 'http://localhost/dashboard' }) })
+    .catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await capture).toContain('capture stage=interaction');
+  expect(browsers).toEqual(['start', 'stop']);
+  expect(commands.filter(method => method === 'Page.navigate')).toHaveLength(1);
+});
+
 it('replaces a launch target discarded after discovery before using the viewer grant', async () => {
-  failCommand = (method, params) => method === 'Target.attachToTarget' && params.targetId === 'initial';
+  failCommand = (method, params) => params.targetId === 'initial' &&
+    (method === 'Target.attachToTarget' || method === 'Target.closeTarget');
   const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
     width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000 });
   await vi.advanceTimersByTimeAsync(999);
@@ -86,7 +133,7 @@ it('replaces a launch target discarded after discovery before using the viewer g
 });
 
 it('does not repeat a caller setup error or navigate its one-use viewer grant', async () => {
-  const beforeNavigate = vi.fn(() => Promise.reject(new Error('fixture setup failed')));
+  const beforeNavigate = vi.fn(() => Promise.reject(new Error('fixture setup failed: target closed')));
   const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
     width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000,
     beforeNavigate }).catch((error: unknown) => String(error));

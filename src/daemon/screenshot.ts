@@ -223,7 +223,10 @@ export const MIN_CAPTURE_TIMEOUT_MS = 1_000;
 export const MAX_CAPTURE_TIMEOUT_MS = 120_000;
 const POLL_MS = 100;
 
-class CaptureTimeout extends Error {}
+class CaptureTimeout extends Error {
+  constructor(message: string, readonly method?: string) { super(message); }
+}
+class DevToolsError extends Error {}
 
 /**
  * The smallest DevTools client this needs: request ids in, results out.
@@ -257,7 +260,7 @@ export class DevTools {
       if (waiter === undefined) return;
       this.pending.delete(message.id);
       if (message.error !== undefined) {
-        waiter.reject(new Error(`${waiter.method} returned a DevTools error after ` +
+        waiter.reject(new DevToolsError(`${waiter.method} returned a DevTools error after ` +
           `${String(Date.now() - waiter.started)} ms (${String(Math.max(0, this.deadline - Date.now()))} ms remaining): ` +
           JSON.stringify(message.error), { cause: message.error }));
       } else {
@@ -294,7 +297,7 @@ export class DevTools {
       const timer = setTimeout(
         () => {
           if (this.pending.delete(id)) {
-            reject(new CaptureTimeout(`DevTools did not answer ${method} in time.`));
+            reject(new CaptureTimeout(`DevTools did not answer ${method} in time.`, method));
           }
         },
         Math.max(0, Math.min(deadline, this.deadline) - Date.now()),
@@ -431,7 +434,7 @@ export async function capturePageTarget(cdp: Pick<DevTools, 'send' | 'onEvent'>,
 }
 
 async function openCapturePage(cdp: DevTools, deadline: number,
-  options: PageSetup & { launchPage?: boolean; replayableFile?: boolean }): Promise<CaptureTarget> {
+  options: PageSetup & { launchPage?: boolean; replayableFile?: boolean; reserveRestart?: boolean }): Promise<CaptureTarget> {
   if (options.replayableFile && new URL(options.url).protocol !== 'file:') throw new Error('Expected a local capture fixture.');
   const create = async (until: number) => (await cdp.send<{ targetId: string }>('Target.createTarget',
     { url: 'about:blank', newWindow: options.newWindow }, undefined, until)).targetId;
@@ -464,10 +467,12 @@ async function openCapturePage(cdp: DevTools, deadline: number,
     // The launch page is provisional. Under load Chromium can discard it just
     // after announcing it, so attaching or enabling it fails immediately. No
     // viewer grant has been used yet: prepare one fresh target before navigating.
-    const lostTarget = /No target with given id|Session with given id not found|Target closed|Inspected target navigated or closed/i
-      .test(String(error));
+    const lostTarget = error instanceof DevToolsError &&
+      /No target with given id|Session with given id not found|Target closed|Inspected target navigated or closed/i.test(error.message);
     if (!(error instanceof CaptureTimeout || lostTarget) || Date.now() >= deadline) throw error;
-    const replacement = await create(deadline);
+    // Creating a target is a browser command. If even that goes unanswered,
+    // leave half the remaining time for a fresh browser before using the grant.
+    const replacement = await create(options.reserveRestart ? (Date.now() + deadline) / 2 : deadline);
     if (targetId !== undefined) {
       await cdp.send('Target.closeTarget', { targetId }, undefined, Date.now() + 1_000)
         .catch(() => undefined);
@@ -510,8 +515,11 @@ async function navigateCapturePage(cdp: DevTools, sessionId: string, url: string
  * DevTools will not answer or the page does not paint within the budget.
  */
 export async function captureViewer(options: CaptureOptions): Promise<Capture> {
+  return captureInBrowser(options, Date.now(), !options.replayableFile);
+}
+
+async function captureInBrowser(options: CaptureOptions, started: number, reserveRestart: boolean): Promise<Capture> {
   const logger = options.logger ?? NULL_LOGGER;
-  const started = Date.now();
   const timeout = options.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
   const setupTimeout = options.interact && options.setupTimeoutMs;
   let deadline = started + (setupTimeout ?? timeout);
@@ -523,8 +531,9 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
     captureBrowserArgs(profileDir, options.width, options.height),
     { stdio: 'ignore', windowsHide: true },
   );
+  let stopped = false;
   const exited = new Promise<void>((resolve) => {
-    child.once('exit', () => resolve());
+    child.once('exit', () => { stopped = true; resolve(); });
     child.once('error', () => resolve());
   });
 
@@ -534,6 +543,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
   const timings: Record<string, number> = {};
   let screenshotResult: Record<string, unknown> | undefined;
   let stage = 'browser start';
+  let stalled: Error;
   try {
     const endpoint = await waitForDevTools(profileDir, child, deadline);
     timings['browserReadyMs'] = Date.now() - started;
@@ -547,7 +557,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
         ? options.viewerUrl
         : `${options.viewerUrl}${options.viewerUrl.includes('?') ? '&' : '?'}capture=1${options.hiddenRows === undefined ? '' : '&redact=1'}`;
     const page = await openCapturePage(cdp, deadline, {
-      url, launchPage: true, replayableFile: options.replayableFile, viewport: { width: options.width, height: options.height },
+      url, launchPage: true, reserveRestart, replayableFile: options.replayableFile, viewport: { width: options.width, height: options.height },
       beforeNavigateScript: options.beforeNavigateScript, cpuThrottlingRate: options.cpuThrottlingRate,
       beforeNavigate: options.beforeNavigate,
     });
@@ -656,17 +666,19 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
       `screenshotResult=${JSON.stringify(screenshotResult) ?? 'no reply'}, ` +
       `browserExitCode=${String(child.exitCode)}, browserSignal=${String(child.signalCode)}, ` +
       `devToolsState=${String(ws?.readyState)}`;
-    if (options.timeoutProbe === undefined) throw new Error(`${String(error)}; ${captureDetails}`, { cause: error });
-    let details = 'page did not answer';
-    if (cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
+    let details = options.timeoutProbe === undefined ? '' : '; dashboard diagnostics: page did not answer';
+    if (options.timeoutProbe !== undefined && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
       try {
         cdp.extendDeadline(2_000);
         const response = await cdp.send<{ result: { value?: unknown } }>('Runtime.evaluate',
           { expression: options.timeoutProbe, returnByValue: true }, sessionId);
-        details = JSON.stringify(response.result.value ?? null);
+        details = '; dashboard diagnostics: ' + JSON.stringify(response.result.value ?? null);
       } catch { /* A busy renderer has no page-side facts to report. */ }
     }
-    throw new Error(`${String(error)}; ${captureDetails}; dashboard diagnostics: ${details}`, { cause: error });
+    const failure = new Error(`${String(error)}; ${captureDetails}${details}`, { cause: error });
+    if (!reserveRestart || stage !== 'page setup' ||
+        !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure;
+    stalled = failure;
   } finally {
     ws?.close();
     if (child.exitCode === null) child.kill();
@@ -675,4 +687,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
     await Promise.race([exited, sleep(3_000)]);
     await removeCaptureProfile(profileDir, logger);
   }
+  // Never overlap browsers or renew the original capture budget.
+  if (!stopped || Date.now() >= deadline) throw stalled;
+  return captureInBrowser(options, started, false);
 }
