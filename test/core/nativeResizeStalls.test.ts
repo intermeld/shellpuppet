@@ -3,6 +3,7 @@ import type { IPty } from 'node-pty';
 import { expect, it } from 'vitest';
 import { Session } from '../../src/core/session.js';
 import type { StallState } from '../../src/core/types.js';
+import { advance, settleWithCheck, useStallClock } from './stallClock.js';
 
 type Phase = 'initial' | 'shrink' | 'grow';
 // Three native ConPTY captures of the neutral colon fixture. The phase bytes
@@ -12,7 +13,6 @@ const recording = JSON.parse(readFileSync(new URL('../fixtures/stalls/native-gro
   streams: Record<Phase, string>;
   captures: (Record<Phase, number[]> & { capture: number })[];
 };
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 it.each(recording.captures.flatMap(capture => [35, 400].map(delay => ({ ...capture, delay }))))(
   'preserves one notice through recorded native growth $capture with $delay ms chunk delays', async (capture) => {
@@ -27,31 +27,31 @@ it.each(recording.captures.flatMap(capture => [35, 400].map(delay => ({ ...captu
   });
   const transitions: (StallState | undefined)[] = [];
   session.onStall(state => transitions.push(state));
+  const draw = useStallClock(session, output);
   const replay = async (phase: Phase, state?: StallState) => {
     let offset = 0;
     for (const length of capture[phase]) {
-      output(recording.streams[phase].slice(offset, offset + length));
+      await draw(recording.streams[phase].slice(offset, offset + length));
       offset += length;
-      await session.viewportLines();
       // Let the renderer and scheduled validation see the preliminary redraw
       // before the application repaint arrives, as separate native writes.
-      await sleep(capture.delay);
+      await advance(capture.delay);
       if (state !== undefined) expect(session.getStalled()).toBe(state);
     }
     expect(offset).toBe(recording.streams[phase].length);
   };
   try {
     await replay('initial');
-    await sleep(1400);
+    await settleWithCheck();
     const state = session.getStalled();
     expect(state).toBeDefined();
     for (const [phase, cols, rows] of [['shrink', 80, 24], ['grow', 120, 30]] as const) {
       await session.resize(cols, rows);
       await replay(phase, state);
       // Expire the old coalescing deadline before the next geometry change.
-      await sleep(1400);
+      await settleWithCheck();
       expect(session.getStalled()).toBe(state);
     }
     expect(transitions).toEqual([state]);
   } finally { await session.kill(); }
-}, 20_000);
+});
