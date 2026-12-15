@@ -604,17 +604,28 @@ window.ShellPuppetPane = (() => {
       return true;
     });
 
+    let releaseCoverProof = () => {};
     if (redactedCapture) {
       const covers = [];
       let coverProof = null;
+      releaseCoverProof = () => {
+        if (coverProof) {
+          coverProof.observer.disconnect();
+          coverProof.watched.clear();
+          coverProof.inspect = null;
+          coverProof.observer = null;
+          coverProof = null;
+        }
+        covers.length = 0;
+      };
+      window.__shellpuppetReleaseCoverProof = releaseCoverProof;
       const coverRect = (cover) => {
         const rect = cover.getBoundingClientRect();
         return [rect.left, rect.top, rect.right, rect.bottom];
       };
       window.__shellpuppetCoverRows = (hiddenRows) => {
-        coverProof?.observer.disconnect();
         for (const { cover } of covers) cover.remove();
-        covers.length = 0;
+        releaseCoverProof();
         const rows = container.querySelectorAll('.xterm-rows > div');
         const covered = [];
         for (const index of hiddenRows) {
@@ -634,7 +645,7 @@ window.ShellPuppetPane = (() => {
         }
         const watched = new Set([document.body, ...covers.map(({ cover }) => cover)]);
         for (let ancestor = container; ancestor; ancestor = ancestor.parentElement) watched.add(ancestor);
-        const proof = { invalidated: false, observer: null, inspect: null };
+        const proof = { invalidated: false, observer: null, inspect: null, watched };
         const inspect = (records) => {
           for (const record of records) {
             if (record.type === 'attributes' && watched.has(record.target)) proof.invalidated = true;
@@ -656,16 +667,18 @@ window.ShellPuppetPane = (() => {
       // third-party script.
       window.__shellpuppetCoveredRows = () => {
         if (!coverProof) return { indices: [], invalidated: true };
-        coverProof.inspect(coverProof.observer.takeRecords());
-        const indices = covers.filter(({ cover }) => cover.isConnected).map(({ index }) => index);
-        if (covers.some(({ cover, rect }) => {
-          const style = window.getComputedStyle(cover);
-          const current = coverRect(cover);
-          return !cover.isConnected || cover.parentNode !== document.body ||
-            style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) <= 0 ||
-            current.some((edge, index) => edge !== rect[index]);
-        })) coverProof.invalidated = true;
-        return { indices, invalidated: coverProof.invalidated };
+        try {
+          coverProof.inspect(coverProof.observer.takeRecords());
+          const indices = covers.filter(({ cover }) => cover.isConnected).map(({ index }) => index);
+          if (covers.some(({ cover, rect }) => {
+            const style = window.getComputedStyle(cover);
+            const current = coverRect(cover);
+            return !cover.isConnected || cover.parentNode !== document.body ||
+              style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) <= 0 ||
+              current.some((edge, index) => edge !== rect[index]);
+          })) coverProof.invalidated = true;
+          return { indices, invalidated: coverProof.invalidated };
+        } finally { releaseCoverProof(); }
       };
     }
 
@@ -1234,8 +1247,10 @@ window.ShellPuppetPane = (() => {
           ws.close();
         }
         if (redactedCapture) {
+          releaseCoverProof();
           delete window.__shellpuppetCoverRows;
           delete window.__shellpuppetCoveredRows;
+          delete window.__shellpuppetReleaseCoverProof;
         }
         if (pendingWrites === 0) releaseTerminal();
       },
