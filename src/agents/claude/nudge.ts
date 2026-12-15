@@ -34,6 +34,9 @@ export function composerVisible(view: NudgeView): boolean {
  */
 const CLAUDE_MODEL_LINE = /^ {2}(?:Opus|Sonnet|Haiku|Mythos|Fable) \d+(?:\.\d+)?(?: \(1M context\))?(?: (?:low|medium|high|xhigh|max))? [█░]{10} \d{1,3}%$/u;
 
+/** Only these mode lines can identify an idle editor without its model row. */
+const STANDALONE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypass permissions on)|⏸ plan mode on)(?: \(shift\+tab to cycle\))?(?: · (?:\d+ shells?|\d+ background tasks?|esc to interrupt|↓ to manage))*|\? for shortcuts)$/u;
+
 const CLAUDE_MODE = /^(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask)|⏸ (?:plan|manual) mode) on(?: \(shift\+tab to cycle\))?$/u;
 const ACTIVITY_COUNT = /^\d+ (?:shell|background task|agent|teammate|worktree)s?$/u;
 const SHORTCUTS = '? for shortcuts';
@@ -104,9 +107,15 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
   return result;
 }
 
-function queueFooter(rows: readonly StyledLine[]): boolean {
-  return rows.length >= 1 && rows.length <= 2 && CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd()) &&
-    (rows.length === 1 || modeLine(rows[1]!.text.trimEnd()));
+function queueFooter(rows: readonly StyledLine[], view: NudgeView): boolean {
+  if (!rows.length || rows.length > 2 || !CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd())) return false;
+  if (rows.length === 1) return true;
+  const mode = rows[1]!.text.trimEnd();
+  if (STANDALONE_MODE_LINE.test(mode)) return true;
+  // Both callers skip blank rows. A PR or other extra item needs the model
+  // immediately above the mode line on the screen, even during a repaint.
+  const last = lastMatchingRow(view.rows, /\S/u);
+  return view.rows[last - 1] === rows[0]!.text && modeLine(mode);
 }
 
 function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT)) {
@@ -121,11 +130,11 @@ function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT
   const lower = styled[bottom];
   if (bottom <= first || !lower || lower.text !== view.rows[bottom] || !ruleInk(lower)) return;
   const footer = styled.slice(bottom + 1).filter(row => row.text.trim() !== '');
-  if (footer.length && !queueFooter(footer)) {
+  if (footer.length && !queueFooter(footer, view)) {
     // The idle mode line can stand alone, or show just the background task count.
     const status = footer.at(-1)!.text.trimEnd();
     if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
-      (!modeLine(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
+      (!STANDALONE_MODE_LINE.test(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
   }
   if (titled) {
     // A title also appears in quoted output. Require the bottom frame to
@@ -266,7 +275,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     // Under the lower rule Claude Code paints exactly its model line, ending in its
     // context bar and percentage, then at most one mode line in its own wording.
     // Anything else there, a panel or a choice, blocks a queued nudge.
-    queueFooter,
+    queueFooter: rows => queueFooter(rows, view),
     // The rule above the composer may carry the session's title in the same grey.
     ruleRows: [PLAIN_RULE, TITLED_RULE],
     ruleInk,
