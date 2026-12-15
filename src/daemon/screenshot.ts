@@ -566,6 +566,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
   const timings: Record<string, number> = {};
   let stage = 'browser start';
   let stalled: Error;
+  let coverProofPending = false;
   try {
     const endpoint = await waitForDevTools(profileDir, child, deadline);
     timings['browserReadyMs'] = Date.now() - started;
@@ -667,6 +668,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     let coveredRows: unknown;
     if (options.hiddenRows !== undefined && options.hiddenRows.length > 0) {
       stage = 'cover hidden rows';
+      coverProofPending = true;
       coveredRows = await evaluate(`window.__shellpuppetCoverRows(${JSON.stringify(options.hiddenRows)})`);
       if (!Array.isArray(coveredRows) || coveredRows.length !== options.hiddenRows.length ||
           coveredRows.some((row, index) => !Number.isInteger(row) || row !== options.hiddenRows![index])) {
@@ -695,6 +697,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
           !Array.isArray(coveredRows) || coveredRows.some((row, index) => row !== indices[index])) {
         throw new Error('The browser could not confirm hidden row coverage.');
       }
+      coverProofPending = false;
     }
     await cdp.send('Browser.close').catch(() => undefined);
     return {
@@ -734,6 +737,13 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
         !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure;
     stalled = failure;
   } finally {
+    if (coverProofPending && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
+      try {
+        cdp.extendDeadline(500);
+        await cdp.send('Runtime.evaluate',
+          { expression: 'window.__shellpuppetReleaseCoverProof?.()', returnByValue: true }, sessionId);
+      } catch { /* The browser may already have gone; teardown still closes the page. */ }
+    }
     ws?.close();
     if (child.exitCode === null) child.kill();
     // A retained profile withholds the capture and blocks a replacement.

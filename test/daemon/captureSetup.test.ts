@@ -272,6 +272,24 @@ it('withholds the PNG when the post-capture proof omits its invalidation flag', 
   expect(commands).toContain('Page.captureScreenshot');
 });
 
+it('releases a pending cover proof when screenshot capture fails', async () => {
+  let released = false;
+  replyOverride = (method, expression) => {
+    if (method === 'Runtime.evaluate' && expression?.includes('__shellpuppetReleaseCoverProof')) {
+      released = true;
+    }
+    return method === 'Page.captureScreenshot'
+      ? { error: { code: -32000, message: 'vt=SECRET C:\\private\\capture' } } : undefined;
+  };
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    hiddenRows: [0], timeoutMs: 1000 }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  const failure = await capture;
+  expect(failure).toContain('capture stage=Page.captureScreenshot');
+  expect(failure).not.toContain('vt=SECRET');
+  expect(released).toBe(true);
+});
+
 it('keeps a replacement page refusal and navigation text out of capture errors', async () => {
   failCommand = (method, params) => method === 'Target.attachToTarget' && params.targetId === 'initial';
   replyOverride = method => method === 'Page.enable'
