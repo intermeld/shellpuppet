@@ -34,8 +34,24 @@ export function composerVisible(view: NudgeView): boolean {
  */
 const CLAUDE_MODEL_LINE = /^ {2}(?:Opus|Sonnet|Haiku|Mythos|Fable) \d+(?:\.\d+)?(?: \(1M context\))?(?: (?:low|medium|high|xhigh|max))? [█░]{10} \d{1,3}%$/u;
 
-/** Claude Code's mode line under its status line, in its own wording. */
-const CLAUDE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypass permissions on)|⏸ plan mode on)(?: \(shift\+tab to cycle\))?(?: · (?:\d+ shells?|\d+ background tasks?|esc to interrupt|↓ to manage))*|\? for shortcuts)$/u;
+const CLAUDE_MODE = /^(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask)|⏸ (?:plan|manual) mode) on(?: \(shift\+tab to cycle\))?$/u;
+const ACTIVITY_COUNT = /^\d+ (?:shell|background task|agent|teammate|worktree)s?$/u;
+const SHORTCUTS = '? for shortcuts';
+
+/**
+ * A mode can share its row with counters, a PR and key hints in any order.
+ * Without a mode Claude can put the agents hint before the shortcuts hint.
+ * Check every segment so an appended choice still blocks a queued nudge.
+ */
+function modeLine(text: string): boolean {
+  if (!text.startsWith('  ')) return false;
+  // Vim insert mode accepts text. A visual selection does not.
+  const parts = text.slice(2).replace(/^-- INSERT -- /u, '').split(' · ');
+  if (CLAUDE_MODE.test(parts[0]!)) parts.shift();
+  else if (!parts.includes(SHORTCUTS)) return false;
+  return parts.every(part => /^PR #[1-9]\d*$/u.test(part) || ACTIVITY_COUNT.test(part) ||
+    part === SHORTCUTS || part === '← for agents' || part === 'esc to interrupt' || part === '↓ to manage');
+}
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
@@ -90,7 +106,7 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
 
 function queueFooter(rows: readonly StyledLine[]): boolean {
   return rows.length >= 1 && rows.length <= 2 && CLAUDE_MODEL_LINE.test(rows[0]!.text.trimEnd()) &&
-    (rows.length === 1 || CLAUDE_MODE_LINE.test(rows[1]!.text.trimEnd()));
+    (rows.length === 1 || modeLine(rows[1]!.text.trimEnd()));
 }
 
 function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT)) {
@@ -109,7 +125,7 @@ function editorBounds(view: NudgeView, first = lastMatchingRow(view.rows, PROMPT
     // The idle mode line can stand alone, or show just the background task count.
     const status = footer.at(-1)!.text.trimEnd();
     if (footer.length > 2 || (footer.length === 2 && !CLAUDE_MODEL_LINE.test(footer[0]!.text.trimEnd())) ||
-      (!CLAUDE_MODE_LINE.test(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
+      (!modeLine(status) && !/^ {2}\d+ background tasks?$/u.test(status))) return;
   }
   if (titled) {
     // A title also appears in quoted output. Require the bottom frame to
