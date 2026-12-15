@@ -147,27 +147,45 @@ describe('what lies below a framed composer', () => {
     claudeRule, ...below], [museTop, claudeRule], '#676c74', true);
   const panel = ['Application requests access to files', '  > Permit this action', '    Cancel'];
 
-  it('keeps the standalone Claude Code footer forms for idle drafts only', () => {
+  const claudeIdleDraft = (below: string[]) => {
     const draft = '[ShellPuppet] Message m1 is waiting.';
     const prompt = '❯\u00a0' + draft;
-    const check = (mode: string) => {
-      const view = inked([claudeRule, prompt, claudeRule, '  ' + mode], [claudeRule], '#888888', false);
-      return claude.nudge!.readiness({ ...view, cursor: { y: 1, x: prompt.length },
-        expectedDraft: draft, mailbox: true, requireDraftEnd: true });
-    };
+    const view = inked([claudeRule, prompt, claudeRule, ...below], [claudeRule], '#888888', false);
+    return claude.nudge!.readiness({ ...view, cursor: { y: 1, x: prompt.length },
+      expectedDraft: draft, mailbox: true, requireDraftEnd: true });
+  };
+
+  it('keeps the standalone Claude Code footer forms for idle drafts only', () => {
     for (const mode of [
       '? for shortcuts', '1 background task', '2 background tasks', '⏵⏵ auto mode on',
       '⏵⏵ accept edits on (shift+tab to cycle) · 1 shell · 2 background tasks',
       '⏵⏵ bypass permissions on · esc to interrupt', '⏸ plan mode on · ↓ to manage',
     ]) {
-      expect(check(mode), mode).toBe('ready');
+      expect(claudeIdleDraft(['  ' + mode]), mode).toBe('ready');
       expect(claude.nudge!.readiness(claudeBusy(['  ' + mode])), mode).toBe('busy');
     }
     for (const mode of [
       "⏵⏵ don't ask on", '⏸ manual mode on', '-- INSERT -- ⏵⏵ auto mode on',
       '⏵⏵ auto mode on · 1 agent', '⏸ plan mode on · 2 teammates', '⏵⏵ accept edits on · 1 worktree',
       '⏵⏵ auto mode on · ? for shortcuts', '← for agents · ? for shortcuts', '? for shortcuts · PR #42',
-    ]) expect(check(mode), mode).toBe('draft');
+    ]) expect(claudeIdleDraft(['  ' + mode]), mode).toBe('draft');
+  });
+
+  it('preserves blank rows only for the original Claude Code footer forms', () => {
+    const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
+    const original = '  ⏵⏵ auto mode on · 1 shell';
+    const extended = '  ⏵⏵ auto mode on · 1 agent';
+    for (const footer of [['', status, original], [status, '  ', original], ['', status, '', original]]) {
+      expect(claudeIdleDraft(footer)).toBe('ready');
+      expect(claude.nudge!.readiness(claudeBusy(footer))).toBe('queue');
+    }
+    expect(claudeIdleDraft(['', '  2 background tasks'])).toBe('ready');
+    for (const gap of ['', '  ', '  Choose an option']) {
+      for (const footer of [[gap, status, extended], [status, gap, extended]]) {
+        expect(claudeIdleDraft(footer)).toBe('draft');
+        expect(claude.nudge!.readiness(claudeBusy(footer))).toBe('busy');
+      }
+    }
   });
 
   it('requires a model row immediately above a linked PR before queueing into an empty Claude Code composer', () => {

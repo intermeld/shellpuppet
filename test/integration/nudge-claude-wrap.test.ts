@@ -209,8 +209,26 @@ it('requires ink on the wrapped editor before retrying and accepts a repaint of 
   expect(f.writes).toEqual([reviewed.line, '\r', '\r']);
 });
 
+const prMode = '  ⏵⏵ auto mode on · PR #27';
+
 describe.each(['idle', 'busy'])('%s Claude composer', phase => {
   for (const cols of [80, 112, 170]) {
+    it(`withholds the paste with a gap below the rule at ${cols} columns`, async () => {
+      const busy = phase === 'busy';
+      const f = recordedSession('claude', { cols, rows: 24 });
+      f.bytes(frame(cols, [''], busy, [], ['', model, prMode]));
+      await advance(f.session.snapshot());
+      f.session.nudgeState(f.session.lastChangeAt());
+      const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+      expect(f.writes).toEqual([]);
+      expect(result.outcome).toBe(busy ? 'wait' : 'unknown');
+      expect(readiness(f.session['nudgeView']())).toBe(busy ? 'busy' : 'unknown');
+
+      f.bytes(frame(cols, [''], busy, [], [model, prMode]));
+      await advance(f.settle());
+      expect(readiness(f.session['nudgeView']())).toBe(busy ? 'queue' : 'ready');
+    });
+
     it.each([
       { mode: '⏵⏵ auto mode on · PR #42', update: false },
       { mode: '⏵⏵ auto mode on · PR #42 · 2 shells', update: true },
@@ -233,13 +251,15 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
       expect(result).toMatchObject({ outcome: 'sent', ids: reviewed.ids, queued: busy });
     });
 
-    it.each(['missing', 'separated'])(`withholds Enter when the model row above a PR is %s at ${cols} columns`, async kind => {
+    it.each([
+      { kind: 'missing model', partial: [prMode] },
+      { kind: 'gap above the mode', partial: [model, '', prMode] },
+      { kind: 'gap below the rule', partial: ['', model, prMode] },
+    ])(`withholds Enter with a $kind at ${cols} columns`, async ({ partial }) => {
       const busy = phase === 'busy';
       const batch = { ids: ['m1'], line: '[ShellPuppet] Message m1 is waiting.' };
-      const mode = '  ⏵⏵ auto mode on · PR #27';
-      const partial = kind === 'missing' ? [mode] : [model, '', mode];
       const f = recordedSession('claude', { cols, rows: 24 });
-      const paint = (draft: string, footer = [model, mode]) => f.bytes(frame(cols, [draft], busy, [], footer));
+      const paint = (draft: string, footer = [model, prMode]) => f.bytes(frame(cols, [draft], busy, [], footer));
       paint('');
       await advance(f.settle());
       f.observed.write = data => {
