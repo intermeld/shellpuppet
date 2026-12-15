@@ -13,6 +13,13 @@ const missing = Symbol('missing record');
 
 export class IdUnavailableError extends Error {}
 
+export interface SequenceBoot {
+  newAuditPlaceholder?: boolean;
+  previousDaemon?: boolean;
+  /** Evidence seen by session recovery before this run could write its own records. */
+  usedHomeAtStart?: boolean;
+}
+
 function readFailure(name: string, error: unknown): Error {
   if (isHomeError(error) || error instanceof IdUnavailableError) return error;
   return new IdUnavailableError(`${name} is unreadable. Restore read access to ${name} in the ShellPuppet home and retry. Keep the sequence copies and audit history.`, { cause: error });
@@ -88,15 +95,17 @@ export abstract class IdSequence {
   protected readonly records: string[];
   protected previous = 0;
   private pending?: Promise<void>;
+  private usedHome?: boolean;
 
   constructor(private readonly kind: 'session' | 'message', private readonly maximum: number,
     protected readonly home: VerifiedHome, private readonly assertOwner: () => void,
     private readonly logger: Logger = NULL_LOGGER,
-    private readonly boot: { newAuditPlaceholder?: boolean; previousDaemon?: boolean } = {}) {
+    private readonly boot: SequenceBoot = {}) {
     this.records = [kind + '-sequence.json', kind + '-sequence.backup.json'];
   }
 
   get ready(): boolean { return this.last !== undefined; }
+  get usedHomeAtStart(): boolean | undefined { return this.usedHome; }
 
   recover(): Promise<void> {
     if (this.ready) return Promise.resolve();
@@ -115,8 +124,16 @@ export abstract class IdSequence {
     this.cycle = newest?.cycle ?? 0n;
     this.previous = newest?.value ?? 0;
     if (this.kind === 'session') this.observe(savedSessionMax(readJson(this.home, snapshotName)));
-    if (!newest) await this.recoverFromAudit(raw.some(value => value !== missing));
+    const usedHome = newest !== undefined || await this.recoverFromAudit();
     this.assertOwner();
+    // A deferred scan can see this daemon's claims, sessions and audit entries.
+    // Always report damaged copies or an actual recovered id, even on a retry.
+    const invalidCopy = !newest && raw.some(value => value !== missing);
+    this.usedHome = invalidCopy || this.previous > 0 || (this.boot.usedHomeAtStart ?? usedHome);
+    if (!newest && this.usedHome) {
+      const reason = invalidCopy ? 'missing or invalid' : 'missing';
+      this.logger.warn(`Both ${this.records.join(' and ')} are ${reason}. Recovered ${this.kind} number ${String(this.previous)} from the surviving history.`);
+    }
     for (const [i, name] of this.records.entries()) {
       const mark = marks[i];
       if ((this.previous > 0 || newest) && (mark?.value !== this.previous || mark.cycle !== this.cycle)) {
@@ -135,12 +152,12 @@ export abstract class IdSequence {
     }
   }
 
-  private async recoverFromAudit(invalidCopy: boolean): Promise<void> {
+  private async recoverFromAudit(): Promise<boolean> {
     let names;
     try { names = fs.readdirSync(this.home.verifiedHome()); }
     catch (error) { throw readFailure('The ShellPuppet home directory', error); }
     const other = this.kind === 'session' ? 'message' : 'session';
-    let usedHome = invalidCopy || this.boot.previousDaemon ||
+    let usedHome = this.boot.previousDaemon ||
       [...perRunState, other + '-sequence.json', other + '-sequence.backup.json'].some(name => names.includes(name));
     const auditFiles = names.filter(name => auditName.test(name));
     usedHome ||= auditFiles.some(name => compressedArchive.test(name));
@@ -171,10 +188,7 @@ export abstract class IdSequence {
     } else {
       await scan('session');
     }
-    if (usedHome) {
-      const reason = invalidCopy ? 'missing or invalid' : 'missing';
-      this.logger.warn(`Both ${this.records.join(' and ')} are ${reason}. Recovered ${this.kind} number ${String(this.previous)} from the surviving history.`);
-    }
+    return usedHome;
   }
 
   private observe(n: number): void {
