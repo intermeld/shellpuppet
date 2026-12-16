@@ -366,11 +366,13 @@ logged once by name. No command, tool, endpoint or environment variable can
 configure the wrapper.
 
 A direct start on Windows allows up to 20 seconds for the client's home permission
-check, then up to 30 seconds for spawn, the daemon's independent permission check,
+check, then up to 45 seconds for spawn, the daemon's independent permission check,
 discovery and health, within a 60-second overall cap. These are ceilings: a
 healthy start returns as soon as `/health` answers. A timeout names the last
 stage the client can observe (its home check, waiting to spawn or waiting for
-health) and its elapsed time. The daemon logs completion of its own home
+health) and its elapsed time. The daemon's initial ACL reader has a separate
+30-second ceiling, leaving time for spawn and health inside the client's bound.
+The daemon logs completion of its own home
 permission check in `daemon.log`. Direct starts on other platforms retain the
 ten-second bound. A wrapped start retains its two-minute total bound for a person
 to unlock the tool. Starts are serialised per

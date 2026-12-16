@@ -391,9 +391,9 @@ describe('planned daemon restart hold', () => {
     const began = Date.now();
     await expect(ensureDaemon({ home: value, daemonEntry: path.join(value, 'missing-daemon.mjs') }))
       .rejects.toThrow(process.platform === 'win32' ? /timed out after \d+ ms: waiting for the daemon to become healthy/ : 'did not settle within its health bound');
-    expect(Date.now() - began).toBeLessThan(process.platform === 'win32' ? 50_000 : 12_000);
+    expect(Date.now() - began).toBeLessThan(process.platform === 'win32' ? 65_000 : 12_000);
     expect(readDaemonState(value)).toBeNull();
-  }, 55_000);
+  }, 70_000);
 
   it.runIf(process.platform === 'win32')('bounds slow failure-log permission checks after a hold', async () => {
     const value = home();
