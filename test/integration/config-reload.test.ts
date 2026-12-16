@@ -73,6 +73,7 @@ it.each(['win32', 'linux'])('checks platform variable names and reports their li
 });
 
 it('accepts one whole revision, preserves rejected and pending state, and redacts diagnostics', async () => {
+  // Windows ACL rereads now wait for a fresh PowerShell reader to exit cleanly.
   const home = makeTempHome();
   const file = join(home, 'config.json');
   const log = join(home, 'daemon.log');
@@ -110,17 +111,17 @@ it('accepts one whole revision, preserves rejected and pending state, and redact
       expect(td.daemon['launchesPerMinute']).toBe(2);
       expect((await status()).revision).toBe(1);
       save(initial);
-      await eventually(async () => (await status()).outcome === 'unchanged', 3000);
+      await eventually(async () => (await status()).outcome === 'unchanged', 8000);
     }
     expect(audits({ allowMissing: true })).toHaveLength(0);
     save(changed);
-    await eventually(async () => (await status()).revision === 2, 3000);
+    await eventually(async () => (await status()).revision === 2, 8000);
     expect(td.daemon['launchesPerMinute']).toBe(3);
     expect(td.daemon['schedules'].read()).toEqual([]);
     expect((await status()).needsDaemonRestart).toEqual(['daemon.startWith']);
     expect(audits()).toEqual([expect.objectContaining({ meta: { sections: ['daemon', 'launcher', 'schedules', 'viewer'] } })]);
     fs.writeFileSync(file, '{');
-    await eventually(async () => (await status()).outcome === 'rejected', 3000);
+    await eventually(async () => (await status()).outcome === 'rejected', 8000);
     const plain = await cli();
     const json = JSON.parse(await cli('--json')) as { configReload: unknown };
     expect(plain).toMatch(/invalid JSON/i);
@@ -133,15 +134,15 @@ it('accepts one whole revision, preserves rejected and pending state, and redact
     expect((await api(td.port, null, '/environment?include=config', { headers: { cookie } })).status).toBe(401);
     expect((await api(td.port, null, '/health')).body).not.toHaveProperty('configReload');
     fs.unlinkSync(file);
-    await eventually(async () => (await status()).reason?.includes('missing') === true, 3000);
+    await eventually(async () => (await status()).reason?.includes('missing') === true, 8000);
     expect((await status()).revision).toBe(2);
     save({});
-    await eventually(async () => (await status()).revision === 3, 3000);
+    await eventually(async () => (await status()).revision === 3, 8000);
     expect((await status()).needsDaemonRestart).toEqual([]);
     expect(td.daemon['launchesPerMinute']).toBe(8);
     expect([plain, JSON.stringify(json), fs.readFileSync(log, 'utf8'), JSON.stringify(audits())].join('')).not.toContain('private-sentinel');
   } finally { await td.stop(); }
-}, 60_000);
+}, 120_000);
 
 it('retries a required audit failure and retains schedule identity across an unrelated save', async () => {
   const home = makeTempHome();
@@ -159,16 +160,16 @@ it('retries a required audit failure and retains schedule identity across an unr
   try {
     const original = td.daemon['schedules'].get('job');
     fs.writeFileSync(file, JSON.stringify({ schedules: [schedule], launcher: { launchesPerMinute: 4 } }));
-    await eventually(async () => (await status())?.outcome === 'rejected', 3000);
+    await eventually(async () => (await status())?.outcome === 'rejected', 8000);
     expect(await status()).toMatchObject({ revision: 1 });
     expect((await status()).reason).toMatch(/audit/i);
     expect(td.daemon['launchesPerMinute']).toBe(8);
     fail = false;
-    await eventually(async () => (await status()).revision === 2, 4000);
+    await eventually(async () => (await status()).revision === 2, 10_000);
     expect(td.daemon['schedules'].get('job')).toBe(original);
     expect(td.daemon['launchesPerMinute']).toBe(4);
   } finally { await td.stop(); }
-}, 20_000);
+}, 40_000);
 
 it('applies live settings together and identifies the daemon and adapter startup fields', async () => {
   const home = makeTempHome();
@@ -213,7 +214,7 @@ it('applies live settings together and identifies the daemon and adapter startup
     await td.daemon['configWatcher']!.request();
     expect(await status()).toMatchObject({ outcome: 'applied', needsDaemonRestart: [], needsMcpRestart: [] });
   } finally { await td.stop(); }
-}, 20_000);
+}, 40_000);
 
 it.skipIf(process.platform !== 'win32')('rechecks Windows file permissions on identical bytes and accepts an inherited private replacement', async () => {
   const home = makeTempHome();

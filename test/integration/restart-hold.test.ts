@@ -12,7 +12,7 @@ import { ensureDaemon, waitForPendingDaemon, withDaemonStartLock } from '../../s
 import { daemonLogPath, daemonStatePath, readDaemonState, removeDaemonStateIf } from '../../src/daemon/paths.js';
 import { readRestartHold, restartHoldPath, writeRestartHold } from '../../src/daemon/restartHold.js';
 import type { Logger } from '../../src/core/types.js';
-import { api, distDaemonEntry, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
+import { api, distDaemonEntry, eventually, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -360,8 +360,10 @@ describe('planned daemon restart hold', () => {
       expect(occupied).toBe(true);
       expect(peer.pid).toBe(readDaemonState(value)?.pid);
       expect(fs.existsSync(marker)).toBe(false);
-      const log = fs.readFileSync(daemonLogPath(value), 'utf8');
-      expect(log.split('\n').filter((line) => line.includes('"message":"daemon started"'))).toHaveLength(1);
+      const startedLines = () => fs.readFileSync(daemonLogPath(value), 'utf8').split('\n')
+        .filter(line => line.includes('"message":"daemon started"'));
+      await eventually(() => startedLines().length === 1, 12_000);
+      expect(startedLines()).toHaveLength(1);
     } catch (error) {
       console.error('Restart failure diagnostics', { error: String(error), restart: await restart,
         spawns: spawnDiagnostics(), events, daemonLog: readLog(daemonLogPath(value)) });

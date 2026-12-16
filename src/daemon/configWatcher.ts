@@ -1,9 +1,8 @@
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
-import { configPath, ensureWatchedHome, HomeIdentityError, windowsHomeFailure } from './paths.js';
+import { configPath, ensureWatchedHome, HomeIdentityError, windowsHomeFailure, windowsReaderLine } from './paths.js';
 
 export interface ConfigRead {
   text?: string;
@@ -50,18 +49,16 @@ function namesDirectory(spelling: string, expected: fs.BigIntStats): boolean {
   } catch { return false; }
 }
 
-/** Reuse the Windows ACL reader. Requests check only this daemon's fixed home and config. */
+/** Verify each ACL reply after its one-shot reader exits successfully. */
 export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
   private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
-  private malformedReply = false;
 
   constructor(private readonly home: string) {}
 
   async secureHome(): Promise<string> {
     this.secured = undefined;
-    this.malformedReply = false;
     try {
       const spelling = resolve(this.home);
       const secured = await ensureWatchedHome(this.home, (script, env) => {
@@ -69,7 +66,6 @@ export class ConfigPermissions {
         this.startReader(env['SP_PRIVATE_HOME']!, script, env);
         return this.waitForReply(WINDOWS_HOME_STARTUP_TIMEOUT_MS, 'PowerShell home ACL check');
       });
-      if (this.malformedReply) throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
       // Normalising a path can collapse ".." across a symbolic link.
       // Use that spelling only if it reaches the directory we actually hardened.
       const useSpelling = spelling === secured.directory || namesDirectory(spelling, secured.stat);
@@ -79,7 +75,6 @@ export class ConfigPermissions {
   }
 
   verifiedHome(): string {
-    if (this.malformedReply) throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
     if (!this.secured) throw new HomeIdentityError(permissionProblem);
     const { directory, spelling, stat } = this.secured;
     let current;
@@ -143,7 +138,7 @@ export class ConfigPermissions {
 
   private startReader(directory: string, hardening?: string, env?: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
     if (this.child) return this.child;
-    // Run the startup hardener once. A replacement reader only checks permissions.
+    // Each request owns a reader so that exit status and all stdout precede acceptance.
     const startup = hardening === undefined ? '' : `try {
 ${hardening}
 [Console]::WriteLine()
@@ -157,15 +152,23 @@ ${hardening}
   exit 1
 }
 `;
-    const script = startup + `
-while ($null -ne ($line = [Console]::ReadLine())) {
+    const script = startup + (hardening === undefined ? `
+$line = [Console]::ReadLine()
+if ($null -ne $line) {
   try { $ok = Test-ConfigPermissions ($line -eq '1') } catch { $ok = $false }
   [Console]::WriteLine([int]$ok)
   [Console]::Out.Flush()
-}`;
+}` : '');
     const child = this.child = spawn(powershell(), argsFor(script), { windowsHide: true, env: { ...aclEnv(directory), ...env }, stdio: 'pipe' });
     child.stderr.resume();
-    createInterface({ input: child.stdout }).on('line', line => { if (this.child === child) this.readerLine(line); });
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      output += chunk;
+      if (output.length > 16_384 && this.child === child) {
+        this.close(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+      }
+    });
     const lost = (reason: string) => {
       if (this.child === child) this.close(windowsHomeFailure('PowerShell reader', reason));
     };
@@ -174,17 +177,23 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       lost(code && /^[A-Z0-9_]+$/.test(code) ? `could not start (${code})` : 'could not start');
     });
     child.stdin.on('error', () => lost('input stream failed'));
-    child.once('close', code => lost(typeof code === 'number' ? `exited with code ${code}` : 'exited before replying'));
+    child.once('close', code => {
+      if (this.child !== child) return;
+      this.child = undefined;
+      if (code !== 0) {
+        // The hardener's explicit stage report is fixed, with no exception text.
+        try {
+          const line = windowsReaderLine(output);
+          if (line.startsWith('ACL_ERROR|')) { this.reply?.(line); return; }
+        } catch { /* An incomplete report is also an invalid identity. */ }
+        this.reply?.(undefined, windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+        return;
+      }
+      try { this.reply?.(windowsReaderLine(output)); }
+      catch { this.reply?.(undefined, windowsHomeFailure('PowerShell reader', 'returned an invalid identity')); }
+    });
+    if (hardening !== undefined) child.stdin.end();
     return child;
-  }
-
-  private readerLine(line: string): void {
-    if (this.reply) this.reply(line);
-    else {
-      this.malformedReply = true;
-      this.secured = undefined;
-      this.close();
-    }
   }
 
   private waitForReply(timeout: number, stage: string): Promise<string> {
@@ -206,7 +215,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
   private async check(includeFile: boolean): Promise<void> {
     const child = this.startReader(this.verifiedHome());
     const reply = this.waitForReply(10_000, 'PowerShell config ACL check');
-    try { child.stdin.write(includeFile ? '1\n' : '0\n'); }
+    try { child.stdin.end(includeFile ? '1\n' : '0\n'); }
     catch { this.close(); }
     if (await reply !== '1') throw new Error(permissionProblem);
   }
