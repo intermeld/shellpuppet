@@ -1420,31 +1420,6 @@ export class Daemon {
     }, this.options.statePublishCheckMs ?? STATE_PUBLISH_CHECK_MS);
     this.statePublishTimer.unref();
 
-    this.idleTimer = setInterval(() => {
-      const minutes = this.reload?.state.config.idleMinutes;
-      const idleMs = minutes === undefined ? DEFAULT_IDLE_MS : minutes * 60_000;
-      this.lapseIdleClaims();
-      // Reap sessions whose grace has lapsed before judging idleness. A
-      // rejected sweep must be caught here, or it becomes an
-      // unhandledRejection and the handler in index.ts stops the daemon.
-      this.sweepExited().catch((error: unknown) => {
-        this.logger.warn('exited-session sweep failed', { error: String(error) });
-      });
-      // Never exit while any session is live: an unattended agent run with no
-      // connected clients is a core use case, not idleness (design §2.3).
-      if (
-        this.manager.liveCount() === 0 &&
-        this.sockets.size === 0 &&
-        Date.now() - this.lastActivity > idleMs
-      ) {
-        this.logger.info('idle shutdown', { idleMs });
-        void this.stop().then(() => {
-          this.options.onSelfStop?.('idle');
-        });
-      }
-    }, this.options.idleCheckIntervalMs ?? IDLE_CHECK_INTERVAL_MS);
-    this.idleTimer.unref();
-
     // Prompt-stall scanner: overlap-guarded because snapshots are
     // async: a slow render must skip a beat, never queue a backlog.
     this.promptScanTimer = setInterval(() => {
@@ -1478,6 +1453,33 @@ export class Daemon {
         if (!this.stopping && !isHomeError(error)) this.logger.warn('Message id recovery pending.', { error: String(error) });
       });
     });
+    // Startup may take longer than a short configured idle period. Start its
+    // clock only after the config watcher has completed its permission read.
+    this.lastActivity = Date.now();
+    this.idleTimer = setInterval(() => {
+      const minutes = this.reload?.state.config.idleMinutes;
+      const idleMs = minutes === undefined ? DEFAULT_IDLE_MS : minutes * 60_000;
+      this.lapseIdleClaims();
+      // Reap sessions whose grace has lapsed before judging idleness. A
+      // rejected sweep must be caught here, or it becomes an
+      // unhandledRejection and the handler in index.ts stops the daemon.
+      this.sweepExited().catch((error: unknown) => {
+        this.logger.warn('exited-session sweep failed', { error: String(error) });
+      });
+      // Never exit while any session is live: an unattended agent run with no
+      // connected clients is a core use case, not idleness (design §2.3).
+      if (
+        this.manager.liveCount() === 0 &&
+        this.sockets.size === 0 &&
+        Date.now() - this.lastActivity > idleMs
+      ) {
+        this.logger.info('idle shutdown', { idleMs });
+        void this.stop().then(() => {
+          this.options.onSelfStop?.('idle');
+        });
+      }
+    }, this.options.idleCheckIntervalMs ?? IDLE_CHECK_INTERVAL_MS);
+    this.idleTimer.unref();
     return { port: this.portValue, token: this.tokens.token };
   }
 

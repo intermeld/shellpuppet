@@ -203,7 +203,8 @@ discovery name aside.
 - **Idle self-shutdown.** The daemon exits after **30 minutes** (configurable) with *no
   live sessions, no connected WebSocket clients and no API calls*. It must **never**
   exit while any session is running, even unwatched: an unattended agent run with no
-  connected clients is a core use case, not idleness.
+  connected clients is a core use case, not idleness. The idle clock starts after
+  startup and its permission checks have finished.
 - **Explicit control.** `shellpuppet daemon start|stop|restart|status` CLI verbs. `stop`
   refuses if sessions are live unless `--force`. `restart` is the documented remedy for
   the version-mismatch warning (§9). `status`, `stop` and the stop half of `restart`
