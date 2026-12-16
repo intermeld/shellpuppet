@@ -120,6 +120,9 @@ export function captureProfileRoot(home: string): string {
  */
 export const PROFILE_RETRY_DELAYS_MS = [30_000, 300_000];
 
+/** Recursive removal took 150 s on a busy Windows host after the browser exited. */
+const PROFILE_REMOVAL_WAIT_MS = 1_000;
+
 /**
  * How old a leftover profile folder must be before a sweep removes it: far
  * longer than a capture can run (`MAX_CAPTURE_TIMEOUT_MS`, plus the wait for
@@ -131,7 +134,8 @@ export const STALE_PROFILE_AGE_MS = 10 * 60_000;
  * Remove a capture's profile folder. One that cannot be removed yet is tried
  * again after each of `retryDelaysMs`, on timers that never keep the process
  * alive, and one still there after the last is left for the sweep at the next
- * daemon start. Resolves with whether the first attempt removed it.
+ * daemon start. Resolves with whether the first attempt removed it within
+ * the capture's cleanup budget.
  */
 export async function removeCaptureProfile(
   profileDir: string,
@@ -154,7 +158,22 @@ export async function removeCaptureProfile(
       return false;
     }
   };
-  return attempt(retryDelaysMs);
+  // Only a failed removal schedules a retry. On timeout the first attempt
+  // still owns the folder and can finish after the capture returns.
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const result = await Promise.race([
+      attempt(retryDelaysMs),
+      new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), PROFILE_REMOVAL_WAIT_MS);
+      }),
+    ]);
+    if (result !== 'timeout') return result;
+    logger.warn('capture profile removal still in progress', { timeoutMs: PROFILE_REMOVAL_WAIT_MS });
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

@@ -2258,9 +2258,11 @@ setting, never their values. Free-form client starts retain their usual environm
   The capture carries a read-only credential and holds the grid, so photographing a
   session can neither type into it nor resize it. Each capture's browser runs in a fresh
   profile folder, `shellpuppet-capture-` and six characters, made in
-  `<home>/capture-profiles` and removed when the capture ends. On Windows a browser's last
-  processes can hold that folder for a while after the browser exits, so one that cannot
-  be removed is tried again after 30 seconds and after 5 minutes, and the daemon removes
+  `<home>/capture-profiles`. Removal starts when the capture ends. The capture waits
+  up to one second for it. If removal takes longer, the daemon logs a warning and
+  the same operation continues in the background. On Windows a browser's last
+  processes can hold that folder for a while after the browser exits. Only a failed
+  attempt starts the retry timer, first for 30 seconds and then for 5 minutes. The daemon removes
   what is still left as it next starts: only folders with that name, and only those
   untouched for 10 minutes, far longer than a capture can run.
 - The viewer link carries a one-use grant, exchanged at page load for an `HttpOnly` cookie
