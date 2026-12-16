@@ -14,7 +14,9 @@
  * session ends that program at once, and says in true words why it ended.
  */
 
+import { execFile } from 'node:child_process';
 import type * as net from 'node:net';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
@@ -100,6 +102,9 @@ function failOutput(session: Session): void {
   output.destroy(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', errno: -4077, syscall: 'read' }));
 }
 
+// A tree walk can use its full allowance before node-pty records the exit.
+const OUTPUT_EXIT_MS = TREE_KILL_TIMEOUT_MS + 5_000;
+
 /**
  * Open the session's viewer page in headless Chromium and read its hint line:
  * once it contains `expected`, or 15 s after the page shows its identity bar,
@@ -150,16 +155,35 @@ async function viewerHint(
   return String((await capture).probe);
 }
 
-// A successful snapshot took 45.6 s on a loaded Windows host.
-const HOST_SNAPSHOT_MS = 60_000;
+const EXISTING_HOSTS_MS = 20_000;
+// One successful CIM query took 109 s on a loaded Windows host.
+const OWNED_HOSTS_MS = 120_000;
 
 /**
- * A busy machine can cancel a CIM query. Share one deadline across the
- * attempts for each snapshot and let the worker service PTY events meanwhile.
+ * Only an exclusion list. Listing by name is much cheaper than a second
+ * CIM query. A reused id can only exclude a host, never authorise a kill.
  */
-async function consoleHosts(phase: 'before' | 'after'): Promise<number[]> {
+async function existingConsoleHosts(): Promise<Set<number>> {
   const start = performance.now();
-  const deadline = start + HOST_SNAPSHOT_MS;
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[Diagnostics.Process]::GetProcessesByName('conhost') | ForEach-Object { $_.Id }",
+  ].join('\n');
+  try {
+    const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: EXISTING_HOSTS_MS });
+    const ids = stdout.trim() === '' ? [] : stdout.trim().split(/\s+/).map(Number);
+    if (ids.every(pid => Number.isInteger(pid) && pid > 0)) return new Set(ids);
+  } catch {
+    // Fail before creating a shell if the exclusion list is unavailable.
+  }
+  throw new Error(`Could not list existing console hosts before shell start in ${Math.round(performance.now() - start)} ms`);
+}
+
+/** A busy machine can cancel a CIM query. All attempts share one deadline. */
+async function consoleHosts(): Promise<number[]> {
+  const start = performance.now();
+  const deadline = start + OWNED_HOSTS_MS;
   let attempts = 0;
   while (attempts < 3) {
     const remaining = Math.ceil(deadline - performance.now());
@@ -167,6 +191,7 @@ async function consoleHosts(phase: 'before' | 'after'): Promise<number[]> {
     attempts++;
     try {
       const hosts = await listConsoleHosts(process.pid, remaining);
+      if (performance.now() >= deadline) break;
       return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'conhost.exe')
         .map(host => host.pid);
     } catch {
@@ -174,7 +199,7 @@ async function consoleHosts(phase: 'before' | 'after'): Promise<number[]> {
     }
   }
   const elapsed = Math.round(performance.now() - start);
-  throw new Error(`Could not list console hosts ${phase} shell start after ${attempts} attempt(s) in ${elapsed} ms`);
+  throw new Error(`Could not list the worker's console hosts after shell start (attempts ${attempts}, elapsed ${elapsed} ms)`);
 }
 
 describe.skipIf(process.platform !== 'win32')('a failed write on a Windows terminal', () => {
@@ -416,7 +441,8 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
 
     // The session ends the program, and node-pty records its code. Its pid is
     // free from then on, for Windows to give to another process.
-    await eventually(() => agent.exitCode !== undefined, 30_000);
+    await eventually(() => agent.exitCode !== undefined, OUTPUT_EXIT_MS, 100,
+      'node-pty to record the program exit after output failed and before shutdown');
 
     await manager.killAll();
     expect(walked).toEqual([[pid]]);
@@ -471,17 +497,18 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
 
     // The hint can arrive while the tree walk is still running. Check that
     // the output failure itself ends the program before shutdown can help.
-    await eventually(() => session.programEnded && !processAlive(session.pid), TREE_KILL_TIMEOUT_MS + 5_000, 100,
+    await eventually(() => session.programEnded && !processAlive(session.pid), OUTPUT_EXIT_MS, 100,
       'the failed output session to end its program and node-pty to record the exit');
   }, 120_000);
 
-  // Two snapshots, 15 s for first output, 3 s for writes and 5 s for exit.
+  // Allow for first output (15 s), writes (3 s), exit (5 s), a duplicate
+  // warning and scheduling, in addition to the two bounded lookups.
   it('takes a real refusal, once the console host has gone', async () => {
     const { manager, warnings } = managerWithLog();
-    const before = new Set(await consoleHosts('before'));
+    const before = await existingConsoleHosts();
     const session = manager.create({ ...interactiveShell(), cols: 80, rows: 24 });
     await eventually(() => session.getScreen().trim() !== '', 15_000, 100, 'the shell to produce output before ending its console host');
-    const added = (await consoleHosts('after')).filter((pid) => !before.has(pid));
+    const added = (await consoleHosts()).filter((pid) => !before.has(pid));
     expect(added.length, 'new console hosts owned by the test worker').toBe(1);
     expect(session.programEnded).toBe(false);
 
@@ -498,5 +525,5 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     await eventually(() => session.exited, 5_000, 50, 'the shell to exit after its console host was ended');
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(warnings.filter((w) => w.message === 'session input failed').length).toBeLessThanOrEqual(1);
-  }, 2 * HOST_SNAPSHOT_MS + 30_000);
+  }, EXISTING_HOSTS_MS + OWNED_HOSTS_MS + 30_000);
 });
