@@ -51,21 +51,21 @@ const activity = '(?:' + [
 export const summary = new RegExp(String.raw`^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:${activity} · )*(?:\+\d+ more · )?\d{1,2}:\d{2} [AP]M$`, 'u');
 const plainRule = /^─{4,}$/u;
 const reviewPrefix = '  💾 Self-improvement review: ';
-const skillChange = String.raw`Skill '[\w.-]+' (?:patched|written)(?: \([\w./-]+\))?`;
+const skillChange = String.raw`Skill '[\w.-]+' (?:created|patched|written)(?: \([\w./-]+\))?`;
 const skillReview = new RegExp('^' + reviewPrefix + skillChange + '(?: · ' + skillChange + ')*$', 'u');
 const labelledRule = /^(─{4,} )(\S.*?) (─)$/u;
 const spinner = /^── [⠀-⣿] .+ ─{3,}/u;
-const gauge = /\[[█░]{10}\]/u;
+const gauge = /(?<= · )\[[█░]{10}\]/u;
 const duration = String.raw`(?:\d+h(?: \d+m)?|\d+m(?: \d+s)?|\d+(?:\.\d+)?s)`;
 const compactDuration = String.raw`(?:${duration}|\d+\.\dd)`;
 const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`;
 const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · (?:○ cold · )?${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
 const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · (?<cold>○ cold · )?)?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
-const idleTime = new RegExp(`^${compactDuration} · ⏲ ${frozenDuration} · ✓ ${compactDuration}$`, 'u');
-const clippedIdleTime = new RegExp(String.raw`^${compactDuration} · ⏲ (?:${frozenDuration} ·|\d+m [0-5]?\ds?)\.\.\.$`, 'u');
+const idleTime = new RegExp(`^ · ⏲ ${frozenDuration} · ✓ ${compactDuration}(?= · |$)`, 'u');
 const busyClock = '^' + duration + ' · ⏱ ' + duration;
 const busyTime = new RegExp(busyClock + '(?: +enter interrupt · tab queue · ctrl\\+c stop)?$', 'u');
 const compactBusyTime = new RegExp(busyClock + '(?: · …[^\\s·]+)?$', 'u');
+const idleGaugeColours = new Set(['#8fbc8f', '#ffd700', '#ff8c00', '#ff6b6b']);
 
 /** Every character in the slice must have a measured style. */
 export function ink(line: StyledLine, from: number, to: number, match: (style: CellStyle) => boolean): boolean {
@@ -119,11 +119,20 @@ export function summaryBefore(lines: readonly (StyledLine | string)[], top: numb
 
 function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
   if (initialFooter.test(text)) return 'initial';
+  // Hermes paints the gauge before its frozen clock. The fields between them
+  // vary, and the width-limited footer can cut off the clock or idle marker.
+  const bar = gauge.exec(text);
+  if (text.startsWith(' ☤ ') && bar) {
+    const clock = text.indexOf(' · ⏲', bar.index + bar[0].length);
+    if (clock >= 0) {
+      const tail = text.slice(clock);
+      if (text.endsWith('...') ? /^ · ⏲(?: |\.{3}$)/u.test(tail) : idleTime.test(tail)) return 'idle';
+    }
+  }
   const prefix = usage.exec(text);
   if (prefix) {
     const time = text.slice(prefix[0].length);
     if (!prefix.groups?.detail) return compactBusyTime.test(time) ? 'busy' : undefined;
-    if (idleTime.test(time) || clippedIdleTime.test(time)) return 'idle';
     if (!prefix.groups.cold && busyTime.test(time)) return 'busy';
   }
   if (/^ ☤ \S+ · ctx -- · \[░{10}\] -- · \d+[smh] · ⏱ \d+s +enter interrupt · tab queue · ctrl\+c stop$/u.test(text)) return 'busy';
@@ -157,16 +166,31 @@ export function spinning(line: StyledLine | undefined): boolean {
 
 export interface Composer { top: number; first: number; bottom: number; busy: boolean; idle: boolean; initial: boolean }
 
+export function draftInk(s: CellStyle, busy: boolean): boolean {
+  return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;
+}
+
+export function idleHint(line: StyledLine): boolean {
+  return ['#888888', '#b8860b'].some(fg => ink(line, 2, line.text.length,
+    s => s.fg === fg && s.italic && !s.bold && !s.dim && !s.inverse));
+}
+
 export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<typeof footerKind> {
   if (!plainRule.test(edge.text) || !colour(edge, GREY)) return;
-  const kind = footerKind(footer.text);
-  const bar = gauge.exec(footer.text);
+  const { text } = footer;
+  const kind = footerKind(text);
+  const bar = gauge.exec(text);
   if (!kind || !bar) return;
-  if (footer.text.endsWith('...')) {
-    if (kind !== 'idle' || footer.text.length !== edge.text.length || !colour(footer, GREY)) return;
-  } else if (!ink(footer, 1, 2, s => s.fg === '#c0c0c0') ||
-      !ink(footer, 3, footer.text.indexOf(' · '), s => s.fg === '#ffd700' && s.bold) ||
-      !ink(footer, bar.index, bar.index + bar[0].length, s => s.fg === '#8a7a4a' || (s.fg === '#8fbc8f' && s.bold))) return;
+  if (kind === 'idle' && footer.wrapped) return;
+  if (text.endsWith('...')) {
+    if (kind === 'idle' && stringWidth(text) === edge.text.length && colour(footer, GREY)) return kind;
+    return;
+  }
+  const modelEnd = kind === 'idle' ? 4 : text.indexOf(' · ');
+  if (!ink(footer, 1, 2, s => s.fg === '#c0c0c0') ||
+      !ink(footer, 3, modelEnd, s => s.fg === '#ffd700' && s.bold) ||
+      !ink(footer, bar.index, bar.index + bar[0].length, s => s.fg === '#8a7a4a' ||
+        (s.bold && (kind === 'idle' ? idleGaugeColours.has(s.fg ?? '') : s.fg === '#8fbc8f')))) return;
   return kind;
 }
 
@@ -182,8 +206,7 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   // double-width glyph changes which rows the two painted rules enclose.
   while (first > 0 && !(kind === 'busy' ? spinning(lines[first - 1]) : upperRule(lines[first - 1]!))) {
     const row = lines[first]!;
-    if (!row.text || !ink(row, 0, row.text.length, s => (s.fg === null || (kind !== 'busy' && s.fg === CREAM)) &&
-      !s.bold && !s.italic)) return;
+    if (!row.text || !ink(row, 0, row.text.length, s => draftInk(s, kind === 'busy'))) return;
     first--;
   }
   const top = first - 1;
@@ -195,6 +218,7 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   }
   if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
-  const idle = kind === 'initial' || summaryBefore(lines, top) >= 0;
-  return { top, first, bottom: foot - 1, busy: false, idle, initial: kind === 'initial' };
+  if (kind === 'idle' && (summaryBefore(lines, top) < 0 || (head.text.length > 2 &&
+      !idleHint(head) && !ink(head, 2, head.text.length, s => draftInk(s, false))))) return;
+  return { top, first, bottom: foot - 1, busy: false, idle: true, initial: kind === 'initial' };
 }

@@ -9,6 +9,7 @@ import { nudgeExitArgs, echoBeforeSubmit, scansForNudge, stopNudgeFixtures } fro
 it.each([
   ['post-turn-clipped', 99, 35],
   ['post-turn-review', 112, 26],
+  ['post-turn-live-cache', 112, 26],
 ] as const)('nudges a waiting message on the %s frame through a recording PTY', async (state, cols, rows) => {
   const home = makeTempHome('nudge-hermes-post-turn-');
   const td = await startTestDaemon({ home, audit: createAuditor(home), promptScanIntervalMs: 120_000,
