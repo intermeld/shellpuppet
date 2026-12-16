@@ -14,25 +14,34 @@
  * session ends that program at once, and says in true words why it ended.
  */
 
-import { execFileSync } from 'node:child_process';
 import type * as net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
-import { taskkillTrees } from '../../src/core/session.js';
+import { TREE_KILL_TIMEOUT_MS, taskkillTrees } from '../../src/core/session.js';
 import type { Session, TreeKiller } from '../../src/core/session.js';
 import type { Logger } from '../../src/core/types.js';
+import { listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
 import type { Auditor } from '../../src/daemon/audit.js';
 import { captureViewer } from './browserCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, connectWs, eventually, interactiveShell, processAlive, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, interactiveShell, processAlive, removeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 const managers: SessionManager[] = [];
 const daemons: TestDaemon[] = [];
 afterEach(async () => {
   while (managers.length > 0) await managers.pop()?.killAll();
-  while (daemons.length > 0) await daemons.pop()?.stop();
+  // Each test owns one manager or one in-process daemon. Stop the latter
+  // directly so its bounded tree kill and host sweep do not have to wait
+  // for the test helper's HTTP list and DELETE requests first.
+  for (const { daemon, home } of daemons.splice(0)) {
+    try {
+      await daemon.stop();
+    } finally {
+      removeTempHome(home);
+    }
+  }
 });
 
 type Warning = { message: string; meta?: Record<string, unknown> };
@@ -141,32 +150,31 @@ async function viewerHint(
   return String((await capture).probe);
 }
 
+// A successful snapshot took 45.6 s on a loaded Windows host.
+const HOST_SNAPSHOT_MS = 60_000;
+
 /**
- * The console hosts this process owns: one per pseudoconsole it created. A
- * busy machine can cancel the WMI query ("Call cancelled"), so it is tried
- * three times.
+ * A busy machine can cancel a CIM query. Share one deadline across the
+ * attempts for each snapshot and let the worker service PTY events meanwhile.
  */
-function consoleHosts(): number[] {
-  for (let attempt = 1; ; attempt++) {
+async function consoleHosts(phase: 'before' | 'after'): Promise<number[]> {
+  const start = performance.now();
+  const deadline = start + HOST_SNAPSHOT_MS;
+  let attempts = 0;
+  while (attempts < 3) {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) break;
+    attempts++;
     try {
-      const out = execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND Name='conhost.exe'" | ForEach-Object { $_.ProcessId }`,
-        ],
-        { encoding: 'utf8', windowsHide: true },
-      );
-      return out
-        .split(/\r?\n/)
-        .map((line) => Number(line.trim()))
-        .filter((pid) => Number.isInteger(pid) && pid > 0);
-    } catch (error) {
-      if (attempt === 3) throw error;
+      const hosts = await listConsoleHosts(process.pid, remaining);
+      return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'conhost.exe')
+        .map(host => host.pid);
+    } catch {
+      // Never use a partial list to decide which host to end.
     }
   }
+  const elapsed = Math.round(performance.now() - start);
+  throw new Error(`Could not list console hosts ${phase} shell start after ${attempts} attempt(s) in ${elapsed} ms`);
 }
 
 describe.skipIf(process.platform !== 'win32')('a failed write on a Windows terminal', () => {
@@ -453,22 +461,29 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     daemons.push(td);
     const id = await startShell(td);
     const session = sessionOf(td, id);
-    await eventually(() => session.getScreen().trim() !== '');
+    await eventually(() => session.getScreen().trim() !== '', 15_000, 100, 'the viewer shell to produce output');
 
     const hint = await viewerHint(browser, td, session, {
       expected: 'output failed',
       whenWatching: () => failOutput(session),
     });
     expect(hint).toBe('the session has ended: its output failed; it no longer accepts input');
+
+    // The hint can arrive while the tree walk is still running. Check that
+    // the output failure itself ends the program before shutdown can help.
+    await eventually(() => session.programEnded && !processAlive(session.pid), TREE_KILL_TIMEOUT_MS + 5_000, 100,
+      'the failed output session to end its program and node-pty to record the exit');
   }, 120_000);
 
+  // Two snapshots, 15 s for first output, 3 s for writes and 5 s for exit.
   it('takes a real refusal, once the console host has gone', async () => {
     const { manager, warnings } = managerWithLog();
-    const before = new Set(consoleHosts());
+    const before = new Set(await consoleHosts('before'));
     const session = manager.create({ ...interactiveShell(), cols: 80, rows: 24 });
-    await eventually(() => session.getScreen().trim() !== '');
-    const added = consoleHosts().filter((pid) => !before.has(pid));
-    expect(added).toHaveLength(1);
+    await eventually(() => session.getScreen().trim() !== '', 15_000, 100, 'the shell to produce output before ending its console host');
+    const added = (await consoleHosts('after')).filter((pid) => !before.has(pid));
+    expect(added.length, 'new console hosts owned by the test worker').toBe(1);
+    expect(session.programEnded).toBe(false);
 
     // Ending the session's own console host closes its end of the input
     // pipe; writes then race the exit node-pty reports soon after. A write
@@ -480,7 +495,8 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
       void session.write('\x1b[O');
       await new Promise((resolve) => setImmediate(resolve));
     }
+    await eventually(() => session.exited, 5_000, 50, 'the shell to exit after its console host was ended');
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(warnings.filter((w) => w.message === 'session input failed').length).toBeLessThanOrEqual(1);
-  }, 60_000);
+  }, 2 * HOST_SNAPSHOT_MS + 30_000);
 });
