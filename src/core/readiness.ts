@@ -37,8 +37,10 @@ export function trackReadiness(target: WaitTarget, readiness: Readiness, checkPr
     const tick = (): void => {
       const now = Date.now();
       if (target.isExited() || now >= deadline) { resolve(false); return; }
-      const screen = target.getScreen();
-      const blocked = checkPrompts && target.answerablePrompt?.(screen, now) != null;
+      // A previously ready screen is stale until queued output has painted.
+      const pending = target.hasPendingScreenWrites === true;
+      const screen = pending ? '' : target.getScreen();
+      const blocked = pending || (checkPrompts && target.answerablePrompt?.(screen, now) != null);
       if (!blocked && readinessMatches(readiness, screen, target, now, view)) {
         heldSince ??= now;
         if (now - heldSince >= (readiness.settleMs ?? 0)) { resolve(true); return; }
@@ -63,8 +65,9 @@ export function waitUntilReady(target: WaitTarget & { readonly ready: boolean; d
     const abort = (): void => finish('aborted');
     const tick = (): void => {
       if (target.isExited()) { finish('exited'); return; }
-      const prompt = target.answerablePrompt?.(target.getScreen());
-      target.observePrompt(prompt?.signature ?? null);
+      const pending = target.hasPendingScreenWrites === true;
+      const prompt = pending ? null : target.answerablePrompt?.(target.getScreen());
+      if (!pending) target.observePrompt(prompt?.signature ?? null);
       if (prompt != null) {
         target.deferReadiness?.();
         if (!target.isStalePrompt(prompt.signature)) {
@@ -73,7 +76,7 @@ export function waitUntilReady(target: WaitTarget & { readonly ready: boolean; d
           return;
         }
       }
-      if (prompt == null && target.ready) { finish('condition-met'); return; }
+      if (!pending && prompt == null && target.ready) { finish('condition-met'); return; }
       if (Date.now() - began >= limit) { finish('timeout'); return; }
       timer = setTimeout(tick, WAIT_POLL_INTERVAL_MS);
     };
