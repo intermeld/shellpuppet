@@ -1,16 +1,12 @@
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { busyHint, composer, CREAM, ink } from './frame.js';
+import { busyHint, composer, draftInk, idleHint, ink } from './frame.js';
 import type { Composer } from './frame.js';
-import type { CellStyle, StyledLine } from '../../core/renderer.js';
+import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
 import { cursorTail, matchesTerminalWrap, matchesWrappedDraft } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
-
-function draftInk(s: CellStyle, busy: boolean): boolean {
-  return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;
-}
 
 export function confirmQueued(view: NudgeView): boolean {
   const frame = view.styled && composer(view.styled);
@@ -65,7 +61,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (view.cursor?.y !== frame.first) return 'unknown';
   const body = first.text.slice(2);
   if (body === '') return view.cursor.x > 2 ? 'draft' : 'unknown';
-  if (view.cursor.x === 2 && ['#888888', '#b8860b'].some(fg =>
-    ink(first, 2, first.text.length, s => s.fg === fg && s.italic && !s.bold && !s.dim && !s.inverse))) return 'ready';
+  if (view.cursor.x === 2 && idleHint(first)) return 'ready';
   return ink(first, 2, first.text.length, s => draftInk(s, false)) ? 'draft' : 'unknown';
 }

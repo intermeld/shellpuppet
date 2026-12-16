@@ -39,7 +39,7 @@ async function paint(rows: string[], cols: number, height: number, cursorX: numb
 }
 
 async function idle({ summary = legacy, times = clocks, before = reply('Synthetic answer'), cols = 132, height = 24,
-  draft = '', ink = dim, clipped = false, usageRow = usage } = {}) {
+  draft = '', ink = dim, clipped = false, usageRow = usage, labelled = false, review = '' } = {}) {
   let footer = usageRow + times;
   // Hermes paints a clipped footer in a single ink to the width of the lower rule.
   if (clipped) {
@@ -48,7 +48,9 @@ async function idle({ summary = legacy, times = clocks, before = reply('Syntheti
     footer = grey + text;
   }
   const edge = grey + '─'.repeat(cols - 1);
-  return paint([...before, ink + summary, edge, draft ? cream + '❯ ' + reset + draft : hint, edge, footer],
+  const top = labelled ? grey + '─'.repeat(cols - 10) + ' \x1b[38;2;218;165;32mSample' + grey + ' ─' : edge;
+  const afterSummary = review ? [review] : [];
+  return paint([...before, ink + summary, ...afterSummary, top, draft ? cream + '❯ ' + reset + draft : hint, edge, footer],
     cols, height, (draft.length + 2) % cols, draft || undefined);
 }
 
@@ -101,8 +103,7 @@ it.each([
 });
 
 it.each([
-  '1d 2h 3m · ⏲ 2m 7s · ✓ 9s', '2.0d · ⏲ 1.2d · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1h 2m 3s',
-  '1h 2m 3s · ⏲ 2m 7s · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1d 2h 3m',
+  '2.0d · ⏲ 1.2d · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1h 2m 3s', '3h 5m · ⏲ 2m 7s · ✓ 1d 2h 3m',
 ])('refuses a clock format in the wrong field (%s)', async times => {
   const frame = await idle({ times });
   expect(frame.verdict).toEqual(unknown);
@@ -113,7 +114,6 @@ it('uses compact age and frozen prompt clocks on clipped idle footers too', asyn
   const frame = await idle({ times: '1.1d · ⏲ 1d 2h 3m ·...', clipped: true });
   expect.soft(frame.verdict).toEqual(ready);
   expect(frame.visible).toContain(frame.footer);
-  expect((await idle({ times: '1.1d · ⏲ 1.2d ·...', clipped: true })).verdict).toEqual(unknown);
 });
 
 it.each([
@@ -127,14 +127,53 @@ it.each([
   expect(frame.visible.slice(-4)).toContain(frame.footer);
 });
 
-it.each([
-  ['○ cool', '3h 5m · ⏲ 15m 19s...'],
-  ['○ cold', '3h 5m · ⏲ 15m 69s...'],
-  ['○ cold', '3h 5m · ⏱ 15m 19s...'],
-])('refuses an unrecognised cache or clipped idle clock (%s, %s)', async (cache, times) => {
-  const frame = await idle({ usageRow: reportedUsage.replace('◷', cache + ' · ◷'), times, clipped: true });
+it('recognises a clipped frozen timer after a live cache status', async () => {
+  const frame = await idle({ summary: '─ 6s · edited 2 files +4 -1 · ran 3 commands · called 7 tools · 03:18 PM',
+    before: [dim + 'Synthetic reasoning', ...reply('Synthetic answer')],
+    usageRow: reportedUsage.replace('◷', '● live 8m · ◷'), times: '4h 12m · ⏲ 37...', clipped: true, labelled: true });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible.slice(-4)).toContain(frame.footer);
+  expect(frame.visible).not.toContain('Synthetic reasoning');
+});
+
+it('recognises a completed frame after an applied skill creation in a wrapped review', async () => {
+  const review = "  💾 Self-improvement review: Skill 'synthetic-first' patched · Skill 'synthetic-second' created · " +
+    "Skill 'synthetic-third' patched";
+  const frame = await idle({ review, usageRow: reportedUsage.replace('◷', '● live 8m · ◷'),
+    times: '4h 12m · ⏲ 37...', clipped: true });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible.slice(-4)).toContain(frame.footer);
+  expect(frame.visible.join('\n')).not.toContain('synthetic-second');
+});
+
+it.each([false, true])('treats variable footer fields as opaque with clipping set to %s', async clipped => {
+  const usageRow = model.replace('mmodel', 'mExample alias') + ' · Context estimate · ' +
+    '\x1b[1;38;2;255;140;0m[█████████░]' + reset + ' · Extra status · ';
+  const frame = await idle({ usageRow, times: clipped ? '⏲ 1...' : '⏲ 1m · ✓ 5s', clipped });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
+});
+
+it('refuses a clipped live clock', async () => {
+  const frame = await idle({ times: '3h 5m · ⏱ 15m 19s...', clipped: true });
   expect(frame.verdict).toEqual(unknown);
   expect(frame.visible).not.toContain(frame.footer);
+});
+
+it('hides a lookalike composer without a painted Hermes completion or with unpainted chrome', async () => {
+  const cols = 96;
+  const edge = grey + '─'.repeat(cols - 1);
+  const start = ' ☤ Example model · [███░░░░░░░] · ';
+  const end = ' · ⏲ 1...';
+  const footer = start + 'x'.repeat(cols - 1 - start.length - end.length) + end;
+  for (const [summaryInk, footerInk, prompt] of [
+    [reset, grey, hint], [dim, reset, hint], [dim, grey, cream + '❯ ' + reset + dim + 'Synthetic reasoning'],
+  ] as const) {
+    const frame = await paint([summaryInk + legacy, edge, prompt, edge, footerInk + footer], cols, 7, 2);
+    expect(frame.verdict).toEqual(unknown);
+    expect(frame.visible).not.toContain(footer);
+    expect(frame.visible).not.toContain(stripVTControlCharacters(prompt));
+  }
 });
 
 it('keeps the summary ready when the transcript rule has scrolled out at 132 by 5', async () => {
