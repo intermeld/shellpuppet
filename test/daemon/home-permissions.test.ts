@@ -11,9 +11,8 @@ afterEach(() => vi.useRealTimers());
 function simulatedStartup(reader: ConfigPermissions, line: string | undefined, delay: number): void {
   Object.defineProperty(reader, 'startReader', { value: () => {
     setTimeout(() => {
-      const target = reader as unknown as { reply?: (value?: string) => void; readerLine?: (value: string) => void };
+      const target = reader as unknown as { reply?: (value?: string) => void };
       if (line === undefined) target.reply?.();
-      else if (target.readerLine) for (const part of line.split('\n')) target.readerLine(part);
       else target.reply?.(line);
     }, delay);
   } });

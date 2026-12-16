@@ -119,68 +119,88 @@ $acl.SetOwner($sid)
 $acl.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;' + $sid.Value + ')', 'Access')
 $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
 $replace = [Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
-$local = [Environment]::GetFolderPath('LocalApplicationData')
-$roots = @($(if ($local) { [IO.Path]::Combine($local, 'Temp') }), $local,
-  [Environment]::GetFolderPath('UserProfile'), [IO.Path]::Combine($env:SystemRoot, 'Temp'))
-foreach ($root in $roots) {
-  if (!$root) { continue }
-  $target = [IO.Path]::Combine($root, $env:SP_SCRIPT_NAME)
-  if ($target.IndexOf($env:SP_LAUNCH_HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+function Reserve-Launcher($root, $target) {
+  if ($target.IndexOf($env:SP_LAUNCH_HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
   # A directory grant to delete children would allow the script to be replaced despite its DACL.
   try {
     $directoryAcl = [IO.Directory]::GetAccessControl($root)
-    if ($directoryAcl.GetOwner($sid.GetType()).Value -notin $trusted) { continue }
+    if ($directoryAcl.GetOwner($sid.GetType()).Value -notin $trusted) { return }
     $unsafe = $directoryAcl.GetAccessRules($true, $true, $sid.GetType()) | Where-Object {
       $_.AccessControlType -eq 'Allow' -and !($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
         $_.IdentityReference.Value -notin $trusted -and ($_.FileSystemRights -band $replace)
     }
-    if ($unsafe) { continue }
+    if ($unsafe) { return }
     $stream = [IO.FileStream]::new($target, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write,
       'None', 4096, 'None', $acl)
-  } catch [UnauthorizedAccessException] { continue }
-    catch [IO.DirectoryNotFoundException] { continue }
+  } catch [UnauthorizedAccessException] { return }
+    catch [IO.DirectoryNotFoundException] { return }
   $stream.Dispose()
   [Console]::Write('|' + $target)
-  break
 }
+Reserve-Launcher $env:SP_SCRIPT_ROOT $env:SP_SCRIPT_PATH
 `;
 
 function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'session-sequence.json', 'session-sequence.backup.json', 'message-sequence.json', 'message-sequence.backup.json', 'config.json', 'daemon.log', 'audit.log']) {
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
-function windowsHomeIdentity(home: string, identity: string, launcherName?: string): WindowsHome & { launcher?: string } {
+function windowsHomeIdentity(home: string, identity: string, expectedLauncher?: string): WindowsHome & { launcher?: string } {
   const fields = identity.split('|');
   const sidPattern = /^S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))+$/;
-  if (fields.length !== (launcherName === undefined ? 2 : 3) ||
+  if (fields.length !== (expectedLauncher === undefined ? 2 : 3) ||
       !sidPattern.test(fields[0]!) || !sidPattern.test(fields[1]!)) {
     throw new Error('Missing Windows identity.');
   }
   const [sid, owner, launcher] = fields;
-  if (launcherName !== undefined && (!launcher || !path.win32.isAbsolute(launcher) ||
-      path.win32.basename(launcher) !== launcherName)) throw new Error('Missing Windows identity.');
+  if (expectedLauncher !== undefined && launcher !== expectedLauncher) throw new Error('Missing Windows identity.');
   return { path: path.resolve(home), sid: sid!, setFileOwner: owner !== sid,
-    ...(launcher === undefined ? {} : { launcher }) };
+    ...(expectedLauncher === undefined ? {} : { launcher: expectedLauncher }) };
+}
+
+/** Accept one complete PowerShell record and no other stdout. */
+export function windowsReaderLine(output: string): string {
+  if (!output.endsWith('\n')) throw new Error('Invalid reader output.');
+  const line = output.slice(0, output.endsWith('\r\n') ? -2 : -1);
+  if (/[\r\n]/.test(line)) throw new Error('Invalid reader output.');
+  return line;
 }
 
 function secureWindowsHome(home: string, deadline = Infinity, launchHome?: string,
   files?: string[]): WindowsHome & { launcher?: string } {
   const powershell = systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const timeout = Math.min(20_000, deadline - Date.now());
-  if (timeout <= 0) throw windowsHomeFailure('PowerShell home ACL check', 'deadline expired before starting');
+  const checkDeadline = Math.min(Date.now() + 20_000, deadline);
   try {
     const launcherName = launchHome === undefined ? undefined : 'daemon-start-' + randomUUID() + '.mjs';
-    const script = launchHome === undefined ? windowsAclScript :
-      '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' + windowsAclScript + reserveWindowsLauncher;
-    const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-      Buffer.from(script, 'utf16le').toString('base64')], {
-      windowsHide: true, stdio: 'pipe', timeout, encoding: 'utf8',
-      env: { ...windowsHomeEnv(home, files), ...(launchHome === undefined ? {} : {
-          SP_LAUNCH_HOME: launchHome, SP_SCRIPT_NAME: launcherName,
-        }) },
-    });
-    try { return windowsHomeIdentity(home, identity, launcherName); }
-    catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
+    const local = process.env['LOCALAPPDATA'];
+    const profile = process.env['USERPROFILE'];
+    const roots = launchHome === undefined ? [undefined] : [
+      local && path.win32.join(local, 'Temp'), local, profile,
+      path.win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Temp'),
+    ].filter((root): root is string => !!root);
+    const script = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' +
+      windowsAclScript + (launchHome === undefined ? '' : reserveWindowsLauncher) + '[Console]::WriteLine()\n';
+    for (const root of roots) {
+      const timeout = checkDeadline - Date.now();
+      if (timeout <= 0) throw windowsHomeFailure('PowerShell home ACL check', 'deadline expired before starting');
+      const expectedLauncher = root === undefined ? undefined : path.win32.join(root, launcherName!);
+      // The target is chosen here; the reader may only confirm this exact spelling.
+      if (expectedLauncher && (!path.win32.isAbsolute(expectedLauncher) ||
+          !/^[A-Za-z]:\\/.test(expectedLauncher) || expectedLauncher.includes('..'))) continue;
+      const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(script, 'utf16le').toString('base64')], {
+        windowsHide: true, stdio: 'pipe', timeout, encoding: 'utf8',
+        env: { ...windowsHomeEnv(home, files), ...(expectedLauncher === undefined ? {} : {
+            SP_LAUNCH_HOME: launchHome, SP_SCRIPT_ROOT: root, SP_SCRIPT_PATH: expectedLauncher, SP_SCRIPT_NAME: launcherName,
+          }) },
+      });
+      let line: string;
+      try { line = windowsReaderLine(identity); }
+      catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
+      if (expectedLauncher && line.split('|').length === 2) continue;
+      try { return windowsHomeIdentity(home, line, expectedLauncher); }
+      catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
+    }
+    throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
   } catch (error) {
     if (error instanceof HomeIdentityError) throw error;
     const failure = error as NodeJS.ErrnoException & { status?: number; killed?: boolean };
@@ -344,7 +364,7 @@ function prepareHomeDirectory(home: string): HomeDirectory {
   return { directory, stat };
 }
 
-/** The daemon can run the initial hardening in its long-lived configuration ACL reader. */
+/** The daemon runs its initial hardening in a bounded one-shot ACL reader. */
 export async function ensureWatchedHome(home: string, harden: (script: string, env: NodeJS.ProcessEnv) => Promise<string>): Promise<HomeDirectory> {
   const { directory, stat } = prepareHomeDirectory(home);
   if (process.platform !== 'win32') return { directory, stat };
