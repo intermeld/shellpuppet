@@ -47,7 +47,7 @@ it('preserves a typed draft and confirms one busy-queue wake-up for three genera
     expect(readFileSync(input, 'utf8')).toBe(draft + '\r' + buildNudge(entries) + '\r');
     const ids = entries.map(m => m.id);
     expect(audit.mock.calls.filter(([, action]) => action === 'nudge')).toEqual([
-      ['daemon', 'nudge', parent.id, { messageIds: ids, count: 3, queued: true }],
+      ['daemon', 'nudge', parent.id, { messageIds: ids, count: 3, queued: true }, undefined, 'daemon'],
     ]);
     expect(td.daemon['mailbox'].inbox(parent.id).map(m => m.id)).toEqual(ids);
   } finally { await stopNudgeFixtures(td); }

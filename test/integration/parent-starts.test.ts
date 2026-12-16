@@ -63,20 +63,26 @@ function start(parent?: string, headers?: Record<string, string>) {
 
 const refusal = 'A start from an agent needs a live parent session. Supply --parent SESSION or start from inside that session.';
 
-it('records a plain outside start as unattributed, including a self-reported dashboard actor', async () => {
+it('records a plain outside start as unattributed and refuses a claimed dashboard actor', async () => {
   const audit = vi.spyOn(td.daemon['audit'], 'record');
   try {
-    for (const headers of [undefined, { 'x-shellpuppet-actor': 'dashboard' }]) {
-      const result = await start(undefined, headers);
-      expect(result.status).toBe(200);
-      const id = String(result.body.id);
-      const row = td.daemon['manager'].get(id)!.summary();
-      expect(row).toMatchObject({ launchOrigin: 'unattributed', parentStatus: 'unparented' });
-      expect(row.parent).toBeUndefined();
-      expect(row.starter).toBeUndefined();
-      expect(audit.mock.calls.some(([, action, session, fields]) => action === 'parent-recorded' && session === id &&
-        fields?.origin === 'unattributed' && fields.parent === null && fields.starter === null)).toBe(true);
-    }
+    const result = await start();
+    expect(result.status).toBe(200);
+    const id = String(result.body.id);
+    const row = td.daemon['manager'].get(id)!.summary();
+    expect(row).toMatchObject({ launchOrigin: 'unattributed', parentStatus: 'unparented' });
+    expect(row.parent).toBeUndefined();
+    expect(row.starter).toBeUndefined();
+    expect(audit.mock.calls.some(([, action, session, fields]) => action === 'parent-recorded' && session === id &&
+      fields?.origin === 'unattributed' && fields.parent === null && fields.starter === null)).toBe(true);
+
+    const before = td.daemon.liveSessions;
+    const audited = audit.mock.calls.length;
+    expect(await start(undefined, { 'x-shellpuppet-actor': 'dashboard' })).toMatchObject({
+      status: 400, body: { error: 'This audit actor name is reserved for an authenticated credential.' },
+    });
+    expect(td.daemon.liveSessions).toBe(before);
+    expect(audit.mock.calls.slice(audited).some(([actor]) => actor === 'dashboard')).toBe(false);
   } finally { audit.mockRestore(); }
 }, 90000);
 
