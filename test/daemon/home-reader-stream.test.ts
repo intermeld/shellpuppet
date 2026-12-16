@@ -38,6 +38,23 @@ function childReply(output: string, code: number | null) {
   return child;
 }
 
+function pendingChild() {
+  const child = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn>;
+  };
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = vi.fn(() => { child.emit('close', null, 'SIGTERM'); });
+  return {
+    child,
+    finish(output: string, code = 0) {
+      child.stdout.end(output);
+      child.emit('close', code);
+    },
+  };
+}
+
 afterEach(() => { fakeSpawn.mockReset(); fakeExecFileSync.mockReset(); });
 
 it.skipIf(process.platform !== 'win32').each([
@@ -54,9 +71,81 @@ it.skipIf(process.platform !== 'win32').each([
   try {
     const failure = await reader.secureHome().then(() => undefined, error => error as HomeIdentityError);
     expect(failure).toBeInstanceOf(HomeIdentityError);
-    expect(failure?.message).toContain('returned an invalid identity');
+    expect(failure?.message).toContain(code === 0 ? 'returned an invalid identity'
+      : code === null ? 'exited with code unknown' : `exited with code ${code}`);
     expect(() => reader.verifiedHome()).toThrow(HomeIdentityError);
   } finally { reader.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('attributes an empty exit 7 to the process and an exit 0 malformed line to identity', async () => {
+  const home = makeTempHome();
+  fakeSpawn.mockImplementationOnce(() => childReply('', 7))
+    .mockImplementationOnce(() => childReply(`${sid}|broken\n`, 0));
+  try {
+    for (const cause of ['exited with code 7', 'returned an invalid identity']) {
+      const reader = new ConfigPermissions(home);
+      const failure = await reader.secureHome().then(() => undefined, error => error as HomeIdentityError);
+      expect(failure?.message).toContain(cause);
+      expect(failure?.message).not.toContain(home);
+      reader.close();
+    }
+  } finally { removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('attributes a reader signal without exposing output', async () => {
+  const home = makeTempHome();
+  const stopped = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => stopped.child);
+  const reader = new ConfigPermissions(home);
+  try {
+    const failure = reader.secureHome().then(() => undefined, error => error as HomeIdentityError);
+    stopped.child.stdout.write('private path in partial output');
+    stopped.child.emit('close', null, 'SIGTERM');
+    expect((await failure)?.message).toContain('terminated by signal');
+    expect((await failure)?.message).not.toContain(home);
+  } finally { reader.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32').each([2, 3])('isolates %i overlapping config reads and their replies', async count => {
+  const home = makeTempHome();
+  const checks = Array.from({ length: count }, () => pendingChild());
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0));
+  for (const check of checks) fakeSpawn.mockImplementationOnce(() => check.child);
+  const reader = new ConfigPermissions(home);
+  try {
+    await reader.secureHome();
+    const settled = Array.from({ length: count }, () => reader.read().then(
+      () => 'accepted', () => 'rejected'));
+    expect(fakeSpawn).toHaveBeenCalledTimes(count + 1);
+    for (let index = count - 1; index >= 0; index--) checks[index]!.finish(`${index === 0 ? 0 : 1}\n`);
+    const result = await Promise.race([
+      Promise.all(settled),
+      new Promise<string[]>(resolve => setTimeout(() => resolve(['hung']), 1000)),
+    ]);
+    expect(result).toEqual(['rejected', ...Array.from({ length: count - 1 }, () => 'accepted')]);
+  } finally { reader.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('times out and kills only the stalled config reader', async () => {
+  const home = makeTempHome();
+  const stalled = pendingChild();
+  const healthy = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => stalled.child)
+    .mockImplementationOnce(() => healthy.child);
+  const reader = new ConfigPermissions(home);
+  try {
+    await reader.secureHome();
+    vi.useFakeTimers();
+    const first = reader.read().then(() => 'accepted', () => 'rejected');
+    const second = reader.read().then(() => 'accepted', () => 'rejected');
+    healthy.finish('1\n');
+    expect(await second).toBe('accepted');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await first).toBe('rejected');
+    expect(stalled.child.kill).toHaveBeenCalledOnce();
+    expect(healthy.child.kill).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); reader.close(); removeTempHome(home); }
 });
 
 it.skipIf(process.platform !== 'win32')('refuses an unterminated config reread', async () => {
