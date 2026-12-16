@@ -17,6 +17,7 @@ version may change behaviour, and every such change is listed here.
 - A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background. After a quick daemon restart, a recent leftover profile is removed once its ten-minute guard expires.
 - Idle Hermes sessions receive mailbox nudges when the status bar is clipped or a skill review creates a skill. The input box and status bar stay visible when reasoning is hidden. (Fixes #474)
 - Typing with submit sends Enter in Hermes when the input box wraps text across the full terminal width. ShellPuppet checks the complete draft before sending Enter. (Fixes #480)
+- Windows console host checks retry a cancelled WMI query and report when release cannot be confirmed.
 
 ## [0.5.20] - 2026-12-16
 

@@ -11,9 +11,8 @@
  * with its own session.
  */
 
-import { execFile } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
-import { CONSOLE_HOST_GUARD_MS, listConsoleHosts, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
+import { CONSOLE_HOST_GUARD_MS, listConsoleHosts, queryConsoleHostCim, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
 import type { ConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { api, eventually, makeTempHome, removeTempHome, startTestDaemon } from './helpers.js';
@@ -45,25 +44,20 @@ async function hostDiagnostic(hosts: readonly ConsoleHostProcess[], starts: read
     "Where-Object { $_.Name -eq 'conhost.exe' -or $_.Name -eq 'OpenConsole.exe' } |",
     'Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress',
   ].join('\n');
-  const commandLines = await new Promise<Record<number, string>>((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: 45_000 }, (error, stdout) => {
-        if (error) { resolve({}); return; }
-        try {
-          const parsed: unknown = JSON.parse(stdout);
-          const entries = Array.isArray(parsed) ? parsed : [parsed];
-          const lines: Record<number, string> = {};
-          for (const entry of entries) {
-            if (typeof entry !== 'object' || entry === null) continue;
-            const value = entry as { ProcessId?: unknown; CommandLine?: unknown };
-            if (typeof value.ProcessId === 'number' && typeof value.CommandLine === 'string') {
-              lines[value.ProcessId] = value.CommandLine;
-            }
-          }
-          resolve(lines);
-        } catch { resolve({}); }
-      });
-  });
+  const commandLines: Record<number, string> = {};
+  try {
+    const parsed: unknown = JSON.parse(await queryConsoleHostCim(script));
+    const entries: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+    for (const entry of entries) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const value = entry as { ProcessId?: unknown; CommandLine?: unknown };
+      if (typeof value.ProcessId === 'number' && typeof value.CommandLine === 'string') {
+        commandLines[value.ProcessId] = value.CommandLine;
+      }
+    }
+  } catch {
+    // The failed assertion still has its original host and daemon evidence.
+  }
   return JSON.stringify({
     starts,
     checks,
