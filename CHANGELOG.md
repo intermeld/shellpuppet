@@ -10,6 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Startup readiness waits for queued terminal output before reporting a ready session. A question painted during viewer opening or after readiness was reported clears the ready result until the condition holds again, including when a timed menu becomes answerable without another scan.
+- A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background. After a quick daemon restart, a recent leftover profile is removed once its ten-minute guard expires.
 
 ## [0.5.20] - 2026-12-16
 
@@ -21,7 +22,6 @@ Mailbox nudges reach Claude Code more reliably: an idle session gets one Enter, 
 
 ### Fixed
 
-- A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background. After a quick daemon restart, a recent leftover profile is removed once its ten-minute guard expires.
 - Claude Code receives mailbox nudges while idle and during a turn when its mode line shows a linked pull request or several activity counts. (Fixes #460)
 - Filtered screenshots are withheld if hidden rows cannot all be covered. Capture errors no longer include browser text. A browser retry stops safely if its previous session cannot be cleaned up.
 - Browser captures replace a missing launch page and can restart the browser once if it stops answering during page creation. Both steps stay within the original time limit and happen before opening the single-use viewer link.
