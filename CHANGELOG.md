@@ -20,6 +20,7 @@ version may change behaviour, and every such change is listed here.
 - Idle Hermes sessions receive mailbox nudges when the status bar is clipped or a skill review creates a skill. The input box and status bar stay visible when reasoning is hidden. (Fixes #474)
 - Typing with submit sends Enter in Hermes when the input box wraps text across the full terminal width. ShellPuppet checks the complete draft before sending Enter. (Fixes #480)
 - Windows console host checks retry a cancelled WMI query and report when release cannot be confirmed.
+- On a busy Windows machine, daemon startup gives the home permission reader up to 30 seconds to finish. Each config ACL reread has its own one-shot reader and a 10-second limit, including when rereads overlap. Startup verification errors identify the ACL step, timeout, process exit code or signal without showing private paths.
 
 ## [0.5.20] - 2026-12-16
 
@@ -31,7 +32,6 @@ Mailbox nudges reach Claude Code more reliably: an idle session gets one Enter, 
 
 ### Fixed
 
-- On a busy Windows machine, daemon startup gives the home permission reader up to 30 seconds to finish. Each config ACL reread has its own one-shot reader and a 10-second limit, including when rereads overlap. Startup verification errors identify the ACL step, timeout, process exit code or signal without showing private paths.
 - Claude Code receives mailbox nudges while idle and during a turn when its mode line shows a linked pull request or several activity counts. (Fixes #460)
 - Filtered screenshots are withheld if hidden rows cannot all be covered. Capture errors no longer include browser text. A browser retry stops safely if its previous session cannot be cleaned up.
 - Browser captures replace a missing launch page and can restart the browser once if it stops answering during page creation. Both steps stay within the original time limit and happen before opening the single-use viewer link.
