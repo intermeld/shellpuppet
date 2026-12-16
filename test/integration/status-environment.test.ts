@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { daemonLogPath, daemonStatePath, readDaemonState } from '../../src/daemon/paths.js';
-import { api, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
+import { api, eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -109,8 +109,9 @@ describe('daemon restart when the daemon goes during its stop half', () => {
     });
     expect(stdout).toContain('restarted on port');
     expect(readDaemonState(home)?.pid).not.toBe(pid);
-    const log = fs.readFileSync(daemonLogPath(home), 'utf8');
-    const starts = log.split('\n').filter((line) => line.includes('"message":"daemon started"'));
-    expect(starts).toHaveLength(1);
+    const starts = () => fs.readFileSync(daemonLogPath(home), 'utf8').split('\n')
+      .filter(line => line.includes('"message":"daemon started"'));
+    await eventually(() => starts().length === 1, 12_000);
+    expect(starts()).toHaveLength(1);
   }, 60_000);
 });
