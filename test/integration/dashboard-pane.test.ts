@@ -842,7 +842,7 @@ describe('the single-session viewer still drives as it does today', () => {
     expect(geometry['control']).toBe('yours');
     const plain = await api(daemon.port, daemon.token, `/sessions/${id}/resize`, {
       body: { cols: geometry.cols, rows: geometry.rows, hold: false },
-      headers: { 'x-shellpuppet-actor': 'viewer' },
+      headers: { 'x-shellpuppet-actor': 'cli' },
     });
     expect(plain).toMatchObject({ status: 409, body: { code: 'pane-watched' } });
     viewer.ws.send(JSON.stringify({ type: 'resize', cols: 96, rows: 28 }));
