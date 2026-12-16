@@ -1508,6 +1508,9 @@ export class Session implements WaitTarget {
   getScreen(observe = true): string {
     return this.renderer.snapshot(observe).screen;
   }
+  get hasPendingScreenWrites(): boolean {
+    return this.renderer.hasPendingWrites;
+  }
   lastChangeAt(): number {
     return this.lastChange;
   }

@@ -150,6 +150,28 @@ describe('readiness timing', () => {
     expect(ready).toBe(false);
   });
 
+  it('waits for a queued screen repaint before using latched readiness', async () => {
+    vi.useFakeTimers();
+    const t = { ...target(), hasPendingScreenWrites: true };
+    t.screen = 'READY';
+    t.ready = true;
+    const tracked = trackReadiness(t, { readyText: ['READY'] }, true, Date.now() + 500);
+    let trackingSettled = false;
+    void tracked.then(() => { trackingSettled = true; });
+    const pending = waitUntilReady(t, 500);
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(80);
+    expect(settled).toBe(false);
+    expect(trackingSettled).toBe(false);
+    t.screen = 'READY\nContinue? (y/n)';
+    t.hasPendingScreenWrites = false;
+    await vi.advanceTimersByTimeAsync(80);
+    expect(await pending).toMatchObject({ reason: 'prompt', prompt: { question: 'Continue? (y/n)' } });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await tracked).toBe(false);
+  });
+
   it('cancels a disconnected call without retaining a poll', async () => {
     vi.useFakeTimers();
     const abort = new AbortController();

@@ -40,6 +40,8 @@ export interface WaitTarget {
   getStalled?(): WaitResult['stalled'];
   /** Current rendered screen (viewport) as plain text. */
   getScreen(): string;
+  /** Newly received output still waiting to be parsed into the screen. */
+  readonly hasPendingScreenWrites?: boolean;
   /** Epoch ms of the most recent output. Session creation seeds this value. */
   lastChangeAt(): number;
   isExited(): boolean;
