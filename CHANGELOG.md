@@ -21,6 +21,7 @@ Mailbox nudges reach Claude Code more reliably: an idle session gets one Enter, 
 
 ### Fixed
 
+- A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background.
 - Claude Code receives mailbox nudges while idle and during a turn when its mode line shows a linked pull request or several activity counts. (Fixes #460)
 - Filtered screenshots are withheld if hidden rows cannot all be covered. Capture errors no longer include browser text. A browser retry stops safely if its previous session cannot be cleaned up.
 - Browser captures replace a missing launch page and can restart the browser once if it stops answering during page creation. Both steps stay within the original time limit and happen before opening the single-use viewer link.

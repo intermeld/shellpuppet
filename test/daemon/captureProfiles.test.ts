@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   MAX_CAPTURE_TIMEOUT_MS,
   STALE_PROFILE_AGE_MS,
@@ -48,6 +48,33 @@ function profileLike(dir: string, ageMs = 0): string {
 }
 
 describe('removeCaptureProfile', () => {
+  it('releases the capture after one second and retries only once the slow removal fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const { logger, warnings } = recordingLogger();
+      let fail!: (error: Error) => void;
+      const slow = new Promise<void>((_, reject) => { fail = reject; });
+      const remove = vi.fn<() => Promise<void>>().mockReturnValueOnce(slow).mockResolvedValue(undefined);
+      const finished = vi.fn();
+      const result = removeCaptureProfile(tempDir, logger, [20], remove).then(finished);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledWith(false);
+      expect(warnings).toEqual(['capture profile removal still in progress']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(remove).toHaveBeenCalledTimes(1);
+
+      fail(new Error('still in use'));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(remove).toHaveBeenCalledTimes(2);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('tries a folder it could not remove again, until it goes', async () => {
     const dir = profileLike(path.join(tempDir, 'shellpuppet-capture-retry1'));
     const { logger, warnings } = recordingLogger();
