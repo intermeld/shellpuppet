@@ -2262,9 +2262,11 @@ setting, never their values. Free-form client starts retain their usual environm
   up to one second for it. If removal takes longer, the daemon logs a warning and
   the same operation continues in the background. On Windows a browser's last
   processes can hold that folder for a while after the browser exits. Only a failed
-  attempt starts the retry timer, first for 30 seconds and then for 5 minutes. The daemon removes
+  attempt starts the retry timer, first for 30 seconds and then for 5 minutes. The daemon sweeps
   what is still left as it next starts: only folders with that name, and only those
-  untouched for 10 minutes, far longer than a capture can run.
+  untouched for 10 minutes, far longer than a capture can run. A recent folder
+  skipped at start-up gets another sweep when it becomes old enough, using one
+  timer for the earliest skipped folder while the daemon runs.
 - The viewer link carries a one-use grant, exchanged at page load for an `HttpOnly` cookie
   scoped to that one session, so the page itself holds no credential (§3.1, §4.1).
 - New sessions open in the dashboard by default (`viewer.launchMode: "dashboard"`).
