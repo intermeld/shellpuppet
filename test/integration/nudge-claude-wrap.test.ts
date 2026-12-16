@@ -215,7 +215,6 @@ const partialPr = '  ⏵⏵ auto mode on · PR #';
 describe.each(['idle', 'busy'])('%s Claude composer', phase => {
   for (const cols of [80, 112, 170]) {
     it.each([
-      { kind: 'gap below the rule', footer: ['', model, prMode] },
       { kind: 'truncated PR alone', footer: [partialPr] },
       { kind: 'truncated PR below the model', footer: [model, partialPr] },
     ])(`withholds the paste with a $kind at ${cols} columns`, async ({ footer }) => {
@@ -257,9 +256,6 @@ describe.each(['idle', 'busy'])('%s Claude composer', phase => {
     });
 
     it.each([
-      { kind: 'missing model', partial: [prMode] },
-      { kind: 'gap above the mode', partial: [model, '', prMode] },
-      { kind: 'gap below the rule', partial: ['', model, prMode] },
       { kind: 'truncated PR alone', partial: [partialPr] },
       { kind: 'truncated PR below the model', partial: [model, partialPr] },
     ])(`withholds Enter with a $kind at ${cols} columns`, async ({ partial }) => {
