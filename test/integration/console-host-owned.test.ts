@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
 import {
-  registerConsoleHostWindow, whenConsoleHostBatchSettled, type SpawnWindow,
+  queryConsoleHostCim, registerConsoleHostWindow, whenConsoleHostBatchSettled, type SpawnWindow,
 } from '../../src/core/windowsConsoleHost.js';
 import { eventually, interactiveShell } from './helpers.js';
 
@@ -13,15 +11,13 @@ interface MarkedHost { pid: number; width: number; created: number }
 /** Read the host's deliberately distinct initial width independently of the daemon's clock. */
 async function markedHosts(): Promise<MarkedHost[]> {
   const script = [
-    "$ErrorActionPreference = 'Stop'",
     `$hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND (Name='conhost.exe' OR Name='OpenConsole.exe')" |`,
     '  ForEach-Object { if ($_.CommandLine -match " --headless .*--width (1[23]7) --height 31 ") {',
     '    [pscustomobject]@{ pid = $_.ProcessId; width = [int]$Matches[1];',
     '      created = [DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } } })',
     'ConvertTo-Json -InputObject $hosts -Compress',
   ].join('\n');
-  const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, timeout: 45_000 });
+  const stdout = await queryConsoleHostCim(script);
   return JSON.parse(stdout) as MarkedHost[];
 }
 

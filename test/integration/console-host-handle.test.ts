@@ -9,7 +9,7 @@ import type { ExecFileException } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
-import { endConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
+import { endConsoleHostProcess, queryConsoleHostCim } from '../../src/core/windowsConsoleHost.js';
 
 const captured = vi.hoisted(() => ({
   scripts: [] as string[],
@@ -100,24 +100,22 @@ const markedSize = { cols: 149, rows: 31 };
 const markedArgs = new RegExp(String.raw`\s--headless\b.*\s--width ${markedSize.cols} --height ${markedSize.rows}(?:\s|$)`, 'i');
 
 async function consoleHostCandidates(parentPid: number): Promise<{ candidates: ConsoleHost[]; error: Error | null }> {
-  const { stdout, error } = await powershell([
-    "$ErrorActionPreference = 'Stop'",
+  const stdout = await queryConsoleHostCim([
     `$filter = "ParentProcessId=${parentPid} AND (Name='conhost.exe' OR Name='OpenConsole.exe')"`,
     'Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,Name,ParentProcessId,CommandLine,CreationDate | ForEach-Object {',
     '  [pscustomobject]@{ pid = $_.ProcessId; name = $_.Name; parentPid = $_.ParentProcessId; commandLine = $_.CommandLine;',
     '    creationTime = [DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress',
     '}',
   ].join('\n'), CIM_TIMEOUT_MS);
-  // A timed-out query can return complete rows followed by a truncated one.
   const candidates: ConsoleHost[] = [];
   try {
     for (const line of stdout.trimEnd().split(/\r?\n/)) {
       if (line) candidates.push(JSON.parse(line) as ConsoleHost);
     }
   } catch (cause) {
-    return { candidates, error: error ?? new Error(`Invalid CIM output:\n${stdout}`, { cause }) };
+    return { candidates, error: new Error(`Invalid CIM output:\n${stdout}`, { cause }) };
   }
-  return { candidates, error };
+  return { candidates, error: null };
 }
 
 /** Recheck the selected process against the external observation before the real Kill. */

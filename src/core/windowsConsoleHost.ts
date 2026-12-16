@@ -604,7 +604,45 @@ function parseHostLines(stdout: string): ConsoleHostProcess[] {
   });
 }
 
-/** One CIM query: console hosts whose parent is `parentPid`. No compiled code. */
+/** Run a console host query and retry a cancelled WMI call within the same child deadline. */
+export function queryConsoleHostCim(script: string, timeoutMs = CONSOLE_HOST_QUERY_TIMEOUT_MS): Promise<string> {
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    'for ($attempt = 1; $attempt -le 2; $attempt++) {',
+    '  try {',
+    // Buffer the whole query so a cancelled enumeration cannot leak partial rows.
+    '    $rows = @(& {',
+    script,
+    '    })',
+    '    $rows',
+    '    exit 0',
+    '  } catch {',
+    "    $errorId = ($_.FullyQualifiedErrorId -split ',', 2)[0]",
+    "    if ($errorId -ne 'HRESULT 0x80041032' -and $_.Exception.HResult -ne 0x80041032) { throw }",
+    '    if ($attempt -eq 2) {',
+    "      [Console]::Error.WriteLine('Console host CIM query was cancelled twice (0x80041032).')",
+    '      exit 1',
+    '    }',
+    '    Start-Sleep -Milliseconds 150',
+    '  }',
+    '}',
+  ].join('\n');
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', command],
+      { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout, stderr = '') => {
+        if (error) reject(new Error(stderr.trim() || errorText(error), { cause: error }));
+        else resolve(stdout);
+      },
+    );
+    child.unref();
+  });
+}
+
+/** List console hosts whose parent is `parentPid`. No compiled code. */
 export function listConsoleHosts(
   parentPid: number,
   timeoutMs = CONSOLE_HOST_QUERY_TIMEOUT_MS,
@@ -613,7 +651,6 @@ export function listConsoleHosts(
     return Promise.reject(new Error('console host query failed: parent pid is not a process id'));
   }
   const script = [
-    "$ProgressPreference = 'SilentlyContinue'",
     `Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(parentPid)}" |`,
     "Where-Object { $_.Name -eq 'conhost.exe' -or $_.Name -eq 'OpenConsole.exe' } |",
     'ForEach-Object {',
@@ -621,25 +658,7 @@ export function listConsoleHosts(
     "  '{0} {1} {2} {3}' -f [int]$_.ProcessId, [int]$_.ParentProcessId, $_.Name, $unix",
     '}',
   ].join('\n');
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          reject(error instanceof Error ? error : new Error(errorText(error), { cause: error }));
-          return;
-        }
-        try {
-          resolve(parseHostLines(stdout));
-        } catch (parseError) {
-          reject(parseError instanceof Error ? parseError : new Error('console host query failed'));
-        }
-      },
-    );
-    child.unref();
-  });
+  return queryConsoleHostCim(script, timeoutMs).then(parseHostLines);
 }
 
 /** How close a process start time must be to the listed creation time. */
