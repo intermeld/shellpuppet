@@ -52,8 +52,8 @@ import type { Logger } from '../core/types.js';
 
 const AUTO_START_TIMEOUT_MS = 10_000;
 const WINDOWS_CLIENT_CHECK_TIMEOUT_MS = 20_000;
-const WINDOWS_POST_CHECK_TIMEOUT_MS = 30_000;
-const WINDOWS_DIRECT_START_TIMEOUT_MS = 60_000;
+export const WINDOWS_POST_CHECK_TIMEOUT_MS = 45_000;
+export const WINDOWS_DIRECT_START_TIMEOUT_MS = 60_000;
 /** A restart may spend ten seconds stopping, then a full direct or wrapped start bound. */
 const RESTART_STOP_TIMEOUT_MS = 10_000;
 /** A person may need time to unlock a configured secrets wrapper. */

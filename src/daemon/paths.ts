@@ -149,10 +149,18 @@ function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.j
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
-function windowsHomeIdentity(home: string, identity: string): WindowsHome & { launcher?: string } {
-  const [sid, owner, launcher] = identity.trim().split('|');
-  if (!sid || !owner || !/^S-1-[0-9-]+$/.test(sid)) throw new Error('Missing Windows identity.');
-  return { path: path.resolve(home), sid, setFileOwner: owner !== sid, ...(launcher ? { launcher } : {}) };
+function windowsHomeIdentity(home: string, identity: string, launcherName?: string): WindowsHome & { launcher?: string } {
+  const fields = identity.split('|');
+  const sidPattern = /^S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))+$/;
+  if (fields.length !== (launcherName === undefined ? 2 : 3) ||
+      !sidPattern.test(fields[0]!) || !sidPattern.test(fields[1]!)) {
+    throw new Error('Missing Windows identity.');
+  }
+  const [sid, owner, launcher] = fields;
+  if (launcherName !== undefined && (!launcher || !path.win32.isAbsolute(launcher) ||
+      path.win32.basename(launcher) !== launcherName)) throw new Error('Missing Windows identity.');
+  return { path: path.resolve(home), sid: sid!, setFileOwner: owner !== sid,
+    ...(launcher === undefined ? {} : { launcher }) };
 }
 
 function secureWindowsHome(home: string, deadline = Infinity, launchHome?: string,
@@ -161,16 +169,17 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
   const timeout = Math.min(20_000, deadline - Date.now());
   if (timeout <= 0) throw windowsHomeFailure('PowerShell home ACL check', 'deadline expired before starting');
   try {
+    const launcherName = launchHome === undefined ? undefined : 'daemon-start-' + randomUUID() + '.mjs';
     const script = launchHome === undefined ? windowsAclScript :
       '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' + windowsAclScript + reserveWindowsLauncher;
     const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
       Buffer.from(script, 'utf16le').toString('base64')], {
       windowsHide: true, stdio: 'pipe', timeout, encoding: 'utf8',
       env: { ...windowsHomeEnv(home, files), ...(launchHome === undefined ? {} : {
-          SP_LAUNCH_HOME: launchHome, SP_SCRIPT_NAME: 'daemon-start-' + randomUUID() + '.mjs',
+          SP_LAUNCH_HOME: launchHome, SP_SCRIPT_NAME: launcherName,
         }) },
     });
-    try { return windowsHomeIdentity(home, identity); }
+    try { return windowsHomeIdentity(home, identity, launcherName); }
     catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
   } catch (error) {
     if (error instanceof HomeIdentityError) throw error;
