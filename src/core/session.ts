@@ -1429,13 +1429,14 @@ export class Session implements WaitTarget {
   get ready(): boolean {
     if (!this.readyFlag) return false;
     // A completed repaint can introduce a question after readiness latched.
-    // Detect at most once per output, geometry or prompt-observation revision,
-    // and never judge a screen whose writes are still queued in xterm.
+    // A pending detector can become answerable on the same screen without an
+    // observing scan. Only stable no-question results are kept in the cache.
     if (this.hasPendingScreenWrites) return false;
     const revision = `${this.outputVersion}:${this.screenRevision}:${this.reportResizeRevision}:${this.promptObservationRevision}`;
-    if (this.readyPromptRevision !== revision) {
-      this.readyPromptShowing = this.answerablePrompt(this.getScreen(false), Date.now(), undefined, false) !== null;
-      this.readyPromptRevision = revision;
+    const now = Date.now();
+    if (this.readyPromptRevision !== revision || this.promptReader.pending(now)) {
+      this.readyPromptShowing = this.answerablePrompt(this.getScreen(false), now, undefined, false) !== null;
+      this.readyPromptRevision = this.promptReader.pending(now) ? '' : revision;
     }
     if (this.readyPromptShowing) {
       this.deferReadiness();

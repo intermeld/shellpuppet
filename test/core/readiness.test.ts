@@ -299,10 +299,36 @@ describe('readiness timing', () => {
       expect(session.answerablePrompt(screen)).toBeNull();
       expect(session.ready).toBe(true); // Cache an unsettled screen.
       await new Promise(resolve => setTimeout(resolve, MUSE_MENU_SETTLE_MS + 50));
-      expect(session.answerablePrompt(screen)?.question).toBe('Would you like to run the following command?');
+      // No observing scan runs after the settle clock starts.
+      expect(session.answerablePrompt(screen, Date.now(), undefined, false)?.question)
+        .toBe('Would you like to run the following command?');
       expect(session.ready).toBe(false);
       expect(session.readyReason).toBe('pending');
       expect(session.summary()).toMatchObject({ ready: false, readyReason: 'pending' });
     } finally { await session.kill(); }
+  });
+
+  it('keeps a stable no-question readiness result cached across reads', async () => {
+    const pty = {
+      pid: 0, cols: 80, rows: 24, process: 'stand-in', handleFlowControl: false,
+      onData: () => ({ dispose(): void {} }), onExit: () => ({ dispose(): void {} }),
+      resize(): void {}, write(): void {}, clear(): void {}, kill(): void {}, pause(): void {}, resume(): void {},
+    } satisfies IPty;
+    const session = new Session('stable-ready',
+      { command: 'stand-in', shell: true, waitReady: true, readyText: 'READY' },
+      { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+    const screen = vi.spyOn(session, 'getScreen').mockReturnValue('READY');
+    try {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(session.ready).toBe(true);
+      const detect = vi.spyOn(session, 'answerablePrompt');
+      expect(session.ready).toBe(true);
+      expect(session.readyReason).toBe('condition-met');
+      expect(session.summary()).toMatchObject({ ready: true, readyReason: 'condition-met' });
+      expect(detect).not.toHaveBeenCalled();
+    } finally {
+      screen.mockRestore();
+      await session.kill();
+    }
   });
 });

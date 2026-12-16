@@ -37,7 +37,7 @@
  */
 
 import type { StyledLine } from './renderer.js';
-import { dialogPrompt } from './dialogs.js';
+import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
@@ -749,12 +749,20 @@ function firstMatch(patterns: (RegExp | undefined)[], text: string): RegExpExecA
 }
 
 /** Each session owns its own settling clocks. A bare wait target retains the shared fallback. */
-export function createPromptReader(agent = 'generic', settleAll = false): (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number, observe?: boolean, readCells?: () => readonly PromptCellRow[] | undefined, cols?: number) => DetectedPrompt | null {
+export function createPromptReader(agent = 'generic', settleAll = false): {
+  (screen: string, now?: number, styled?: readonly StyledLine[], viewportRows?: number, observe?: boolean,
+    readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null;
+  pending(now: number): boolean;
+} {
   const modules = settleAll ? AGENT_MODULES : [moduleFor(agent)];
   const settlers = modules.flatMap(module => module?.createPromptSettler === undefined ? [] : [module.createPromptSettler()]);
-  return (screen, now = Date.now(), styled, viewportRows, observe = true, readCells, cols) => {
+  const read = (screen: string, now = Date.now(), styled?: readonly StyledLine[], viewportRows?: number,
+    observe = true, readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null => {
     let prompt = detectPrompt(screen, agent, viewportRows, styled, observe, readCells, cols);
     for (const settler of settlers) prompt = settler.settle(prompt, screen, now, styled, observe);
     return prompt;
   };
+  return Object.assign(read, {
+    pending: (now: number) => settlers.some(settler => settler.pending?.(now) === true) || dialogDetectionPending(agent, now),
+  });
 }

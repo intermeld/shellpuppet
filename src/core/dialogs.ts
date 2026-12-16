@@ -194,6 +194,14 @@ export function dialogRuleRemoved(prompt: DetectedPrompt, current: readonly Comp
   return rule !== undefined && !rule.builtIn && !current.includes(rule);
 }
 
+/** A set-aside dialog rule may recognise the same screen when its time expires. */
+export function dialogDetectionPending(agent: string, now = Date.now()): boolean {
+  const dialogs = readingContext.getStore()?.dialogs() ?? active;
+  const allowed = new Set(promptShapesFor(agent).flatMap(shape => shape.kind === 'dialog' ? [shape.signature.name] : []));
+  return dialogs.some(dialog => (!dialog.builtIn || allowed.has(dialog.name)) &&
+    dialog.overBudgetAt !== null && now - dialog.overBudgetAt < SET_ASIDE_MS);
+}
+
 /** A recognised dialog on screen, or null. `now` is the time of the scan. */
 export function dialogPrompt(
   raw: readonly string[],

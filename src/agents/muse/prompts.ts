@@ -97,6 +97,11 @@ export class MusePromptSettler {
   private menu: string | null = null;
   private since = 0;
 
+  /** A plain staged menu may become answerable without another repaint. */
+  pending(now: number): boolean {
+    return this.menu !== null && now - this.since < MUSE_MENU_SETTLE_MS;
+  }
+
   settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[], observe = true): DetectedPrompt | null {
     if (prompt === null) {
       if (observe) this.menu = null;

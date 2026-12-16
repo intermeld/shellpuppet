@@ -8,7 +8,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ScreenRenderer } from '../../src/core/renderer.js';
-import { detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
+import { createPromptReader, detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
+import { compileDialogs } from '../../src/core/dialogs.js';
+import { SET_ASIDE_MS } from '../../src/core/regexBudget.js';
+import { readingContext } from '../../src/core/readingContext.js';
 import { museWrappedScreen } from '../fixtures/museWrapped.js';
 
 async function museCapture(name: string): Promise<string> {
@@ -20,6 +23,17 @@ async function museCapture(name: string): Promise<string> {
   await renderer.dispose();
   return screen;
 }
+
+it('reports a timed dialog set-aside until the rule can run again', () => {
+  const { dialogs } = compileDialogs([{ name: 'example', title: '^Question$', choices: '^Yes  No$' }]);
+  dialogs[0]!.overBudgetAt = 100;
+  const reader = createPromptReader('generic');
+  readingContext.run({ agents: () => [], dialogs: () => dialogs, overBudget: () => undefined }, () => {
+    expect(reader.pending(100)).toBe(true);
+    expect(reader.pending(100 + SET_ASIDE_MS - 1)).toBe(true);
+    expect(reader.pending(100 + SET_ASIDE_MS)).toBe(false);
+  });
+});
 
 describe('detectPrompt: Muse Code', () => {
   it('detects the captured staged menu with a ticking activity line and a status footer', () => {
