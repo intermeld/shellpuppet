@@ -1065,6 +1065,9 @@ export class Session implements WaitTarget {
   private readonly startupReadiness: Readiness | undefined;
   private readyPromptRevision = '';
   private readyPromptShowing = false;
+  /** A prompt can settle on an unchanged grid; observing that transition invalidates readiness. */
+  private observedPromptSignature: string | null = null;
+  private promptObservationRevision = 0;
   private geometryHeldFlag: boolean;
   private killPromise: Promise<void> | null = null;
   private consoleHostSettlement: Promise<boolean | SlowConsoleHostQuery> | null = null;
@@ -1426,10 +1429,10 @@ export class Session implements WaitTarget {
   get ready(): boolean {
     if (!this.readyFlag) return false;
     // A completed repaint can introduce a question after readiness latched.
-    // Detect at most once per output or geometry revision, and never judge a
-    // screen whose writes are still queued in xterm.
+    // Detect at most once per output, geometry or prompt-observation revision,
+    // and never judge a screen whose writes are still queued in xterm.
     if (this.hasPendingScreenWrites) return false;
-    const revision = `${this.outputVersion}:${this.screenRevision}:${this.reportResizeRevision}`;
+    const revision = `${this.outputVersion}:${this.screenRevision}:${this.reportResizeRevision}:${this.promptObservationRevision}`;
     if (this.readyPromptRevision !== revision) {
       this.readyPromptShowing = this.answerablePrompt(this.getScreen(false), Date.now(), undefined, false) !== null;
       this.readyPromptRevision = revision;
@@ -3576,8 +3579,13 @@ export class Session implements WaitTarget {
     if (this.stallState?.reason === 'server-lost') return null;
     const styled = frame ? frame.styles : visibleStyles ?? (this.agentModule?.createPromptSettler !== undefined
       ? this.renderer.styledLines().lines : this.renderer.promptStyles(screen.split('\n')));
-    return this.promptReader(screen, now, styled, frame?.height ?? this.renderer.rows, observe,
+    const prompt = this.promptReader(screen, now, styled, frame?.height ?? this.renderer.rows, observe,
       () => frame?.cells ?? this.renderer.promptRows(), frame?.width ?? this.renderer.cols);
+    if (observe && (prompt?.signature ?? null) !== this.observedPromptSignature) {
+      this.observedPromptSignature = prompt?.signature ?? null;
+      this.promptObservationRevision++;
+    }
+    return prompt;
   }
 
   // ----------------------------------------------------------------- output
