@@ -201,6 +201,26 @@ describe('opt-in startup readiness', () => {
     }, 5000);
   });
 
+  it('does not list a latched ready session as ready after a later question', async () => {
+    const result = await start('ready-question');
+    expect(result.body).toMatchObject({ ready: true, readyReason: 'condition-met' });
+    const id = String(result.body['id']);
+    const session = td.daemon['manager'].get(id)!;
+    await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: 'p' } });
+    await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('Continue?'), 5000);
+    expect(session.summary()).toMatchObject({ ready: false, readyReason: 'pending' });
+    expect(session.ready).toBe(false);
+    expect(session.readyReason).toBe('pending');
+    expect((await api(td.port, td.token, '/sessions')).body['sessions']).toEqual([
+      expect.objectContaining({ id, ready: false, readyReason: 'pending' }),
+    ]);
+    await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: 'r' } });
+    await eventually(async () => {
+      const listed = (await api(td.port, td.token, '/sessions')).body['sessions'] as { ready: boolean; readyReason: string }[];
+      return listed[0]?.ready === true && listed[0]?.readyReason === 'condition-met';
+    }, 5000);
+  });
+
   it('reports ended readiness tracking in MCP and CLI timeout messages', async () => {
     // Supply the daemon response state at the tracking deadline without a
     // five-minute wall-clock wait; the core test exercises that deadline.

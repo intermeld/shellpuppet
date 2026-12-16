@@ -243,4 +243,36 @@ describe('readiness timing', () => {
       await session.kill();
     }
   });
+
+  it('invalidates a latched ready value on a completed question and requires a fresh match', async () => {
+    let output: ((data: string) => void) | undefined;
+    const pty = {
+      pid: 0, cols: 80, rows: 24, process: 'stand-in', handleFlowControl: false,
+      onData: (listener: (data: string) => void) => { output = listener; return { dispose(): void {} }; },
+      onExit: () => ({ dispose(): void {} }),
+      resize(): void {}, write(): void {}, clear(): void {}, kill(): void {}, pause(): void {}, resume(): void {},
+    } satisfies IPty;
+    const session = new Session('late-question-summary',
+      { command: 'stand-in', shell: true, waitReady: true, readyText: 'READY' },
+      { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+    const paint = async (screen: string): Promise<void> => {
+      output!(`\x1b[2J\x1b[H${screen}`);
+      await session['renderer'].flush();
+    };
+    try {
+      await paint('READY');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(session.ready).toBe(true);
+      await paint('READY\r\nContinue? (y/n)');
+      expect(session.summary()).toMatchObject({ ready: false, readyReason: 'pending' });
+      expect(session.ready).toBe(false);
+      expect(session.readyReason).toBe('pending');
+      await paint('');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(session.ready).toBe(false);
+      await paint('READY');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(session.summary()).toMatchObject({ ready: true, readyReason: 'condition-met' });
+    } finally { await session.kill(); }
+  });
 });

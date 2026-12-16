@@ -1063,6 +1063,8 @@ export class Session implements WaitTarget {
   private readyFlag: boolean;
   private readyReasonValue: SessionSummary['readyReason'] = 'not-tracked';
   private readonly startupReadiness: Readiness | undefined;
+  private readyPromptRevision = '';
+  private readyPromptShowing = false;
   private geometryHeldFlag: boolean;
   private killPromise: Promise<void> | null = null;
   private consoleHostSettlement: Promise<boolean | SlowConsoleHostQuery> | null = null;
@@ -1094,7 +1096,7 @@ export class Session implements WaitTarget {
     this.agentModule = moduleFor(this.agent);
     // Refuse an unsupported wait before allocating a renderer or a terminal.
     const readiness = readinessFor(options, this.agentModule);
-    this.startupReadiness = options.waitReady === true ? readiness : undefined;
+    this.startupReadiness = readiness;
     this.promptReader = createPromptReader(this.agent);
     this.createdAt = new Date();
     this.logger = deps.logger ?? NULL_LOGGER;
@@ -1422,11 +1424,26 @@ export class Session implements WaitTarget {
     return this.renderer.rows;
   }
   get ready(): boolean {
+    if (!this.readyFlag) return false;
+    // A completed repaint can introduce a question after readiness latched.
+    // Detect at most once per output or geometry revision, and never judge a
+    // screen whose writes are still queued in xterm.
+    if (this.hasPendingScreenWrites) return false;
+    const revision = `${this.outputVersion}:${this.screenRevision}:${this.reportResizeRevision}`;
+    if (this.readyPromptRevision !== revision) {
+      this.readyPromptShowing = this.answerablePrompt(this.getScreen(false), Date.now(), undefined, false) !== null;
+      this.readyPromptRevision = revision;
+    }
+    if (this.readyPromptShowing) {
+      this.deferReadiness();
+      return false;
+    }
     return this.readyFlag;
   }
   /** Why `ready` holds its value. See {@link SessionSummary.readyReason}. */
   get readyReason(): SessionSummary['readyReason'] {
-    return this.readyReasonValue;
+    return this.ready ? this.readyReasonValue :
+      this.readyFlag && this.readyReasonValue === 'condition-met' ? 'pending' : this.readyReasonValue;
   }
   /**
    * True only when the grid is HELD: `hold` at start, or a resize that asked
@@ -3964,6 +3981,7 @@ export class Session implements WaitTarget {
   }
 
   summary(): SessionSummary {
+    const ready = this.ready;
     return {
       id: this.id,
       label: this.label,
@@ -3981,10 +3999,10 @@ export class Session implements WaitTarget {
       cwd: this.cwd,
       cols: this.cols,
       rows: this.rows,
-      ready: this.readyFlag,
+      ready,
       ...(this.stallState === undefined ? {} : { stalled: this.stallState }),
       ...(this.deliveryAbort === undefined ? {} : { deliveryAbort: this.deliveryAbort }),
-      readyReason: this.readyReasonValue,
+      readyReason: this.readyReason,
       geometryHeld: this.geometryHeldFlag,
       exited: this.exitedFlag,
       exitCode: this.exitCode,
