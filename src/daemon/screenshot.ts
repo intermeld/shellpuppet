@@ -178,15 +178,17 @@ export async function removeCaptureProfile(
 
 /**
  * Remove the capture profiles left in `root`: only folders named as a capture
- * names them, and only those untouched for `minAgeMs`. Resolves with how many
- * were removed. Nothing here throws: a folder that cannot be removed now is
- * left for the next sweep.
+ * names them, and only those untouched for `minAgeMs`. `onSkipped` gives the
+ * time when a recent folder becomes eligible, so a running daemon can return
+ * for it. Resolves with how many were removed. Nothing here throws: a folder
+ * that cannot be removed now is left for the next sweep.
  */
 export async function sweepCaptureProfiles(
   root: string,
   logger: Logger,
   minAgeMs: number = STALE_PROFILE_AGE_MS,
   now: number = Date.now(),
+  onSkipped?: (eligibleAt: number) => void,
 ): Promise<number> {
   let entries: fs.Dirent[];
   try {
@@ -200,7 +202,10 @@ export async function sweepCaptureProfiles(
     const dir = path.join(root, entry.name);
     try {
       const { mtimeMs } = await fs.promises.stat(dir);
-      if (now - mtimeMs < minAgeMs) continue;
+      if (now - mtimeMs < minAgeMs) {
+        onSkipped?.(mtimeMs + minAgeMs);
+        continue;
+      }
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
       removed += 1;
     } catch {

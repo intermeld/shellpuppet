@@ -23,7 +23,8 @@ import { compilePolicy } from '../../src/core/policy.js';
 import { TREE_KILL_TIMEOUT_MS, taskkillTrees } from '../../src/core/session.js';
 import type { Session, TreeKiller } from '../../src/core/session.js';
 import type { Logger } from '../../src/core/types.js';
-import { CONSOLE_HOST_QUERY_TIMEOUT_MS, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
+import { CONSOLE_HOST_QUERY_TIMEOUT_MS, endConsoleHostProcess, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
+import type { ConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
 import type { Auditor } from '../../src/daemon/audit.js';
 import { captureViewer } from './browserCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
@@ -180,7 +181,7 @@ async function existingConsoleHosts(): Promise<Set<number>> {
 }
 
 /** A busy machine can cancel a CIM query. All attempts share one deadline. */
-async function consoleHosts(): Promise<number[]> {
+async function consoleHosts(): Promise<ConsoleHostProcess[]> {
   const start = performance.now();
   const deadline = start + OWNED_HOSTS_MS;
   let attempts = 0;
@@ -191,8 +192,7 @@ async function consoleHosts(): Promise<number[]> {
     try {
       const hosts = await listConsoleHosts(process.pid, remaining);
       if (performance.now() >= deadline) break;
-      return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'conhost.exe')
-        .map(host => host.pid);
+      return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'conhost.exe');
     } catch {
       // Never use a partial list to decide which host to end.
     }
@@ -507,7 +507,7 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     const before = await existingConsoleHosts();
     const session = manager.create({ ...interactiveShell(), cols: 80, rows: 24 });
     await eventually(() => session.getScreen().trim() !== '', 15_000, 100, 'the shell to produce output before ending its console host');
-    const added = (await consoleHosts()).filter((pid) => !before.has(pid));
+    const added = (await consoleHosts()).filter((host) => !before.has(host.pid));
     expect(added.length, 'new console hosts owned by the test worker').toBe(1);
     expect(session.programEnded).toBe(false);
 
@@ -515,7 +515,8 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     // pipe; writes then race the exit node-pty reports soon after. A write
     // that lands in between is refused by Windows, and with no listener
     // that would be uncaught, failing this run.
-    process.kill(added[0] as number);
+    const host = added[0]!;
+    await endConsoleHostProcess(host.pid, host.creationTime);
     const until = Date.now() + 3_000;
     while (!session.exited && Date.now() < until && !warnings.some((w) => w.message === 'session input failed')) {
       void session.write('\x1b[O');

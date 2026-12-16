@@ -96,6 +96,7 @@ import {
   MAX_CAPTURE_TIMEOUT_MS,
   MIN_CAPTURE_TIMEOUT_MS,
   CaptureFailure,
+  STALE_PROFILE_AGE_MS,
   captureProfileRoot,
   captureViewer,
   normaliseScreenshotRows,
@@ -825,6 +826,7 @@ export class Daemon {
   private idleTimer: NodeJS.Timeout | null = null;
   private raceCheckTimer: NodeJS.Timeout | null = null;
   private statePublishTimer: NodeJS.Timeout | null = null;
+  private captureProfileSweepTimer: NodeJS.Timeout | null = null;
   private statePublishRunning = false;
   private homeOwner?: HomeOwner;
   private claimsRestored = false;
@@ -1400,7 +1402,7 @@ export class Daemon {
     // Capture profiles an earlier daemon on this home could not remove, which
     // Windows can refuse while a browser's last processes hold them. Only
     // folders a capture names, untouched for longer than any capture runs.
-    void sweepCaptureProfiles(captureProfileRoot(permissions.homePath), this.logger);
+    void this.sweepCaptureProfilesWhileRunning(captureProfileRoot(permissions.homePath));
 
     if (this.omitInheritedNoColor) this.logger.info('omitting inherited output setting from agent tool shell', { names: ['NO_COLOR'] });
     this.warnPassthrough();
@@ -1566,6 +1568,21 @@ export class Daemon {
     });
   }
 
+  /** Keep one timer for the earliest profile skipped by the ten-minute guard. */
+  private async sweepCaptureProfilesWhileRunning(root: string): Promise<void> {
+    let nextSweepAt = Infinity;
+    await sweepCaptureProfiles(root, this.logger, STALE_PROFILE_AGE_MS, Date.now(), eligibleAt => {
+      nextSweepAt = Math.min(nextSweepAt, eligibleAt);
+    });
+    if (this.stopping || nextSweepAt === Infinity) return;
+    const delay = Math.max(1, Math.min(nextSweepAt - Date.now() + 1, 2_147_483_647));
+    this.captureProfileSweepTimer = setTimeout(() => {
+      this.captureProfileSweepTimer = null;
+      if (!this.stopping) void this.sweepCaptureProfilesWhileRunning(root);
+    }, delay);
+    this.captureProfileSweepTimer.unref();
+  }
+
   // ------------------------------------------------------------------- stop
   /**
    * Kill every session's process tree and release our discovery record. A
@@ -1578,6 +1595,8 @@ export class Daemon {
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
+      if (this.captureProfileSweepTimer !== null) clearTimeout(this.captureProfileSweepTimer);
+      this.captureProfileSweepTimer = null;
       this.mailbox.withdrawNotices('daemon-stopped', {});
       this.notices.stop();
       this.promptScheduler.stop();
