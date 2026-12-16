@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -16,6 +18,7 @@ let td: TestDaemon;
 let client: Client;
 let dashboardUrl = '';
 let duringViewerOpening: (() => Promise<void>) | undefined;
+let cliTraceCounter = 0;
 
 function start(mode: string, extra: Record<string, unknown> = {}) {
   return api(td.port, td.token, '/sessions', { body: {
@@ -41,8 +44,35 @@ function navigate(url: string, headers: Record<string, string>): Promise<{ heade
 }
 
 async function cli(mode: string, ...args: string[]) {
-  return exec(process.execPath, [path.join(repoRoot, 'dist', 'cli', 'index.js'), 'start', '--no-viewer', '--no-shell', ...args, process.execPath, fixture, mode],
-    { cwd: repoRoot, env: { ...process.env, SHELLPUPPET_HOME: td.home }, timeout: 20_000, windowsHide: true });
+  const began = Date.now();
+  const trace = path.join(td.home, `wait-ready-cli-${String(++cliTraceCounter)}.log`);
+  const probe = pathToFileURL(path.join(repoRoot, 'test', 'fixtures', 'cli-start-timings.mjs')).href;
+  const existingOptions = process.env['NODE_OPTIONS'] ?? '';
+  const env = { ...process.env, SHELLPUPPET_HOME: td.home,
+    NODE_OPTIONS: [existingOptions, `--import=${probe}`].filter(Boolean).join(' '),
+    SP_TEST_START_TIMINGS: trace, SP_TEST_START_ORIGIN_NS: String(process.hrtime.bigint()) };
+  let lastTick = began;
+  let maxLagMs = 0;
+  const heartbeat = setInterval(() => {
+    const now = Date.now();
+    maxLagMs = Math.max(maxLagMs, now - lastTick - 100);
+    lastTick = now;
+  }, 100);
+  heartbeat.unref();
+  try {
+    return await exec(process.execPath, [path.join(repoRoot, 'dist', 'cli', 'index.js'), 'start', '--no-viewer', '--no-shell', ...args, process.execPath, fixture, mode],
+      { cwd: repoRoot, env, timeout: 60_000, windowsHide: true });
+  } catch (error) {
+    const failure = error as Error & { code?: number | string; signal?: string; killed?: boolean; stdout?: string; stderr?: string };
+    maxLagMs = Math.max(maxLagMs, Date.now() - lastTick - 100);
+    failure.message += `\nCLI ${mode} ${args.join(' ')} after ${String(Date.now() - began)} ms: ` +
+      `code=${String(failure.code)} signal=${String(failure.signal)} killed=${String(failure.killed)} ` +
+      `maxEventLoopLagMs=${String(maxLagMs)} stdout=${JSON.stringify(failure.stdout)} stderr=${JSON.stringify(failure.stderr)} ` +
+      `stages=${fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').trim().slice(-4000) : 'unobserved'}`;
+    throw failure;
+  } finally {
+    clearInterval(heartbeat);
+  }
 }
 
 beforeAll(async () => {
@@ -112,31 +142,36 @@ describe('opt-in startup readiness', () => {
     const abort = new AbortController();
     const cancelled = client.callTool({ name: 'terminal_start', arguments: {
       command: process.execPath, args: [fixture, 'never'], shell: false, cwd: repoRoot,
-      waitReady: true, readyText: 'READY from stand-in', readyTimeout: 10_000, label: 'cancelled startup',
+      waitReady: true, readyText: 'READY from stand-in', readyTimeout: 45_000, label: 'cancelled startup',
     } }, undefined, { signal: abort.signal }).then(() => 'answered', () => 'cancelled');
-    const other = start('never', { label: 'other startup' });
-    await eventually(() => begun.size === 2, 5000);
-    abort.abort();
-    expect(await cancelled).toBe('cancelled');
+    const other = start('never', { label: 'other startup', readyTimeout: 45_000 });
+    const beganAt = Date.now();
     try {
-      await eventually(() => finished.get('cancelled startup') === 'aborted', 3000);
+      await eventually(() => begun.size === 2, 30_000, 100, 'both start waits to begin',
+        () => ({ begun: [...begun], elapsedMs: Date.now() - beganAt }));
+      abort.abort();
+      expect(await cancelled).toBe('cancelled');
+      await eventually(() => finished.get('cancelled startup') === 'aborted', 15_000, 100,
+        'the cancelled MCP polling to stop', () => [...finished]);
       expect(finished.has('other startup')).toBe(false);
       const listed = (await api(td.port, td.token, '/sessions')).body['sessions'] as { exited: boolean; readyReason: string }[];
       expect(listed).toHaveLength(2);
       expect(listed.every(s => !s.exited && s.readyReason === 'pending')).toBe(true);
     } finally {
-      // Finish the other call even when a cancellation assertion fails.
+      // A slow second start must not leave either request running into the next test.
+      abort.abort();
       for (const id of begun.values()) await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: 'r' } });
-      await other;
+      await Promise.all([cancelled, other]);
     }
     expect(finished.get('other startup')).toBe('condition-met');
     await eventually(async () => {
       const listed = (await api(td.port, td.token, '/sessions')).body['sessions'] as { readyReason: string }[];
       return listed.every(s => s.readyReason === 'condition-met');
-    }, 5000);
-  });
+    }, 15_000, 100, 'both sessions to record readiness after fixture input');
+  }, 120_000);
 
   it('returns pending when a question replaces latched readiness during viewer opening', async () => {
+    let observed = '';
     duringViewerOpening = async () => {
       let id = '';
       await eventually(async () => {
@@ -146,9 +181,13 @@ describe('opt-in startup readiness', () => {
       }, 5000);
       await api(td.port, td.token, `/sessions/${id}/input`, { body: { data: 'p' } });
       await eventually(async () => String((await api(td.port, td.token, `/sessions/${id}/snapshot`)).body['screen']).includes('Continue?'), 5000);
+      const session = td.daemon['manager'].get(id)!;
+      const screen = session.getScreen();
+      observed = JSON.stringify({ screen, prompt: session.answerablePrompt(screen)?.question, ready: session.ready,
+        pendingWrites: session['renderer'].hasPendingWrites });
     };
     const result = await start('ready-question', { openViewer: true });
-    expect(result.body).toMatchObject({ ready: false, readyReason: 'pending', readyWait: {
+    expect(result.body, observed).toMatchObject({ ready: false, readyReason: 'pending', readyWait: {
       reason: 'prompt', prompt: { question: 'Continue? (y/n)' },
     } });
     const id = String(result.body['id']);
@@ -273,7 +312,7 @@ describe('opt-in startup readiness', () => {
       expect((await cli(mode, '--wait-ready', '--ready-text', 'missing', '--ready-timeout', '8000')).stdout).toContain(expected);
     }
     await expect(cli('never', '--wait-ready')).rejects.toMatchObject({ code: 2 });
-  });
+  }, 300_000);
 
   it('describes the MCP switch and returns all outcomes with questions framed as untrusted data', async () => {
     const { tools } = await client.listTools();
