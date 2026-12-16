@@ -14,7 +14,7 @@ export interface ConfigRead {
 }
 
 const permissionProblem = 'Cannot verify owner-only permissions for config.json or its directory.';
-const homeStartupTimeout = 30_000;
+export const WINDOWS_HOME_STARTUP_TIMEOUT_MS = 30_000;
 const aclStages = new Set(['identity', 'home directory ACL', 'private file ACL', 'identity result']);
 const windowsPermissions = `
 function Test-ConfigPermissions([bool]$includeFile) {
@@ -55,18 +55,21 @@ export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
   private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
+  private malformedReply = false;
 
   constructor(private readonly home: string) {}
 
   async secureHome(): Promise<string> {
     this.secured = undefined;
+    this.malformedReply = false;
     try {
       const spelling = resolve(this.home);
       const secured = await ensureWatchedHome(this.home, (script, env) => {
         this.close();
         this.startReader(env['SP_PRIVATE_HOME']!, script, env);
-        return this.waitForReply(homeStartupTimeout, 'PowerShell home ACL check');
+        return this.waitForReply(WINDOWS_HOME_STARTUP_TIMEOUT_MS, 'PowerShell home ACL check');
       });
+      if (this.malformedReply) throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
       // Normalising a path can collapse ".." across a symbolic link.
       // Use that spelling only if it reaches the directory we actually hardened.
       const useSpelling = spelling === secured.directory || namesDirectory(spelling, secured.stat);
@@ -76,6 +79,7 @@ export class ConfigPermissions {
   }
 
   verifiedHome(): string {
+    if (this.malformedReply) throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
     if (!this.secured) throw new HomeIdentityError(permissionProblem);
     const { directory, spelling, stat } = this.secured;
     let current;
@@ -161,7 +165,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 }`;
     const child = this.child = spawn(powershell(), argsFor(script), { windowsHide: true, env: { ...aclEnv(directory), ...env }, stdio: 'pipe' });
     child.stderr.resume();
-    createInterface({ input: child.stdout }).on('line', line => { if (this.child === child) this.reply?.(line); });
+    createInterface({ input: child.stdout }).on('line', line => { if (this.child === child) this.readerLine(line); });
     const lost = (reason: string) => {
       if (this.child === child) this.close(windowsHomeFailure('PowerShell reader', reason));
     };
@@ -172,6 +176,15 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     child.stdin.on('error', () => lost('input stream failed'));
     child.once('close', code => lost(typeof code === 'number' ? `exited with code ${code}` : 'exited before replying'));
     return child;
+  }
+
+  private readerLine(line: string): void {
+    if (this.reply) this.reply(line);
+    else {
+      this.malformedReply = true;
+      this.secured = undefined;
+      this.close();
+    }
   }
 
   private waitForReply(timeout: number, stage: string): Promise<string> {
