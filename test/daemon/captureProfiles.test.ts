@@ -62,7 +62,7 @@ describe('removeCaptureProfile', () => {
       expect(finished).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(finished).toHaveBeenCalledWith(false);
-      expect(warnings).toEqual(['capture profile removal still in progress']);
+      expect(warnings).toEqual(['capture profile removal still in progress{"timeoutMs":1000}']);
       await vi.advanceTimersByTimeAsync(100);
       expect(remove).toHaveBeenCalledTimes(1);
 
