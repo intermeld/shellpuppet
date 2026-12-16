@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { moduleFor, resolveAgent } from '../../src/agents/index.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 import { readinessFor, readinessMatches, trackReadiness, waitUntilReady } from '../../src/core/readiness.js';
-import { detectPrompt, StalePromptGuard } from '../../src/core/promptDetector.js';
+import { detectPrompt, MUSE_MENU_SETTLE_MS, StalePromptGuard } from '../../src/core/promptDetector.js';
 import { DEFAULT_WAIT_TIMEOUT_MS, startReadyLine } from '../../src/core/types.js';
 import { Session } from '../../src/core/session.js';
 import type { WaitTarget } from '../../src/core/waiter.js';
@@ -273,6 +273,36 @@ describe('readiness timing', () => {
       await paint('READY');
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(session.summary()).toMatchObject({ ready: true, readyReason: 'condition-met' });
+    } finally { await session.kill(); }
+  });
+
+  it('invalidates cached readiness when an observed Muse menu settles without output', async () => {
+    let output: ((data: string) => void) | undefined;
+    const pty = {
+      pid: 0, cols: 120, rows: 34, process: 'stand-in', handleFlowControl: false,
+      onData: (listener: (data: string) => void) => { output = listener; return { dispose(): void {} }; },
+      onExit: () => ({ dispose(): void {} }),
+      resize(): void {}, write(): void {}, clear(): void {}, kill(): void {}, pause(): void {}, resume(): void {},
+    } satisfies IPty;
+    const session = new Session('muse-settle-ready',
+      { command: 'stand-in', shell: true, agent: 'muse', waitReady: true, readyText: 'READY', cols: 120, rows: 34 },
+      { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
+    try {
+      output!('READY');
+      await session['renderer'].flush();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(session.ready).toBe(true);
+      const fixture = path.join(__dirname, '..', 'fixtures', 'reasoning', 'muse-8b-between-stages.ansi');
+      output!(fs.readFileSync(fixture, 'utf8'));
+      await session['renderer'].flush();
+      const screen = session.getScreen();
+      expect(session.answerablePrompt(screen)).toBeNull();
+      expect(session.ready).toBe(true); // Cache an unsettled screen.
+      await new Promise(resolve => setTimeout(resolve, MUSE_MENU_SETTLE_MS + 50));
+      expect(session.answerablePrompt(screen)?.question).toBe('Would you like to run the following command?');
+      expect(session.ready).toBe(false);
+      expect(session.readyReason).toBe('pending');
+      expect(session.summary()).toMatchObject({ ready: false, readyReason: 'pending' });
     } finally { await session.kill(); }
   });
 });

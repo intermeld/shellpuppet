@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { parseLauncher } from '../../src/daemon/launchProfiles.js';
 import { Session } from '../../src/core/session.js';
+import { MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
 import { api, eventually, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
@@ -219,6 +220,30 @@ describe('opt-in startup readiness', () => {
       const listed = (await api(td.port, td.token, '/sessions')).body['sessions'] as { ready: boolean; readyReason: string }[];
       return listed[0]?.ready === true && listed[0]?.readyReason === 'condition-met';
     }, 5000);
+  });
+
+  it('does not list a latched ready Muse session after its unchanged menu settles', async () => {
+    const result = await api(td.port, td.token, '/sessions', { body: {
+      command: process.execPath, args: ['-e', "process.stdout.write('READY'); setInterval(() => {}, 500)"],
+      shell: false, openViewer: false, agent: 'muse', cols: 120, rows: 34,
+      waitReady: true, readyText: 'READY', readyTimeout: 8000,
+    } });
+    expect(result.body).toMatchObject({ ready: true, readyReason: 'condition-met' });
+    const id = String(result.body['id']);
+    const session = td.daemon['manager'].get(id)!;
+    const recorded = path.join(repoRoot, 'test', 'fixtures', 'reasoning', 'muse-8b-between-stages.ansi');
+    await session['renderer'].write(fs.readFileSync(recorded, 'utf8'));
+    await session['renderer'].flush();
+    const screen = session.getScreen();
+    expect(session.answerablePrompt(screen)).toBeNull();
+    expect(session.ready).toBe(true);
+    await eventually(() => session.answerablePrompt(screen) !== null, MUSE_MENU_SETTLE_MS + 3000, 50);
+    expect(session.ready).toBe(false);
+    expect(session.readyReason).toBe('pending');
+    expect(session.summary()).toMatchObject({ ready: false, readyReason: 'pending' });
+    expect((await api(td.port, td.token, '/sessions')).body['sessions']).toEqual([
+      expect.objectContaining({ id, ready: false, readyReason: 'pending' }),
+    ]);
   });
 
   it('reports ended readiness tracking in MCP and CLI timeout messages', async () => {
