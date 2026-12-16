@@ -20,7 +20,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
-import { TREE_KILL_TIMEOUT_MS, taskkillTrees } from '../../src/core/session.js';
+import { SessionInputFailedError, TREE_KILL_TIMEOUT_MS, taskkillTrees } from '../../src/core/session.js';
 import type { Session, TreeKiller } from '../../src/core/session.js';
 import type { Logger } from '../../src/core/types.js';
 import { CONSOLE_HOST_QUERY_TIMEOUT_MS, endConsoleHostProcess, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
@@ -516,14 +516,34 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     // that lands in between is refused by Windows, and with no listener
     // that would be uncaught, failing this run.
     const host = added[0]!;
-    await endConsoleHostProcess(host.pid, host.creationTime);
-    const until = Date.now() + 3_000;
-    while (!session.exited && Date.now() < until && !warnings.some((w) => w.message === 'session input failed')) {
-      void session.write('\x1b[O');
+    let hostEnded = false;
+    let writeAttemptsAfterHostEnded = 0;
+    let refusedAfterHostEnded = 0;
+    const pending: Promise<void>[] = [];
+    const ending = endConsoleHostProcess(host.pid, host.creationTime);
+    void ending.catch(() => undefined); // await below still reports a checked-kill failure
+    const until = Date.now() + 25_000; // checked PowerShell end may take up to 20 s
+    // Start writes while the checked handle is being opened and used. The
+    // PowerShell promise can settle after node-pty's exit notification, so
+    // observe the host process itself during the race rather than waiting for
+    // that promise before the first write.
+    while (Date.now() < until && refusedAfterHostEnded === 0) {
+      if (!hostEnded && !processAlive(host.pid)) hostEnded = true;
+      if (hostEnded && session.exited) break;
+      const afterEnd = hostEnded;
+      if (afterEnd) writeAttemptsAfterHostEnded++;
+      pending.push(session.write('\x1b[O').then(() => undefined, (error: unknown) => {
+        if (afterEnd && error instanceof SessionInputFailedError) refusedAfterHostEnded++;
+      }));
       await new Promise((resolve) => setImmediate(resolve));
     }
+    await ending;
+    await Promise.all(pending);
     await eventually(() => session.exited, 5_000, 50, 'the shell to exit after its console host was ended');
     await new Promise((resolve) => setTimeout(resolve, 500));
+    process.stdout.write(`real refusal: attempts=${pending.length}, after-end attempts=${writeAttemptsAfterHostEnded}, input-failed refusals=${refusedAfterHostEnded}\n`);
+    expect(writeAttemptsAfterHostEnded, 'writes after the console host ended and before node-pty reported exit').toBeGreaterThan(0);
+    expect(refusedAfterHostEnded, 'writes refused after the console host ended').toBeGreaterThan(0);
     expect(warnings.filter((w) => w.message === 'session input failed').length).toBeLessThanOrEqual(1);
   }, CONSOLE_HOST_QUERY_TIMEOUT_MS + OWNED_HOSTS_MS + 30_000);
 });
