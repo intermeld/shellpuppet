@@ -36,6 +36,8 @@ export type PromptShape =
 
 export interface PromptSettler {
   settle(prompt: DetectedPrompt | null, screen: string, now: number, styled?: readonly StyledLine[], observe?: boolean): DetectedPrompt | null;
+  /** Whether the same screen can become answerable when a settling clock ends. */
+  pending?(now: number): boolean;
 }
 export interface ReadingContext {
   matches: (line: StyledLine, test: CompiledSignature['composer']) => boolean;
