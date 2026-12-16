@@ -23,7 +23,7 @@ import { compilePolicy } from '../../src/core/policy.js';
 import { TREE_KILL_TIMEOUT_MS, taskkillTrees } from '../../src/core/session.js';
 import type { Session, TreeKiller } from '../../src/core/session.js';
 import type { Logger } from '../../src/core/types.js';
-import { listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
+import { CONSOLE_HOST_QUERY_TIMEOUT_MS, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
 import type { Auditor } from '../../src/daemon/audit.js';
 import { captureViewer } from './browserCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
@@ -155,7 +155,6 @@ async function viewerHint(
   return String((await capture).probe);
 }
 
-const EXISTING_HOSTS_MS = 20_000;
 // One successful CIM query took 109 s on a loaded Windows host.
 const OWNED_HOSTS_MS = 120_000;
 
@@ -171,7 +170,7 @@ async function existingConsoleHosts(): Promise<Set<number>> {
   ].join('\n');
   try {
     const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: EXISTING_HOSTS_MS });
+      { windowsHide: true, timeout: CONSOLE_HOST_QUERY_TIMEOUT_MS });
     const ids = stdout.trim() === '' ? [] : stdout.trim().split(/\s+/).map(Number);
     if (ids.every(pid => Number.isInteger(pid) && pid > 0)) return new Set(ids);
   } catch {
@@ -525,5 +524,5 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     await eventually(() => session.exited, 5_000, 50, 'the shell to exit after its console host was ended');
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(warnings.filter((w) => w.message === 'session input failed').length).toBeLessThanOrEqual(1);
-  }, EXISTING_HOSTS_MS + OWNED_HOSTS_MS + 30_000);
+  }, CONSOLE_HOST_QUERY_TIMEOUT_MS + OWNED_HOSTS_MS + 30_000);
 });
