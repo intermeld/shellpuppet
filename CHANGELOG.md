@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- Input, key, terminal report, resize and daemon nudge audit entries now identify the authenticated credential. HTTP clients cannot claim the dashboard, viewer or daemon actor names.
+
 ### Fixed
 
 - Startup readiness waits for queued terminal output before reporting a ready session. A question painted during viewer opening or after readiness was reported clears the ready result until the condition holds again, including when a timed menu becomes answerable without another scan.
@@ -19,7 +23,6 @@ Mailbox nudges reach Claude Code more reliably: an idle session gets one Enter, 
 
 ### Added
 
-- Input, key, terminal report, resize and daemon nudge audit entries now identify the authenticated credential. HTTP clients cannot claim the dashboard, viewer or daemon actor names.
 - When a session's input box has held up mail for five minutes, ShellPuppet asks its parent to check the session and submit the nudge if needed. If there is no live parent, the sender of the oldest waiting message can receive the notice. Each recipient gets one unread summary of its held sessions, with fresh notices at least five minutes apart.
 
 ### Fixed
