@@ -54,6 +54,7 @@ export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
   private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
+  private readonly activeChecks = new Set<ConfigPermissions>();
 
   constructor(private readonly home: string) {}
 
@@ -177,7 +178,7 @@ if ($null -ne $line) {
       lost(code && /^[A-Z0-9_]+$/.test(code) ? `could not start (${code})` : 'could not start');
     });
     child.stdin.on('error', () => lost('input stream failed'));
-    child.once('close', code => {
+    child.once('close', (code, signal) => {
       if (this.child !== child) return;
       this.child = undefined;
       if (code !== 0) {
@@ -185,8 +186,10 @@ if ($null -ne $line) {
         try {
           const line = windowsReaderLine(output);
           if (line.startsWith('ACL_ERROR|')) { this.reply?.(line); return; }
-        } catch { /* An incomplete report is also an invalid identity. */ }
-        this.reply?.(undefined, windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+        } catch { /* An incomplete stage report cannot override the exit cause. */ }
+        const cause = signal ? 'terminated by signal'
+          : `exited with code ${Number.isInteger(code) ? code : 'unknown'}`;
+        this.reply?.(undefined, windowsHomeFailure('PowerShell reader', cause));
         return;
       }
       try { this.reply?.(windowsReaderLine(output)); }
@@ -213,14 +216,26 @@ if ($null -ne $line) {
   }
 
   private async check(includeFile: boolean): Promise<void> {
-    const child = this.startReader(this.verifiedHome());
-    const reply = this.waitForReply(10_000, 'PowerShell config ACL check');
-    try { child.stdin.end(includeFile ? '1\n' : '0\n'); }
-    catch { this.close(); }
-    if (await reply !== '1') throw new Error(permissionProblem);
+    // Keep the process, timer and reply callback local to this request. Concurrent
+    // reads must never take over one another's response or timeout.
+    const request = new ConfigPermissions(this.home);
+    request.secured = this.secured;
+    this.activeChecks.add(request);
+    try {
+      const child = request.startReader(this.verifiedHome());
+      const reply = request.waitForReply(10_000, 'PowerShell config ACL check');
+      try { child.stdin.end(includeFile ? '1\n' : '0\n'); }
+      catch { request.close(); }
+      if (await reply !== '1') throw new Error(permissionProblem);
+    } finally {
+      request.close();
+      this.activeChecks.delete(request);
+    }
   }
 
   close(failure?: HomeIdentityError): void {
+    for (const request of this.activeChecks) request.close(failure);
+    this.activeChecks.clear();
     const child = this.child;
     this.child = undefined;
     this.reply?.(undefined, failure);

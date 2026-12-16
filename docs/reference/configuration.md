@@ -35,8 +35,10 @@ All configuration lives in one optional file: `~/.shellpuppet/config.json`
 A new daemon uses defaults when the file is absent. After startup, saving a valid
 file applies its settings together. Each decision uses the accepted settings described below.
 
-On Windows, one persistent local PowerShell process checks the directory and
-file ACLs on every reread. The daemon reuses that process for later checks.
+On Windows, each reread checks the directory and file ACLs in its own one-shot
+local PowerShell process. The daemon accepts the result only after that process
+exits successfully with one complete reply line. Each check has a 10-second
+limit; a timed-out process is stopped and the reread is rejected.
 
 Run `shellpuppet daemon status` (or add `--json`) for the effective revision,
 watcher health, last attempt, last acceptance and any rejected edit. The daemon

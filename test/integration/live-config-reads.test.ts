@@ -275,12 +275,11 @@ for (const change of ['removed', 'new command', 'new resume arguments']) it('cle
   } finally { await td.stop(); }
 });
 
-it.skipIf(process.platform !== 'win32')('uses the persistent ACL reader after staging a grant edit', async () => {
+it.skipIf(process.platform !== 'win32')('checks the ACL again after staging a grant edit', async () => {
   const td = await startTestDaemon();
   try {
     const permissions = td.daemon['configPermissions']!;
-    const reader = permissions['child'];
-    expect(reader).toBeDefined();
+    expect(permissions['child']).toBeUndefined();
     let checkedAfterStaging = false;
     const check = permissions['check'].bind(permissions);
     vi.spyOn(permissions as unknown as { check(file: boolean): Promise<void> }, 'check').mockImplementation(file => {
@@ -291,6 +290,7 @@ it.skipIf(process.platform !== 'win32')('uses the persistent ACL reader after st
     });
     await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
     expect(checkedAfterStaging).toBe(true);
-    expect(permissions['child']).toBe(reader);
+    expect(permissions['child']).toBeUndefined();
+    expect(permissions['activeChecks'].size).toBe(0);
   } finally { await td.stop(); }
 });
