@@ -155,23 +155,23 @@ describe('what lies below a framed composer', () => {
       expectedDraft: draft, mailbox: true, requireDraftEnd: true });
   };
 
-  it('keeps the standalone Claude Code footer forms for idle drafts only', () => {
+  it('accepts built-in Claude Code footer forms without a custom status row', () => {
     for (const mode of [
       '? for shortcuts', '1 background task', '2 background tasks', '⏵⏵ auto mode on',
       '⏵⏵ accept edits on (shift+tab to cycle) · 1 shell · 2 background tasks',
       '⏵⏵ bypass permissions on · esc to interrupt', '⏸ plan mode on · ↓ to manage',
     ]) {
       expect(claudeIdleDraft(['  ' + mode]), mode).toBe('ready');
-      expect(claude.nudge!.readiness(claudeBusy(['  ' + mode])), mode).toBe('busy');
+      expect(claude.nudge!.readiness(claudeBusy(['  ' + mode])), mode).toBe('queue');
     }
     for (const mode of [
       "⏵⏵ don't ask on", '⏸ manual mode on', '-- INSERT -- ⏵⏵ auto mode on',
       '⏵⏵ auto mode on · 1 agent', '⏸ plan mode on · 2 teammates', '⏵⏵ accept edits on · 1 worktree',
       '⏵⏵ auto mode on · ? for shortcuts', '← for agents · ? for shortcuts', '? for shortcuts · PR #42',
-    ]) expect(claudeIdleDraft(['  ' + mode]), mode).toBe('draft');
+    ]) expect(claudeIdleDraft(['  ' + mode]), mode).toBe('ready');
   });
 
-  it('preserves blank rows only for the original Claude Code footer forms', () => {
+  it('treats rows above the built-in footer as status output when the live caret is proved', () => {
     const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
     const original = '  ⏵⏵ auto mode on · 1 shell';
     const extended = '  ⏵⏵ auto mode on · 1 agent';
@@ -180,18 +180,18 @@ describe('what lies below a framed composer', () => {
       expect(claude.nudge!.readiness(claudeBusy(footer))).toBe('queue');
     }
     expect(claudeIdleDraft(['', '  2 background tasks'])).toBe('ready');
-    for (const gap of ['', '  ', '  Choose an option']) {
+    for (const gap of ['', '  ', '  Custom script detail']) {
       for (const footer of [[gap, status, extended], [status, gap, extended]]) {
-        expect(claudeIdleDraft(footer)).toBe('draft');
-        expect(claude.nudge!.readiness(claudeBusy(footer))).toBe('busy');
+        expect(claudeIdleDraft(footer)).toBe('ready');
+        expect(claude.nudge!.readiness(claudeBusy(footer))).toBe(gap.trim() ? 'queue' : 'busy');
       }
     }
   });
 
-  it('requires a model row immediately above a linked PR before queueing into an empty Claude Code composer', () => {
+  it('accepts a linked PR mode without a custom status row', () => {
     const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
     const mode = '  ⏵⏵ auto mode on · PR #27';
-    expect(claude.nudge!.readiness(claudeBusy([mode]))).toBe('busy');
+    expect(claude.nudge!.readiness(claudeBusy([mode]))).toBe('queue');
     expect(claude.nudge!.readiness(claudeBusy([status, '', mode]))).toBe('busy');
     expect(claude.nudge!.readiness(claudeBusy([status, mode]))).toBe('queue');
   });

@@ -42,6 +42,12 @@ it.each([
       const row = renderer.styledLines().lines.map(line => line.text.startsWith('❯')).lastIndexOf(true);
       await renderer.write(`\x1b[${String(row + 1)};3HMy unfinished reply`);
     }
+    if (capture.startsWith('claude')) {
+      // The recording ends while painting the footer; put the live caret back
+      // in its input row before asking whether a schedule may use the editor.
+      const row = renderer.styledLines().lines.map(line => line.text.startsWith('❯')).lastIndexOf(true);
+      await renderer.write(`\x1b[${String(row + 1)};3H`);
+    }
     const session = scheduleSession();
     const write = vi.fn((_data: string, ready: (screen: string, phase: 'before') => boolean) => {
       if (fixture === 'input-before-write') Object.assign(session, { recentInputUntil: Date.now() + 10_000 });
@@ -95,6 +101,8 @@ it('passes the schedule busy policy to the submit-phase check', async () => {
   const renderer = new ScreenRenderer(size);
   try {
     await renderer.write(fs.readFileSync(base + '.ansi', 'utf8'));
+    const row = renderer.styledLines().lines.map(line => line.text.startsWith('❯')).lastIndexOf(true);
+    await renderer.write(`\x1b[${String(row + 1)};3H`);
     const session = scheduleSession();
     const submitCheck = vi.fn(() => false);
     let inputVersion = 0;
