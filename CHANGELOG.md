@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.20] - 2026-12-16
+
+Mailbox nudges reach Claude Code more reliably: an idle session gets one Enter, confirmed by its inbox read, a nudge typed during a turn is never typed twice or treated as a person's draft, and a mode line showing a linked pull request no longer holds mail. When a session's input box has held up mail for five minutes, its parent is asked to check it. An unanswered prompt keeps one notice instead of repeating, session and message ids keep counting across daemon restarts, Hermes receives waiting mail after a skill review, Windows shell starts submit at PowerShell's own prompt, and browser captures are safer and recover from start-up faults.
+
 ### Added
 
 - When a session's input box has held up mail for five minutes, ShellPuppet asks its parent to check the session and submit the nudge if needed. If there is no live parent, the sender of the oldest waiting message can receive the notice. Each recipient gets one unread summary of its held sessions, with fresh notices at least five minutes apart.
