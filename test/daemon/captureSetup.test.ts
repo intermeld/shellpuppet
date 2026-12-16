@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureViewer } from '../../src/daemon/screenshot.js';
@@ -76,8 +77,14 @@ beforeEach(() => {
   failCommand = undefined;
   replyOverride = undefined;
   vi.useFakeTimers({ now: 0 });
+  // Keep profile removal on the fake clock. A real asynchronous file-system
+  // operation can lose to the one-second fake timer while time jumps forward.
+  vi.spyOn(fs.promises, 'rm').mockImplementation((target, options) => {
+    fs.rmSync(target, options);
+    return Promise.resolve();
+  });
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('replaces a blank target that never enables its page before navigating once', async () => {
   stallCommand = (method, sessionId) => method === 'Page.enable' && sessionId === 'initial';
@@ -336,3 +343,22 @@ it('does not start another browser when the old profile stays busy', async () =>
     expect(commands).not.toContain('Page.navigate');
   } finally { remove.mockRestore(); }
 });
+
+it.each([false, true])('does not replace the capture outcome when final profile removal stalls (page fails: %s)',
+  async pageFails => {
+    const profileRoot = fs.mkdtempSync(join(tmpdir(), 'shellpuppet-capture-cleanup-'));
+    vi.spyOn(fs.promises, 'rm').mockImplementation(() => new Promise<void>(() => undefined));
+    try {
+      const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank',
+        width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000,
+        profileRoot,
+        beforeNavigate: pageFails ? () => Promise.reject(new Error('fixture setup failure')) : undefined })
+        .then(result => result.probe, (error: unknown) => String(error));
+      await vi.advanceTimersByTimeAsync(2_000);
+      if (pageFails) expect(await outcome).toContain('capture stage=page setup');
+      else expect(await outcome).toBe(true);
+      expect(browsers).toEqual(['start', 'stop']);
+    } finally {
+      fs.rmSync(profileRoot, { recursive: true, force: true });
+    }
+  });

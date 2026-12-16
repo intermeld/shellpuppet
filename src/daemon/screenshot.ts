@@ -590,6 +590,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
   const timings: Record<string, number> = {};
   let stage = 'browser start';
   let stalled: Error;
+  let restartPending = false;
   let coverProofPending = false;
   try {
     const endpoint = await waitForDevTools(profileDir, child, deadline);
@@ -760,6 +761,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     if (!reserveRestart || stage !== 'page setup' ||
         !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure;
     stalled = failure;
+    restartPending = true;
   } finally {
     if (coverProofPending && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
       try {
@@ -770,10 +772,11 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
     }
     ws?.close();
     if (child.exitCode === null) child.kill();
-    // A retained profile withholds the capture and blocks a replacement.
-    // The deferred cleanup retries it after this attempt has ended.
+    // A replacement must not overlap the previous browser's profile. Final
+    // outcomes are kept while a slow removal continues in the background.
     await Promise.race([exited, sleep(3_000)]);
-    await requireRemovedProfile(profileDir, logger, started, deadline, timings);
+    if (restartPending) await requireRemovedProfile(profileDir, logger, started, deadline, timings);
+    else await removeCaptureProfile(profileDir, logger);
   }
   // Never overlap browsers or renew the original capture budget.
   if (!stopped || Date.now() >= deadline) throw stalled;
