@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ConfigPermissions } from '../../src/daemon/configWatcher.js';
+import { ConfigPermissions, ConfigWatcher } from '../../src/daemon/configWatcher.js';
 import { ensureHome, ensureRemovalHome, HomeIdentityError } from '../../src/daemon/paths.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
 
@@ -169,6 +169,93 @@ it.skipIf(process.platform !== 'win32')('refuses a malformed config reread reply
     await expect(reader.read()).rejects.toThrow('Cannot verify owner-only permissions');
     expect(fakeSpawn).toHaveBeenCalledTimes(2);
   } finally { reader.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('refuses a reload when malformed bytes follow a positive reply in one chunk', async () => {
+  const home = makeTempHome();
+  const worker = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => worker.child);
+  const permissions = new ConfigPermissions(home);
+  try {
+    await permissions.secureHome();
+    const receive = vi.fn();
+    const fail = vi.fn();
+    const watcher = new ConfigWatcher({ watch: () => ({ on: () => {}, close: () => {} }),
+      read: () => permissions.read(), receive, fail, health: () => {} });
+    const reload = watcher.request();
+    worker.child.stdout.write('1|1\njunk');
+    await reload;
+    expect(receive).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledWith('Cannot verify owner-only permissions for config.json or its directory.');
+    expect(worker.child.kill).toHaveBeenCalledOnce();
+  } finally { permissions.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('allows a partial reply only for another pending request', async () => {
+  const home = makeTempHome();
+  const worker = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => worker.child);
+  const permissions = new ConfigPermissions(home);
+  try {
+    await permissions.secureHome();
+    const first = permissions.read();
+    const second = permissions.read();
+    worker.child.stdout.write('1|1\n2|');
+    await first;
+    expect(worker.child.kill).not.toHaveBeenCalled();
+    worker.child.stdout.write('1\n');
+    await second;
+    expect(fakeSpawn).toHaveBeenCalledTimes(2);
+  } finally { permissions.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('rejects pending reads after later unsolicited output and never reuses their ids', async () => {
+  const home = makeTempHome();
+  const worker = pendingChild();
+  const replacement = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => worker.child)
+    .mockImplementationOnce(() => replacement.child);
+  const permissions = new ConfigPermissions(home);
+  try {
+    await permissions.secureHome();
+    const first = permissions.read();
+    worker.child.stdout.write('1|1\n');
+    await first;
+    const second = permissions.read().then(() => 'accepted', () => 'rejected');
+    worker.child.stdout.write('junk');
+    expect(await second).toBe('rejected');
+    expect(worker.child.kill).toHaveBeenCalledOnce();
+    const third = permissions.read();
+    worker.child.stdout.write('2|1\n'); // Output from a stopped reader cannot satisfy the new request.
+    replacement.child.stdout.write('3|1\n');
+    await third;
+    expect(fakeSpawn).toHaveBeenCalledTimes(3);
+  } finally { permissions.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('stops an idle reader on delayed extra output after a positive reply', async () => {
+  const home = makeTempHome();
+  const worker = pendingChild();
+  const replacement = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => worker.child)
+    .mockImplementationOnce(() => replacement.child);
+  const permissions = new ConfigPermissions(home);
+  try {
+    await permissions.secureHome();
+    const first = permissions.read();
+    worker.child.stdout.write('1|1\n');
+    await first;
+    worker.child.stdout.write('extra');
+    expect(worker.child.kill).toHaveBeenCalledOnce();
+    const second = permissions.read();
+    replacement.child.stdout.write('2|1\n');
+    await second;
+    expect(fakeSpawn).toHaveBeenCalledTimes(3);
+  } finally { permissions.close(); removeTempHome(home); }
 });
 
 it.skipIf(process.platform !== 'win32')('reports a failed ACL reader exit and starts a fresh reader', async () => {
