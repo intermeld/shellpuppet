@@ -69,6 +69,13 @@ function modeLine(text: string): boolean {
     part === SHORTCUTS || part === '← for agents' || part === 'esc to interrupt' || part === '↓ to manage');
 }
 
+const BACKGROUND_COUNT = /^ {2}\d+ background tasks?$/u;
+
+/** Every complete Claude-owned row that can end the user status area. */
+function builtInFooter(text: string): boolean {
+  return modeLine(text) || STANDALONE_MODE_LINE.test(text) || BACKGROUND_COUNT.test(text);
+}
+
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
 const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
@@ -140,11 +147,10 @@ function queueFooter(rows: readonly StyledLine[], contiguous: boolean, view: Nud
   // The status line is printed by the user's command. It may have any content
   // and any number of rows. Only Claude's own final mode row is parsed here.
   const last = rows.at(-1)?.text.trimEnd();
-  const backgroundCount = /^ {2}\d+ background tasks?$/u;
-  const mode = last !== undefined && (modeLine(last) || STANDALONE_MODE_LINE.test(last) || backgroundCount.test(last));
+  const mode = last !== undefined && builtInFooter(last);
   // Claude's own footer ends the status area. Output painted after it is a
   // replacement panel or a changing screen, never another status row.
-  if (rows.slice(0, -1).some(row => modeLine(row.text.trimEnd()) || STANDALONE_MODE_LINE.test(row.text.trimEnd()))) return false;
+  if (rows.slice(0, -1).some(row => builtInFooter(row.text.trimEnd()))) return false;
   if (view.cursor !== undefined || view.cursorHidden) {
     // A submitted mailbox key can repaint the framed editor before its caret.
     // Only that post-key check may use a compact, complete built-in footer.
@@ -170,7 +176,7 @@ function idleFooter(rows: readonly StyledLine[], contiguous: boolean, view: Nudg
   if (queueFooter(rows, contiguous, view)) return true;
   if (!rows.length) return liveFrameCaret(view);
   const status = rows.at(-1)!.text.trimEnd();
-  return rows.length === 1 && /^ {2}\d+ background tasks?$/u.test(status) &&
+  return rows.length === 1 && BACKGROUND_COUNT.test(status) &&
     (view.cursor === undefined || liveFrameCaret(view));
 }
 
