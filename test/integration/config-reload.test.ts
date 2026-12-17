@@ -567,13 +567,18 @@ it('preserves saved claims and launch access when a grant edit cannot be audited
     const headers = { 'x-shellpuppet-claim': String(claim['claimId']), 'x-shellpuppet-claim-secret': String(claim['secret']) };
     expect(typeof claim['claimId']).toBe('string');
     const accepted = fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8');
+    // Exercise the audit transaction without an unrelated ACL reread rejecting first.
+    // Windows permission rereads have their own integration coverage above.
+    vi.spyOn(td.daemon['configPermissions']! as unknown as { check(includeFile: boolean): Promise<void> }, 'check')
+      .mockResolvedValue(undefined);
     fs.writeFileSync(file, JSON.stringify({ ...initial, launcher: { profiles: [] } }));
     await td.daemon['configWatcher']!.request();
-    expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'rejected', revision: 1 });
+    expect(td.daemon['reload']!.status).toMatchObject({ outcome: 'rejected', revision: 1,
+      reason: 'Could not append the required configuration audit record.' });
     expect((await api(td.port, td.token, '/launcher/previous', { headers })).status).toBe(409);
     expect(JSON.parse(fs.readFileSync(join(home, 'launcher-claims.json'), 'utf8'))).toMatchObject([{ id: claim['claimId'] }]);
-    expect(claimsAtAudit === accepted).toBe(true);
-  } finally { await td.stop(); }
+    expect(claimsAtAudit).toBe(accepted);
+  } finally { vi.restoreAllMocks(); await td.stop(); }
 });
 
 it.skipIf(process.platform !== 'win32')('records no successful reload when the claims file cannot be replaced', async () => {
