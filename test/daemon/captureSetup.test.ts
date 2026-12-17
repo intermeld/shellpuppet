@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureViewer } from '../../src/daemon/screenshot.js';
+import { reloadDashboard } from '../integration/dashboardReload.js';
 
 const commands: string[] = [];
 const browsers: string[] = [];
@@ -13,6 +14,7 @@ let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
 let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
 let created = 0;
 let replyOverride: ((method: string, expression?: string) => Record<string, unknown> | undefined) | undefined;
+let raceReload = false;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
@@ -32,17 +34,42 @@ vi.mock('node:child_process', async original => ({
 // Only the navigation and interaction consume time. The socket never opens
 // a network connection, so their deadlines can be tested on one clock.
 vi.mock('ws', () => ({ default: class extends EventEmitter {
+  private replacementLoaded = false;
+
   constructor() { super(); queueMicrotask(() => this.emit('open')); }
   close() { this.emit('close'); }
   send(data: string) {
     const { id, method, params, sessionId } = JSON.parse(data) as {
-      id: number; method: string; params: { expression?: string; targetId?: string }; sessionId?: string;
+      id: number; method: string; params: { expression?: string; targetId?: string; loaderId?: string }; sessionId?: string;
     };
     commands.push(method);
     if (method === 'Target.setDiscoverTargets') this.emit('message', JSON.stringify({
       method: 'Target.targetCreated', params: { targetInfo: { targetId: 'initial', type: 'page', url: 'about:blank' } },
     }));
     if (method === 'Target.createTarget') created++;
+    if (raceReload && method === 'Page.getFrameTree') {
+      this.emit('message', JSON.stringify({ id, result: { frameTree: { frame: { id: 'top', loaderId: 'original' } } } }));
+      return;
+    }
+    if (raceReload && method === 'Page.reload') {
+      expect(params.loaderId).toBe('original');
+      const loaded = (frameId: string, loaderId: string) => this.emit('message', JSON.stringify({
+        method: 'Page.lifecycleEvent', sessionId, params: { name: 'load', frameId, loaderId },
+      }));
+      this.emit('message', JSON.stringify({ id, result: {} }));
+      setTimeout(() => loaded('top', 'original'), 1);
+      setTimeout(() => loaded('child', 'replacement'), 2);
+      setTimeout(() => {
+        this.replacementLoaded = true;
+        loaded('top', 'replacement');
+      }, 3);
+      return;
+    }
+    if (raceReload && method === 'Runtime.evaluate' && (params.expression?.includes('location.reload()') ||
+        params.expression === 'restored Focus width' && !this.replacementLoaded)) {
+      this.emit('message', JSON.stringify({ id, error: { code: -32000, message: 'Execution context was destroyed.' } }));
+      return;
+    }
     if (stallCommand?.(method, sessionId)) return;
     if (failCommand?.(method, params)) {
       queueMicrotask(() => this.emit('message', JSON.stringify({ id,
@@ -76,6 +103,7 @@ beforeEach(() => {
   stallCommand = undefined;
   failCommand = undefined;
   replyOverride = undefined;
+  raceReload = false;
   vi.useFakeTimers({ now: 0 });
   // Keep profile removal on the fake clock. A real asynchronous file-system
   // operation can lose to the one-second fake timer while time jumps forward.
@@ -85,6 +113,46 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it('loses the evaluation context when the Focus reload commits before its script replies', async () => {
+  raceReload = true;
+  const probeError = vi.fn<(error: unknown) => void>();
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000,
+    interact: async ({ evaluate }) => {
+      try {
+        await evaluate('window.__focusBeforeReload = true; location.reload()');
+        return await evaluate('restored Focus width');
+      } catch (error) {
+        probeError(error);
+        throw error;
+      }
+    },
+  }).catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await outcome).toContain('capture stage=interaction');
+  expect(probeError).toHaveBeenCalledOnce();
+  const failure = probeError.mock.lastCall?.[0];
+  expect(failure).toMatchObject({
+    method: 'Runtime.evaluate', code: -32000, lostContext: true,
+  });
+  expect(String(failure)).toContain('Runtime.evaluate returned a DevTools error');
+});
+
+it('probes the restored Focus width only after the replacement top-level document loads', async () => {
+  raceReload = true;
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1000,
+    interact: async page => {
+      await reloadDashboard(page, 1000);
+      return page.evaluate('restored Focus width');
+    },
+  });
+  const verified = expect(outcome).resolves.toMatchObject({ probe: true });
+  await vi.advanceTimersByTimeAsync(999);
+  await verified;
+  expect(commands.slice(-4)).toEqual(['Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Page.reload', 'Runtime.evaluate']);
+});
 
 it('replaces a blank target that never enables its page before navigating once', async () => {
   stallCommand = (method, sessionId) => method === 'Page.enable' && sessionId === 'initial';

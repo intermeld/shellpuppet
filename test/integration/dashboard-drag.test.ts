@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { captureDashboard } from './dashboardCapture.js';
+import { reloadDashboard } from './dashboardReload.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { api, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
@@ -64,7 +65,10 @@ async function settleGrid(evaluate: (expression: string) => Promise<unknown>, li
   throw new Error(`Grid pane fits did not settle within ${String(limitMs)} ms: ${JSON.stringify(last)}`);
 }
 
-async function exercise(count: number, interact: Parameters<typeof captureDashboard>[0]['interact']) {
+type Interaction = NonNullable<Parameters<typeof captureDashboard>[0]['interact']>;
+type InteractionFacts = { step: string; error?: string; lostContext?: boolean };
+
+async function exercise(count: number, interact: Interaction, facts?: InteractionFacts) {
   const urls: string[] = [];
   daemon = await startTestDaemon({
     launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'mock' }); },
@@ -113,17 +117,37 @@ async function exercise(count: number, interact: Parameters<typeof captureDashbo
     probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
       document.querySelectorAll('.pane-size').length === ${count} &&
       [...document.querySelectorAll('.pane-size')].every(x => x.textContent.includes('×')) ? true : null)()`,
-    interact,
+    failureFacts: facts && (() => facts),
+    interact: facts ? async page => {
+      try {
+        return await interact(page);
+      } catch (error) {
+        if (error instanceof Error) {
+          // Keep the fixture's failure reason without logging URLs or page data.
+          const protocolError = /^[\w.]+ returned a DevTools error after \d+ ms \(\d+ ms remaining, code (?:-?\d+|null)\)\./;
+          const fixtureError = ['Focus pane grids did not settle', 'Focus drag take did not settle',
+            'Replacement dashboard document did not load', 'the reloaded Focus dashboard did not become ready',
+            'The browser did not complete the page evaluation'].find(reason => error.message.startsWith(reason));
+          facts.error = protocolError.exec(error.message)?.[0] ?? fixtureError ?? 'Unexpected interaction error';
+          if ('lostContext' in error && typeof error.lostContext === 'boolean') facts.lostContext = error.lostContext;
+        }
+        throw error;
+      }
+    } : interact,
   });
 }
 
 it('drags the Focus boundary, fits the grown pane on release, and retains its width until Auto', async (context) => {
   if (!browser) { context.skip(); return; }
-  const shot = await exercise(2, async ({ evaluate, send }) => {
+  const facts: InteractionFacts = { step: 'enter Focus' };
+  const shot = await exercise(2, async page => {
+    const { evaluate, send } = page;
     // Delay the main take past the old quiet interval to exercise a late resize.
     await evaluate(`(() => { window.__resizes.length = 0; window.__delayFocusMainTake = true;
       document.getElementById('focus').click(); })()`);
+    facts.step = 'settle Focus grids';
     await settleFocusGrid(evaluate);
+    facts.step = 'measure Focus divider';
     const before = await evaluate(`(() => {
       const divider = document.querySelector('.pane-divider[data-axis="focus"]');
       const main = document.getElementById('main-pane').getBoundingClientRect();
@@ -134,6 +158,7 @@ it('drags the Focus boundary, fits the grown pane on release, and retains its wi
         stripId: document.querySelector('#strip .pane')?.dataset.session };
     })()`) as { divider?: { x: number; y: number; width: number; height: number }; main: { width: number }; strip: { width: number }; stripId: string };
     expect(before.divider).toBeTruthy();
+    facts.step = 'drag and release Focus divider';
     const x = before.divider!.x + before.divider!.width / 2;
     const y = before.divider!.y + before.divider!.height / 2;
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -141,6 +166,7 @@ it('drags the Focus boundary, fits the grown pane on release, and retains its wi
     const during = await evaluate(`({ width: document.getElementById('strip').getBoundingClientRect().width, frames: window.__resizes.length, sizes: [...document.querySelectorAll('.pane-size')].map(x => x.textContent) })`);
     await evaluate(`window.__delayDragTake = ${JSON.stringify(before.stripId)}`);
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x - 500, y, button: 'left', clickCount: 1 });
+    facts.step = 'settle the drag resize';
     const readAfter = () => evaluate(`(() => ({ width: document.getElementById('strip').getBoundingClientRect().width,
       frames: window.__resizes.slice(), stored: sessionStorage.getItem('shellpuppet.dashboard.tracks'),
       mainSize: document.querySelector('#main-pane .pane-size')?.textContent,
@@ -161,26 +187,25 @@ it('drags the Focus boundary, fits the grown pane on release, and retains its wi
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (Date.now() >= takeDeadline) throw new Error(`Focus drag take did not settle: ${JSON.stringify(after)}`);
-    await evaluate(`window.__focusBeforeReload = true; location.reload()`);
-    let reloaded: unknown;
+    facts.step = 'load the replacement dashboard';
     const reloadDeadline = Date.now() + 20_000;
+    await reloadDashboard(page, reloadDeadline);
+    facts.step = 'read the restored Focus width';
+    let reloaded: unknown;
     while (!reloaded && Date.now() < reloadDeadline) {
-      try {
-        reloaded = await evaluate(`(() => {
-          const strip = document.getElementById('strip');
-          const divider = document.querySelector('.pane-divider[data-axis="focus"]');
-          if (window.__focusBeforeReload || document.readyState !== 'complete' ||
-              document.getElementById('connection')?.textContent !== 'Connected' ||
-              document.querySelectorAll('.pane-size').length !== 2 || !strip || !divider) return null;
-          const width = strip.getBoundingClientRect().width;
-          return width > 0 ? { width, divider: true } : null;
-        })()`);
-      } catch (error) {
-        if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/i.test(String(error))) throw error;
-      }
+      reloaded = await evaluate(`(() => {
+        const strip = document.getElementById('strip');
+        const divider = document.querySelector('.pane-divider[data-axis="focus"]');
+        if (performance.getEntriesByType('navigation')[0]?.type !== 'reload' ||
+            document.getElementById('connection')?.textContent !== 'Connected' ||
+            document.querySelectorAll('.pane-size').length !== 2 || !strip || !divider) return null;
+        const width = strip.getBoundingClientRect().width;
+        return width > 0 ? { width, divider: true } : null;
+      })()`);
       if (!reloaded) await new Promise(resolve => setTimeout(resolve, 50));
     }
     expect(reloaded, 'the reloaded Focus dashboard did not become ready').toBeTruthy();
+    facts.step = 'narrow and reset the Focus layout';
     const narrowed = await evaluate(`(() => { const root = document.getElementById('panes');
       root.style.width = '1300px'; window.dispatchEvent(new Event('resize'));
       return { main: document.getElementById('main-pane').getBoundingClientRect().width,
@@ -188,7 +213,7 @@ it('drags the Focus boundary, fits the grown pane on release, and retains its wi
     await evaluate(`document.getElementById('auto').click()`);
     const reset = await evaluate(`sessionStorage.getItem('shellpuppet.dashboard.tracks')`);
     return { before, during, after, reloaded, narrowed, reset };
-  });
+  }, facts);
   const result = shot.probe as { before: { strip: { width: number }; mainSize: string; stripId: string }; during: { width: number; frames: number };
     after: { width: number; mainSize: string; frames: { url: string; frame: { take: boolean } }[] };
     reloaded: { width: number; divider: boolean }; narrowed: { main: number; strip: number }; reset: string | null };
