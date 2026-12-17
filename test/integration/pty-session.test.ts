@@ -3,6 +3,8 @@
  * Exercises SessionManager + Session directly, in-process.
  */
 
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +54,33 @@ function waitForExit(session: Session, timeoutMs = 30_000): Promise<number> {
       resolve(code ?? -1);
     });
   });
+}
+
+function readPosixProcess(pid: number): { ppid: number; pgid: number; stat: string } | null {
+  const result = spawnSync('ps', ['-p', String(pid), '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8' });
+  if (result.error) throw result.error;
+  const output = result.stdout.trim();
+  if (result.status === 1 && output === '') {
+    // ps can print a terminal-size warning even when the PID has disappeared.
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return null;
+      throw error;
+    }
+  }
+  const row = /^(\d+)\s+(\d+)\s+(\S+)$/.exec(output);
+  if (result.status !== 0 || row === null) {
+    throw new Error(`ps failed for PID ${pid} (status ${result.status}): ${result.stderr || output}`);
+  }
+  return { ppid: Number(row[1]), pgid: Number(row[2]), stat: row[3]! };
+}
+
+function treeProcessStatus(pid: number) {
+  if (process.platform === 'win32') return { pid, running: processAlive(pid) };
+  const row = readPosixProcess(pid);
+  // Signal 0 can still find an exited process while its parent has yet to reap it.
+  return { pid, ...row, running: row !== null && !row.stat.startsWith('Z') };
 }
 
 describe('PTY sessions', () => {
@@ -382,26 +411,59 @@ describe('PTY sessions', () => {
     const home = makeTempHome('shellpuppet-treekill-');
     const pidFile = path.join(home, 'grandchild.pid');
     try {
-      const script =
-        "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)";
+      const args = [`"${fixturePath('tree-kill-child.mjs')}"`, `"${pidFile}"`];
+      // Keep /bin/sh from replacing itself with its last command.
+      if (process.platform !== 'win32') args.push('; :');
       const manager = makeManager();
-      const session = manager.create({
-        command: process.execPath,
-        args: ['-e', `"${script}"`, `"${pidFile}"`],
-        shell: true,
-      });
+      const session = manager.create({ command: process.execPath, args, shell: true });
 
-      await eventually(() => fs.existsSync(pidFile), 20_000);
+      await eventually(() => fs.existsSync(pidFile), 20_000, 100, 'the grandchild to publish its PID');
       const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(Number.isInteger(grandchildPid)).toBe(true);
-      expect(processAlive(grandchildPid)).toBe(true);
+      expect(grandchildPid).toBeGreaterThan(0);
+      const rootPid = session.pid;
+      expect(grandchildPid).not.toBe(rootPid);
+      const before = treeProcessStatus(grandchildPid);
+      expect(before.running).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(before).toMatchObject({ ppid: rootPid, pgid: rootPid });
+      }
 
       await manager.kill(session.id);
 
-      await eventually(() => !processAlive(grandchildPid), 15_000);
-      expect(processAlive(grandchildPid)).toBe(false);
+      let after = before;
+      await eventually(() => {
+        after = treeProcessStatus(grandchildPid);
+        return !after.running;
+      }, 15_000, 100, 'the grandchild to stop running', () => ({ rootPid, before, after }));
     } finally {
       removeTempHome(home);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('counts an unreaped grandchild as stopped', async () => {
+    const parent = spawn(process.execPath, ['-e', `
+      const child = require('node:child_process').spawn(
+        process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+      child.once('spawn', () => process.send(child.pid));
+      process.once('disconnect', () => child.kill('SIGKILL'));
+    `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(parent, 'exit');
+
+    try {
+      const [pid] = await once(parent, 'message', { signal: AbortSignal.timeout(20_000) }) as [number];
+      expect(treeProcessStatus(pid).running).toBe(true);
+      // Freeze the parent before killing its child so the exit status stays unreaped.
+      parent.kill('SIGSTOP');
+      await eventually(() => readPosixProcess(parent.pid!)?.stat.startsWith('T') === true);
+      process.kill(pid, 'SIGKILL');
+      await eventually(() => readPosixProcess(pid)?.stat.startsWith('Z') === true);
+      expect(processAlive(pid)).toBe(true);
+      expect(treeProcessStatus(pid).running).toBe(false);
+    } finally {
+      parent.kill('SIGCONT');
+      if (parent.connected) parent.disconnect();
+      await exited;
     }
   });
 
