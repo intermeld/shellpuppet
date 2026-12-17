@@ -12,7 +12,7 @@ const commands: string[] = [];
 const browsers: string[] = [];
 const shutdownSignals: string[] = [];
 let ignoresShutdown: ((signal: string) => boolean) | undefined;
-let forcedExitDelayMs = 0;
+let exitDelayMs = 0;
 let navigationMs = 0;
 let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
 let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
@@ -28,14 +28,16 @@ vi.mock('node:child_process', async original => ({
     writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
     const child = new EventEmitter();
     browsers.push('start');
+    let terminating = false;
     const exit = () => {
       browsers.push('stop');
       child.emit('exit');
     };
     return Object.assign(child, { pid: 100, exitCode: null, kill: (signal = 'SIGTERM') => {
       shutdownSignals.push(signal);
-      if (ignoresShutdown?.(signal)) return true;
-      if (signal === 'SIGKILL' && forcedExitDelayMs > 0) setTimeout(exit, forcedExitDelayMs);
+      if (terminating || ignoresShutdown?.(signal)) return true;
+      terminating = true;
+      if (exitDelayMs > 0) setTimeout(exit, exitDelayMs);
       else exit();
       return true;
     } });
@@ -111,7 +113,7 @@ beforeEach(() => {
   browsers.length = 0;
   shutdownSignals.length = 0;
   ignoresShutdown = undefined;
-  forcedExitDelayMs = 0;
+  exitDelayMs = 0;
   created = 0;
   navigationMs = 0;
   stallCommand = undefined;
@@ -229,7 +231,7 @@ it('recovers before the original deadline when target creation and graceful brow
 it('forces browser exit after the capture deadline before removing its profile', async () => {
   stallCommand = method => method === 'Page.enable' || method === 'Target.createTarget';
   ignoresShutdown = signal => signal === 'SIGTERM';
-  forcedExitDelayMs = 200;
+  exitDelayMs = 200;
   const remove = vi.spyOn(fs.promises, 'rm');
   try {
     const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
@@ -249,7 +251,7 @@ it('forces browser exit after the capture deadline before removing its profile',
 
 it('waits for the forced browser exit before returning a successful capture', async () => {
   ignoresShutdown = signal => signal === 'SIGTERM';
-  forcedExitDelayMs = 200;
+  exitDelayMs = 200;
   const png = Buffer.alloc(24);
   replyOverride = method => method === 'Page.captureScreenshot' ? { result: { data: png.toString('base64') } } : undefined;
   let returned = false;
@@ -266,6 +268,46 @@ it('waits for the forced browser exit before returning a successful capture', as
   await vi.advanceTimersByTimeAsync(300);
   expect((await capture).png).toEqual(png);
   expect(browsers).toEqual(['start', 'stop']);
+});
+
+it.each([true, false])('bounds Windows capture teardown by observed exit (exit arrives: %s)', async exits => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    // Model an exit notification arriving after the old three-second limit,
+    // or a termination request that never produces an exit notification.
+    exitDelayMs = 4_656;
+    ignoresShutdown = () => !exits;
+    const png = Buffer.alloc(24);
+    replyOverride = method => method === 'Page.captureScreenshot' ? { result: { data: png.toString('base64') } } : undefined;
+    const settled = vi.fn((result: unknown) => result);
+    const warn = vi.fn();
+    const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+      timeoutMs: 45_000, logger: { ...NULL_LOGGER, warn } }).then(settled, settled);
+
+    await vi.advanceTimersByTimeAsync(3_250);
+    expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(browsers).toEqual(['start']);
+    expect(fs.promises.rm).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+
+    if (exits) {
+      await vi.advanceTimersByTimeAsync(1_750);
+      expect(await capture).toMatchObject({ png });
+      expect(browsers).toEqual(['start', 'stop']);
+      expect(fs.promises.rm).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+    } else {
+      await vi.advanceTimersByTimeAsync(6_650);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await capture).toMatchObject({ stage: 'browser shutdown' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('exit was not observed'));
+      expect(browsers).toEqual(['start']);
+      expect(fs.promises.rm).not.toHaveBeenCalled();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { Object.defineProperty(process, 'platform', { value: platform }); }
 });
 
 it('reports a blocked restart when the first browser exit remains unconfirmed', async () => {
