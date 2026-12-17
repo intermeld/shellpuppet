@@ -147,9 +147,9 @@ describe('fixed message nudges through a real terminal', () => {
         fs.readFileSync(files('ready').input, 'utf8') === `${expected}\r`);
       expect(fs.readFileSync(files('ready').input, 'utf8')).toBe(`${expected}\r`);
       expect(writes.map(event => event.data)).toEqual([expected, '\r']);
-      // Measure the daemon's submissions. The terminal can receive buffered bytes together.
+      // Measure the minimum paste delay at the daemon's writes, before PTY buffering.
+      // Enter can come later while the daemon waits for the composer to paint the draft.
       expect(writes[1]!.at - writes[0]!.at).toBeGreaterThanOrEqual(NUDGE_SUBMIT_DELAY_MS - 5);
-      expect(writes[1]!.at - writes[0]!.at).toBeLessThan(NUDGE_SUBMIT_DELAY_MS + 350);
       expect((await outbox()).filter((entry) => entry.state === 'nudged')).toHaveLength(1);
       expect((await outbox()).find((entry) => entry.id === outsideMessage.body['id'])?.state).toBe('waiting');
       const second = await api(td.port, td.token, '/messages', {
