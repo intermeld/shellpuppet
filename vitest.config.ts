@@ -7,7 +7,11 @@ const isolatedCaptures = [
   'dashboard-following-fit',
   'dashboard-geometry',
   'dashboard-name-page',
+  'live-config-reads',
+  'reasoning-screenshot',
+  'viewer-capture',
   'viewer-clipboard-gestures',
+  'viewer-notice-attachment',
 ].map(name => `test/integration/${name}.test.ts`);
 const capturePass = process.env['SP_CI_CAPTURE_PASS'];
 
