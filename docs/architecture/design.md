@@ -205,6 +205,9 @@ discovery name aside.
   exit while any session is running, even unwatched: an unattended agent run with no
   connected clients is a core use case, not idleness. The idle clock starts after
   startup and its permission checks have finished.
+- **Failed startup.** If startup fails after the listener opens or discovery is
+  published, the daemon closes the listener, clears its timers and releases the
+  home. It removes `daemon.json` only while that record still names this daemon.
 - **Explicit control.** `shellpuppet daemon start|stop|restart|status` CLI verbs. `stop`
   refuses if sessions are live unless `--force`. `restart` is the documented remedy for
   the version-mismatch warning (§9). `status`, `stop` and the stop half of `restart`
