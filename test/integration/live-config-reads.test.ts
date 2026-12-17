@@ -291,6 +291,7 @@ it.skipIf(process.platform !== 'win32')('checks the ACL again after staging a gr
     await save(td, { launcher: { profiles: [], sessionLaunch: ['desk'] } });
     expect(checkedAfterStaging).toBe(true);
     expect(permissions['child']).toBeUndefined();
-    expect(permissions['activeChecks'].size).toBe(0);
+    expect(permissions['aclReplies'].size).toBe(0);
+    expect(permissions['aclReader']).toBeDefined();
   } finally { await td.stop(); }
 });
