@@ -391,7 +391,8 @@ it.each([
   f.observed.write = data => {
     if (data !== '\r') f.bytes(frame(cols, wordRows(data, cols), true, prior));
     else f.bytes('\x1b[2J\x1b[H' + [...transcript, '', '✻ Thinking… (3s)', '   ◐ medium · /effort',
-      rule, '❯\u00a0' + hint, rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n'));
+      rule, '❯\u00a0' + hint, rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') +
+      `\x1b[${transcript.length + 5};3H`);
   };
   const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
   expect((await scan()).outcome).toBe(confirmed ? 'sent' : 'wait');
@@ -412,7 +413,7 @@ it('accepts a late busy queue receipt during the hold without writing another ke
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   f.bytes('\x1b[2J\x1b[H' + [claudeTurn(reviewed.line), '  ⎿  Queued · ctrl+x ctrl+s to send now',
     '', '✻ Thinking… (35s)', rule, '❯\u00a0\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m', rule,
-    '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n'));
+    '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') + '\x1b[6;3H');
   expect(await scan()).toMatchObject({ outcome: 'sent', ids: reviewed.ids, queued: true });
   expect(f.writes).toEqual([reviewed.line, '\r']);
 });

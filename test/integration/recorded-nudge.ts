@@ -31,7 +31,9 @@ export function recordedSession(agent: keyof typeof sizes = 'claude',
     { platform: 'linux', spawn: () => pty, pidWaitMs: 0, ...deps });
   onTestFinished(() => session.kill());
   const paint = (file: string) => dataListener('\x1b[2J\x1b[H' +
-    readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8'));
+    readFileSync(new URL('../fixtures/' + file + '.ansi', import.meta.url), 'utf8') +
+    // The recording ends while painting the footer. Restore the live input caret.
+    (file.startsWith('reasoning/claude-') ? '\x1b[31;3H' : ''));
   // The recipient can call its inbox tool once the current PTY write returns.
   const readInbox = (ids = batch.ids) => queueMicrotask(() => session.noteInboxRead(ids));
   const accepted = (body: string, file = 'reasoning/claude-answered') => {

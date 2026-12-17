@@ -34,13 +34,14 @@ function composerRow(view: NudgeView): number {
     }
     return -1;
   };
-  if (!styled || (!cursor && !view.cursorHidden)) return fallback();
+  if (!styled) return fallback();
   for (let first = styled.length - 1; first >= 1; first--) {
     if (!PROMPT.test(styled[first]!.text) || !ruleInk(styled[first - 1]!)) continue;
     if (!(PLAIN_RULE.test(styled[first - 1]!.text) || TITLED_RULE.test(styled[first - 1]!.text))) continue;
     const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
     const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : cursor;
-    if (bottom > first && caret && caret.y >= first && caret.y < bottom) return first;
+    if (bottom > first && (view.mailKeySent || (!cursor && !view.cursorHidden) ||
+      (caret && caret.y >= first && caret.y < bottom))) return first;
   }
   return fallback();
 }
@@ -145,7 +146,9 @@ function queueFooter(rows: readonly StyledLine[], contiguous: boolean, view: Nud
   // replacement panel or a changing screen, never another status row.
   if (rows.slice(0, -1).some(row => modeLine(row.text.trimEnd()) || STANDALONE_MODE_LINE.test(row.text.trimEnd()))) return false;
   if (view.cursor !== undefined || view.cursorHidden) {
-    if (!liveFrameCaret(view)) return false;
+    // A submitted mailbox key can repaint the framed editor before its caret.
+    // Only that post-key check may use a compact, complete built-in footer.
+    if (!liveFrameCaret(view) && !(view.mailKeySent && mode && rows.length <= 2)) return false;
   } else if (!mode || (!contiguous && !STANDALONE_MODE_LINE.test(last ?? ''))) return false;
   // A partial or malformed built-in mode marker is never accepted as the
   // final row. Earlier rows are opaque status output from the user's script.
