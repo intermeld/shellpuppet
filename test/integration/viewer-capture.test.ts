@@ -229,23 +229,32 @@ describe('the viewer page in a browser', () => {
       expect(ready.body['matched']).toBe(true);
 
       const mutation = `(() => {
-        const cover = document.body.querySelector('div[style*="2147483647"]');
+        const cover = Array.from(document.body.children)
+          .find(node => node instanceof HTMLDivElement && node.style.zIndex === '2147483647');
         if (!cover) return false;
-        if (${JSON.stringify(change)} === 'detach') {
+        const change = ${JSON.stringify(change)};
+        if (change === 'detach') {
           const parent = cover.parentNode;
           const next = cover.nextSibling;
           cover.remove();
+          const detached = !cover.isConnected;
           parent.insertBefore(cover, next);
-        } else if (${JSON.stringify(change)} === 'hide') {
-          const previous = cover.style.display;
-          cover.style.display = 'none';
-          cover.style.display = previous;
-        } else {
-          const previous = cover.style.top;
-          cover.style.top = '-1000px';
-          cover.style.top = previous;
+          return detached && cover.parentNode === parent && cover.nextSibling === next;
         }
-        return cover.isConnected;
+        if (change === 'hide') {
+          const previous = cover.style.display;
+          const visibleDisplay = getComputedStyle(cover).display;
+          cover.style.display = 'none';
+          const hidden = getComputedStyle(cover).display === 'none';
+          cover.style.display = previous;
+          return visibleDisplay !== 'none' && hidden && getComputedStyle(cover).display === visibleDisplay;
+        }
+        const previous = cover.style.top;
+        const top = cover.getBoundingClientRect().top;
+        cover.style.top = '-1000px';
+        const moved = cover.getBoundingClientRect().top < top;
+        cover.style.top = previous;
+        return moved && cover.getBoundingClientRect().top === top;
       })()`;
       // The wrapper calls the original method with its capture client as `this`.
       // eslint-disable-next-line @typescript-eslint/unbound-method
@@ -258,23 +267,27 @@ describe('the viewer page in a browser', () => {
             return originalSend.call(this, method, params, sessionId, deadline) as Promise<T>;
           }
           return (async () => {
-            // Hold the command reply while the page loses and regains coverage.
-            const shot = await originalSend.call(this, method, params, sessionId, deadline);
+            // Coverage has been installed and its observer is active. Change
+            // and restore the cover before sending the screenshot command.
             const reply = await originalSend.call(this, 'Runtime.evaluate',
               { expression: mutation, returnByValue: true }, sessionId, deadline) as {
               result?: { value?: unknown }; exceptionDetails?: unknown;
             };
             changed = reply.exceptionDetails === undefined && reply.result?.value === true;
-            return shot as T;
+            return originalSend.call(this, method, params, sessionId, deadline) as Promise<T>;
           })();
         },
       );
       try {
         const outcome = await captureViewer({ browser, viewerUrl: String(started.body['viewerUrl']),
           width: 900, height: 600, hiddenRows: [0], timeoutMs: 45_000 })
-          .then(() => 'pixels returned', (error: unknown) => String(error));
-        expect(changed).toBe(true);
-        expect(outcome).toContain('capture stage=cover hidden rows');
+          .then(() => 'pixels returned', (error: unknown) => error);
+        expect.soft(changed, `Cover change and restoration were not confirmed (${String(outcome)})`).toBe(true);
+        expect(outcome, String(outcome)).toMatchObject({
+          stage: 'cover hidden rows',
+          method: undefined,
+        });
+        expect(outcome).toHaveProperty('timings.screenshotFinishedMs');
       } finally { intercepted.mockRestore(); }
     },
   );
