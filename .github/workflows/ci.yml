@@ -35,12 +35,13 @@ jobs:
       # evidence that the pin holds, then to be dropped. Retry the full suite
       # once only for that exact crash and only with no failed tests.
       - run: node --test scripts/retry-native-worker-crash.test.mjs scripts/ci-test-progress.test.mjs
-      # Across six successful runs, the isolated and remaining passes topped
-      # out at 4m18s and 23m11s. Their 38-minute combined cap leaves seven
-      # minutes in the job for setup, diagnostics and artifact upload.
+      # Allowing for the four files moving in PR #502, the longest estimated
+      # isolated pass is 6m37s. The remaining pass peaked at 24m27s before
+      # the move. The 38-minute combined cap leaves seven minutes in the
+      # job for setup, diagnostics and artifact upload.
       - name: Run isolated capture tests
         id: captures
-        timeout-minutes: 8
+        timeout-minutes: 10
         shell: bash
         run: |
           node scripts/retry-native-worker-crash.mjs --project integration --no-file-parallelism --maxWorkers=1 \
@@ -57,7 +58,7 @@ jobs:
       - name: Run remaining tests
         id: remaining
         if: "!cancelled() && steps.captures.outcome != 'skipped'"
-        timeout-minutes: 30
+        timeout-minutes: 28
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
