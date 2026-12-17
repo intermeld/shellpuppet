@@ -9,8 +9,8 @@ beforeEach(() => vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance',
 afterEach(() => vi.useRealTimers());
 
 const cols = 112;
-const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols - 1) + '\x1b[0m';
-function frame(turns: string[], draft = '', busy = false) {
+function frame(turns: string[], draft = '', busy = false, width = cols) {
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(width - 1) + '\x1b[0m';
   const rows = [...turns, busy ? '✻ Thinking… (5s)' : '● Finished',
     rule, '❯\u00a0' + draft, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'];
   return '\x1b[?25h\x1b[2J\x1b[H' + rows.join('\r\n') + `\x1b[${turns.length + 3};${draft.length + 3}H`;
@@ -21,11 +21,11 @@ async function advance<T>(operation: Promise<T>) {
 }
 async function station(width = cols) {
   const f = recordedSession('claude', { cols: width, rows: 26 });
-  f.bytes(frame(['❯ earlier request']));
+  f.bytes(frame(['❯ earlier request'], '', false, width));
   await advance(f.settle());
   const mail = recordedMailbox(f.session);
   const id = mail.send();
-  return { ...f, mail, id, scan: async () => {
+  return { ...f, mail, id, frame: (turns: string[], draft = '', busy = false) => frame(turns, draft, busy, width), scan: async () => {
     await vi.advanceTimersByTimeAsync(1);
     if (f.session.hasRestoredMail) mail.queue();
     return advance(mail.tick());
@@ -62,7 +62,7 @@ it.each([true, false])('offers the unread sibling after an inbox read during the
   const siblingLine = batch.line.replace('m1', sibling);
   let readBeforePending = false;
   f.observed.write = data => {
-    f.bytes(frame([], data === '\r' ? '' : data));
+    f.bytes(f.frame([], data === '\r' ? '' : data));
     if (data === original) queueMicrotask(() => {
       readBeforePending = !f.session.hasUnconfirmedMail;
       const entries = f.mail.mailbox.inbox(f.session.id, { limit: 1, markRead });
@@ -313,7 +313,7 @@ it.each(['styled quote in an answer', 'older identical prompt scrolled into view
 it('confirms only the returned IDs even if the next scan misses the receipt deadline', async () => {
   const f = await station(240); // Keep the two-message draft on one row.
   const second = f.mail.send();
-  f.observed.write = data => f.bytes(data === '\r' ? frame(['❯ scheduled task'], '', true) : frame([], data));
+  f.observed.write = data => f.bytes(data === '\r' ? f.frame(['❯ scheduled task'], '', true) : f.frame([], data));
   await f.scan();
   expect(f.writes.at(-1)).toBe('\r');
   f.session.noteInboxRead(['other-id']);
@@ -334,7 +334,7 @@ it('leaves a partially read batch untouched on restoration and offers its siblin
   const f = await station(240);
   const second = f.mail.send();
   const scheduled = ['❯ scheduled task'];
-  f.observed.write = data => f.bytes(data === '\r' ? frame(scheduled, '', true) : frame([], data));
+  f.observed.write = data => f.bytes(data === '\r' ? f.frame(scheduled, '', true) : f.frame([], data));
   await f.scan();
   const body = f.writes[0]!;
   await vi.advanceTimersByTimeAsync(31_000);
@@ -342,16 +342,16 @@ it('leaves a partially read batch untouched on restoration and offers its siblin
   expect(entries.map(entry => entry.id)).toEqual([f.id]);
   f.session.noteInboxRead([f.id]);
   await f.scan();
-  f.bytes(frame(scheduled, body));
+  f.bytes(f.frame(scheduled, body));
   f.observed.write = data => {
     if (data === '\r') f.mail.peekInbox();
-    f.bytes(frame(scheduled, data.startsWith('[ShellPuppet]') ? data : ''));
+    f.bytes(f.frame(scheduled, data.startsWith('[ShellPuppet]') ? data : ''));
   };
   await f.scan();
   await f.scan();
   await f.scan();
   expect(f.writes).toEqual([body, '\r']);
-  f.bytes(frame(scheduled));
+  f.bytes(f.frame(scheduled));
   await f.scan();
   expect(f.writes).toEqual([body, '\r', batch.line.replace('m1', second), '\r']);
   expect(f.mail.deliveryOutcomes).toEqual([f.id, second].map(id =>
@@ -417,7 +417,7 @@ it('releases the hold immediately on a matching late read and leaves a restored 
 it('offers the unread sibling on the next scan after a partial late read', async () => {
   const f = await station(240);
   const second = f.mail.send();
-  f.observed.write = data => f.bytes(data === '\r' ? frame([]) : frame([], data));
+  f.observed.write = data => f.bytes(data === '\r' ? f.frame([]) : f.frame([], data));
   await f.scan();
   await vi.advanceTimersByTimeAsync(31_000);
   await f.scan();
@@ -428,7 +428,7 @@ it('offers the unread sibling on the next scan after a partial late read', async
   expect(f.waiting()).toEqual([second]);
   f.observed.write = data => {
     if (data === '\r') f.mail.peekInbox();
-    f.bytes(frame([], data === '\r' ? '' : data));
+    f.bytes(f.frame([], data === '\r' ? '' : data));
   };
   await f.scan();
   expect(f.writes.slice(2)).toEqual([batch.line.replace('m1', second), '\r']);

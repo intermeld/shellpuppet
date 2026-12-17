@@ -238,8 +238,8 @@ it.each([false, true])('protects the 80x10 Codex editor with its footer clipped,
 it('protects a Claude editor with a grey titled rule', async () => {
   const f = terminal('claude');
   const rule = (text: string) => '\x1b[38;2;136;136;136m' + text + '\x1b[0m';
-  await f.paint([rule('─'.repeat(50) + ' review-title ' + '─'.repeat(13)), '❯ existing draft',
-    rule('─'.repeat(77)), '  Opus 5.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') + '\x1b[2;17H');
+  await f.paint([rule('─'.repeat(50) + ' review-title ' + '─'.repeat(15)), '❯ existing draft',
+    rule('─'.repeat(79)), '  Opus 5.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') + '\x1b[2;17H');
   expect(f.session.nudgeReadyWithLine('existing draft')).toBe(true);
   const result = await f.session.writeWithResult('new text', { submitMode: 'on' });
   expect(f.writes).toEqual(['new text']);

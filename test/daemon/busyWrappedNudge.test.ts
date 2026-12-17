@@ -245,7 +245,7 @@ it('ignores a past usage-limit notice above the current Claude composer', async 
   const s = station();
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(119) + '\x1b[0m';
   s.bytes('\x1b[2J\x1b[H' + ['  Usage limit reached · limit resets 3:45pm', '● Finished',
-    rule, '❯', rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n'));
+    rule, '❯', rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', '  ? for shortcuts'].join('\r\n') + '\x1b[4;3H');
   const painted = s.session.snapshot();
   await vi.advanceTimersByTimeAsync(1);
   await painted;
