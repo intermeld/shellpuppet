@@ -2711,6 +2711,7 @@ export class Session implements WaitTarget {
         return row === undefined ? undefined : withoutExpiredInvisible(row);
       } : raw.untrimmedRow,
       mailbox: true, mailBodyUncontested: attempt.ptyWriteRevision === this.ptyWriteRevision,
+      mailKeySent: attempt.lastKey !== undefined,
       suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
     const safe = !hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) &&

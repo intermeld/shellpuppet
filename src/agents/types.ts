@@ -151,6 +151,8 @@ export interface NudgeView {
   mailbox?: boolean;
   /** Every PTY write since this mailbox body belongs to the same attempt. */
   mailBodyUncontested?: boolean;
+  /** This mailbox attempt has already written its Enter key. */
+  mailKeySent?: boolean;
   /** Require a blank composer or the module's exact known placeholder. */
   exactEmpty?: boolean;
 }

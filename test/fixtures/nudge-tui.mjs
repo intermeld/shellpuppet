@@ -9,6 +9,9 @@ const readSignal = process.argv[4];
 const capture = mode === 'draft' ? 'claude-prompt-typed'
   : mode === 'queueing' ? 'claude-thinking' : 'claude-answered';
 const initialScreen = fs.readFileSync(path.join(here, 'reasoning', `${capture}.ansi`));
+// The recording stops while painting the footer. Put the synthetic live caret
+// back in its input row, as Claude Code does when the editor has focus.
+const liveCaret = '\x1b[31;3H';
 const acceptance = mode.startsWith('acceptance-');
 if (acceptance) {
   // The launcher uses the default grid. Replay the captured layout after the
@@ -16,9 +19,9 @@ if (acceptance) {
   const start = setInterval(() => {
     if (!fs.existsSync(inputFile + '.start')) return;
     clearInterval(start);
-    process.stdout.write(initialScreen);
+    process.stdout.write(initialScreen + liveCaret);
   }, 20);
-} else process.stdout.write(initialScreen);
+} else process.stdout.write(initialScreen + liveCaret);
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 let draft = '';
@@ -37,7 +40,7 @@ let submits = 0;
 function paintDraft(screen = initialScreen) {
   const turn = submitted ? '\x1b7\x1b[7;1H\x1b[2K\x1b[48;2;55;55;55m❯ ' + submitted + '\x1b[0m\x1b8' : '';
   process.stdout.write('\x1b[2J\x1b[H' + screen + turn + (draft ? '\x1b[31;1H\x1b[J❯\u00a0' + draft +
-    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h' : ''));
+    '\x1b7\r\n\x1b[0;38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m\x1b8\x1b[?25h' : liveCaret));
 }
 
 // The existence of these files signals completion to the other process.
@@ -100,7 +103,7 @@ process.stdin.on('data', (bytes) => {
   if (acceptance) return acceptanceInput(bytes.toString());
   if (mode === 'unpainted') {
     if (bytes.toString() !== '\r') draft += bytes.toString();
-    process.stdout.write('\x1b[2J\x1b[H' + initialScreen);
+    process.stdout.write('\x1b[2J\x1b[H' + initialScreen + liveCaret);
     return;
   }
   if (mode === 'withhold' || mode === 'delayed' || mode === 'editor') {

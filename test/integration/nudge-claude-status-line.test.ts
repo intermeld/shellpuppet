@@ -100,6 +100,7 @@ it.each([80, 112, 181])('blocks a framed lookalike when the caret belongs to a p
   f.bytes(screen(cols, '', ['  Select an option', '  1. Allow', '  2. Deny'], false) + '\x1b[5;4H');
   await advance(f.session.snapshot());
   expect(readiness(f.session['nudgeView']())).not.toBe('ready');
+  expect(readiness({ ...f.session['nudgeView'](), mailKeySent: true })).not.toBe('ready');
 });
 
 it.each([80, 112, 181])('blocks a choice painted after the built-in mode row at %i columns', async cols => {

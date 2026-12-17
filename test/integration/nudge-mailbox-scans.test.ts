@@ -19,7 +19,8 @@ function replay(agent: 'claude' | 'codex' | 'generic', write: (data: string) => 
   const session = new Session('recipient', { command: process.execPath, shell: false, agent, cols, rows },
     { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
   const paint = (name: string) => output('\x1b[2J\x1b[H' +
-    readFileSync(join(repoRoot, 'test/fixtures/reasoning', name + '.ansi'), 'utf8'));
+    readFileSync(join(repoRoot, 'test/fixtures/reasoning', name + '.ansi'), 'utf8') +
+    (agent === 'claude' ? '\x1b[31;3H' : ''));
   return { session, paint, paintText: (text: string) => output('\x1b[2J\x1b[H' + text) };
 }
 
