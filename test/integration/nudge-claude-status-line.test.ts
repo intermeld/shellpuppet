@@ -86,6 +86,58 @@ it.each(withoutMode)('delivers status output without a built-in mode row at $nam
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
+const builtInFooters = [
+  { name: 'extended mode with PR and shell count', line: '  ⏵⏵ auto mode on · PR #27 · 2 shells' },
+  { name: 'accept edits mode', line: '  ⏵⏵ accept edits on (shift+tab to cycle)' },
+  { name: 'bypass permissions mode', line: '  ⏵⏵ bypass permissions on' },
+  { name: "don't ask mode", line: "  ⏵⏵ don't ask on" },
+  { name: 'plan mode', line: '  ⏸ plan mode on' },
+  { name: 'manual mode', line: '  ⏸ manual mode on' },
+  { name: 'Vim insert mode', line: '  -- INSERT -- ⏵⏵ auto mode on' },
+  { name: 'shortcuts hint', line: '  ? for shortcuts' },
+  { name: 'agents and shortcuts hints', line: '  ← for agents · ? for shortcuts' },
+  { name: 'one background task', line: '  1 background task' },
+  { name: 'several background tasks', line: '  2 background tasks' },
+] as const;
+
+const afterFooter = [80, 112, 181].flatMap(cols => builtInFooters.flatMap(footer =>
+  [false, true].map(busy => ({ cols, footer, busy,
+    name: `${cols} columns, ${footer.name}, ${busy ? 'busy' : 'idle'}` }))));
+
+it.each(afterFooter)('holds a row after the built-in footer before paste at $name', async ({ cols, footer, busy }) => {
+  const status = ['  Project example'];
+  const withChoice = footer.line + '\r\n  Choose a template';
+  const beforePaste = recordedSession('claude', { cols, rows: 24 });
+  beforePaste.bytes(screen(cols, '', status, busy, false, withChoice));
+  await advance(beforePaste.session.snapshot());
+  const blocked = readiness(beforePaste.session['nudgeView']());
+  expect(blocked).not.toBe('ready');
+  expect(blocked).not.toBe('queue');
+  beforePaste.session.nudgeState(beforePaste.session.lastChangeAt(), undefined, true);
+  const beforeResult = await advance(beforePaste.session.deliverMailNudge(batch,
+    () => beforePaste.session.lastChangeAt() + 2000));
+  expect(beforeResult.outcome).not.toBe('sent');
+  expect(beforePaste.writes).toEqual([]);
+});
+
+it.each(afterFooter)('holds a row after the built-in footer before Enter at $name', async ({ cols, footer, busy }) => {
+  const status = ['  Project example'];
+  const withChoice = footer.line + '\r\n  Choose a template';
+  const beforeEnter = recordedSession('claude', { cols, rows: 24 });
+  beforeEnter.bytes(screen(cols, '', status, busy, false, footer.line));
+  await advance(beforeEnter.session.snapshot());
+  beforeEnter.observed.write = data => {
+    if (data === batch.line) beforeEnter.bytes(screen(cols, batch.line, status, busy, false, withChoice));
+  };
+  beforeEnter.session.nudgeState(beforeEnter.session.lastChangeAt(), undefined, true);
+  const entered = await advance(beforeEnter.session.deliverMailNudge(batch,
+    () => beforeEnter.session.lastChangeAt() + 2000));
+  expect(entered.outcome).not.toBe('sent');
+  expect(beforeEnter.writes).toEqual([batch.line]);
+  expect(readiness({ ...beforeEnter.session['nudgeView'](), expectedDraft: batch.line,
+    mailbox: true, requireDraftEnd: true })).not.toBe('ready');
+});
+
 it.each([80, 112, 181])('blocks a lookalike panel at %i columns', async cols => {
   const f = recordedSession('claude', { cols, rows: 24 });
   const rule = '─'.repeat(cols);
