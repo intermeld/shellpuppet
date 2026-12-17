@@ -350,6 +350,81 @@ it.each([
   });
 }, 10_000);
 
+const locationPath = "'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\" +
+  'shellpuppet-test-uY67jR\\.\\' + 'wrapped-prompt-'.repeat(5);
+const paintedLocation = 'Set-Location \x1b[90m-LiteralPath \x1b[36m' + locationPath;
+
+it.each([
+  {
+    command: 'short command', row: 0, body: "Write-Output 'short'",
+    // Windows CI on Node 24. The red delimiter returns the caret to the
+    // input start while the earlier `Write-Output ` is still visible.
+    frames: [
+      '\x1b[?25l',
+      '\x1b[93mWrite-Outp\x1b[?25h',
+      '\x1b[?25l\x1b[m\x1b[93m\x1b[1;34HWrite-Output \x1b[?25h',
+      '\x1b[m\x1b[?25l',
+      '\x1b[91m\x1b[1;32H> ',
+      "\x1b[m\x1b[93mWrite-Output \x1b[36m'",
+      "\x1b[m\x1b[1;32H> \x1b[93mWrite-Output \x1b[36m'short'\x1b[?25h",
+    ],
+  },
+  {
+    command: 'wrapped command', row: 8, body: 'Set-Location -LiteralPath ' + locationPath + "'",
+    // Windows CI on Node 22. The earlier echo remains across three rows.
+    frames: ['\x1b[m\x1b[93m\x1b[9;34H' + paintedLocation, '\x1b[m\x1b[9;32H> ', '\x1b[93m' + paintedLocation + "'"],
+  },
+])('waits through a PowerShell delimiter redraw during a $command', async ({ row, body, frames }) => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\a\\shellpuppet\\shellpuppet> ';
+  await f.paint('\r\n'.repeat(row) + prompt);
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) f.output(frames[0]!);
+  });
+  const renderer = f.session['renderer'];
+  const track = renderer.trackInputEcho.bind(renderer);
+  const states: string[] = [];
+  vi.spyOn(renderer, 'trackInputEcho').mockImplementation((...args) => {
+    const echo = track(...args)!;
+    return { prompt: echo.prompt, read: () => {
+      const state = echo.read();
+      states.push(state);
+      const next = frames[states.length];
+      if (next !== undefined) f.output(next);
+      return state;
+    } };
+  });
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect({ states, writes: f.writes, bytes: result.inputBytes, outcome: submitOutcome(result, true) }).toEqual({
+    states: [...frames.slice(0, -1).map(() => 'partial'), 'complete'],
+    writes: [body, '\r'], bytes: body.length + 1, outcome: { outcome: 'submitted' },
+  });
+  expect(f.owner).toHaveBeenCalledTimes(2);
+}, 10_000);
+
+it.each([
+  ['unrelated text after the caret', 'Write-Outputs', '\x1b[1;32H> '],
+  ['a relative caret move', 'Write-Output ', '\x1b[13D'],
+  ['a changed prompt head', 'Write-Output ', '\x1b[1;1HX\x1b[1;32H> '],
+  ['another row of output', 'Write-Output ', '\x1b[2;1Hmenu\x1b[1;32H> '],
+])('rejects %s during a short PowerShell repaint', async (_, echo, redraw) => {
+  const f = terminal('codex');
+  await f.paint('PS D:\\a\\shellpuppet\\shellpuppet> ');
+  const tracked = f.session['renderer'].trackInputEcho("Write-Output 'short'", true, true)!;
+  await f.paint(echo + redraw);
+  expect(tracked.read()).toBe('changed');
+});
+
+it('rejects unrelated ink on a wrapped continuation after a PowerShell delimiter redraw', async () => {
+  const f = terminal('codex');
+  const body = "Write-Output '" + 'x'.repeat(80) + "'";
+  await f.paint('PS D:\\a\\shellpuppet\\shellpuppet> ');
+  const tracked = f.session['renderer'].trackInputEcho(body, true, true)!;
+  await f.paint(body.slice(0, -1) + 'Z\x1b[1;32H> ');
+  expect(tracked.read()).toBe('changed');
+});
+
 it.each([false, true])('withholds Enter on a wrapped line without a PowerShell input owner, first paint %s', async firstPaint => {
   const f = terminal('codex');
   f.owner.mockResolvedValue(undefined);

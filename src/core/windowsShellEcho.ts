@@ -47,6 +47,12 @@ export class WindowsShellEcho {
     return () => {
       const line = buffer.getLine(row);
       if (!line) return undefined;
+      if (col >= 2 && col < cols && buffer.cursorX === col && positioning(row, col - 2) &&
+        (line.translateToString(true, col) || buffer.getLine(row + 1)?.isWrapped)) {
+        // ConPTY can deliver the delimiter before PSReadLine repaints the
+        // input, leaving the earlier echo visible after the caret.
+        return { prompt, delimiterRedraw: true };
+      }
       if (pathChar) {
         // At the right edge the native cursor is clamped to the last cell.
         // Only the final path cell and the delimiter can be repainted here.

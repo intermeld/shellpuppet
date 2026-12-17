@@ -314,6 +314,11 @@ export class ScreenRenderer {
       // continuation rows in the comparison, even after it is erased.
       let last = end;
       if (powerShell) while (current.getLine(last + 1)?.isWrapped) last++;
+      // Check the old echo against the expected input, including any soft wraps,
+      // while the delimiter redraw leaves the caret at the prompt.
+      const delimiterRedraw = paint?.delimiterRedraw === true;
+      const comparisonEnd = delimiterRedraw ? last : end;
+      const comparisonCol = delimiterRedraw ? cols : current.cursorX;
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
         if (y >= start && y <= last) continue;
@@ -339,7 +344,7 @@ export class ScreenRenderer {
           // delimiter. Only wait while the original head is still intact.
           return prefix.slice(offset) === row.translateToString(false, 0, paint.positioningCol) ? 'partial' : 'changed';
         }
-        if (repaint || y > end) {
+        if (repaint || y > comparisonEnd) {
           if (/^ *$/u.test(row.translateToString(true))) continue;
           const continuesPrediction = repaint !== undefined || (y === end + 1 && current.cursorX === cols);
           const tail = this.styledRow(row, current.getNullCell(), true, undefined);
@@ -349,7 +354,8 @@ export class ScreenRenderer {
           }
           return 'changed';
         }
-        const piece = row.translateToString(false, 0, y === end ? current.cursorX : cols);
+        const atEnd = y === comparisonEnd;
+        const piece = row.translateToString(delimiterRedraw && atEnd, 0, atEnd ? comparisonCol : cols);
         if (powerShell && y >= caretRow && offset + piece.length >= prefix.length) {
           // PSReadLine paints a history suggestion in dim italics, then clears
           // it with spaces. The caret can still be at the end of either paint.
@@ -366,7 +372,7 @@ export class ScreenRenderer {
         }
         if (!expected.startsWith(piece, offset)) return 'changed';
         offset += piece.length;
-        if (y === end) {
+        if (y === end && !delimiterRedraw) {
           // PowerShell can paint the whole line before moving its caret to the end.
           const afterCaret = row.translateToString(true, current.cursorX);
           if (afterCaret.trim() && afterCaret !== expected.slice(offset)) return 'changed';
@@ -374,7 +380,7 @@ export class ScreenRenderer {
       }
       if (repaint) return repaint;
       if (offset < prefix.length) return 'changed';
-      if (paint?.provisional) return 'partial';
+      if (delimiterRedraw || paint?.provisional) return 'partial';
       return offset === expected.length ? 'complete' : 'partial';
     } };
   }
