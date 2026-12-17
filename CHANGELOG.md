@@ -20,7 +20,7 @@ version may change behaviour, and every such change is listed here.
 - Idle Hermes sessions receive mailbox nudges when the status bar is clipped or a skill review creates a skill. The input box and status bar stay visible when reasoning is hidden. (Fixes #474)
 - Typing with submit sends Enter in Hermes when the input box wraps text across the full terminal width. ShellPuppet checks the complete draft before sending Enter. (Fixes #480)
 - Windows console host checks retry a cancelled WMI query and report when release cannot be confirmed.
-- An idle Hermes mailbox nudge waits for the input box to repaint before retrying Enter, so a slow terminal no longer gets a second Enter based on the old draft. (Fixes #486)
+- An idle Hermes mailbox nudge waits for the input box to repaint before retrying Enter. An unconfirmed attempt expires after 30 seconds and leaves the draft for manual submission. (Fixes #486)
 
 ## [0.5.20] - 2026-12-16
 

@@ -780,6 +780,9 @@ If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
 submit that same line until a person edits it. At an idle Hermes composer,
 the exact draft must repaint after Enter before the daemon can retry.
+After 30 seconds without confirmation, the daemon expires the idle Hermes
+attempt and leaves the draft for the recipient to submit or clear. The
+existing held-mail notice applies while the draft remains.
 If the composer only redraws empty and the agent gives no sign of submission,
 the mail stays waiting.
 For an agent with an identifiable queue entry, the daemon keeps watching for
