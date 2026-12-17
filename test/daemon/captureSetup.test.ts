@@ -3,10 +3,12 @@ import * as fs from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { captureViewer } from '../../src/daemon/screenshot.js';
 import { reloadDashboard } from '../integration/dashboardReload.js';
+import { captureViewerHint } from '../integration/viewerHint.js';
 
 const commands: string[] = [];
 const browsers: string[] = [];
@@ -385,6 +387,49 @@ it.each([
     expect(await outcome).toContain('capture stage=interaction');
     expect(interact).toHaveBeenCalledTimes(1);
   }
+});
+
+it('injects the Windows output failure after the viewer attaches despite slow navigation', async () => {
+  navigationMs = 58_000;
+  const hint = 'the session has ended: its output failed; it no longer accepts input';
+  const whenWatching = vi.fn();
+  const elements: Record<string, object> = {
+    identity: { hidden: false },
+    'identity-meta': { get textContent() { return Date.now() >= 70_000 ? 's1' : ''; } },
+    dot: { classList: { contains: () => false } },
+    'mode-hint': { get textContent() { return whenWatching.mock.calls.length === 1 ? hint : ''; } },
+  };
+  const document = {
+    getElementById: (id: string) => elements[id] ?? null,
+    querySelector: (selector: string) => selector === '.xterm-helper-textarea' ? {} : null,
+  };
+  replyOverride = (method, expression) => method === 'Runtime.evaluate' && expression !== undefined
+    ? { result: { result: { value: runInNewContext(expression, { document }) as unknown } } }
+    : undefined;
+  const outcome = captureViewerHint('test', 'about:blank', { expected: 'output failed', whenWatching })
+    .then(result => result, (error: unknown) => String(error));
+
+  // The identity strip is visible before the page receives its identity frame.
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(whenWatching).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(await outcome).toBe(hint);
+  expect(whenWatching).toHaveBeenCalledTimes(1);
+  expect(commands).not.toContain('Page.captureScreenshot');
+});
+
+it('reports viewer readiness failure if the identity never arrives', async () => {
+  const whenWatching = vi.fn();
+  replyOverride = method => method === 'Runtime.evaluate' ? { result: { result: { value: false } } } : undefined;
+  const failed = vi.fn((error: unknown) => String(error));
+  const outcome = captureViewerHint('test', 'about:blank', { expected: 'output failed', whenWatching })
+    .catch(failed);
+
+  await vi.advanceTimersByTimeAsync(89_000);
+  expect(failed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(await outcome).toContain('"stage":"readiness probe"');
+  expect(whenWatching).not.toHaveBeenCalled();
 });
 
 it('withholds pixels when covering hidden rows throws in the page', async () => {

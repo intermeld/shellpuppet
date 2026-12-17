@@ -26,10 +26,10 @@ import type { Logger } from '../../src/core/types.js';
 import { CONSOLE_HOST_QUERY_TIMEOUT_MS, endConsoleHostProcess, listConsoleHosts } from '../../src/core/windowsConsoleHost.js';
 import type { ConsoleHostProcess } from '../../src/core/windowsConsoleHost.js';
 import type { Auditor } from '../../src/daemon/audit.js';
-import { captureViewer } from './browserCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { api, connectWs, eventually, interactiveShell, processAlive, removeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
+import { captureViewerHint } from './viewerHint.js';
 
 const managers: SessionManager[] = [];
 const daemons: TestDaemon[] = [];
@@ -106,14 +106,7 @@ function failOutput(session: Session): void {
 // A tree walk can use its full allowance before node-pty records the exit.
 const OUTPUT_EXIT_MS = TREE_KILL_TIMEOUT_MS + 5_000;
 
-/**
- * Open the session's viewer page in headless Chromium and read its hint line:
- * once it contains `expected`, or 15 s after the page shows its identity bar,
- * which it does once its socket is open. With `type`, the page types a key a
- * second meanwhile, as a person would; with `readOnly` it opens a watch-only
- * link, whose bytes the daemon drops before it would answer them.
- * `whenWatching` runs once the page is one of the session's watchers.
- */
+/** Mint a viewer link for this session and read its hint line. */
 async function viewerHint(
   browser: string,
   td: TestDaemon,
@@ -124,36 +117,7 @@ async function viewerHint(
     body: { readOnly: options.readOnly === true },
   });
   expect(minted.status).toBe(200);
-  const capture = captureViewer({
-    browser,
-    viewerUrl: String(minted.body['viewerUrl']),
-    width: 900,
-    height: 600,
-    drive: true,
-    timeoutMs: 60_000,
-    probe: `(() => {
-      const hint = document.getElementById('mode-hint');
-      const identity = document.getElementById('identity');
-      const typing = document.querySelector('.xterm-helper-textarea');
-      if (!hint || !identity || !typing || identity.hidden) return null;
-      const st = (window.__probe = window.__probe || { since: Date.now(), at: 0 });
-      if (hint.textContent.includes(${JSON.stringify(options.expected)}) || Date.now() - st.since > 15000) {
-        return hint.textContent;
-      }
-      if (${String(options.type === true)} && Date.now() - st.at >= 1000) {
-        st.at = Date.now();
-        typing.dispatchEvent(new InputEvent('input', { data: 'a', inputType: 'insertText' }));
-      }
-      return null;
-    })()`,
-  });
-  if (options.whenWatching !== undefined) {
-    // Surface a failed navigation immediately if there can be no watcher.
-    await Promise.race([eventually(() => session.watchers > 0, 30_000, 50, 'viewer stream to attach'),
-      capture.then(() => { throw new Error('viewer finished before its stream attached'); })]);
-    options.whenWatching();
-  }
-  return String((await capture).probe);
+  return captureViewerHint(browser, String(minted.body['viewerUrl']), options);
 }
 
 // One successful CIM query took 109 s on a loaded Windows host.
@@ -375,7 +339,7 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     // a focus report, are dropped unanswered, so only joining can tell it.
     const hint = await viewerHint(browser, td, session, { expected: 'input has failed', readOnly: true });
     expect(hint).toBe("this session's input has failed; kill it and start it again");
-  }, 120_000);
+  }, 150_000);
 
   it("shows the person typing at the viewer that the session's input has failed", async (context) => {
     const browser = await findBrowser();
@@ -398,7 +362,7 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
       whenWatching: () => input.emit('error', refusal()),
     });
     expect(hint).toBe("this session's input has failed; kill it and start it again");
-  }, 120_000);
+  }, 150_000);
 
   it('ends the program of a session whose output failed at once, with a tree kill, and says so once', async () => {
     const { logger, entries } = recordingLogger();
@@ -508,7 +472,7 @@ describe.skipIf(process.platform !== 'win32')('a failed write on a Windows termi
     // the output failure itself ends the program before shutdown can help.
     await eventually(() => session.programEnded && !processAlive(session.pid), OUTPUT_EXIT_MS, 100,
       'the failed output session to end its program and node-pty to record the exit');
-  }, 120_000);
+  }, 180_000);
 
   // Every attempt gets fresh host queries, shell output, a race, an exit
   // wait and a warning check. The test limit also allows for scheduling.
