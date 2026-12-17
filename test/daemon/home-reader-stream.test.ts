@@ -106,18 +106,18 @@ it.skipIf(process.platform !== 'win32')('attributes a reader signal without expo
   } finally { reader.close(); removeTempHome(home); }
 });
 
-it.skipIf(process.platform !== 'win32').each([2, 3])('isolates %i overlapping config reads and their replies', async count => {
+it.skipIf(process.platform !== 'win32').each([2, 3])('reuses one ACL reader and matches %i overlapping replies by request id', async count => {
   const home = makeTempHome();
-  const checks = Array.from({ length: count }, () => pendingChild());
+  const worker = pendingChild();
   fakeSpawn.mockImplementationOnce(() => childReply(valid, 0));
-  for (const check of checks) fakeSpawn.mockImplementationOnce(() => check.child);
+  fakeSpawn.mockImplementationOnce(() => worker.child);
   const reader = new ConfigPermissions(home);
   try {
     await reader.secureHome();
     const settled = Array.from({ length: count }, () => reader.read().then(
       () => 'accepted', () => 'rejected'));
-    expect(fakeSpawn).toHaveBeenCalledTimes(count + 1);
-    for (let index = count - 1; index >= 0; index--) checks[index]!.finish(`${index === 0 ? 0 : 1}\n`);
+    expect(fakeSpawn).toHaveBeenCalledTimes(2);
+    for (let index = count; index >= 1; index--) worker.child.stdout.write(`${index}|${index === 1 ? 0 : 1}\n`);
     const result = await Promise.race([
       Promise.all(settled),
       new Promise<string[]>(resolve => setTimeout(() => resolve(['hung']), 1000)),
@@ -126,7 +126,7 @@ it.skipIf(process.platform !== 'win32').each([2, 3])('isolates %i overlapping co
   } finally { reader.close(); removeTempHome(home); }
 });
 
-it.skipIf(process.platform !== 'win32')('times out and kills only the stalled config reader', async () => {
+it.skipIf(process.platform !== 'win32')('bounds each read and replaces a stalled ACL reader', async () => {
   const home = makeTempHome();
   const stalled = pendingChild();
   const healthy = pendingChild();
@@ -138,12 +138,12 @@ it.skipIf(process.platform !== 'win32')('times out and kills only the stalled co
     await reader.secureHome();
     vi.useFakeTimers();
     const first = reader.read().then(() => 'accepted', () => 'rejected');
-    const second = reader.read().then(() => 'accepted', () => 'rejected');
-    healthy.finish('1\n');
-    expect(await second).toBe('accepted');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await first).toBe('rejected');
     expect(stalled.child.kill).toHaveBeenCalledOnce();
+    const second = reader.read().then(() => 'accepted', () => 'rejected');
+    healthy.child.stdout.write('2|1\n');
+    expect(await second).toBe('accepted');
     expect(healthy.child.kill).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); reader.close(); removeTempHome(home); }
 });
@@ -151,7 +151,7 @@ it.skipIf(process.platform !== 'win32')('times out and kills only the stalled co
 it.skipIf(process.platform !== 'win32')('refuses an unterminated config reread', async () => {
   const home = makeTempHome();
   fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
-    .mockImplementationOnce(() => childReply('1', 0));
+    .mockImplementationOnce(() => childReply('1|1', 0));
   const reader = new ConfigPermissions(home);
   try {
     await reader.secureHome();
@@ -159,15 +159,35 @@ it.skipIf(process.platform !== 'win32')('refuses an unterminated config reread',
   } finally { reader.close(); removeTempHome(home); }
 });
 
-it.skipIf(process.platform !== 'win32')('refuses output after a positive config reread', async () => {
+it.skipIf(process.platform !== 'win32')('refuses a malformed config reread reply', async () => {
   const home = makeTempHome();
   fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
-    .mockImplementationOnce(() => childReply('1\nextra', 0));
+    .mockImplementationOnce(() => childReply('1|1|extra\n', 0));
   const reader = new ConfigPermissions(home);
   try {
     await reader.secureHome();
     await expect(reader.read()).rejects.toThrow('Cannot verify owner-only permissions');
     expect(fakeSpawn).toHaveBeenCalledTimes(2);
+  } finally { reader.close(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('reports a failed ACL reader exit and starts a fresh reader', async () => {
+  const home = makeTempHome();
+  const failed = pendingChild();
+  const replacement = pendingChild();
+  fakeSpawn.mockImplementationOnce(() => childReply(valid, 0))
+    .mockImplementationOnce(() => failed.child)
+    .mockImplementationOnce(() => replacement.child);
+  const reader = new ConfigPermissions(home);
+  try {
+    await reader.secureHome();
+    const first = reader['check'](true).then(() => 'accepted', error => (error as Error).message);
+    failed.child.emit('close', 7);
+    expect(await first).toContain('exited with code 7');
+    const second = reader.read().then(() => 'accepted', () => 'rejected');
+    replacement.child.stdout.write('2|1\n');
+    expect(await second).toBe('accepted');
+    expect(fakeSpawn).toHaveBeenCalledTimes(3);
   } finally { reader.close(); removeTempHome(home); }
 });
 
