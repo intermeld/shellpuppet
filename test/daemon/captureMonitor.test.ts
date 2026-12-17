@@ -73,6 +73,24 @@ it('names the unanswered setup method without including its URL or parameters', 
     .toThrow(/^runner stalled: Page\.navigate unanswered$/);
 });
 
+it.each([
+  [{ createTargetWaitMs: 5_000, restartRemainingMs: 22_000 }, ', restartBlocked=browser-exit-unconfirmed',
+    { createTargetWaitMs: 5_000, restartRemainingMs: 22_000, restartBlocked: 'browser-exit-unconfirmed' }],
+  [{ createTargetWaitMs: 12_000, browserRestartMs: 36_000 }, '',
+    { createTargetWaitMs: 12_000, browserRestartMs: 36_000 }],
+])('reports safe restart facts with timings %j', async (timings, restart, expected) => {
+  const secret = 'private-grant';
+  vi.mocked(capture).mockRejectedValueOnce(new Error(
+    `DevTools did not answer Target.createTarget in time.; capture stage=page setup, ` +
+    `elapsedMs=35000, remainingMs=25000, timings=${JSON.stringify({ ...timings, unrelated: secret })}${restart}` +
+    '; dashboard diagnostics: page did not answer'));
+  const failure = await captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 10, height: 10 })
+    .catch((error: unknown) => String(error));
+  if (typeof failure !== 'string') throw new Error('Expected a capture failure.');
+  expect(failure).not.toContain(secret);
+  expect(JSON.parse(failure.slice(failure.indexOf('{')))).toMatchObject(expected);
+});
+
 it('reports a failed setup command and safe reason without its private parameters', async () => {
   const secret = 'private-capture-marker';
   vi.mocked(capture).mockRejectedValueOnce(new Error(

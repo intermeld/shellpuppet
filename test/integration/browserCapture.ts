@@ -98,9 +98,10 @@ function captureFacts(message: string) {
           : 'DevTools error',
   } : navigationError ? { command: 'Page.navigate', reason: navigationError[1] }
     : undefined;
-  const stage = /capture stage=(browser start|DevTools connection|page setup|readiness probe|interaction|read viewport rows|Page\.captureScreenshot),/.exec(metadata)?.[1];
+  const stage = /capture stage=(browser start|DevTools connection|page setup|readiness probe|interaction|read viewport rows|Page\.captureScreenshot|profile cleanup|browser shutdown),/.exec(metadata)?.[1];
+  const restartBlocked = /\brestartBlocked=(browser-exit-unconfirmed|deadline-exhausted|profile-cleanup-failed)(?:,|$)/.exec(metadata)?.[1];
   const timings: Record<string, number | null> = {};
-  for (const match of metadata.matchAll(/\b(elapsedMs|remainingMs|browserReadyMs|navigationMs|setupMs|readyMs|browserExitCode|devToolsState)"?[:=](\d+|null)\b/g)) {
+  for (const match of metadata.matchAll(/\b(elapsedMs|remainingMs|browserReadyMs|navigationMs|setupMs|readyMs|browserExitCode|devToolsState|createTargetWaitMs|browserRestartMs|restartRemainingMs)"?[:=](\d+|null)\b/g)) {
     timings[match[1]!] = match[2] === 'null' ? null : Number(match[2]);
   }
   const browserSignal = /browserSignal=(null|SIGTERM|SIGKILL|SIGSEGV|SIGABRT|SIGINT|SIGILL|SIGBUS),/.exec(metadata)?.[1];
@@ -148,7 +149,7 @@ function captureFacts(message: string) {
       }
     } catch { /* A failed probe may have no structured reply. */ }
   }
-  return { stage, ...timings, browserSignal, setupFailure, page };
+  return { stage, ...timings, browserSignal, setupFailure, restartBlocked, page };
 }
 
 /** Keep browser transport failures separate from assertions made by a responding page. */

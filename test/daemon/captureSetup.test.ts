@@ -4,11 +4,15 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { NULL_LOGGER } from '../../src/core/types.js';
 import { captureViewer } from '../../src/daemon/screenshot.js';
 import { reloadDashboard } from '../integration/dashboardReload.js';
 
 const commands: string[] = [];
 const browsers: string[] = [];
+const shutdownSignals: string[] = [];
+let ignoresShutdown: ((signal: string) => boolean) | undefined;
+let forcedExitDelayMs = 0;
 let navigationMs = 0;
 let stallCommand: ((method: string, sessionId?: string) => boolean) | undefined;
 let failCommand: ((method: string, params: { targetId?: string }) => boolean) | undefined;
@@ -24,15 +28,22 @@ vi.mock('node:child_process', async original => ({
     writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
     const child = new EventEmitter();
     browsers.push('start');
-    return Object.assign(child, { exitCode: null, kill: () => {
+    const exit = () => {
       browsers.push('stop');
-      return child.emit('exit');
+      child.emit('exit');
+    };
+    return Object.assign(child, { pid: 100, exitCode: null, kill: (signal = 'SIGTERM') => {
+      shutdownSignals.push(signal);
+      if (ignoresShutdown?.(signal)) return true;
+      if (signal === 'SIGKILL' && forcedExitDelayMs > 0) setTimeout(exit, forcedExitDelayMs);
+      else exit();
+      return true;
     } });
   },
 }));
 
-// Only the navigation and interaction consume time. The socket never opens
-// a network connection, so their deadlines can be tested on one clock.
+// The socket never opens a network connection, so command and teardown
+// deadlines can be tested on one clock.
 vi.mock('ws', () => ({ default: class extends EventEmitter {
   private replacementLoaded = false;
 
@@ -98,6 +109,9 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
 beforeEach(() => {
   commands.length = 0;
   browsers.length = 0;
+  shutdownSignals.length = 0;
+  ignoresShutdown = undefined;
+  forcedExitDelayMs = 0;
   created = 0;
   navigationMs = 0;
   stallCommand = undefined;
@@ -180,8 +194,7 @@ it.each([true, false])('keeps the original deadline when a stalled browser is re
     width: 100, height: 800, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
     .then(result => result.probe, (error: unknown) => String(error));
   await vi.advanceTimersByTimeAsync(45_000);
-  // Profile cleanup between browsers uses the real file system.
-  await vi.waitFor(() => expect(browsers.length).toBeGreaterThan(2));
+  expect(browsers.slice(0, 3)).toEqual(['start', 'stop', 'start']);
   await vi.advanceTimersByTimeAsync(60_000 - Date.now());
   const result = await capture;
   if (answers) {
@@ -190,9 +203,90 @@ it.each([true, false])('keeps the original deadline when a stalled browser is re
   } else {
     expect(result).toContain('Target.createTarget in time');
     expect(result).toContain('elapsedMs=60000, remainingMs=0');
+    expect(result).toMatch(/"browserRestartMs":\d+/);
     expect(commands).not.toContain('Page.navigate');
   }
   expect(browsers).toEqual(['start', 'stop', 'start', 'stop']);
+});
+
+it('recovers before the original deadline when target creation and graceful browser shutdown stall', async () => {
+  stallCommand = method => browsers.length === 1 &&
+    (method === 'Page.enable' || method === 'Target.createTarget');
+  ignoresShutdown = signal => browsers.length === 1 && signal === 'SIGTERM';
+  navigationMs = 20_000;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+    width: 1920, height: 1080, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
+    .then(result => result.probe, (error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(36_000);
+  expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  await vi.waitFor(() => expect(browsers).toEqual(['start', 'stop', 'start']));
+  await vi.advanceTimersByTimeAsync(59_000 - Date.now());
+  expect(await capture).toBe(true);
+  expect(commands.filter(method => method === 'Page.navigate')).toHaveLength(1);
+  expect(browsers).toEqual(['start', 'stop', 'start', 'stop']);
+});
+
+it('forces browser exit after the capture deadline before removing its profile', async () => {
+  stallCommand = method => method === 'Page.enable' || method === 'Target.createTarget';
+  ignoresShutdown = signal => signal === 'SIGTERM';
+  forcedExitDelayMs = 200;
+  const remove = vi.spyOn(fs.promises, 'rm');
+  try {
+    const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+      width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 1_000 })
+      .catch((error: unknown) => String(error));
+    await vi.advanceTimersByTimeAsync(1_800);
+    expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(browsers).toEqual(['start']);
+    expect(remove).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await capture).toContain('restartBlocked=deadline-exhausted');
+    expect(browsers).toEqual(['start', 'stop']);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(commands).not.toContain('Page.navigate');
+  } finally { remove.mockRestore(); }
+});
+
+it('waits for the forced browser exit before returning a successful capture', async () => {
+  ignoresShutdown = signal => signal === 'SIGTERM';
+  forcedExitDelayMs = 200;
+  const png = Buffer.alloc(24);
+  replyOverride = method => method === 'Page.captureScreenshot' ? { result: { data: png.toString('base64') } } : undefined;
+  let returned = false;
+  const capture = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    timeoutMs: 5_000 }).then(result => {
+    returned = true;
+    return result;
+  });
+  await vi.advanceTimersByTimeAsync(1_100);
+  expect(commands).toContain('Browser.close');
+  expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  expect(browsers).toEqual(['start']);
+  expect(returned).toBe(false);
+  await vi.advanceTimersByTimeAsync(300);
+  expect((await capture).png).toEqual(png);
+  expect(browsers).toEqual(['start', 'stop']);
+});
+
+it('reports a blocked restart when the first browser exit remains unconfirmed', async () => {
+  stallCommand = method => method === 'Page.enable' || method === 'Target.createTarget';
+  ignoresShutdown = () => true;
+  const warn = vi.fn();
+  const remove = vi.spyOn(fs.promises, 'rm');
+  try {
+    const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
+      width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000,
+      logger: { ...NULL_LOGGER, warn } }).catch((error: unknown) => String(error));
+    await vi.advanceTimersByTimeAsync(50_000);
+    const failure = await capture;
+    expect(failure).toContain('Target.createTarget in time');
+    expect(failure).toContain('restartBlocked=browser-exit-unconfirmed');
+    expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(browsers).toEqual(['start']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('exit was not observed'));
+    expect(remove).not.toHaveBeenCalled();
+    expect(commands).not.toContain('Page.navigate');
+  } finally { remove.mockRestore(); }
 });
 
 it('never restarts the browser for an unanswered secondary target after navigation', async () => {
@@ -393,23 +487,26 @@ it('keeps navigation error text out of capture errors', async () => {
   expect(failure).not.toContain('C:\\private');
 });
 
-it('does not start another browser when the old profile stays busy', async () => {
+it.each(['fails', 'stalls'])('blocks a replacement when profile removal %s', async removal => {
   stallCommand = method => browsers.length === 1 &&
     (method === 'Page.enable' || method === 'Target.createTarget');
-  const remove = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(
-    Object.assign(new Error('EBUSY vt=SECRET C:\\private\\capture'), { code: 'EBUSY' }));
+  const profileRoot = fs.mkdtempSync(join(tmpdir(), 'shellpuppet-restart-cleanup-'));
+  const remove = vi.mocked(fs.promises.rm);
+  if (removal === 'stalls') remove.mockImplementationOnce(() => new Promise<void>(() => undefined));
+  else remove.mockRejectedValueOnce(Object.assign(new Error('EBUSY vt=SECRET C:\\private\\capture'), { code: 'EBUSY' }));
   try {
     const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?vt=SECRET',
-      width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
+      width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000, profileRoot })
       .catch((error: unknown) => String(error));
     await vi.advanceTimersByTimeAsync(45_000);
     await vi.advanceTimersByTimeAsync(100);
     const failure = await capture;
     expect(failure).toContain('capture stage=profile cleanup');
+    expect(failure).toContain('restartBlocked=profile-cleanup-failed');
     expect(failure).not.toContain('vt=SECRET');
     expect(browsers).toEqual(['start', 'stop']);
     expect(commands).not.toContain('Page.navigate');
-  } finally { remove.mockRestore(); }
+  } finally { fs.rmSync(profileRoot, { recursive: true, force: true }); }
 });
 
 it.each([false, true])('does not replace the capture outcome when final profile removal stalls (page fails: %s)',

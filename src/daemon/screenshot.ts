@@ -243,9 +243,13 @@ export const DEFAULT_CAPTURE_TIMEOUT_MS = 45_000;
 export const MIN_CAPTURE_TIMEOUT_MS = 1_000;
 export const MAX_CAPTURE_TIMEOUT_MS = 120_000;
 const POLL_MS = 100;
+const CREATE_TARGET_WAIT_MS = 5_000;
+// Teardown can wait up to four seconds beyond the capture deadline.
+const BROWSER_GRACE_MS = 1_000;
+const BROWSER_FORCE_EXIT_WAIT_MS = 2_000;
 
 class CaptureTimeout extends Error {
-  constructor(message: string, readonly method?: string) { super(message); }
+  constructor(message: string, readonly method?: string, readonly durationMs?: number) { super(message); }
 }
 class DevToolsError extends Error {
   constructor(readonly method: string, readonly code: number | null, readonly durationMs: number,
@@ -254,13 +258,16 @@ class DevToolsError extends Error {
   }
 }
 
+type RestartBlock = 'browser-exit-unconfirmed' | 'deadline-exhausted' | 'profile-cleanup-failed';
+
 export class CaptureFailure extends Error {
   constructor(readonly stage: string, readonly method: string | undefined,
     readonly code: number | null, readonly elapsedMs: number, readonly remainingMs: number,
     readonly timings: Readonly<Record<string, number>>, readonly reason: string,
-    diagnostics = '') {
+    diagnostics = '', restartBlocked?: RestartBlock) {
     super(`${reason}; capture stage=${stage}, elapsedMs=${elapsedMs}, remainingMs=${remainingMs}, ` +
-      `method=${method ?? 'none'}, code=${String(code)}, timings=${JSON.stringify(timings)}${diagnostics}`);
+      `method=${method ?? 'none'}, code=${String(code)}, timings=${JSON.stringify(timings)}` +
+      (restartBlocked === undefined ? '' : `, restartBlocked=${restartBlocked}`) + diagnostics);
   }
 }
 
@@ -269,7 +276,16 @@ async function requireRemovedProfile(profileDir: string, logger: Logger, started
   if (await removeCaptureProfile(profileDir, logger)) return;
   throw new CaptureFailure('profile cleanup', undefined, null, Date.now() - started,
     Math.max(0, deadline - Date.now()), timings,
-    'The previous browser profile is still in use. Try the capture again.');
+    'The previous browser profile is still in use. Try the capture again.', '', 'profile-cleanup-failed');
+}
+
+/** Preserve any earlier failure, or withhold a successful capture. */
+function reportUnconfirmedBrowserExit(logger: Logger, captureFailed: boolean, started: number,
+  deadline: number, timings: Readonly<Record<string, number>>): void {
+  logger.warn('capture browser exit was not observed after SIGKILL; leaving its profile for the next sweep');
+  if (captureFailed) return;
+  throw new CaptureFailure('browser shutdown', undefined, null, Date.now() - started,
+    Math.max(0, deadline - Date.now()), timings, 'The capture browser did not exit after forced termination.');
 }
 
 /**
@@ -338,6 +354,7 @@ export class DevTools {
   send<T>(method: string, params: Record<string, unknown> = {}, sessionId?: string, deadline = this.deadline): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
+      const started = Date.now();
       // Every call shares the capture's deadline: a browser that accepts the
       // connection and then never answers, as a wedged renderer does, fails
       // the capture at the deadline rather than holding the agent's tool call
@@ -345,14 +362,14 @@ export class DevTools {
       const timer = setTimeout(
         () => {
           if (this.pending.delete(id)) {
-            reject(new CaptureTimeout(`DevTools did not answer ${method} in time.`, method));
+            reject(new CaptureTimeout(`DevTools did not answer ${method} in time.`, method, Date.now() - started));
           }
         },
-        Math.max(0, Math.min(deadline, this.deadline) - Date.now()),
+        Math.max(0, Math.min(deadline, this.deadline) - started),
       );
       this.pending.set(id, {
         method,
-        started: Date.now(),
+        started,
         resolve: (result) => {
           clearTimeout(timer);
           (resolve as (result: unknown) => void)(result);
@@ -376,6 +393,13 @@ export class DevTools {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForBrowserExit(exited: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([exited, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]);
+  } finally { clearTimeout(timer); }
 }
 
 /**
@@ -458,8 +482,13 @@ export function captureBrowserArgs(profileDir: string, width: number, height: nu
   ];
 }
 
+function createTargetDeadline(deadline: number, reserveRestart?: boolean): number {
+  return reserveRestart ? Math.min(deadline, Date.now() + CREATE_TARGET_WAIT_MS) : deadline;
+}
+
 /** Reuse the launch page once registered; retain the old path if it never appears. */
-export async function capturePageTarget(cdp: Pick<DevTools, 'send' | 'onEvent'>, deadline: number): Promise<string> {
+export async function capturePageTarget(cdp: Pick<DevTools, 'send' | 'onEvent'>, deadline: number,
+  reserveRestart?: boolean): Promise<string> {
   let announce!: (target?: string) => void;
   const page = new Promise<string | undefined>(resolve => { announce = resolve; });
   const register = ({ targetInfo }: Record<string, unknown>) => {
@@ -477,7 +506,8 @@ export async function capturePageTarget(cdp: Pick<DevTools, 'send' | 'onEvent'>,
     const target = await Promise.race([page, discovery.then(() => page)]);
     if (target !== undefined) return target;
   } finally { clearTimeout(timer); created(); changed(); }
-  const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }, undefined, deadline);
+  const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' },
+    undefined, createTargetDeadline(deadline, reserveRestart));
   return targetId;
 }
 
@@ -509,7 +539,7 @@ async function openCapturePage(cdp: DevTools, deadline: number,
   const first = Date.now() + (deadline - Date.now()) / 2;
   let sessionId: string;
   try {
-    targetId = options.launchPage ? await capturePageTarget(cdp, first) : await create(first);
+    targetId = options.launchPage ? await capturePageTarget(cdp, first, options.reserveRestart) : await create(first);
     sessionId = await prepare(first);
   } catch (error) {
     // The launch page is provisional. Under load Chromium can discard it just
@@ -517,9 +547,11 @@ async function openCapturePage(cdp: DevTools, deadline: number,
     // viewer grant has been used yet: prepare one fresh target before navigating.
     const lostTarget = error instanceof DevToolsError && error.lostTarget;
     if (!(error instanceof CaptureTimeout || lostTarget) || Date.now() >= deadline) throw error;
-    // Creating a target is a browser command. If even that goes unanswered,
-    // leave half the remaining time for a fresh browser before using the grant.
-    const replacement = await create(options.reserveRestart ? (Date.now() + deadline) / 2 : deadline);
+    // An unanswered browser command goes straight to browser recovery. A
+    // fresh target can still recover a lost or unresponsive launch renderer.
+    if (options.reserveRestart && error instanceof CaptureTimeout && error.method === 'Target.createTarget') throw error;
+    const replacementDeadline = options.reserveRestart ? (Date.now() + deadline) / 2 : deadline;
+    const replacement = await create(createTargetDeadline(replacementDeadline, options.reserveRestart));
     if (targetId !== undefined) {
       await cdp.send('Target.closeTarget', { targetId }, undefined, Date.now() + 1_000)
         .catch(() => undefined);
@@ -562,10 +594,11 @@ async function navigateCapturePage(cdp: DevTools, sessionId: string, url: string
  * DevTools will not answer or the page does not paint within the budget.
  */
 export async function captureViewer(options: CaptureOptions): Promise<Capture> {
-  return captureInBrowser(options, Date.now(), !options.replayableFile);
+  return captureInBrowser(options, Date.now());
 }
 
-async function captureInBrowser(options: CaptureOptions, started: number, reserveRestart: boolean): Promise<Capture> {
+async function captureInBrowser(options: CaptureOptions, started: number, browserRestartMs?: number): Promise<Capture> {
+  const reserveRestart = browserRestartMs === undefined && !options.replayableFile;
   const logger = options.logger ?? NULL_LOGGER;
   const timeout = options.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
   const setupTimeout = options.interact && options.setupTimeoutMs;
@@ -581,17 +614,20 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
   let stopped = false;
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => { stopped = true; resolve(); });
-    child.once('error', () => resolve());
+    // A spawn failure has no process to wait for. A signal error does not
+    // confirm that a running browser has exited.
+    child.on('error', () => { if (child.pid === undefined) resolve(); });
   });
 
   let ws: WebSocket | null = null;
   let cdp: DevTools | null = null;
   let sessionId: string | null = null;
   const timings: Record<string, number> = {};
+  if (browserRestartMs !== undefined) timings['browserRestartMs'] = browserRestartMs;
   let stage = 'browser start';
-  let stalled: Error;
-  let restartPending = false;
+  let stalled: ((restartBlocked: RestartBlock) => CaptureFailure) | undefined;
   let coverProofPending = false;
+  let captureFailed = false;
   try {
     const endpoint = await waitForDevTools(profileDir, child, deadline);
     timings['browserReadyMs'] = Date.now() - started;
@@ -734,6 +770,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
       ...(probed === undefined ? {} : { probe: probed }),
     };
   } catch (error) {
+    captureFailed = true;
     const elapsed = Date.now() - started;
     let details = options.timeoutProbe === undefined ? '' : '; dashboard diagnostics: page did not answer';
     if (options.timeoutProbe !== undefined && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
@@ -755,13 +792,16 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
       : error instanceof DevToolsError && safeMethod
         ? `${safeMethod} returned a DevTools error after ${error.durationMs} ms.`
         : 'The browser capture failed. Try again; if it repeats, check that the browser can open the viewer.';
-    const failure = new CaptureFailure(stage, safeMethod,
+    if (error instanceof CaptureTimeout && method === 'Target.createTarget' && error.durationMs !== undefined) {
+      timings['createTargetWaitMs'] = error.durationMs;
+    }
+    const remaining = Math.max(0, deadline - Date.now());
+    const failure = (restartBlocked?: RestartBlock) => new CaptureFailure(stage, safeMethod,
       error instanceof DevToolsError ? error.code : null, elapsed,
-      Math.max(0, deadline - Date.now()), timings, reason, details);
+      remaining, timings, reason, details, restartBlocked);
     if (!reserveRestart || stage !== 'page setup' ||
-        !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure;
+        !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure();
     stalled = failure;
-    restartPending = true;
   } finally {
     if (coverProofPending && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
       try {
@@ -770,15 +810,30 @@ async function captureInBrowser(options: CaptureOptions, started: number, reserv
           { expression: 'window.__shellpuppetReleaseCoverProof?.()', returnByValue: true }, sessionId);
       } catch { /* The browser may already have gone; teardown still closes the page. */ }
     }
-    ws?.close();
-    if (child.exitCode === null) child.kill();
-    // A replacement must not overlap the previous browser's profile. Final
-    // outcomes are kept while a slow removal continues in the background.
-    await Promise.race([exited, sleep(3_000)]);
-    if (restartPending) await requireRemovedProfile(profileDir, logger, started, deadline, timings);
-    else await removeCaptureProfile(profileDir, logger);
+    try { ws?.close(); } catch { /* Browser exit also closes DevTools. */ }
+    if (!stopped && child.pid !== undefined) {
+      child.kill('SIGTERM');
+      await waitForBrowserExit(exited, BROWSER_GRACE_MS);
+      if (!stopped) {
+        child.kill('SIGKILL');
+        await waitForBrowserExit(exited, BROWSER_FORCE_EXIT_WAIT_MS);
+      }
+    }
+    if (!stopped && child.pid !== undefined) {
+      // Unlinking the profile would not confirm exit. Leave it for the sweep
+      // and withhold both the capture and any replacement browser.
+      reportUnconfirmedBrowserExit(logger, captureFailed, started, deadline, timings);
+    } else if (stalled !== undefined) {
+      await requireRemovedProfile(profileDir, logger, started, deadline, timings);
+    } else {
+      // Keep the final capture outcome while slow removal finishes in the background.
+      await removeCaptureProfile(profileDir, logger);
+    }
   }
   // Never overlap browsers or renew the original capture budget.
-  if (!stopped || Date.now() >= deadline) throw stalled;
-  return captureInBrowser(options, started, false);
+  const now = Date.now();
+  timings['restartRemainingMs'] = Math.max(0, deadline - now);
+  if (now >= deadline) throw stalled('deadline-exhausted');
+  if (!stopped) throw stalled('browser-exit-unconfirmed');
+  return captureInBrowser(options, started, now - started);
 }
