@@ -216,8 +216,9 @@ it('keeps an explicit resize made while disconnected until a real layout change'
   const { port, token } = daemon!;
   const streams = `window.__dashboardDiagnostics.streams.filter(entry =>
     entry.url.endsWith('/sessions/${id}/stream'))`;
+  // Windows CI has reached navigation 58 s into the old 60 s shared budget.
   await captureDashboard({ browser, viewerUrl: await open(), width: 1600, height: 1000,
-    drive: true, probeOnly: true, beforeNavigateScript: gridMode, timeoutMs: 60_000,
+    drive: true, probeOnly: true, beforeNavigateScript: gridMode, setupTimeoutMs: 90_000, timeoutMs: 60_000,
     probe: `!!${stream(id)}`,
     interact: async ({ evaluate, send }) => {
       await eventually(async () => Number(String(await evaluate(badge(id))).split('×')[0]) > 83);
@@ -257,7 +258,7 @@ it('keeps an explicit resize made while disconnected until a real layout change'
         .toMatchObject({ cols: 110, rows: 37 });
     },
   });
-}, 120_000);
+}, 180_000);
 
 it('cancels a queued release fit when the pane settles below the floor', async context => {
   if (!browser) { context.skip(); return; }

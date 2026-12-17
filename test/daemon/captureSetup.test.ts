@@ -265,14 +265,18 @@ it('configures a replacement secondary page before sending its URL', async () =>
 });
 
 it.each([
-  { setupTimeoutMs: 45_000, completes: false },
-  { setupTimeoutMs: 90_000, completes: true },
-  { setupTimeoutMs: undefined, completes: false },
-])('attributes a slow navigation with setup budget $setupTimeoutMs', async ({ setupTimeoutMs, completes }) => {
-  navigationMs = 86_000;
+  { navigation: 86_000, setupTimeoutMs: 45_000, timeoutMs: 90_000, completes: false },
+  { navigation: 86_000, setupTimeoutMs: 90_000, timeoutMs: 90_000, completes: true },
+  { navigation: 86_000, setupTimeoutMs: undefined, timeoutMs: 90_000, completes: false },
+  // The dashboard initial fit has reached navigation 28.5 s into a 30 s capture.
+  { navigation: 28_500, setupTimeoutMs: undefined, timeoutMs: 30_000, completes: false },
+  { navigation: 28_500, setupTimeoutMs: 90_000, timeoutMs: 30_000, completes: true },
+])('budgets $navigation ms of navigation (setup $setupTimeoutMs, capture $timeoutMs)', async row => {
+  const { navigation, setupTimeoutMs, timeoutMs, completes } = row;
+  navigationMs = navigation;
   const interact = vi.fn((page: { evaluate: (expression: string) => Promise<unknown> }) => page.evaluate('interaction'));
   const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
-    drive: true, probeOnly: true, probe: 'ready', interact, setupTimeoutMs, timeoutMs: 90_000 })
+    drive: true, probeOnly: true, probe: 'ready', interact, setupTimeoutMs, timeoutMs })
     .then(result => result.probe, (error: unknown) => String(error));
   await vi.advanceTimersByTimeAsync(100_000);
   expect(commands.indexOf('Page.bringToFront')).toBeGreaterThan(commands.indexOf('Page.enable'));
