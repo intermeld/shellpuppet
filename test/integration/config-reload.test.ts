@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { Daemon } from '../../src/daemon/server.js';
-import { credentialShapedNames } from '../../src/core/session.js';
+import { credentialShapedNames, type SessionDeps } from '../../src/core/session.js';
 import { childEnv } from '../../src/core/environment.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { expect, it, vi } from 'vitest';
@@ -386,15 +386,17 @@ function daemonWithHomeAlias() {
 
 it('gives a child session the caller\'s spelling of the home alias', async () => {
   const { root, home, daemon } = daemonWithHomeAlias();
-  const output = join(root, 'child-home');
+  // Check the environment handed to node-pty without starting a native terminal.
+  // File creation could become visible before the child wrote its environment.
+  const stoppedAtSpawn = 'Stopped at the PTY spawn boundary';
+  const spawnPty = vi.fn<NonNullable<SessionDeps['spawn']>>(() => { throw new Error(stoppedAtSpawn); });
+  daemon['manager']['sessionDeps'].spawn = spawnPty;
   try {
     const { port, token } = await daemon.start();
-    const response = await api(port, token, '/sessions', { body: { command: process.execPath, shell: false, openViewer: false,
-      args: ['-e', "require('node:fs').writeFileSync(process.argv[1], process.env.SHELLPUPPET_HOME)", output] } });
-    expect(response.status).toBe(200);
-    await eventually(() => fs.existsSync(output), 5_000);
-    expect(fs.readFileSync(output, 'utf8')).toBe(home);
-    await eventually(() => daemon['manager'].liveCount() === 0);
+    const response = await api(port, token, '/sessions', { body: { command: process.execPath, args: ['-v'], shell: false, openViewer: false } });
+    expect(response).toMatchObject({ status: 500, body: { error: expect.stringContaining(stoppedAtSpawn) as string } });
+    expect(spawnPty).toHaveBeenCalledTimes(1);
+    expect(spawnPty.mock.calls[0]?.[2].env['SHELLPUPPET_HOME']).toBe(home);
   } finally { await daemon.stop(); removeTempHome(root); }
 }, 30_000);
 
