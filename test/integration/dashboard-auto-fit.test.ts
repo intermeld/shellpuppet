@@ -22,8 +22,10 @@ it('retries an initial fit lost on socket close', async (context) => {
   } });
   expect(started.status).toBe(200);
   expect((await api(daemon.port, daemon.token, '/dashboard/open', { method: 'POST', body: {} })).status).toBe(200);
+  // Windows CI has spent over 23 s reaching the DevTools endpoint alone.
+  // Start the fit retry budget after the dashboard readiness probe succeeds.
   const shot = await captureDashboard({ browser: found, viewerUrl: urls.at(-1)!, width: 1400, height: 900,
-    drive: true, probeOnly: true, timeoutMs: 30_000,
+    drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 30_000,
     beforeNavigateScript: `(() => {
       window.__droppedTakes = 0;
       const send = WebSocket.prototype.send;
@@ -49,7 +51,7 @@ it('retries an initial fit lost on socket close', async (context) => {
   const result = shot.probe as { takes: number; size: string };
   expect(result.takes, JSON.stringify(result)).toBeGreaterThanOrEqual(2);
   expect(result.size).not.toContain('following');
-}, 60_000);
+}, 150_000);
 
 it('retries the same Auto fit size after a held take is refused', async (context) => {
   const found = await findBrowser();
@@ -67,7 +69,7 @@ it('retries the same Auto fit size after a held take is refused', async (context
   const id = String(started.body['id']);
   expect((await api(daemon.port, daemon.token, '/dashboard/open', { method: 'POST', body: {} })).status).toBe(200);
   const shot = await captureDashboard({ browser: found, viewerUrl: urls.at(-1)!, width: 1400, height: 900,
-    drive: true, probeOnly: true, timeoutMs: 60_000,
+    drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 60_000,
     beforeNavigateScript: `(() => {
       window.__heldAttempts = [];
       window.__paneClients = [];
@@ -134,10 +136,10 @@ it('retries the same Auto fit size after a held take is refused', async (context
   const attempts = shot.probe as { cols: number; rows: number }[];
   expect(attempts.length, JSON.stringify(attempts)).toBeGreaterThanOrEqual(3);
   expect(attempts[2]).toEqual(attempts[1]);
-}, 120_000);
+}, 180_000);
 
 it.for(['keep', 'drop', 'dismiss', 'reload', 'pop'])(
-  'a second dashboard pane follows a human fit after %s', { timeout: 120_000 }, async (action, context) => {
+  'a second dashboard pane follows a human fit after %s', { timeout: 200_000 }, async (action, context) => {
   const found = await findBrowser();
   if (!found) { context.skip(); return; }
   const urls: string[] = [];
@@ -153,7 +155,7 @@ it.for(['keep', 'drop', 'dismiss', 'reload', 'pop'])(
   const id = String(started.body['id']);
   expect((await api(daemon.port, daemon.token, '/dashboard/open', { method: 'POST', body: {} })).status).toBe(200);
   const shot = await captureDashboard({ browser: found, viewerUrl: urls.at(-1)!, width: 1400, height: 900,
-    drive: true, probeOnly: true, timeoutMs: 80_000,
+    drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 80_000,
     probe: `(() => document.getElementById('connection')?.textContent === 'Connected' &&
       document.querySelector('.pane-size')?.textContent.includes('×') ? true : null)()`,
     interact: async ({ evaluate, send, openPage }) => {
