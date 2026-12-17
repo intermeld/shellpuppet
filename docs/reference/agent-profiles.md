@@ -204,8 +204,11 @@ The same words in any other ink are a draft. For Codex, Qoder CLI and Muse
 Code, any other words are a draft too, including words drawn in the
 placeholder's ink. Claude Code also offers a suggested next prompt in that
 same dim ink, so a Claude Code composer whose words are all dim counts as
-empty; words in typed ink are a draft. Claude Code, Qoder CLI and Muse Code read a
-draft that continues on later rows and stop at the frame. Codex 0.174.0
+empty; words in typed ink are a draft. Custom status lines do not affect Claude
+Code mail delivery, except that a status line row that copies one of Claude
+Code's own footer rows exactly may hold mail until the session reads its inbox.
+Claude Code, Qoder CLI and Muse Code read a draft that continues on later rows
+and stop at the frame. Codex 0.174.0
 draws full-width grey rules above and below its input box. For plain text,
 typing with submit checks the entire box and the cursor on its last row.
 Drafts whose first non-whitespace character is `/` use the ordinary composer

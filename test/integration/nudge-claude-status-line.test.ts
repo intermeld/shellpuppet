@@ -138,6 +138,37 @@ it.each(afterFooter)('holds a row after the built-in footer before Enter at $nam
     mailbox: true, requireDraftEnd: true })).not.toBe('ready');
 });
 
+const copiedFooterCases = builtInFooters.flatMap(footer => [false, true].map(busy => ({ footer, busy,
+  name: `${footer.name}, ${busy ? 'busy' : 'idle'}` })));
+
+it.each(copiedFooterCases)('documents the footer-copy limit before paste: $name', async ({ footer, busy }) => {
+  const f = recordedSession('claude', { cols: 112, rows: 24 });
+  f.bytes(screen(112, '', [footer.line, '  More status output'], busy));
+  await advance(f.session.snapshot());
+  const state = readiness(f.session['nudgeView']());
+  expect(state).not.toBe('ready');
+  expect(state).not.toBe('queue');
+  f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+  const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
+  expect(result.outcome).not.toBe('sent');
+  expect(f.writes).toEqual([]);
+});
+
+it.each(copiedFooterCases)('documents the footer-copy limit before Enter: $name', async ({ footer, busy }) => {
+  const f = recordedSession('claude', { cols: 112, rows: 24 });
+  f.bytes(screen(112, '', ['  Project example'], busy));
+  await advance(f.session.snapshot());
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(screen(112, batch.line, [footer.line, '  More status output'], busy));
+  };
+  f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+  const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
+  expect(result.outcome).not.toBe('sent');
+  expect(f.writes).toEqual([batch.line]);
+  expect(readiness({ ...f.session['nudgeView'](), expectedDraft: batch.line,
+    mailbox: true, requireDraftEnd: true })).not.toBe('ready');
+});
+
 it.each([80, 112, 181])('blocks a lookalike panel at %i columns', async cols => {
   const f = recordedSession('claude', { cols, rows: 24 });
   const rule = '─'.repeat(cols);
