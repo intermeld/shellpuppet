@@ -502,7 +502,9 @@ async function waitForHeldDaemon(options: ClientOptions, home: string, deadline:
   while (Date.now() < deadline) {
     const hold = readRestartHold(home, options.logger ?? NULL_LOGGER);
     if (hold === null) return null;
-    const existing = await discoverDaemon(options, deadline);
+    // The coordinator owns the transition. A failed health check can mean
+    // the old listener closed or the replacement is still starting.
+    const existing = await discover(options, deadline, false);
     const currentHold = readRestartHold(home, options.logger ?? NULL_LOGGER);
     if (currentHold === null) return null;
     if (existing !== null && !replacingDaemon(currentHold, existing)) return existing;
@@ -565,7 +567,11 @@ function versionWarnings(daemonVersion: string): string[] {
  * `DaemonNotAnsweringError`. Its record stays, so no second daemon starts
  * beside it.
  */
-export async function discoverDaemon(options: ClientOptions = {}, deadline?: number): Promise<DaemonConnection | null> {
+export function discoverDaemon(options: ClientOptions = {}, deadline?: number): Promise<DaemonConnection | null> {
+  return discover(options, deadline, true);
+}
+
+async function discover(options: ClientOptions, deadline: number | undefined, recoverStale: boolean): Promise<DaemonConnection | null> {
   const home = options.home ?? shellpuppetHome();
   const state = readDaemonState(home);
   if (state === null) return null;
@@ -584,6 +590,7 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
   const firstHealthTimeout = remaining();
   let alive = firstHealthTimeout > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, firstHealthTimeout)) : null;
   if (alive === null) {
+    if (!recoverStale) return null;
     if (await clearedAsGone()) return null;
     for (const timeoutMs of PATIENT_HEALTH_TIMEOUTS_MS) {
       const left = remaining();

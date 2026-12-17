@@ -585,7 +585,7 @@ describe('planned daemon restart hold', () => {
     fs.writeFileSync(daemonStatePath(value), JSON.stringify({ port: oldAddress.port, token: 'old-token',
       pid: process.pid, version: '0.0.0-old', startedAt, instanceId: 'old-instance' }));
     let replacement: http.Server | undefined;
-    let replacementPort = -1;
+    const info = vi.fn();
     try {
       const coordinator = withDaemonStartLock({ home: value }, async () => {
         writeRestartHold(value, 30, { instanceId: 'old-instance', pid: process.pid,
@@ -593,10 +593,12 @@ describe('planned daemon restart hold', () => {
         const shutdown = fetch(`http://127.0.0.1:${String(oldAddress.port)}/daemon/shutdown`, { method: 'POST' });
         await stopping;
         await new Promise((resolve) => setTimeout(resolve, 5_500));
-        fs.unlinkSync(daemonStatePath(value));
         await new Promise<void>((resolve) => oldServer.close(() => resolve()));
         await shutdown;
         await new Promise((resolve) => setTimeout(resolve, 5_500));
+        // An older daemon can close its listener before withdrawing its record.
+        // The waiting client leaves that record for the restart coordinator.
+        const outgoingId = readDaemonState(value)?.instanceId;
         replacement = http.createServer((request, response) => {
           if (request.url === '/health') {
             response.writeHead(200, { 'content-type': 'application/json' });
@@ -606,15 +608,17 @@ describe('planned daemon restart hold', () => {
         await new Promise<void>((resolve) => replacement?.listen(0, '127.0.0.1', resolve));
         const address = replacement.address();
         if (address === null || typeof address === 'string') throw new Error('missing replacement port');
-        replacementPort = address.port;
         fs.writeFileSync(daemonStatePath(value), JSON.stringify({ port: address.port, token: 'new-token',
           pid: process.pid + 1, version: '0.0.0-new', startedAt: new Date().toISOString(), instanceId: 'new-instance' }));
+        return { port: address.port, outgoingId };
       });
-      await stopping;
-      const connection = await ensureDaemon({ home: value, daemonEntry: markerEntry });
-      await coordinator;
-      expect(connection.port).toBe(replacementPort);
+      const peer = stopping.then(() => ensureDaemon({ home: value, daemonEntry: markerEntry,
+        logger: { debug: () => undefined, info, warn: () => undefined, error: () => undefined } }));
+      const [handoff, connection] = await Promise.all([coordinator, peer]);
+      expect(connection.port).toBe(handoff.port);
       expect(connection.pid).toBe(process.pid + 1);
+      expect(handoff.outgoingId).toBe('old-instance');
+      expect(info).not.toHaveBeenCalledWith('clearing stale daemon.json', expect.anything());
     } finally {
       await new Promise<void>((resolve) => oldServer.close(() => resolve()));
       if (replacement !== undefined) await new Promise<void>((resolve) => replacement?.close(() => resolve()));

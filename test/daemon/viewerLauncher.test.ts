@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   defaultBrowserCommand,
+  detectBrowser,
   findBrowser,
   launchDashboard,
   launchViewer,
@@ -55,6 +56,28 @@ describe('findBrowser', () => {
     // different browser would launch something they did not choose, into a
     // profile they did not choose, and look like the override had worked.
     expect(await findBrowser(path.join(tempDir, 'not-here.exe'))).toBeNull();
+  });
+
+  it('uses the configured browser if its access check stalls and skips stalled automatic candidates', async () => {
+    const configured = path.join(tempDir, 'configured-browser.exe');
+    const other = path.join(tempDir, 'other-browser.exe');
+    const access = vi.spyOn(fs.promises, 'access');
+    access.mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockResolvedValueOnce(undefined);
+    vi.useFakeTimers();
+    try {
+      const explicit = findBrowser(configured);
+      await vi.runAllTimersAsync();
+      expect(await explicit).toBe(configured);
+
+      const automatic = detectBrowser({ wellKnown: [configured, other], lookupModule: '', lookupTimeoutMs: 0, extra: [] });
+      await vi.runAllTimersAsync();
+      expect(await automatic).toBe(other);
+    } finally {
+      vi.useRealTimers();
+      access.mockRestore();
+    }
   });
 
   it('resolves to null or a path that really exists, never a guess', { timeout: 30_000 }, async () => {

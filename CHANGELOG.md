@@ -16,6 +16,8 @@ version may change behaviour, and every such change is listed here.
 - On Windows, `--enter` waits for PowerShell to finish redrawing the command when its caret briefly returns to the prompt. If the shared process-name reader is slow, ShellPuppet leaves time for a fallback lookup. It sends Enter after the exact command is visible, the caret reaches its end and a fresh check confirms PowerShell owns the console.
 - ShellPuppet can recover mailbox message ids after both sequence copies are lost, even while the daemon is writing its own audit entries.
 - Claude Code mailbox nudges recognise the live input box with or without a custom status line, including extra rows and text after a percentage. (Fixes #472)
+- A slow filesystem check no longer rules out an explicitly configured browser. ShellPuppet tries the configured binary if the check times out.
+- Clients waiting for a planned daemon restart keep polling for the replacement while the old listener closes. They leave discovery cleanup to the restart coordinator.
 - Startup readiness waits for queued terminal output before reporting a ready session. A question painted during viewer opening or after readiness was reported clears the ready result until the condition holds again, including when a timed menu becomes answerable without another scan.
 - A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background. After a quick daemon restart, a recent leftover profile is removed once its ten-minute guard expires.
 - Captures on Windows give the browser up to ten seconds to report its exit, reducing screenshot failures on busy machines.

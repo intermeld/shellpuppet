@@ -128,6 +128,10 @@ The other waits for a healthy daemon rather than starting another wrapper. The r
 > daemon can report a discovery cleanup refusal to its client. Otherwise the
 > health poll runs to its existing deadline.
 
+While a restart hold is active, waiting clients poll health for the replacement.
+The coordinator retains responsibility for discovery cleanup as the old listener
+closes and the replacement publishes its record.
+
 Windows timeout messages name the client's last observable stage: its home
 permission check, waiting to spawn, or waiting for health. The daemon logs
 completion of its independent home permission check in `daemon.log`.
@@ -2303,7 +2307,9 @@ setting, never their values. Free-form client starts retain their usual environm
   stops that process so detection can continue at its deadline even during startup or
   teardown. A lookup that times
   out, crashes or prints something other than a JSON list is logged once. The daemon
-  answers `/health` and every request while detection runs.
+  answers `/health` and every request while detection runs. If a file access check
+  times out for a specifically configured browser, ShellPuppet tries that binary
+  and lets the launch report any failure.
 - **The browsers ShellPuppet starts are asked to stay quiet.** The isolated viewer window
   and the screenshot browser are both started with switches documented in Chromium's
   source that ask the browser to make no network requests of its own: background
