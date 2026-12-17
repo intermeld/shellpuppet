@@ -518,12 +518,16 @@ message whom, and a clock.
   number, and repairs the other copy. A send returns HTTP 500 if home
   verification fails, HTTP 409 if the daemon has lost ownership, and HTTP
   503 with a repair step if the counter files cannot be read or written.
-- With both copies missing or invalid, the daemon reads the plain audit files
-  once. Rotation names determine the order. Named archives, including dated
-  rotations, come first in filename order, followed by `audit.log.N` rotations
+- With both copies missing or invalid, the daemon scans the plain audit files
+  for issuance rows. Rotation names determine the order. Named archives,
+  including dated rotations, come first in filename order, followed by `audit.log.N` rotations
   from the highest number to `audit.log.1`, then the active `audit.log`.
   Within each file the daemon follows append order, even if the clock changes.
   It resumes after the last issued id and counts each decrease as one wrap.
+  Audit entries are appended synchronously during recovery. If the daemon
+  appends to the active file while scanning it, recovery verifies that the
+  opening bytes and only those appends are present in order. A concurrent
+  external change still makes recovery refuse before repairing either copy.
 - Peer sends and accepted parent notices record issuance. Older actionless
   issuance records can supply `messageId` or `messageIds`. Reads, nudges
   and withdrawals are references and leave the recovered position unchanged.

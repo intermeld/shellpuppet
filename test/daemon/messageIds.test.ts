@@ -68,6 +68,26 @@ it('shares a single recovery between the first sends and refuses synchronous all
   } finally { scans.mockRestore(); await ids.close(); }
 });
 
+it('refuses a send if audit verification overruns its deadline before the timer can run', async () => {
+  write('audit.log', '{"action":"msg-send","meta":{"messageId":"m27"}}\n');
+  const ids = allocator();
+  let time = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => time);
+  const scan = audit.scanIdAudit;
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+    const result = await scan(...args);
+    time = 2_001;
+    return result;
+  });
+  const send = vi.fn(() => ids.next(held));
+  try {
+    await expect(ids.admit(send)).rejects.toThrow(/recovery is pending/i);
+    expect(send).not.toHaveBeenCalled();
+    await ids.admit(send);
+    expect(send).toHaveReturnedWith('m28');
+  } finally { clock.mockRestore(); scans.mockRestore(); await ids.close(); }
+});
+
 it('treats an unreadable home directory as a verification failure when reserving an id', async () => {
   const permissions = new ConfigPermissions(home);
   try {

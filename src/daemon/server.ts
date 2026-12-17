@@ -88,7 +88,7 @@ import {
   tokensEqual,
   viewerCookie,
 } from './auth.js';
-import { createAuditor, NULL_AUDITOR } from './audit.js';
+import { AuditHistory, createAuditor, NULL_AUDITOR } from './audit.js';
 import { findBrowser, launchDashboard, launchViewer } from './viewerLauncher.js';
 import type { ViewerLaunchResult } from './viewerLauncher.js';
 import {
@@ -847,6 +847,7 @@ export class Daemon {
   private shutdownRecords?: Promise<void>;
 
   private readonly audit: Auditor;
+  private readonly auditHistory: AuditHistory;
   private appendNoticeAudit?: Auditor['record'];
   private defaultParentAudit?: Auditor['record'];
   private readonly callerContext = new AsyncLocalStorage<string | undefined>();
@@ -903,6 +904,7 @@ export class Daemon {
       startedWrapped: options.startedWrapped ?? startedWrapped };
     this.logger = options.logger;
     const auditor = options.audit ?? NULL_AUDITOR;
+    this.auditHistory = auditor.history ?? new AuditHistory();
     this.appendNoticeAudit = (auditor.recordRequired ?? auditor.record).bind(auditor);
     this.audit = {
       captureContent: auditor.captureContent,
@@ -1177,7 +1179,7 @@ export class Daemon {
       messaging: this.options.messaging ?? candidate.config.messaging,
       launcher: candidate.config.launcher ?? this.launchProfiles } };
     this.defaultViewerMode = standalone ? DEFAULT_VIEWER_LAUNCH_MODE : 'no-window';
-    const append = this.audit.recordRequired ?? createAuditor(home).recordRequired!;
+    const append = this.audit.recordRequired ?? createAuditor(home, {}, this.logger, this.auditHistory).recordRequired!;
     if (!this.options.audit) {
       this.appendNoticeAudit = append;
       this.defaultParentAudit = append;
@@ -1223,7 +1225,9 @@ export class Daemon {
     this.notices.configure(reload.state.config.supervision?.reminderMinutes ?? 15);
     this.configWatcher = new ConfigWatcher({
       watch: notify => fs.watch(home, { persistent: false }, (_event, name) => notify(name)),
-      read: () => permissions.read(), receive: candidate => readingContext.run(this.readings, () => reload.reconcile(candidate)), fail: reason => { if (ownsHome()) reload.reject(reason); },
+      read: () => permissions.read(),
+      receive: candidate => readingContext.run(this.readings, () => reload.reconcile(candidate)),
+      fail: reason => { if (ownsHome()) reload.reject(reason); },
       health: state => {
         if (state === 'polling' && reload.status.watcher !== state) this.logger.warn('Config watcher unavailable, polling config.json.');
         reload.status.watcher = state;
@@ -1356,8 +1360,11 @@ export class Daemon {
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
       }
-      messageIds = new MessageIds(permissions, () => this.requireHomeOwner(), this.logger,
-        { ...boot, usedHomeAtStart: this.sessionIds.usedHomeAtStart }, this.options.messageIdLimit);
+      messageIds = new MessageIds(permissions, () => {
+        if (this.stopping) throw new HomeOwnershipError('The daemon is stopping. Reconnect and retry the send.');
+        this.requireHomeOwner();
+      }, this.logger,
+        { ...boot, usedHomeAtStart: this.sessionIds.usedHomeAtStart }, this.options.messageIdLimit, this.auditHistory);
       try {
         const rows: unknown = JSON.parse(readHomeRecord(permissions, 'launcher-claims.json'));
         if (!Array.isArray(rows)) throw new Error('Expected saved launcher claims to be an array.');

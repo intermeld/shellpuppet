@@ -21,17 +21,13 @@ function highestSessionNumber(row: Record<string, unknown>): number {
 export type AuditRowVisitor = (row: Record<string, unknown>) => void;
 
 /** Reduce session ids locally or visit each row for message recovery across
- * files. The caller owns the verified descriptor. */
-export async function scanIdAudit(fd: number, visit: 'session' | AuditRowVisitor) {
+ * files. The caller owns the verified descriptor and checks for changes after
+ * reading up to the file's opening size. */
+export async function scanIdAudit(fd: number, visit: 'session' | AuditRowVisitor, size?: bigint,
+  observe?: (bytes: Buffer) => void) {
   const result = { highest: 0, skippedLines: 0, peakLineBytes: 0 };
-  const header = Buffer.alloc(6);
-  const length = fs.readSync(fd, header, 0, header.length, 0);
-  const magic = header.toString('hex', 0, length);
-  // A compressed archive may have been renamed without its usual suffix.
-  if (!length || ['1f8b', '1f9d', '425a68', 'fd377a585a00', '504b0304', '504b0506', '504b0708',
-    '28b52ffd', '04224d18', '377abcaf271c'].some(prefix => magic.startsWith(prefix))) return result;
-
   const chunk = Buffer.allocUnsafe(64 * 1024);
+  const chunkLength = BigInt(chunk.length);
   const line = Buffer.allocUnsafe(maxLineBytes);
   let used = 0;
   let discarding = false;
@@ -47,10 +43,25 @@ export async function scanIdAudit(fd: number, visit: 'session' | AuditRowVisitor
     used = 0;
     discarding = false;
   };
-  for (;;) {
-    const { bytesRead } = await read(fd, chunk, 0, chunk.length, null);
+  let remaining = size;
+  let offset = 0n;
+  let compressed: boolean | undefined;
+  while (remaining !== 0n) {
+    const length = remaining !== undefined && remaining < chunkLength ? Number(remaining) : chunk.length;
+    const { bytesRead } = await read(fd, chunk, 0, length, offset);
     if (!bytesRead) break;
+    offset += BigInt(bytesRead);
+    if (remaining !== undefined) remaining -= BigInt(bytesRead);
     const data = chunk.subarray(0, bytesRead);
+    observe?.(data);
+    if (compressed === undefined) {
+      // A compressed archive may have been renamed without its usual suffix.
+      const magic = data.toString('hex', 0, 6);
+      compressed = ['1f8b', '1f9d', '425a68', 'fd377a585a00', '504b0304', '504b0506', '504b0708',
+        '28b52ffd', '04224d18', '377abcaf271c'].some(prefix => magic.startsWith(prefix));
+      if (compressed && !observe) return result;
+    }
+    if (compressed) continue;
     let start = 0;
     while (start < data.length) {
       const newline = data.indexOf(0x0a, start);
