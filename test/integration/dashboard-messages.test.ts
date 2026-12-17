@@ -429,8 +429,9 @@ describe('dashboard message presentation', () => {
     const hostile = '<img src=x onerror="window.__messageRan=1"><script>window.__messageRan=2</script>\u001b[31m https://example.invalid/path';
     const sent = daemon.mailbox.send('s1', 'beta', hostile);
     daemon.mailbox.markNudged([sent.id]);
+    const timeoutMs = 60_000;
     const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
-      drive: true, timeoutMs: 60_000,
+      drive: true, probeOnly: true, timeoutMs,
       probe: `(() => {
         const entry = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
         const feed = entry?.socket;
@@ -456,16 +457,25 @@ describe('dashboard message presentation', () => {
         const html = detail.querySelector('img,script,a')?.tagName || null;
         const ran = window.__messageRan || 0;
         const selector = document.getElementById('messages-filter');
-        if (!selector) return null;
+        if (!selector?.querySelector('option[value="group:team"]')) return null;
         const filter = selector.value;
+        const count = document.querySelectorAll('#messages-list button').length;
         selector.value = 'group:team';
         selector.dispatchEvent(new Event('change'));
-        return JSON.stringify({ filter, groupCount: document.querySelectorAll('#messages-list button').length,
-          count: document.querySelectorAll('#messages-list button').length,
-          text, html, ran });
+        window.__observedMessages = { filter, groupCount: document.querySelectorAll('#messages-list button').length,
+          count, text, html, ran };
+        return true;
       })()`,
+      interact: async ({ evaluate }) => {
+        const observed = await evaluate('window.__observedMessages');
+        daemon.mailbox.inbox('s2');
+        await eventually(async () => await evaluate(
+          'document.querySelector(\'[data-session="s2"] .pane-message-count\')?.hidden === true',
+        ) === true, timeoutMs, 100, 'the unread badge to clear in the open dashboard');
+        return observed;
+      },
     });
-    const observed = JSON.parse(String(shot.probe)) as { filter: string; groupCount: number; count: number; text: string; html: string | null; ran: number };
+    const observed = shot.probe as { filter: string; groupCount: number; count: number; text: string; html: string | null; ran: number };
     expect(observed.filter).toBe('session:s2');
     expect(observed.groupCount).toBe(1);
     expect(observed.count).toBe(1);
@@ -474,24 +484,6 @@ describe('dashboard message presentation', () => {
     expect(observed.text).toContain('https://example.invalid/path');
     expect(observed.html).toBeNull();
     expect(observed.ran).toBe(0);
-    daemon.mailbox.inbox('s2');
-    const cleared = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
-      drive: true, timeoutMs: 60_000,
-      probe: `(() => {
-        const entry = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
-        if (!entry || !entry.windowState) return null;
-        if (!window.__injectedPeers) {
-          window.__injectedPeers = true;
-          window.__dashboardDiagnostics.snapshot(entry.socket, [
-            { id: 's1', label: 'alpha', cols: 80, rows: 24 },
-            { id: 's2', label: 'beta', cols: 80, rows: 24 }
-          ]);
-        }
-        const badge = document.querySelector('[data-session="s2"] .pane-message-count');
-        return badge && badge.hidden || null;
-      })()`,
-    });
-    expect(cleared.probe).toBe(true);
   }, 90_000);
 
   it('shows the empty state when messaging is on', async (context) => {
