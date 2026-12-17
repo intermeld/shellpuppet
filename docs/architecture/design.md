@@ -584,6 +584,9 @@ message whom, and a clock.
   `nudge-unconfirmed` once per attempt. An idle Claude Code attempt sends
   one Enter and waits for the recipient's inbox read. Busy Claude Code
   delivery uses the queue checks below.
+  For idle Hermes, retrying Enter requires the exact draft and a paint in the
+  editor after the first key. The previous frame and transcript updates leave
+  the delivery pending.
   A batch containing a notice rechecks its selected notices in the input queue
   before typing and before each submit key. A stale batch is cancelled. The
   daemon keeps checking a partial echo on later scans. It clears its exact

@@ -1297,10 +1297,11 @@ export class Session implements WaitTarget {
       this.outputVersion++;
       const mail = this.unconfirmedNudge ?? this.expiredMail;
       const busyEnter = mail?.lastKey?.busyEnter;
+      const nudge = this.agentModule?.nudge;
       // An idle editor can repaint just once in response to a dropped Enter.
       // Stamp incoming rows now so the settled read can compare them with that key.
       const trackPaint = busyEnter ? performance.now() > busyEnter.settleUntil
-        : mail?.queued === false && this.agentModule?.nudge?.idleMailEditor !== undefined;
+        : mail?.queued === false && (nudge?.idleMailEditor !== undefined || nudge?.idleMailRetryRows !== undefined);
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
       if (this.agentModule?.stalls !== undefined) {
@@ -2660,7 +2661,9 @@ export class Session implements WaitTarget {
     }
     attempt.report?.(attempt.lastKey.retried ? 'nudge-retried' : 'nudge-submitted', attempt.queued);
     onWrite?.();
-    let exact = before.exact;
+    const needsFreshEditor = idleTurn !== undefined ||
+      (!attempt.queued && this.agentModule?.nudge?.idleMailRetryRows !== undefined);
+    let exact = before.exact && !needsFreshEditor;
     let observed = output;
     while (performance.now() < confirmUntil) {
       if (await this.flushOutputBefore(confirmUntil) !== this.outputVersion) return 'wait';
@@ -2670,7 +2673,7 @@ export class Session implements WaitTarget {
       if (this.mailDraftCleared(attempt, after)) return 'sent';
       if (attempt.lastKey.receiptBefore === undefined && this.outputVersion !== output && after.safe && !after.ownDraft &&
         (after.turnStarted || (attempt.queued && !before.acknowledged && after.acknowledged))) return 'sent';
-      exact = after.exact && (!idleTurn || after.freshEditor);
+      exact = after.exact && (!needsFreshEditor || after.freshEditor);
       observed = this.outputVersion;
       const remaining = confirmUntil - performance.now();
       if (remaining <= 0) break;
@@ -2716,10 +2719,11 @@ export class Session implements WaitTarget {
       this.typedDraftVisible(attempt.line, attempt.placeholdersBefore, false) === true);
     const acknowledged = safe && (module.confirmQueued?.(view) === true || (attempt.queued && prior !== undefined &&
       transcript?.atEditor === true && transcript.markers > prior.transcript.markers && transcript.matching > prior.transcript.matching));
-    const editor = transcript?.editorRows ?? idleEditor;
+    const idleRetryRows = !attempt.queued ? module.idleMailRetryRows : undefined;
+    const editor = transcript?.editorRows ?? idleEditor ?? idleRetryRows?.(view);
     const freshEditor = lastKey !== undefined && editor !== undefined &&
       this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output);
-    const retryReady = !lastKey?.idleTurn &&
+    const retryReady = !lastKey?.idleTurn && (!lastKey || !idleRetryRows || freshEditor) &&
       (!prior || (freshEditor && transcript?.matching === 0 && transcript.markers <= prior.transcript.markers));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // Some agents acknowledge idle Enter by starting a turn. A module that

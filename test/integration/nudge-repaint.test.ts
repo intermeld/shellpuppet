@@ -101,6 +101,50 @@ it('confirms a visibly cleared Hermes draft once during the Tab grace', async ()
   expect(f.session.hasUnconfirmedMail).toBe(false);
 });
 
+it('waits for the idle Hermes editor to repaint before retrying Enter', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + data);
+  };
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  await advance(mail.tick(), 900);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([]);
+
+  // A cursor restore and transcript paint can arrive ahead of the editor.
+  f.bytes('\x1b7\x1b[32;1HUnrelated output\x1b8');
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+
+  f.paint('hermes/welcome');
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+});
+
+it('retries Enter when the idle Hermes editor paints the exact draft again', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  const repaintDraft = () => f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  f.observed.write = data => {
+    if (data === batch.line) repaintDraft();
+  };
+  await advance(f.deliver(), 900);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  repaintDraft();
+  f.observed.write = data => {
+    if (data === '\r') f.paint('hermes/welcome');
+  };
+  expect(await advance(f.deliver(), 600)).toMatchObject({ outcome: 'sent', ids: batch.ids });
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+});
+
 it('holds a silent idle Claude paste until the body paints at the caret', async () => {
   const f = recordedSession('claude');
   await f.prepare();

@@ -778,8 +778,10 @@ later nudge names only new mail, even during the same turn.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
-submit that same line until a person edits it. If the composer only redraws
-empty and the agent gives no sign of submission, the mail stays waiting.
+submit that same line until a person edits it. At an idle Hermes composer,
+the exact draft must repaint after Enter before the daemon can retry.
+If the composer only redraws empty and the agent gives no sign of submission,
+the mail stays waiting.
 For an agent with an identifiable queue entry, the daemon keeps watching for
 the submitted line. A later scan can confirm it without typing it again.
 For other agents the next scan that finds the composer available can retry.

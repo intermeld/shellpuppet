@@ -149,7 +149,8 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
   const line = buildNudge([{ id: meta.messageIds[0]!, from: { name: 'sender', id: String(sender.body['id']) } }]);
   const keys = { idle: '\r', busy: '\t', finishing: '\t\r' };
   const expected = line + keys[state];
-  await eventually(() => existsSync(input) && readFileSync(input, 'utf8') === expected);
+  // The fixture records each key before painting the frame that confirms it.
+  expect(readFileSync(input, 'utf8')).toBe(expected);
   const typed = await session.writeWithResult('sample\r');
   expect(typed.submitted).toBe(state !== 'busy');
   expect(typed.submitRetried).toBe(false);

@@ -223,6 +223,8 @@ export interface AgentModule {
     requireIdleMailEcho?: boolean | 'at-caret';
     /** Editor rows and preceding prompt for observing an idle mailbox Enter until the recipient reads. */
     idleMailEditor?(view: NudgeView): { first: number; bottom: number; prompt?: string } | undefined;
+    /** Require a fresh paint inside these editor rows before retrying an idle mailbox Enter. */
+    idleMailRetryRows?(this: void, view: NudgeView): { first: number; bottom: number } | undefined;
     /** Queue by Enter on an exact busy editor and compare its transcript receipts across the key. */
     queueTranscript?(view: NudgeView, line: string): QueueTranscript;
     queueKey?: string;

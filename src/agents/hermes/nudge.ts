@@ -8,6 +8,11 @@ import { stringWidth } from '../../core/stringWidth.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
 
+export function idleMailRetryRows(view: NudgeView) {
+  const frame = view.styled && composer(view.styled);
+  return frame?.idle ? frame : undefined;
+}
+
 export function confirmQueued(view: NudgeView): boolean {
   const frame = view.styled && composer(view.styled);
   return frame?.busy === true && view.rows[frame.first] === busyHint &&
