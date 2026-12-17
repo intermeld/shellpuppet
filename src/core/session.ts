@@ -1427,6 +1427,8 @@ export class Session implements WaitTarget {
     return this.renderer.rows;
   }
   get ready(): boolean {
+    // With no readiness condition, the session is ready by convention at spawn.
+    if (this.startupReadiness === undefined) return true;
     if (!this.readyFlag) return false;
     // A completed repaint can introduce a question after readiness latched.
     // A pending detector can become answerable on the same screen without an
