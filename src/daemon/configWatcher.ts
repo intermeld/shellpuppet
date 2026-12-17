@@ -49,12 +49,17 @@ function namesDirectory(spelling: string, expected: fs.BigIntStats): boolean {
   } catch { return false; }
 }
 
-/** Verify each ACL reply after its one-shot reader exits successfully. */
+/** Keep startup verification one-shot and reuse a bounded, validated ACL reader for rereads. */
 export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
   private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
-  private readonly activeChecks = new Set<ConfigPermissions>();
+  private aclReader?: ChildProcessWithoutNullStreams;
+  private aclOutput = '';
+  private aclSequence = 0;
+  private readonly aclReplies = new Map<string, {
+    resolve(value: string): void; reject(error: HomeIdentityError): void; timer: NodeJS.Timeout;
+  }>();
 
   constructor(private readonly home: string) {}
 
@@ -215,27 +220,95 @@ if ($null -ne $line) {
     });
   }
 
-  private async check(includeFile: boolean): Promise<void> {
-    // Keep the process, timer and reply callback local to this request. Concurrent
-    // reads must never take over one another's response or timeout.
-    const request = new ConfigPermissions(this.home);
-    request.secured = this.secured;
-    this.activeChecks.add(request);
-    try {
-      const child = request.startReader(this.verifiedHome());
-      const reply = request.waitForReply(10_000, 'PowerShell config ACL check');
-      try { child.stdin.end(includeFile ? '1\n' : '0\n'); }
-      catch { request.close(); }
-      if (await reply !== '1') throw new Error(permissionProblem);
-    } finally {
-      request.close();
-      this.activeChecks.delete(request);
+  private startAclReader(directory: string): ChildProcessWithoutNullStreams {
+    if (this.aclReader) return this.aclReader;
+    // A request id prevents a late or overlapping reply from satisfying another read.
+    const script = `
+while ($null -ne ($line = [Console]::ReadLine())) {
+  if ($line -notmatch '^([0-9]+)[|]([01])$') { exit 2 }
+  $requestId = $Matches[1]
+  try { $ok = Test-ConfigPermissions ($Matches[2] -eq '1') } catch { $ok = $false }
+  [Console]::WriteLine($requestId + '|' + [int]$ok)
+  [Console]::Out.Flush()
+}`;
+    const child = this.aclReader = spawn(powershell(), argsFor(script),
+      { windowsHide: true, env: aclEnv(directory), stdio: 'pipe' });
+    child.stderr.resume();
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (this.aclReader !== child) return;
+      this.aclOutput += chunk;
+      if (this.aclOutput.length > 16_384) {
+        this.stopAclReader(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+        return;
+      }
+      const lines = this.aclOutput.split('\n');
+      this.aclOutput = lines.pop()!;
+      const completed: { id: string; result: string }[] = [];
+      const seen = new Set<string>();
+      for (const raw of lines) {
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        const match = /^([0-9]+)\|([01])$/.exec(line);
+        if (!match || !this.aclReplies.has(match[1]!) || seen.has(match[1]!)) {
+          this.stopAclReader(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+          return;
+        }
+        seen.add(match[1]!);
+        completed.push({ id: match[1]!, result: match[2]! });
+      }
+      for (const { id, result } of completed) {
+        const pending = this.aclReplies.get(id)!;
+        this.aclReplies.delete(id);
+        clearTimeout(pending.timer);
+        pending.resolve(result);
+      }
+    });
+    child.on('error', error => {
+      if (this.aclReader !== child) return;
+      const code = (error as NodeJS.ErrnoException).code;
+      this.stopAclReader(windowsHomeFailure('PowerShell reader',
+        code && /^[A-Z0-9_]+$/.test(code) ? `could not start (${code})` : 'could not start'));
+    });
+    child.stdin.on('error', () => {
+      if (this.aclReader === child) this.stopAclReader(windowsHomeFailure('PowerShell reader', 'input stream failed'));
+    });
+    child.once('close', (code, signal) => {
+      if (this.aclReader !== child) return;
+      const cause = signal ? 'terminated by signal'
+        : `exited with code ${Number.isInteger(code) ? code : 'unknown'}`;
+      this.stopAclReader(windowsHomeFailure('PowerShell reader', cause));
+    });
+    return child;
+  }
+
+  private stopAclReader(failure: HomeIdentityError): void {
+    const child = this.aclReader;
+    this.aclReader = undefined;
+    this.aclOutput = '';
+    for (const pending of this.aclReplies.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(failure);
     }
+    this.aclReplies.clear();
+    child?.stdin.end();
+    child?.kill();
+  }
+
+  private async check(includeFile: boolean): Promise<void> {
+    const child = this.startAclReader(this.verifiedHome());
+    const id = String(++this.aclSequence);
+    const reply = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => this.stopAclReader(windowsHomeFailure('PowerShell config ACL check',
+        'timed out after 10 seconds')), 10_000).unref();
+      this.aclReplies.set(id, { resolve, reject, timer });
+    });
+    try { child.stdin.write(`${id}|${includeFile ? '1' : '0'}\n`); }
+    catch { this.stopAclReader(windowsHomeFailure('PowerShell reader', 'input stream failed')); }
+    if (await reply !== '1') throw new Error(permissionProblem);
   }
 
   close(failure?: HomeIdentityError): void {
-    for (const request of this.activeChecks) request.close(failure);
-    this.activeChecks.clear();
+    this.stopAclReader(failure ?? windowsHomeFailure('PowerShell reader', 'reader closed before replying'));
     const child = this.child;
     this.child = undefined;
     this.reply?.(undefined, failure);

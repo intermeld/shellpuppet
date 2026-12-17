@@ -73,7 +73,7 @@ it.each(['win32', 'linux'])('checks platform variable names and reports their li
 });
 
 it('accepts one whole revision, preserves rejected and pending state, and redacts diagnostics', async () => {
-  // Windows ACL rereads now wait for a fresh PowerShell reader to exit cleanly.
+  // Windows ACL rereads use the bounded PowerShell reader.
   const home = makeTempHome();
   const file = join(home, 'config.json');
   const log = join(home, 'daemon.log');
