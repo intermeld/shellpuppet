@@ -1,11 +1,26 @@
+import { execFile, fork, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { codex } from '../../src/agents/codex/index.js';
-import { queriedProcessImage, type powerShellInputOwner } from '../../src/core/powerShellInputOwner.js';
+import { powerShellInputOwner, queriedProcessImage } from '../../src/core/powerShellInputOwner.js';
 import { acquireProcessNameReader } from '../../src/core/windowsProcessName.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  return {
+    ...actual,
+    fork: vi.fn(actual.fork),
+    execFile: Object.assign(actual.execFile.bind(undefined), {
+      [promisify.custom]: vi.fn(promisify(actual.execFile)),
+    }),
+  };
+});
 
 const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
@@ -61,6 +76,8 @@ function terminal(agent: string | undefined, rows = 24, command = 'pwsh', platfo
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(fork).mockReset();
+  vi.mocked(promisify(execFile)).mockReset();
   for (const session of sessions.splice(0)) await session['renderer'].dispose();
 });
 
@@ -401,6 +418,68 @@ it.each([
     writes: [body, '\r'], bytes: body.length + 1, outcome: { outcome: 'submitted' },
   });
   expect(f.owner).toHaveBeenCalledTimes(2);
+}, 10_000);
+
+it('submits the recorded complete PowerShell repaint with a slow process-name reader', async () => {
+  const f = terminal('codex');
+  const prompt = 'PS D:\\a\\shellpuppet\\shellpuppet> ';
+  const body = "Write-Output 'short'";
+  const root = 9320;
+  const shellPid = 8036;
+  const probes: string[] = [];
+  const consoleSnapshot = vi.mocked(fork).mockImplementation(() => {
+    probes.push('console snapshot');
+    const child = new EventEmitter() as ChildProcess;
+    queueMicrotask(() => child.emit('message', { consoleProcessList: [root, shellPid] }));
+    return child;
+  });
+  const slowReader = vi.fn(async (_pid: number, deadline: number) => {
+    probes.push('shared reader');
+    while (performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, Math.ceil(deadline - performance.now())));
+    }
+    return undefined;
+  });
+  vi.mocked(promisify(execFile)).mockImplementation(file => {
+    probes.push('one-shot image lookup');
+    const stdout = basename(file) === 'qprocess.exe' ? `SESSIONNAME ID PID IMAGE\nconsole 1 ${shellPid} pwsh.exe` : 'pwsh';
+    return Object.assign(Promise.resolve({ stdout, stderr: '' }), { child: new EventEmitter() as ChildProcess });
+  });
+  f.owner.mockImplementation((_pid, shell, wrapped, deadline, signal, knownShell, beforeSnapshot) =>
+    powerShellInputOwner(root, shell, wrapped, deadline, signal, knownShell, beforeSnapshot, slowReader));
+
+  // Windows Node 22 CI. The 605 ms frame hides the caret. The 637 ms frame
+  // addresses the delimiter and paints the complete body in the same chunk.
+  await f.paint('\x1b[?25l\x1b[2J\x1b[m\x1b[H\x1b]0;Administrator: C:\\Windows\\system32\\cmd.exe\x07\x1b[?25h');
+  await f.paint(prompt);
+  const frames = ['\x1b[?25l', "\x1b[1;32H> \x1b[93mWrite-Output \x1b[36m'short'\x1b[?25h"];
+  vi.spyOn(f.pty, 'write').mockImplementation(data => {
+    f.writes.push(data);
+    if (data === body) f.output(frames[0]!);
+    if (data === '\r') probes.push('Enter');
+  });
+  const renderer = f.session['renderer'];
+  const track = renderer.trackInputEcho.bind(renderer);
+  const states: Array<{ state: string; x: number; y: number }> = [];
+  vi.spyOn(renderer, 'trackInputEcho').mockImplementation((...args) => {
+    const echo = track(...args)!;
+    return { prompt: echo.prompt, read: () => {
+      const state = echo.read();
+      states.push({ state, ...renderer.cursor });
+      const next = frames[states.length];
+      if (next !== undefined) f.output(next);
+      return state;
+    } };
+  });
+
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(states).toEqual([{ state: 'partial', x: 33, y: 0 }, { state: 'complete', x: 53, y: 0 }]);
+  expect(renderer.plainViewport()[0]).toBe(prompt + body);
+  expect({ probes, writes: f.writes, bytes: result.inputBytes, outcome: submitOutcome(result, true) }).toEqual({
+    probes: ['console snapshot', 'shared reader', 'one-shot image lookup', 'console snapshot', 'Enter'],
+    writes: [body, '\r'], bytes: body.length + 1, outcome: { outcome: 'submitted' },
+  });
+  expect(consoleSnapshot).toHaveBeenCalledTimes(2);
 }, 10_000);
 
 it.each([

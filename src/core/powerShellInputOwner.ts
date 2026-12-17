@@ -7,6 +7,7 @@ import { windowsPowerShellInspector, type ReadProcessName } from './windowsProce
 
 const require = createRequire(import.meta.url);
 const run = promisify(execFile);
+const SHARED_IMAGE_WAIT_MS = 250;
 
 /** Inspect only the clients attached to this PTY. The helper detaches its own
  * console, so it must run in a child. It never reads or writes console input. */
@@ -35,7 +36,10 @@ export async function powerShellInputOwner(root: number, shell: string, wrapped:
   readName?: ReadProcessName): Promise<number | undefined> {
   try {
     if (wrapped && knownShell !== undefined) {
-      const name = await readName?.(knownShell, deadline, signal);
+      // A cold reader can still be compiling or starting. Leave time for the
+      // one-shot image lookup and the fresh console snapshot.
+      const readerDeadline = Math.min(deadline, performance.now() + SHARED_IMAGE_WAIT_MS);
+      const name = await readName?.(knownShell, readerDeadline, signal);
       const identified = name === undefined ? await isShellProcess(knownShell, shell, deadline, signal) : name === shell;
       if (!identified) return undefined;
     }
