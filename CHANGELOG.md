@@ -14,6 +14,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - On Windows, `--enter` waits for PowerShell to finish redrawing the command when its caret briefly returns to the prompt. ShellPuppet sends Enter after the complete command is visible and the caret reaches its end.
+- ShellPuppet can recover mailbox message ids after both sequence copies are lost, even while the daemon is writing its own audit entries.
 - Startup readiness waits for queued terminal output before reporting a ready session. A question painted during viewer opening or after readiness was reported clears the ready result until the condition holds again, including when a timed menu becomes answerable without another scan.
 - A screenshot waits at most one second for its temporary browser profile to be removed. Slower cleanup continues in the background. After a quick daemon restart, a recent leftover profile is removed once its ten-minute guard expires.
 - Idle Hermes sessions receive mailbox nudges when the status bar is clipped or a skill review creates a skill. The input box and status bar stay visible when reasoning is hidden. (Fixes #474)

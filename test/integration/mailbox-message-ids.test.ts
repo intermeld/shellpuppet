@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { createAuditor } from '../../src/daemon/audit.js';
+import { AuditScan } from '../../src/daemon/auditScan.js';
 import { MessageIds } from '../../src/daemon/messageIds.js';
 import { HomeIdentityError, HomeOwnershipError } from '../../src/daemon/paths.js';
 import * as audit from '../../src/daemon/sessionAudit.js';
@@ -135,28 +136,40 @@ it.each([false, true])('distinguishes old launcher claims from this run during m
   } finally { await td.stop(); }
 });
 
-it('bounds an early send without publishing it when the audit scan later finishes', async () => {
+it('bounds an early send and finishes audited requests while recovery is waiting', async () => {
   const home = makeTempHome();
-  writeFileSync(join(home, 'audit.log.1'), '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
+  const log = join(home, 'audit.log');
+  const auditor = createAuditor(home);
+  writeFileSync(log, '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
+  const gate = scanGate();
   const scan = audit.scanIdAudit;
-  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (fd, visit) => {
-    if (visit !== 'session') await gate;
-    return scan(fd, visit);
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+    if (args[1] !== 'session') await gate.hold();
+    return scan(...args);
   });
-  const td = await startTestDaemon({ home, messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  const td = await startTestDaemon({ home, audit: auditor,
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
   try {
+    await gate.entered;
     const peer = await sender(td);
+    auditor.record('viewer', 'input', 's1', { chars: 1 }, undefined, 'viewer');
+    expect(readFileSync(log, 'utf8')).toContain('"action":"input","credential":"viewer"');
+    const replacement = await api(td.port, td.token, '/messages/claims', { body: { name: 'reader', replace: true } });
+    expect(replacement.status).toBe(201);
+    expect(readFileSync(log, 'utf8')).toContain('"action":"msg-replace"');
+    const parent = await api(td.port, td.token, '/sessions/s99/adopt', {
+      headers: { 'x-shellpuppet-expected-instance': 'stale' }, body: {},
+    });
+    expect(parent).toEqual({ status: 409, body: { error: 'The daemon instance has changed.' } });
     expect(await peer.post('too soon')).toEqual({
       status: 503, body: { error: 'Message id recovery is pending. Retry the send.' },
     });
     expect(existsSync(join(home, 'message-sequence.json'))).toBe(false);
     expect(existsSync(join(home, 'message-sequence.backup.json'))).toBe(false);
-    release();
+    gate.release();
     expect(await peer.send('retry')).toBe('m74');
     expect((await peer.outbox()).body.messages).toHaveLength(1);
-  } finally { release(); scans.mockRestore(); await td.stop(); }
+  } finally { gate.release(); scans.mockRestore(); await td.stop(); }
 });
 
 function scanGate() {
@@ -166,22 +179,50 @@ function scanGate() {
   return { entered, release, hold() { enter(); return wait; } };
 }
 
-it('keeps a stopped daemon from publishing after its successor takes over during message id recovery', async () => {
+it('keeps completed claim audit rows after ownership is lost mid-scan', async () => {
+  const home = makeTempHome();
+  const log = join(home, 'audit.log');
+  writeFileSync(log, '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
+  const gate = scanGate();
+  const scan = audit.scanIdAudit;
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+    if (args[1] !== 'session') await gate.hold();
+    return scan(...args);
+  });
+  const td = await startTestDaemon({ home, audit: createAuditor(home),
+    messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+  try {
+    await gate.entered;
+    await sender(td);
+    const recovery = td.daemon['messageIds']!.recover();
+    const owner = vi.spyOn(td.daemon['homeOwner']!, 'held').mockReturnValue(false);
+    try {
+      gate.release();
+      await expect(recovery).rejects.toBeInstanceOf(HomeOwnershipError);
+      expect(readFileSync(log, 'utf8').match(/"action":"msg-claim"/g) ?? []).toHaveLength(2);
+      expect(existsSync(join(home, 'message-sequence.json'))).toBe(false);
+      expect(existsSync(join(home, 'message-sequence.backup.json'))).toBe(false);
+    } finally { owner.mockRestore(); }
+  } finally { gate.release(); scans.mockRestore(); await td.stop(); }
+}, 120_000);
+
+it.each(['audit.log.1', 'audit.log'])('keeps a stopped daemon from publishing after its successor takes over while scanning %s', async name => {
   const home = makeTempHome();
   const options = { home, messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } };
   const copies = ['message-sequence.json', 'message-sequence.backup.json'].map(name => join(home, name));
-  writeFileSync(join(home, 'audit.log.1'), '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
+  const file = join(home, name);
+  writeFileSync(file, '{"action":"msg-send","meta":{"messageId":"m73"}}\n');
   const first = scanGate(), second = scanGate();
   const gates = [first, second];
   const scan = audit.scanIdAudit;
-  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (fd, visit) => {
-    // Each daemon reaches the first rotation before either can scan another file.
-    if (visit !== 'session') await gates.shift()?.hold();
-    return scan(fd, visit);
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+    // Hold the first message audit scan of each daemon.
+    if (args[1] !== 'session') await gates.shift()?.hold();
+    return scan(...args);
   });
   const unhandled = vi.fn(), published = vi.fn(), warn = vi.fn();
   process.on('unhandledRejection', unhandled);
-  const starting = startTestDaemon({ ...options, logger: { ...NULL_LOGGER, warn } });
+  const starting = startTestDaemon({ ...options, audit: createAuditor(home), logger: { ...NULL_LOGGER, warn } });
   let successor: TestDaemon | undefined;
   try {
     // An awaited scan would otherwise deadlock start-up behind our own gate.
@@ -198,6 +239,7 @@ it('keeps a stopped daemon from publishing after its successor takes over during
     await original.daemon.stop({ restart: true });
     expect(original.daemon['homeOwner']).toBeUndefined();
     expect(copies.map(file => existsSync(file))).toEqual([false, false]);
+    if (name === 'audit.log') expect(readFileSync(file, 'utf8').match(/"action":"msg-claim"/g)).toHaveLength(2);
 
     successor = await startTestDaemon(options);
     await second.entered;
@@ -240,22 +282,108 @@ it('keeps a background home verification failure distinct on the first send', as
   } finally { recover.mockRestore(); await td.stop(); }
 });
 
-it('recovers the post-wrap position from the daemon audit after both copies are lost', async () => {
+it.each([false, true])('recovers the post-wrap position from the daemon audit after both copies are lost (external append: %s)', async external => {
   const home = makeTempHome();
-  writeFileSync(join(home, 'message-sequence.json'), '4');
+  const copies = ['message-sequence.json', 'message-sequence.backup.json'].map(name => join(home, name));
+  writeFileSync(copies[0]!, '4');
+  const log = join(home, 'audit.log');
   const options = { home, messageIdLimit: 5, audit: createAuditor(home),
     messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } };
   let td = await startTestDaemon(options);
+  const gate = scanGate();
+  const scan = audit.scanIdAudit;
+  const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+    const result = await scan(...args);
+    if (args[1] !== 'session') await gate.hold();
+    return result;
+  });
   try {
     const before = await sender(td);
     expect([await before.send('before wrap'), await before.send('after wrap')]).toEqual(['m5', 'm1']);
     await td.daemon.stop();
-    unlinkSync(join(home, 'message-sequence.json'));
-    unlinkSync(join(home, 'message-sequence.backup.json'));
+    for (const copy of copies) unlinkSync(copy);
     td = await startTestDaemon(options);
-    expect(await (await sender(td)).send('after restart')).toBe('m2');
-  } finally { await td.stop(); }
+    await gate.entered;
+    const beforeClaims = readFileSync(log, 'utf8').length;
+    const peer = await sender(td);
+    expect(readFileSync(log, 'utf8').slice(beforeClaims).match(/"action":"msg-claim"/g)).toHaveLength(2);
+    const recovery = vi.spyOn(td.daemon['messageIds']!, 'recover');
+    const pending = peer.post('after restart');
+    await eventually(() => recovery.mock.calls.length > 0);
+    if (external) appendFileSync(log, '{"action":"msg-send","meta":{"messageId":"m3"}}\n');
+    gate.release();
+    const response = await pending;
+    if (external) {
+      expect(response).toEqual({ status: 503, body: {
+        error: 'audit.log changed during recovery. Finish writing the audit history and retry.',
+      } });
+      expect(copies.map(copy => existsSync(copy))).toEqual([false, false]);
+      expect(await peer.send('retry after external append')).toBe('m4');
+    } else {
+      expect(response.status, JSON.stringify(response.body)).toBe(201);
+      expect(response.body.id).toBe('m2');
+    }
+    expect(copies.map(copy => JSON.parse(readFileSync(copy, 'utf8')) as unknown)).toEqual(
+      copies.map(() => ({ cycle: '1', value: external ? 4 : 2 })),
+    );
+    const newRows = readFileSync(log, 'utf8').slice(beforeClaims).trim().split('\n')
+      .map(line => JSON.parse(line) as { action: string });
+    expect(newRows.map(row => row.action)).toEqual(['msg-claim', 'msg-claim', ...(external ? ['msg-send'] : []), 'msg-send']);
+    expect((await peer.outbox()).body.messages).toMatchObject([{ id: external ? 'm4' : 'm2' }]);
+  } finally { gate.release(); scans.mockRestore(); await td.stop(); }
 }, 120_000);
+
+it.each(['interleaving', 'truncation', 'replacement', 'same-length rewrite during an own append'])(
+  'refuses external %s while recovering from the active log', async change => {
+    const home = makeTempHome();
+    const log = join(home, 'audit.log');
+    const history = '{"action":"msg-send","meta":{"messageId":"m73"}}\n';
+    writeFileSync(log, history);
+    const gate = scanGate();
+    const scan = audit.scanIdAudit;
+    const scans = vi.spyOn(audit, 'scanIdAudit').mockImplementation(async (...args) => {
+      const result = await scan(...args);
+      if (args[1] !== 'session') await gate.hold();
+      return result;
+    });
+    const td = await startTestDaemon({ home, audit: createAuditor(home),
+      messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'reader'] }] } });
+    const appends = vi.spyOn(AuditScan.prototype, 'afterAppend');
+    try {
+      await gate.entered;
+      if (change === 'same-length rewrite during an own append') {
+        appends.mockImplementationOnce(function (this: AuditScan, row) {
+          // Put the rewrite inside the same metadata interval as the daemon's append.
+          const fd = openSync(log, 'r+');
+          try { writeSync(fd, '11', history.indexOf('73'), 'utf8'); } finally { closeSync(fd); }
+          appends.mockRestore();
+          this.afterAppend(row);
+        });
+      }
+      const peer = await sender(td);
+      const recovery = vi.spyOn(td.daemon['messageIds']!, 'recover');
+      const pending = peer.post('never published');
+      await eventually(() => recovery.mock.calls.length > 0);
+      if (change === 'interleaving') {
+        appendFileSync(log, history);
+        await peer.outbox();
+      } else if (change === 'truncation') {
+        truncateSync(log, 0);
+      } else if (change === 'replacement') {
+        const prior = join(home, 'displaced-log');
+        renameSync(log, prior);
+        writeFileSync(log, readFileSync(prior));
+      }
+      gate.release();
+      expect(await pending).toEqual({
+        status: 503, body: { error: 'audit.log changed during recovery. Finish writing the audit history and retry.' },
+      });
+      expect(existsSync(join(home, 'message-sequence.json'))).toBe(false);
+      expect(existsSync(join(home, 'message-sequence.backup.json'))).toBe(false);
+      expect((await peer.outbox()).body.messages).toEqual([]);
+    } finally { gate.release(); scans.mockRestore(); appends.mockRestore(); await td.stop(); }
+  }, 120_000,
+);
 
 it('wraps around retained history and pending parent audits while reads and nudges keep send order', async () => {
   const td = await startTestDaemon({ messageIdLimit: 6, now: () => 1000, monotonicNow: () => 1000,

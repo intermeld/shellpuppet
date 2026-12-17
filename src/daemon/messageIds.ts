@@ -1,4 +1,5 @@
 import type { Logger } from '../core/types.js';
+import type { AuditHistory } from './audit.js';
 import { isHomeError, prepareSequenceRecord, type PreparedSequenceRecord, type VerifiedHome } from './paths.js';
 import { IdSequence, IdUnavailableError, type SequenceBoot } from './idSequence.js';
 
@@ -14,8 +15,8 @@ export class MessageIds extends IdSequence {
   private closed = false;
 
   constructor(home: VerifiedHome, assertOwner: () => void, logger: Logger,
-    boot: SequenceBoot, private readonly limit = maximum) {
-    super('message', limit, home, assertOwner, logger, boot);
+    boot: SequenceBoot, private readonly limit = maximum, auditHistory?: AuditHistory) {
+    super('message', limit, home, assertOwner, logger, boot, auditHistory);
     if (!Number.isInteger(limit) || limit < 1 || limit > maximum) throw new RangeError('Invalid message id limit.');
   }
 
@@ -30,10 +31,13 @@ export class MessageIds extends IdSequence {
       // Bound only this request's wait. The shared scan can finish for a
       // later retry, but a timed-out request must never publish its message.
       let timer: NodeJS.Timeout | undefined;
+      const deadline = performance.now() + recoveryWaitMs;
       try {
         await Promise.race([this.recover(), new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new IdUnavailableError(recoveryPending)), recoveryWaitMs);
         })]);
+        // Verification may finish in the same turn as an expired timer.
+        if (this.historyReadAt >= deadline) throw new IdUnavailableError(recoveryPending);
       } finally { clearTimeout(timer); }
     }
     // Several requests can await the same pair. Only one can consume it, and
