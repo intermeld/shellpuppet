@@ -11,7 +11,8 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
   const mail = recordedMailbox(f.session, Date.now, messaging);
-  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts', submitted?: string, hideCursor = false) => {
+  const paint = (busy: boolean, draft = '', status = '  ? for shortcuts', submitted?: string, hideCursor = false,
+    paintedCaret = false) => {
     const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
     const cursor = 2 + draft.replace(/\p{Default_Ignorable_Code_Point}/gu, '').length;
     const cut = wordWrap && draft.length > cols - 4 ? draft.lastIndexOf(' ', cols - 4) : -1;
@@ -20,7 +21,9 @@ function station(messaging: { nudgeWhenBusy?: 'queue' | 'hold'; nudgeIntervalMs?
     const cursorX = cut > 0 ? editor[1]!.length + 1 : 1 + cursor % cols;
     f.bytes('\x1b[2J\x1b[H' + [submitted ? claudeTurn(submitted) : '❯ earlier request', busy ? '✻ Thinking… (5s)' : '● Finished',
       rule, ...editor, rule, '  Opus 5.5 medium █░░░░░░░░░ 6%', status].join('\r\n') +
-      `\x1b[${cursorY};${cursorX}H\x1b[?25${hideCursor ? 'l' : 'h'}`);
+      // A reverse-video caret past the body proves focus without proving its submit position.
+      `\x1b[${cursorY};${cursorX + Number(paintedCaret)}H` + (paintedCaret ? '\x1b[7m \x1b[0m\x1b[?25l\x1b[1;1H' :
+        `\x1b[?25${hideCursor ? 'l' : 'h'}`));
   };
   const tick = async () => {
     const scan = mail.tick();
@@ -143,7 +146,7 @@ it('releases a stranded busy line ten minutes from its first hold and delivers l
   const s = station({ nudgeIntervalMs: 1_000 }, 170);
   await s.settle(true);
   const first = s.send();
-  s.observed.write = data => s.paint(true, data, undefined, undefined, true);
+  s.observed.write = data => s.paint(true, data, undefined, undefined, true, true);
   await s.tick();
   expect(s.writes).toEqual([expect.stringContaining(first)]);
   expect(s.audits).toContainEqual({ action: 'nudge-pending', meta: {
@@ -154,7 +157,7 @@ it('releases a stranded busy line ten minutes from its first hold and delivers l
   // Settle the mailbox entry independently of a receipt from the recipient.
   s.mailbox.inbox(s.session.id);
   const later = s.send();
-  s.paint(false, s.writes[0], undefined, undefined, true);
+  s.paint(false, s.writes[0], undefined, undefined, true, true);
   await s.tick();
   expect(s.audits).toContainEqual({ action: 'nudge-held', meta: { messageIds: [later], count: 1, reason: 'occupied-own-line' } });
 
@@ -178,11 +181,11 @@ it('never writes after occupied release precedes the expired recovery deadline',
   const s = station({ nudgeIntervalMs: 1_000 }, 170);
   await s.settle(true);
   const first = s.send();
-  s.observed.write = data => s.paint(true, data, undefined, undefined, true);
+  s.observed.write = data => s.paint(true, data, undefined, undefined, true, true);
   await s.tick();
   const body = s.writes[0]!;
   expect(s.writes).toEqual([body]);
-  s.paint(false, body, undefined, undefined, true);
+  s.paint(false, body, undefined, undefined, true, true);
   const painted = s.session.snapshot();
   await vi.advanceTimersByTimeAsync(1);
   await painted;
@@ -220,7 +223,7 @@ it('retires the line when the expired recovery deadline precedes occupied releas
   expect(s.session['lastMailBody']?.heldSince).toBeUndefined();
 
   await vi.advanceTimersByTimeAsync(30_000);
-  s.paint(false, body, undefined, undefined, true);
+  s.paint(false, body, undefined, undefined, true, true);
   await s.tick();
   const occupiedReleaseAt = s.session['lastMailBody']!.heldSince! + 600_000;
   expect(expired.releaseAt).toBeLessThan(occupiedReleaseAt);

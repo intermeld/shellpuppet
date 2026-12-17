@@ -14,8 +14,9 @@ function fixture(onWrite: (data: string) => void = () => {}) {
   } satisfies IPty;
   const session = new Session('recent-input', { command: process.execPath, shell: false,
     agent: 'claude', cols: pty.cols, rows: pty.rows }, { platform: 'linux', spawn: () => pty, pidWaitMs: 0 });
-  const paint = (capture: string) => output('\x1b[2J\x1b[H' +
-    fs.readFileSync(path.join(__dirname, '../fixtures/reasoning', capture + '.ansi'), 'utf8'));
+  const paint = (capture: string, caretColumn = 3) => output('\x1b[2J\x1b[H' +
+    fs.readFileSync(path.join(__dirname, '../fixtures/reasoning', capture + '.ansi'), 'utf8') +
+    `\x1b[31;${caretColumn}H`);
   return { session, paint };
 }
 
@@ -52,7 +53,7 @@ it.each(['claude-answered', 'claude-thinking'])('protects recent input across an
 it('releases recent input when the typed turn is confirmed', async () => {
   const draft = 'Look at the files in this folder, then work out 17 times 23, and reply with only the word PINEAPPLE.';
   const { session, paint } = fixture(data => {
-    if (data === draft) paint('claude-prompt-typed');
+    if (data === draft) paint('claude-prompt-typed', draft.length + 3);
     if (data === '\r') paint('claude-answered');
   });
   try {
