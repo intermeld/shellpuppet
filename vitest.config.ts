@@ -1,9 +1,14 @@
 import { defineConfig } from 'vitest/config';
 
-// DevTools and page waits expired while these files overlapped other browser
-// suites on CI. Give each file the runner for its capture and cleanup.
-const isolatedCaptures = ['dashboard-auto-fit', 'dashboard-following-fit', 'dashboard-geometry', 'dashboard-name-page']
-  .map(name => `test/integration/${name}.test.ts`);
+// Browser startup and page waits expired under concurrent CI load.
+// Give each file the runner for its capture and cleanup.
+const isolatedCaptures = [
+  'dashboard-auto-fit',
+  'dashboard-following-fit',
+  'dashboard-geometry',
+  'dashboard-name-page',
+  'viewer-clipboard-gestures',
+].map(name => `test/integration/${name}.test.ts`);
 const capturePass = process.env['SP_CI_CAPTURE_PASS'];
 
 export default defineConfig({
@@ -27,7 +32,7 @@ export default defineConfig({
           // test/daemon and test/mcp hold unit tests for PURE logic on the
           // daemon and adapter sides (config shape validation); anything that
           // binds ports or spawns PTYs belongs to the integration project.
-          include: ['test/core/**/*.test.ts', 'test/daemon/**/*.test.ts', 'test/mcp/**/*.test.ts'],
+          include: ['test/core/**/*.test.ts', 'test/daemon/**/*.test.ts', 'test/mcp/**/*.test.ts', 'test/ci/**/*.test.ts'],
           // A pattern's time budget is wall-clock, so the suite gives
           // patterns more of it than the product does (the file says why).
           setupFiles: ['./test/regex-budget-setup.ts'],
