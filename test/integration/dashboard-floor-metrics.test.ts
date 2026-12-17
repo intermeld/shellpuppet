@@ -198,27 +198,26 @@ const fontData = readFileSync(new URL('../fixtures/floor-metrics.ttf', import.me
 
 async function loadFont(evaluate: (expression: string) => Promise<unknown>, family = 'FloorFont') {
   const loaded = await evaluate(`(async () => {
-    let events = 0;
-    const onLoad = () => events++;
-    document.fonts.addEventListener('loadingdone', onLoad);
     const measure = document.createElement('canvas').getContext('2d');
     measure.font = '13px ' + ${JSON.stringify(family)} + ', monospace';
     const beforeWidth = measure.measureText('W').width;
     const face = new FontFace(${JSON.stringify(family)}, 'url(/test-font.ttf)');
+    let onLoad;
+    const loadingDone = new Promise(resolve => {
+      onLoad = event => { if (event.fontfaces.includes(face)) resolve(); };
+      document.fonts.addEventListener('loadingdone', onLoad);
+    });
     document.fonts.add(face);
     let error;
     try {
       await document.fonts.load('13px ' + ${JSON.stringify(family)});
-      await document.fonts.ready; await __pause();
+      await Promise.all([document.fonts.ready, loadingDone]);
     } catch (cause) { error = String(cause); }
     finally { document.fonts.removeEventListener('loadingdone', onLoad); }
-    return { events, status: face.status, error, beforeWidth, afterWidth: measure.measureText('W').width,
-      panes: __views(), frames: __frames() };
-  })()`) as { events: number; status: string; error?: string; beforeWidth: number; afterWidth: number;
-    panes: PaneView[]; frames: unknown[] };
+    return { status: face.status, error, beforeWidth, afterWidth: measure.measureText('W').width };
+  })()`) as { status: string; error?: string; beforeWidth: number; afterWidth: number };
   const details = JSON.stringify({ platform: process.platform, family, ...loaded });
   expect(loaded.status, details).toBe('loaded');
-  expect(loaded.events, details).toBe(1);
   expect(loaded.afterWidth, details).toBeGreaterThan(loaded.beforeWidth);
   return loaded;
 }
@@ -259,6 +258,7 @@ it('keeps a remembered text size as the ceiling for an owned grid with Auto fit 
         expect.soft({ cols: session.session.cols, rows: session.session.rows }, stage).toEqual(before.grid);
       };
       await loadFont(evaluate);
+      await evaluate('__pause()');
       await checkRetained('local font loaded', true);
       for (const deviceScaleFactor of [1.5, 2, 1]) {
         await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor, mobile: false });
@@ -301,31 +301,39 @@ for (const autoFit of [true, false]) it(`fits equal grids after the font loads w
       for (const session of sessions) { session.resize.mockClear(); session.nativeResize.mockClear(); }
       await evaluate('__reset()');
       const loaded = await loadFont(evaluate);
-      let settled = { panes: loaded.panes, frames: loaded.frames };
-      await eventually(async () => {
-        settled = { panes: await evaluate('__views()') as PaneView[], frames: await evaluate('__frames()') as unknown[] };
-        return settled.panes.length === 2 && settled.panes.every(pane => pane.below && pane.whole);
-      }, 10_000, 100, 'font-loaded floor fit', () => ({ ...loaded, ...settled }));
-      loaded.panes = settled.panes;
-      loaded.frames = settled.frames;
-      expect(loaded.panes.every(pane => pane.below && pane.whole), JSON.stringify(loaded)).toBe(true);
-      expect.soft(loaded.panes.map(pane => pane.grid)).toEqual(autoFit ?
-        [{ cols: 80, rows: 24 }, { cols: 80, rows: 24 }] : before.map(pane => pane.grid));
-      expect(loaded.panes[0]!.font).toBe(loaded.panes[1]!.font);
-      expect.soft(loaded.frames).toHaveLength(autoFit ? 2 : 0);
+      // Give the off case its existing observation window for unexpected takes.
+      if (!autoFit) await evaluate('__pause()');
+      const floorGrid = { cols: 80, rows: 24 };
+      const expectedGrids = autoFit ? sessions.map(() => floorGrid) : before.map(pane => pane.grid);
+      // Font scaling can make the old grids whole before Auto fit requests and
+      // receives the new geometry. Wait for both the display and the PTYs.
+      const settled = await vi.waitFor(async () => {
+        const view = await evaluate('({ panes: __views(), frames: __frames(), metrics: __metrics })') as
+          { panes: PaneView[]; frames: unknown[]; metrics: number };
+        const daemonGrids = sessions.map(({ session }) => ({ cols: session.cols, rows: session.rows }));
+        const details = JSON.stringify({ platform: process.platform, ...loaded, ...view, daemonGrids });
+        expect(view.panes).toHaveLength(sessions.length);
+        expect(view.panes.every(pane => pane.below && pane.whole), details).toBe(true);
+        expect(view.panes.map(pane => pane.grid), details).toEqual(expectedGrids);
+        expect(daemonGrids, details).toEqual(expectedGrids);
+        return view;
+      }, { timeout: 10_000, interval: 100 });
+      expect(settled.panes[0]!.font).toBe(settled.panes[1]!.font);
+      expect.soft(settled.frames).toHaveLength(autoFit ? 2 : 0);
+      for (const frame of settled.frames) {
+        expect.soft(frame).toMatchObject({ ...floorGrid, take: true, automatic: true });
+      }
       for (const session of sessions) {
         expect.soft(session.resize).toHaveBeenCalledTimes(autoFit ? 1 : 0);
         expect.soft(session.nativeResize).toHaveBeenCalledTimes(autoFit ? 1 : 0);
-        expect.soft({ cols: session.session.cols, rows: session.session.rows })
-          .toEqual(autoFit ? { cols: 80, rows: 24 } : before[0]!.grid);
       }
       if (autoFit) {
         await evaluate("document.querySelector('button[aria-label=Fit]').click()");
         await evaluate('__pause()');
         const fitted = await evaluate('__views()') as PaneView[];
-        expect(fitted.map(pane => pane.grid)).toEqual([{ cols: 80, rows: 24 }, { cols: 80, rows: 24 }]);
+        expect(fitted.map(pane => pane.grid)).toEqual(expectedGrids);
         expect.soft(fitted[0]!.font).toBe(fitted[1]!.font);
-        expect.soft(fitted[0]!.font).toBe(loaded.panes[0]!.font);
+        expect.soft(fitted[0]!.font).toBe(settled.panes[0]!.font);
         for (const session of sessions) expect.soft(session.nativeResize).toHaveBeenCalledTimes(1);
       }
     },
@@ -349,6 +357,7 @@ it('preserves held, following and hidden grids when the font loads', async conte
         for (const session of [...sessions, held]) { session.resize.mockClear(); session.nativeResize.mockClear(); }
         await evaluate('__reset()');
         await loadFont(evaluate);
+        await evaluate('__pause()');
         for (const session of [sessions[1]!, held]) {
           expect(session.resize).not.toHaveBeenCalled();
           expect(session.nativeResize).not.toHaveBeenCalled();
@@ -361,6 +370,7 @@ it('preserves held, following and hidden grids when the font loads', async conte
         for (const session of [...sessions, held]) { session.resize.mockClear(); session.nativeResize.mockClear(); }
         await evaluate("for (const client of __clients.values()) client.getTerminal().options.fontFamily = 'HiddenFloorFont, monospace'");
         await loadFont(evaluate, 'HiddenFloorFont');
+        await evaluate('__pause()');
         for (const session of sessions) {
           expect(session.resize).not.toHaveBeenCalled();
           expect(session.nativeResize).not.toHaveBeenCalled();
