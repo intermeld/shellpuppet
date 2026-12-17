@@ -61,19 +61,43 @@ function screen(footer: Footer, draft: string, layout: Layout, submitted = '') {
 }
 
 const letters = 'Please read the waiting messages and confirm when the sample task is settled. ';
-const cases = (['normal', 'clipped'] as const).flatMap(footer =>
-  (['reserved column', 'full width repaint', 'terminal wrap'] as const).flatMap(layout =>
-    ([2, 3] as const).map(inputRows => ({ footer, layout, inputRows, scenario: 'MCP' as const }))));
+const twoRows = letters.repeat(2).trimEnd();
+const boundary = 'A'.repeat(cols - 2);
+const beforeSecondBoundary = 'A'.repeat(cols * 2 - 3);
+interface SubmitCase {
+  footer: Footer;
+  layout: Layout;
+  inputRows: number;
+  scenario: string;
+  requested?: string;
+  painted?: string;
+  ambiguous?: boolean;
+}
 
-it.each([
-  ...cases,
+const cases: SubmitCase[] = [
+  ...(['normal', 'clipped'] as const).flatMap(footer =>
+    (['reserved column', 'full width repaint', 'terminal wrap'] as const).flatMap(layout =>
+      ([2, 3] as const).map(inputRows => ({ footer, layout, inputRows, scenario: 'MCP',
+        // The three-row draft has a space in the last column of its second full-width row.
+        ambiguous: layout === 'full width repaint' && inputRows === 3 })))),
   { footer: 'clipped', layout: 'reserved column', inputRows: 2, scenario: 'legacy request' },
-  { footer: 'normal', layout: 'full width repaint', inputRows: 2, scenario: 'changed draft' },
-] as const)(
-  '$footer footer, $layout, $inputRows rows, $scenario', async ({ footer, layout, inputRows, scenario }) => {
-    const body = letters.repeat(inputRows).trimEnd();
-    const changed = scenario === 'changed draft';
-    const displayed = changed ? body.slice(0, 70) + 'X' + body.slice(71) : body;
+  { footer: 'normal', layout: 'full width repaint', inputRows: 2, scenario: 'changed draft',
+    painted: twoRows.slice(0, 70) + 'X' + twoRows.slice(71) },
+  { footer: 'normal', layout: 'full width repaint', inputRows: 2, scenario: 'missing boundary space',
+    requested: boundary + ' B', painted: boundary + 'B' },
+  { footer: 'normal', layout: 'full width repaint', inputRows: 2, scenario: 'extra boundary space',
+    requested: boundary + 'B', painted: boundary + ' B' },
+  { footer: 'normal', layout: 'full width repaint', inputRows: 3, scenario: 'extra space in the last column',
+    requested: beforeSecondBoundary + 'BB', painted: beforeSecondBoundary + ' BB' },
+  { footer: 'normal', layout: 'full width repaint', inputRows: 3, scenario: 'fully visible boundaries',
+    requested: 'A'.repeat(cols * 2) },
+];
+
+it.each(cases)(
+  '$footer footer, $layout, $inputRows rows, $scenario', async ({ footer, layout, inputRows, scenario, requested, painted, ambiguous }) => {
+    const body = requested ?? letters.repeat(inputRows).trimEnd();
+    const displayed = painted ?? body;
+    const withheld = ambiguous || displayed !== body;
     const f = recordedSession('hermes', { cols, rows });
     const readDraft = async () => {
       const snapshot = await f.session.snapshot();
@@ -89,7 +113,7 @@ it.each([
           f.bytes(screen(footer, displayed, layout));
           draftSnapshot = readDraft();
         }
-        if (data === '\r') f.bytes(screen(footer, '', layout, body));
+        if (data === '\r') f.bytes(screen(footer, '', layout, displayed));
       };
       const result = scenario === 'legacy request' ? (await api(td.port, td.token, `/sessions/${f.session.id}/input`, {
         body: { data: body + '\r', submit: true, verify: true },
@@ -106,10 +130,11 @@ it.each([
       expect(input.map(row => row.text)).toEqual(Array.from({ length: inputRows }, (_, index) =>
         expected.slice(index * width, (index + 1) * width).trimEnd()));
       expect(input.slice(1).map(row => !!row.wrapped)).toEqual(Array<boolean>(inputRows - 1).fill(layout === 'terminal wrap'));
-      expect.soft(f.writes, JSON.stringify(result)).toEqual(changed ? [body] : [body, '\r']);
-      expect(result).toMatchObject(changed
-        ? { verified: true, submitted: false, outcome: 'withheld', reason: 'line-not-seen' }
+      expect.soft(f.writes, JSON.stringify(result)).toEqual(withheld ? [body] : [body, '\r']);
+      expect(result).toMatchObject(withheld
+        ? { submitted: false, outcome: 'withheld', reason: 'line-not-seen' }
         : { verified: true, submitted: true });
+      if (requested === undefined) expect(result).toHaveProperty('verified', true);
     } finally {
       manager.mockRestore();
     }
