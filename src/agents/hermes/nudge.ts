@@ -40,9 +40,12 @@ function exactDraft(view: NudgeView, lines: readonly StyledLine[], frame: Compos
   const terminal = matchesTerminalWrap(lines.slice(frame.first, frame.bottom), view.expectedDraft, prefix, cursor.x);
   if (terminal !== undefined) return terminal;
   if (matchesWrappedDraft(pieces, view.expectedDraft, width, width - prefix)) return true;
-  // Hermes can repaint a full-width editor row without a terminal wrap flag.
+  // A trimmed boundary can hide a space. Require every continued row to fill
+  // the viewport with visible text and the cursor to follow the visible tail.
   const cols = view.viewportCols;
-  return cols === width + 1 && matchesWrappedDraft(pieces, view.expectedDraft, cols, cols - prefix);
+  return cols === width + 1 && cursor.x === stringWidth(lines[last]!.text) &&
+    pieces.slice(0, -1).every((piece, i) => stringWidth(piece) === (i === 0 ? cols - prefix : cols)) &&
+    pieces.join('') === view.expectedDraft;
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
