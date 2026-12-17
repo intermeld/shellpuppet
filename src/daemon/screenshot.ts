@@ -244,9 +244,11 @@ export const MIN_CAPTURE_TIMEOUT_MS = 1_000;
 export const MAX_CAPTURE_TIMEOUT_MS = 120_000;
 const POLL_MS = 100;
 const CREATE_TARGET_WAIT_MS = 5_000;
-// Teardown can wait up to four seconds beyond the capture deadline.
 const BROWSER_GRACE_MS = 1_000;
 const BROWSER_FORCE_EXIT_WAIT_MS = 2_000;
+// Both signals request asynchronous termination of the same process on
+// Windows. Under load, its exit event can arrive after the usual three seconds.
+const WINDOWS_BROWSER_FORCE_EXIT_WAIT_MS = 9_000;
 
 class CaptureTimeout extends Error {
   constructor(message: string, readonly method?: string, readonly durationMs?: number) { super(message); }
@@ -285,7 +287,7 @@ function reportUnconfirmedBrowserExit(logger: Logger, captureFailed: boolean, st
   logger.warn('capture browser exit was not observed after SIGKILL; leaving its profile for the next sweep');
   if (captureFailed) return;
   throw new CaptureFailure('browser shutdown', undefined, null, Date.now() - started,
-    Math.max(0, deadline - Date.now()), timings, 'The capture browser did not exit after forced termination.');
+    Math.max(0, deadline - Date.now()), timings, 'The capture browser exit could not be confirmed after forced termination.');
 }
 
 /**
@@ -816,7 +818,8 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       await waitForBrowserExit(exited, BROWSER_GRACE_MS);
       if (!stopped) {
         child.kill('SIGKILL');
-        await waitForBrowserExit(exited, BROWSER_FORCE_EXIT_WAIT_MS);
+        const forceExitWait = process.platform === 'win32' ? WINDOWS_BROWSER_FORCE_EXIT_WAIT_MS : BROWSER_FORCE_EXIT_WAIT_MS;
+        await waitForBrowserExit(exited, forceExitWait);
       }
     }
     if (!stopped && child.pid !== undefined) {

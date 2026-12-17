@@ -708,14 +708,17 @@ record the command line.
   named here. The page it opens holds a read-only credential for one session,
   spent at load; every DevTools call shares the capture's deadline, so a
   browser that stops answering fails the capture rather than hanging it.
-  Shutdown can add up to three seconds for the spawned browser to exit, one
-  second after `SIGTERM` and up to two after `SIGKILL`. The capture then waits
-  up to one second for profile removal. The profile is inside the ShellPuppet
-  home, under that folder's permissions. If the browser's exit is unconfirmed,
-  the daemon logs a warning, withholds the capture and leaves the profile for a
-  later sweep. After confirmed exit, a slow profile removal can finish in the
-  background while the final capture outcome is preserved. A replacement
-  browser starts only after profile removal completes (design §5).
+  Shutdown waits up to one second for the spawned browser's exit event after
+  `SIGTERM`, then up to nine seconds after `SIGKILL` on Windows or two seconds
+  elsewhere. Windows uses asynchronous termination for both signals. The extra
+  time allows the process to finish exiting and Node to deliver the event under
+  load. Once exit is confirmed, the capture waits up to one second for profile
+  removal. The profile is inside the ShellPuppet home, under that folder's
+  permissions. If the exit remains unconfirmed, the daemon logs a warning,
+  withholds the capture and leaves the profile for a later sweep. A slow profile
+  removal can finish in the background while the final capture outcome is
+  preserved. A replacement browser starts only after profile removal completes
+  (design §5).
 - The version-mismatch warning (two clones sharing one daemon) is loud but
   advisory; `shellpuppet daemon restart` is the remedy.
 - **Viewer browsing context.** The dashboard opens by default in
