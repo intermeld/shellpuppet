@@ -20,7 +20,7 @@ version may change behaviour, and every such change is listed here.
 - Idle Hermes sessions receive mailbox nudges when the status bar is clipped or a skill review creates a skill. The input box and status bar stay visible when reasoning is hidden. (Fixes #474)
 - Typing with submit sends Enter in Hermes when the input box wraps text across the full terminal width. ShellPuppet checks the complete draft before sending Enter. (Fixes #480)
 - Windows console host checks retry a cancelled WMI query and report when release cannot be confirmed.
-- On a busy Windows machine, daemon startup gives the home permission reader up to 30 seconds to finish. Each config ACL reread has its own one-shot reader and a 10-second limit, including when rereads overlap. Startup verification errors identify the ACL step, timeout, process exit code or signal without showing private paths.
+- On a busy Windows machine, daemon startup gives the home permission reader up to 30 seconds to finish. Each config ACL reread has its own 10-second limit, including when rereads overlap, and any unexpected reader output rejects the reread. A daemon whose startup fails after it begins listening closes its listener and releases the home. Startup verification errors identify the ACL step, timeout, process exit code or signal without showing private paths.
 
 ## [0.5.20] - 2026-12-16
 
