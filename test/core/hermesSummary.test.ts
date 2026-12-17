@@ -39,7 +39,8 @@ async function paint(rows: string[], cols: number, height: number, cursorX: numb
 }
 
 async function idle({ summary = legacy, times = clocks, before = reply('Synthetic answer'), cols = 132, height = 24,
-  draft = '', ink = dim, clipped = false, usageRow = usage, labelled = false, review = '' } = {}) {
+  draft = '', ink = dim, clipped = false, usageRow = usage, labelled = false, review = '',
+  changeFooter = (footer: string) => footer } = {}) {
   let footer = usageRow + times;
   // Hermes paints a clipped footer in a single ink to the width of the lower rule.
   if (clipped) {
@@ -50,7 +51,8 @@ async function idle({ summary = legacy, times = clocks, before = reply('Syntheti
   const edge = grey + '─'.repeat(cols - 1);
   const top = labelled ? grey + '─'.repeat(cols - 10) + ' \x1b[38;2;218;165;32mSample' + grey + ' ─' : edge;
   const afterSummary = review ? [review] : [];
-  return paint([...before, ink + summary, ...afterSummary, top, draft ? cream + '❯ ' + reset + draft : hint, edge, footer],
+  return paint([...before, ink + summary, ...afterSummary, top, draft ? cream + '❯ ' + reset + draft : hint,
+    edge, changeFooter(footer)],
     cols, height, (draft.length + 2) % cols, draft || undefined);
 }
 
@@ -110,10 +112,26 @@ it.each([
   expect(frame.visible).not.toContain(frame.footer);
 });
 
+// The session age preceding the frozen prompt timer is opaque status text.
+it.each([
+  '1d 2h 3m · ⏲ 2m 7s · ✓ 9s',
+  '1h 2m 3s · ⏲ 2m 7s · ✓ 9s',
+])('accepts an alternate session age in %s', async times => {
+  const frame = await idle({ times });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
+});
+
 it('uses compact age and frozen prompt clocks on clipped idle footers too', async () => {
   const frame = await idle({ times: '1.1d · ⏲ 1d 2h 3m ·...', clipped: true });
   expect.soft(frame.verdict).toEqual(ready);
   expect(frame.visible).toContain(frame.footer);
+});
+
+it('refuses a compact day duration in the clipped frozen prompt clock', async () => {
+  const frame = await idle({ times: '1.1d · ⏲ 1.2d ·...', clipped: true });
+  expect(frame.verdict).toEqual(unknown);
+  expect(frame.visible).not.toContain(frame.footer);
 });
 
 it.each([
@@ -154,8 +172,42 @@ it.each([false, true])('treats variable footer fields as opaque with clipping se
   expect(frame.visible).toContain(frame.footer);
 });
 
-it('refuses a clipped live clock', async () => {
-  const frame = await idle({ times: '3h 5m · ⏱ 15m 19s...', clipped: true });
+// Optional cache labels are opaque status text.
+it('accepts an unfamiliar cache label with a valid clipped frozen clock', async () => {
+  const frame = await idle({ usageRow: reportedUsage.replace('◷', '○ cool · ◷'),
+    times: '3h 5m · ⏲ 15m 19s...', clipped: true });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
+});
+
+it.each([
+  ['○ cold', '3h 5m · ⏲ 15m 69s...'],
+  ['○ cold', '3h 5m · ⏱ 15m 19s...'],
+  ['', '3h 5m · ⏱ 15m 19s...'],
+])('refuses the invalid clipped clock with cache label %s and clocks %s', async (cache, times) => {
+  const usageRow = cache ? reportedUsage.replace('◷', cache + ' · ◷') : usage;
+  const frame = await idle({ usageRow, times, clipped: true });
+  expect(frame.verdict).toEqual(unknown);
+  expect(frame.visible).not.toContain(frame.footer);
+});
+
+it.each([
+  '⏲...', '⏲ 8m...', '⏲ 1h 2m 3...', '⏲ 1d 2h 3...', '⏲ 2s · ✓ 3...',
+])('keeps the idle frame when a valid frozen clock is clipped as %s', async times => {
+  const frame = await idle({ times, clipped: true });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
+});
+
+it.each([
+  ['Hermes glyph', (footer: string) => footer.replace('☤', '?')],
+  ['gauge', (footer: string) => footer.replace('░', '?')],
+  ['frozen clock marker', (footer: string) => footer.replace('⏲', '⏱')],
+  ['ellipsis', (footer: string) => footer.replace(/\.\.\.$/u, '???')],
+  ['grey paint', (footer: string) => footer.replace(grey, reset)],
+  ['width', (footer: string) => footer.replace('model', 'mode')],
+] as const)('hides a clipped footer with the wrong %s', async (_, changeFooter) => {
+  const frame = await idle({ times: '3h 5m · ⏲ 15m 19s...', clipped: true, changeFooter });
   expect(frame.verdict).toEqual(unknown);
   expect(frame.visible).not.toContain(frame.footer);
 });

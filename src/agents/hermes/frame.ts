@@ -62,6 +62,16 @@ const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`
 const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · (?:○ cold · )?${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
 const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · (?<cold>○ cold · )?)?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
 const idleTime = new RegExp(`^ · ⏲ ${frozenDuration} · ✓ ${compactDuration}(?= · |$)`, 'u');
+// Clipping can stop inside the duration or after its following separator.
+const secondsPrefix = String.raw`[0-5]?\ds?`;
+const clippedClock = [
+  String.raw`\d+(?:s|\.\d*|\.\d+s)?`,
+  String.raw`\d+m(?: ${secondsPrefix})?`,
+  String.raw`\d+h(?: \d+(?:m(?: ${secondsPrefix})?)?)?`,
+  String.raw`\d+d(?: \d+(?:h(?: \d+m?)?)?)?`,
+  `${frozenDuration} ·.*`,
+].join('|');
+const clippedIdleTime = new RegExp(String.raw`^ · ⏲(?: (?:${clippedClock}))?\.\.\.$`, 'u');
 const busyClock = '^' + duration + ' · ⏱ ' + duration;
 const busyTime = new RegExp(busyClock + '(?: +enter interrupt · tab queue · ctrl\\+c stop)?$', 'u');
 const compactBusyTime = new RegExp(busyClock + '(?: · …[^\\s·]+)?$', 'u');
@@ -126,7 +136,7 @@ function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
     const clock = text.indexOf(' · ⏲', bar.index + bar[0].length);
     if (clock >= 0) {
       const tail = text.slice(clock);
-      if (text.endsWith('...') ? /^ · ⏲(?: |\.{3}$)/u.test(tail) : idleTime.test(tail)) return 'idle';
+      if (text.endsWith('...') ? clippedIdleTime.test(tail) : idleTime.test(tail)) return 'idle';
     }
   }
   const prefix = usage.exec(text);
