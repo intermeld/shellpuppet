@@ -28,6 +28,25 @@ async function silentTab() {
   return { f, mail, id, deadline: tabAt + NUDGE_QUIET_MS };
 }
 
+async function silentIdleEnter(nudgeIntervalMs?: number) {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  const mail = recordedMailbox(f.session, undefined, { nudgeIntervalMs });
+  const id = mail.send();
+  const paintDraft = () => f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  let pastedAt = Infinity;
+  f.observed.write = data => {
+    if (data === batch.line) {
+      pastedAt = performance.now();
+      paintDraft();
+    }
+  };
+  await advance(mail.tick(), 900);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  return { f, mail, id, paintDraft, deadline: pastedAt + 30_000 };
+}
+
 it('reselects waiting mail at the silent Hermes Tab deadline', async () => {
   const { f, mail, id, deadline } = await silentTab();
   const later = mail.send();
@@ -99,6 +118,96 @@ it('confirms a visibly cleared Hermes draft once during the Tab grace', async ()
   expect(f.writes).toEqual([batch.line, '\t']);
   expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
   expect(f.session.hasUnconfirmedMail).toBe(false);
+});
+
+it('waits for the idle Hermes editor to repaint before retrying Enter', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + data);
+  };
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  await advance(mail.tick(), 900);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([]);
+
+  // A cursor restore and transcript paint can arrive ahead of the editor.
+  f.bytes('\x1b7\x1b[32;1HUnrelated output\x1b8');
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+
+  f.paint('hermes/welcome');
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+});
+
+it('retries Enter when the idle Hermes editor paints the exact draft again', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  const repaintDraft = () => f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  f.observed.write = data => {
+    if (data === batch.line) repaintDraft();
+  };
+  await advance(f.deliver(), 900);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  repaintDraft();
+  f.observed.write = data => {
+    if (data === '\r') f.paint('hermes/welcome');
+  };
+  expect(await advance(f.deliver(), 600)).toMatchObject({ outcome: 'sent', ids: batch.ids });
+  expect(f.writes).toEqual([batch.line, '\r', '\r']);
+});
+
+it.each([1, 60_000])('expires a dropped idle Hermes Enter with a %i ms nudge interval', async interval => {
+  const { f, mail, id, deadline } = await silentIdleEnter(interval);
+  await vi.advanceTimersByTimeAsync(deadline - performance.now() - 1);
+  await advance(mail.tick(), 1);
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+
+  await advance(mail.tick(), 600);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  expect(mail.audits.filter(a => a.action === 'nudge-expired')).toHaveLength(1);
+  expect(f.session.mailHoldTiming).toMatchObject({ reason: 'occupied-own-line' });
+  expect(mail.audits).toContainEqual({ action: 'nudge-held', meta: { reason: 'occupied-own-line', messageIds: [id], count: 1 } });
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+
+  mail.peekInbox();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.session.hasOwnedExpiredMail).toBe(false);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it.each(['welcome', 'busy'])('confirms a late Hermes %s repaint before expiry', async frame => {
+  const { f, mail, id, deadline } = await silentIdleEnter();
+  await vi.advanceTimersByTimeAsync(deadline - performance.now() - 500);
+  f.paint('hermes/' + frame);
+  await advance(mail.tick(), 400);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
+  expect(mail.audits.some(a => a.action === 'nudge-expired')).toBe(false);
+});
+
+it('withholds another Enter when the exact Hermes draft paints after expiry', async () => {
+  const { f, mail, paintDraft, deadline } = await silentIdleEnter();
+  await vi.advanceTimersByTimeAsync(deadline - performance.now() + 1);
+  // The first scan after the deadline already sees the fresh draft.
+  paintDraft();
+  await advance(mail.tick(), 600);
+  await advance(mail.tick(), 600);
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+  expect(f.session.hasOwnedExpiredMail).toBe(true);
+  expect(mail.audits.filter(a => a.action === 'nudge-expired')).toHaveLength(1);
 });
 
 it('holds a silent idle Claude paste until the body paints at the caret', async () => {

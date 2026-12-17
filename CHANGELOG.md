@@ -22,6 +22,7 @@ version may change behaviour, and every such change is listed here.
 - Typing with submit sends Enter in Hermes when the input box wraps text across the full terminal width. ShellPuppet checks the complete draft before sending Enter. (Fixes #480)
 - Windows console host checks retry a cancelled WMI query and report when release cannot be confirmed.
 - On a busy Windows machine, daemon startup gives the home permission reader up to 30 seconds to finish. Each config ACL reread has its own 10-second limit, including when rereads overlap, and any unexpected reader output rejects the reread. A daemon whose startup fails after it begins listening closes its listener and releases the home. Startup verification errors identify the ACL step, timeout, process exit code or signal without showing private paths.
+- An idle Hermes mailbox nudge waits for the input box to repaint before retrying Enter. An unconfirmed attempt expires after 30 seconds and leaves the draft for manual submission. (Fixes #486)
 
 ## [0.5.20] - 2026-12-16
 
