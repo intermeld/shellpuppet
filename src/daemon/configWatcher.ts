@@ -49,6 +49,15 @@ function namesDirectory(spelling: string, expected: fs.BigIntStats): boolean {
   } catch { return false; }
 }
 
+function validAclReplyPrefix(fragment: string, pending: Iterable<string>, completed: Set<string>): boolean {
+  if (!fragment) return true;
+  for (const id of pending) {
+    if (completed.has(id)) continue;
+    if (`${id}|0\r`.startsWith(fragment) || `${id}|1\r`.startsWith(fragment)) return true;
+  }
+  return false;
+}
+
 /** Keep startup verification one-shot and reuse a bounded, validated ACL reader for rereads. */
 export class ConfigPermissions {
   private child?: ChildProcessWithoutNullStreams;
@@ -255,6 +264,12 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         }
         seen.add(match[1]!);
         completed.push({ id: match[1]!, result: match[2]! });
+      }
+      // A newline ends a reply only if every other byte already received can
+      // still belong to a different pending request. Reject idle extra output.
+      if (!validAclReplyPrefix(this.aclOutput, this.aclReplies.keys(), seen)) {
+        this.stopAclReader(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+        return;
       }
       for (const { id, result } of completed) {
         const pending = this.aclReplies.get(id)!;
