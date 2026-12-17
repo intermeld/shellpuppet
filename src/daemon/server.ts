@@ -1240,9 +1240,19 @@ export class Daemon {
     try {
       return await readingContext.run(this.readings, () => this.startInHome());
     } catch (error) {
-      await this.closeMessageIds();
-      this.configPermissions?.close();
-      this.configWatcher?.stop();
+      if (this.server.listening || this.homeOwner || this.publishedState || this.stopPromise) {
+        // A listener or claim can outlive a failed startup. The normal stop
+        // path clears timers and releases only the discovery record we own.
+        try { await this.stop(); }
+        catch (cleanupError) {
+          try { this.logger.warn('Could not complete daemon shutdown after startup failed.', { error: String(cleanupError) }); }
+          catch { /* Preserve the original startup error even if logging fails. */ }
+        }
+      } else {
+        await this.closeMessageIds();
+        this.configPermissions?.close();
+        this.configWatcher?.stop();
+      }
       throw error;
     }
   }
@@ -1346,12 +1356,12 @@ export class Daemon {
         // A failed rename leaves the entire predecessor record in place.
         writePrivateRecord(daemonStatePath(permissions.homePath), state);
       }
+      this.publishedState = state;
       if (this.options.afterPublish) {
         await this.options.afterPublish();
         permissions.verifiedHome();
         this.server.off('connection', refusePending);
       }
-      this.publishedState = state;
       const boot = { newAuditPlaceholder, previousDaemon: file.kind !== 'missing' };
       this.sessionIds = new SessionIds(permissions, () => this.requireHomeOwner(), this.logger, boot);
       try { await this.sessionIds.recover(); } catch (error) {
@@ -1378,8 +1388,19 @@ export class Daemon {
         else this.logger.warn(this.claimsRestored ? 'Could not update saved launcher claims.' : 'Could not restore saved launcher claims.');
       }
     } catch (error) {
-      this.releaseOwnership();
-      await this.closeServerOnly();
+      if (this.publishedState === null) {
+        // A file operation can throw after publishing. Inspect under the home
+        // claim so shutdown only removes a record that still names us.
+        try {
+          const current = readDaemonState(permissions);
+          if (current !== null && current.instanceId === state.instanceId && current.pid === state.pid &&
+              current.port === state.port && current.token === state.token) this.publishedState = state;
+        } catch { /* An unreadable record cannot be claimed as ours. */ }
+      }
+      if (this.publishedState === null) {
+        this.releaseOwnership();
+        await this.closeServerOnly();
+      }
       throw error;
     }
 
