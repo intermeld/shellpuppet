@@ -204,7 +204,9 @@ export async function findBrowser(
   if (explicitPath !== undefined && explicitPath !== '') {
     // Never cached: an operator who names a binary means that binary, and the
     // answer is a single file check anyway.
-    return (await exists(explicitPath)) ? explicitPath : null;
+    // If the check stalls, let the requested launch determine whether the
+    // configured binary can run. A timeout cannot prove it is unavailable.
+    return (await browserAccess(explicitPath)) === 'unavailable' ? null : explicitPath;
   }
   // Detection is memoised for the daemon's lifetime because it is NOT cheap:
   // chrome-launcher's macOS lookup (a LaunchServices query) took 5.7 s and
@@ -255,17 +257,17 @@ export async function detectBrowser(
   return firstExisting(detection.extra);
 }
 
-async function exists(file: string): Promise<boolean> {
+async function browserAccess(file: string): Promise<'available' | 'unavailable' | 'timed out'> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      fs.promises.access(file).then(() => true, () => false),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), BROWSER_ACCESS_TIMEOUT_MS);
+      fs.promises.access(file).then(() => 'available' as const, () => 'unavailable' as const),
+      new Promise<'timed out'>((resolve) => {
+        timer = setTimeout(() => resolve('timed out'), BROWSER_ACCESS_TIMEOUT_MS);
       }),
     ]);
   } catch {
-    return false;
+    return 'unavailable';
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -273,7 +275,7 @@ async function exists(file: string): Promise<boolean> {
 
 async function firstExisting(candidates: string[]): Promise<string | null> {
   for (const candidate of candidates) {
-    if (await exists(candidate)) return candidate;
+    if (await browserAccess(candidate) === 'available') return candidate;
   }
   return null;
 }
