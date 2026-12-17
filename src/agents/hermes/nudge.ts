@@ -37,9 +37,12 @@ function exactDraft(view: NudgeView, lines: readonly StyledLine[], frame: Compos
     pieces.push((i === last ? cursorTail(row.text, cursor.x) : row.text).slice(from));
   }
   const width = stringWidth(lines[frame.bottom]!.text);
-  // The classic editor reserves one column. A terminal soft wrap can use it.
-  return matchesTerminalWrap(lines.slice(frame.first, frame.bottom), view.expectedDraft, prefix, cursor.x) ??
-    matchesWrappedDraft(pieces, view.expectedDraft, width, width - prefix);
+  const terminal = matchesTerminalWrap(lines.slice(frame.first, frame.bottom), view.expectedDraft, prefix, cursor.x);
+  if (terminal !== undefined) return terminal;
+  if (matchesWrappedDraft(pieces, view.expectedDraft, width, width - prefix)) return true;
+  // Hermes can repaint a full-width editor row without a terminal wrap flag.
+  const cols = view.viewportCols;
+  return cols === width + 1 && matchesWrappedDraft(pieces, view.expectedDraft, cols, cols - prefix);
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
