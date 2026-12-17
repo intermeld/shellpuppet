@@ -7,7 +7,7 @@
  * on a second daemon whose scan is the real path for those fields.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FeedFrame } from '../../src/daemon/sessionFeed.js';
 import type { SessionManager } from '../../src/core/manager.js';
 import { api, connectWs, eventually, startTestDaemon } from './helpers.js';
@@ -205,6 +205,35 @@ describe('dashboard feed fields, direct triggers', () => {
     await eventually(() => forSession(frames, id).some((frame) =>
       frame.type === 'session-updated' && frame.changed.includes('watchers') && frame.session.watchers === 0,
     ), 5_000);
+  });
+
+  it('keeps untracked readiness stable while terminal output is queued', async () => {
+    const id = await start(fields, 'setInterval(() => {}, 200)', { label: 'untracked-output' });
+    const session = fields.daemon['manager'].get(id)!;
+    // Hold the renderer in the queued-write state across the HTTP requests.
+    // On Windows, even ConPTY mode-setting output can leave a write queued.
+    const pending = vi.spyOn(session, 'hasPendingScreenWrites', 'get').mockReturnValue(true);
+    const late: FeedFrame[] = [];
+    let listed;
+    try {
+      const resized = await api(fields.port, fields.token, `/sessions/${id}/resize`, {
+        body: { cols: 91, rows: 31 },
+      });
+      expect(resized.status).toBe(200);
+      listed = await api(fields.port, fields.token, '/sessions');
+    } finally {
+      pending.mockRestore();
+    }
+    subscribe(fields, late)();
+    const snapshot = late[1];
+    const update = forSession(frames, id).at(-1);
+    const fromList = (listed.body['sessions'] as { id: string }[]).find((row) => row.id === id);
+    const fromFeed = snapshot?.type === 'snapshot' ? snapshot.sessions.find((row) => row.id === id) : undefined;
+    expect({ update, fromList, fromFeed }).toMatchObject({
+      update: { type: 'session-updated', changed: ['cols', 'rows'], session: { ready: true, readyReason: 'not-tracked' } },
+      fromList: { ready: true, readyReason: 'not-tracked' },
+      fromFeed: fromList,
+    });
   });
 
   it('publishes ready and readyReason when the readiness condition settles, and not otherwise', async () => {
