@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -104,6 +104,12 @@ it('reads, changes and restores the ordered layout through authenticated clients
     expect((await change(td, { op: 'designate', window: second.id })).status).toBe(200);
     expect((await change(td, { op: 'remove', window: first.id, session: s1 })).status).toBe(200);
     expect((await read(td)).windows.map(window => window.sessions)).toEqual([[s3], [s2, s1]]);
+    const dedupLayout = await read(td);
+    const dedup = { op: 'designate', window: second.id, daemonInstanceId: dedupLayout.daemonInstanceId,
+      expectedRevision: dedupLayout.revision, operationId: randomUUID() };
+    expect((await api(td.port, td.token, '/dashboard/layout', { body: dedup })).status).toBe(200);
+    expect((await api(td.port, td.token, '/dashboard/layout', { body: dedup })).status).toBe(200);
+    expect((await api(td.port, td.token, '/dashboard/layout', { body: { ...dedup, window: first.id } })).status).toBe(409);
     const stale = await read(td);
     first.ws.send(JSON.stringify({ type: 'window-designate', gesture: 1 }));
     await eventually(async () => (await read(td)).newSessionsWindow === first.id);
@@ -152,6 +158,7 @@ it('reads, changes and restores the ordered layout through authenticated clients
     expect((await api(td.port, td.token, '/daemon/shutdown', { method: 'POST', body: { force: true, restart: true, reopenDashboards: true } })).status).toBe(200);
     await td.daemon.stop();
     const saved = parseDashboardLayout(readFileSync(join(home, 'dashboard-layout.json'), 'utf8'));
+    if (process.platform !== 'win32') expect(statSync(join(home, 'dashboard-layout.json')).mode & 0o777).toBe(0o600);
     expect(saved.windows.map(window => window.entries.map(entry => entry.previousSessionId))).toEqual([[s3], [s2, s1]]);
     expect(saved.restorePending).toBe(true);
     expect(saved.windows[1]?.placement).toEqual(placement);
@@ -184,6 +191,14 @@ it('reads, changes and restores the ordered layout through authenticated clients
     td = await startTestDaemon(options);
     expect((await read(td)).windows).toEqual([]);
     expect(urls).toEqual([]);
+    await td.daemon.stop();
+    // An invalid offline edit fails as a whole, with no browser replay.
+    writeFileSync(join(home, 'dashboard-layout.json'), JSON.stringify({ ...saved, restorePending: true,
+      windows: [...saved.windows, saved.windows[0]] }));
+    td = await startTestDaemon(options);
+    expect((await read(td)).windows).toEqual([]);
+    expect((await read(td)).restoreWarnings).toContain('Could not read dashboard-layout.json.');
+    expect(urls).toEqual([]);
   } finally {
     for (const peer of peers) peer.ws.terminate();
     await td.stop();
@@ -193,7 +208,11 @@ it('reads, changes and restores the ordered layout through authenticated clients
 
 it('exposes layout through the CLI and MCP and reads the saved record without starting a daemon', async () => {
   const home = makeTempHome('shellpuppet-layout-clients-');
-  const td = await startTestDaemon({ home });
+  const urls: string[] = [];
+  const peers: Peer[] = [];
+  const td = await startTestDaemon({ home, audit: createAuditor(home), launcher: url => {
+    urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app' as const });
+  } });
   const env = { ...process.env, SHELLPUPPET_HOME: home };
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [join(repoRoot, 'dist', 'cli', 'index.js'), ...args], { env });
   const client = new Client({ name: 'layout-test', version: '1' });
@@ -203,9 +222,27 @@ it('exposes layout through the CLI and MCP and reads the saved record without st
       env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)) }));
     const layoutResponse = await client.callTool({ name: 'dashboard_layout', arguments: {} });
     expect(JSON.stringify(layoutResponse)).toContain('newSessionsWindow');
+    expect(JSON.parse((await cli('dashboard', 'open', '--json')).stdout)).toMatchObject({ outcome: 'pending' });
+    await eventually(() => urls.length === 1);
+    const first = await connect(td, urls[0]!); peers.push(first);
+    const session = await start(td, 'client-worker');
+    const layout = await read(td);
+    const opened = await client.callTool({ name: 'dashboard_change', arguments: { op: 'open',
+      daemonInstanceId: layout.daemonInstanceId, expectedRevision: layout.revision } });
+    expect(opened.isError).not.toBe(true);
+    expect(JSON.stringify(opened)).toContain('pending');
+    await eventually(() => urls.length === 2);
+    const second = await connect(td, urls[1]!, first.cookie); peers.push(second);
+    expect(JSON.parse((await cli('dashboard', 'add', second.id, session, '--json')).stdout)).toMatchObject({ outcome: 'applied' });
+    expect((await read(td)).windows.map(window => window.sessions)).toEqual([[], [session]]);
+    const audit = readFileSync(join(home, 'audit.log'), 'utf8');
+    expect(audit).toContain('"actor":"cli","action":"dashboard-add","credential":"client"');
+    expect(audit).toContain('"actor":"mcp:layout-test","action":"dashboard-open","credential":"client"');
     await client.close();
     await td.daemon.stop();
-    expect(JSON.parse((await cli('dashboard', 'layout', '--saved', '--json')).stdout)).toMatchObject({ restorePending: false, windows: [] });
+    const saved = JSON.parse((await cli('dashboard', 'layout', '--saved', '--json')).stdout) as { restorePending: boolean; windows: unknown[] };
+    expect(saved.restorePending).toBe(false);
+    expect(saved.windows).toHaveLength(2);
     expect(JSON.parse((await cli('daemon', 'status', '--json')).stdout)).toMatchObject({ running: false });
-  } finally { await client.close(); await td.stop(); removeTempHome(home); }
-}, 180_000);
+  } finally { for (const peer of peers) peer.ws.terminate(); await client.close(); await td.stop(); removeTempHome(home); }
+}, 240_000);
