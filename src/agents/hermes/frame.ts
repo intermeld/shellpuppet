@@ -69,7 +69,7 @@ const clippedClock = [
   String.raw`\d+m(?: ${secondsPrefix})?`,
   String.raw`\d+h(?: \d+(?:m(?: ${secondsPrefix})?)?)?`,
   String.raw`\d+d(?: \d+(?:h(?: \d+m?)?)?)?`,
-  `${frozenDuration} ·.*`,
+  `${frozenDuration} (?:·.*)?`,
 ].join('|');
 const clippedIdleTime = new RegExp(String.raw`^ · ⏲(?: (?:${clippedClock}))?\.\.\.$`, 'u');
 const busyClock = '^' + duration + ' · ⏱ ' + duration;
@@ -127,7 +127,7 @@ export function summaryBefore(lines: readonly (StyledLine | string)[], top: numb
   return -1;
 }
 
-function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
+function footerKind(text: string): 'initial' | 'idle' | 'busy' | 'clipped' | undefined {
   if (initialFooter.test(text)) return 'initial';
   // Hermes paints the gauge before its frozen clock. The fields between them
   // vary, and the width-limited footer can cut off the clock or idle marker.
@@ -137,6 +137,9 @@ function footerKind(text: string): 'initial' | 'idle' | 'busy' | undefined {
     if (clock >= 0) {
       const tail = text.slice(clock);
       if (text.endsWith('...') ? clippedIdleTime.test(tail) : idleTime.test(tail)) return 'idle';
+    } else if (text.endsWith('...') && !/[⏲⏱✓]/u.test(text.slice(bar.index + bar[0].length))) {
+      // At narrower widths even the clock's glyph may be clipped away.
+      return 'clipped';
     }
   }
   const prefix = usage.exec(text);
@@ -191,9 +194,12 @@ export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<
   const kind = footerKind(text);
   const bar = gauge.exec(text);
   if (!kind || !bar) return;
-  if (kind === 'idle' && footer.wrapped) return;
+  if ((kind === 'idle' || kind === 'clipped') && footer.wrapped) return;
   if (text.endsWith('...')) {
-    if (kind === 'idle' && stringWidth(text) === edge.text.length && colour(footer, GREY)) return kind;
+    // The clipped footer can use one terminal cell fewer than the rules.
+    const width = stringWidth(text);
+    if ((kind === 'idle' || kind === 'clipped') && (width === edge.text.length || width === edge.text.length - 1) &&
+        colour(footer, GREY)) return kind;
     return;
   }
   const modelEnd = kind === 'idle' ? 4 : text.indexOf(' · ');
@@ -204,13 +210,13 @@ export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<
   return kind;
 }
 
-export function composer(lines: readonly StyledLine[]): Composer | undefined {
+export function composer(lines: readonly StyledLine[], allowClippedBeforeClock = false): Composer | undefined {
   let foot = lines.length - 1;
   while (foot >= 0 && lines[foot]!.text.trim() === '') foot--;
   const edge = lines[foot - 1];
   if (!edge) return;
   const kind = paintedFooter(lines[foot]!, edge);
-  if (!kind || (foot !== lines.length - 1 && kind !== 'initial')) return;
+  if (!kind || (kind === 'clipped' && !allowClippedBeforeClock) || (foot !== lines.length - 1 && kind !== 'initial')) return;
   let first = foot - 2;
   // Locate the styled upper edge first. Neither a trimmed space nor a
   // double-width glyph changes which rows the two painted rules enclose.
@@ -228,7 +234,7 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   }
   if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
-  if (kind === 'idle' && (summaryBefore(lines, top) < 0 || (head.text.length > 2 &&
+  if (kind !== 'initial' && (summaryBefore(lines, top) < 0 || (head.text.length > 2 &&
       !idleHint(head) && !ink(head, 2, head.text.length, s => draftInk(s, false))))) return;
   return { top, first, bottom: foot - 1, busy: false, idle: true, initial: kind === 'initial' };
 }

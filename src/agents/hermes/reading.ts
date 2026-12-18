@@ -42,7 +42,9 @@ export function answerFloor(lines: readonly StyledLine[], limit: number): number
 /** Only restore content whose enclosing frame identifies its speaker or tool. */
 export function hiddenRanges(lines: readonly StyledLine[], limit: number): [number, number][] {
   const kept = new Set<number>();
-  const frame = composer(lines);
+  // A clipped clock can prevent input readiness from being established, but
+  // the completed summary and painted editor still identify the input rows.
+  const frame = composer(lines, true);
   const modal = activePrompt(lines.map(line => line.text), lines);
   // Keep only the exact welcome line. Hermes has hundreds of translated tips,
   // so their shared prefix and ink cannot identify safe text.
