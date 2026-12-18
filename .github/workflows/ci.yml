@@ -17,7 +17,10 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
         node: ['22.x', '24.x', '26.x']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # The expanded serial pass has up to 29 minutes of measured file time on
+    # Windows. Including the old remaining pass and build gives ~52 minutes
+    # before accounting for the files removed from that pass.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -35,13 +38,14 @@ jobs:
       # evidence that the pin holds, then to be dropped. Retry the full suite
       # once only for that exact crash and only with no failed tests.
       - run: node --test scripts/retry-native-worker-crash.test.mjs scripts/ci-test-progress.test.mjs
-      # Allowing for the four files moving in PR #502, the longest estimated
-      # isolated pass is 6m37s. The remaining pass peaked at 24m27s before
-      # the move. The 38-minute combined cap leaves seven minutes in the
-      # job for setup, diagnostics and artifact upload.
+      # Recent file timings give up to 29 min on Windows, 19 min on macOS
+      # and 12 min on Ubuntu for all files discovered by captureFiles().
+      # The remaining pass is estimated at up to 15 min. Its 19-minute cap
+      # leaves at least three minutes in each job for setup, diagnostics and
+      # artifact upload when both test steps reach their limits.
       - name: Run isolated capture tests
         id: captures
-        timeout-minutes: 10
+        timeout-minutes: ${{ matrix.os == 'windows-latest' && 33 || matrix.os == 'macos-latest' && 23 || 16 }}
         run: >-
           node scripts/retry-native-worker-crash.mjs --ci-log --project integration --no-file-parallelism --maxWorkers=1
           --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs
@@ -56,7 +60,7 @@ jobs:
       - name: Run remaining tests on Windows
         id: remaining_windows
         if: "!cancelled() && steps.captures.outcome != 'skipped' && runner.os == 'Windows'"
-        timeout-minutes: 28
+        timeout-minutes: 19
         run: >-
           node scripts/retry-native-worker-crash.mjs --ci-log
           --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs
@@ -65,7 +69,7 @@ jobs:
       - name: Run remaining tests
         id: remaining
         if: "!cancelled() && steps.captures.outcome != 'skipped' && runner.os != 'Windows'"
-        timeout-minutes: 28
+        timeout-minutes: 19
         shell: bash
         run: |
           npm test -- --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs 2>&1 | tee "$RUNNER_TEMP/vitest-remaining.log"
