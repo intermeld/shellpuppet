@@ -4,8 +4,10 @@ import { expect, it } from 'vitest';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
 
-it('saves the switched conversation, including a return to the inherited id, in ten runs', async () => {
-  for (let run = 0; run < 10; run++) {
+// Each run owns its own daemon and exercises the same assertions. Its budget
+// includes the private layout record written during clean shutdown, without
+// making ten Windows daemon startups share one wall-clock deadline.
+it.each(Array.from({ length: 10 }, (_, run) => run))('saves the switched conversation, including a return to the inherited id, run %i', async (run) => {
     const home = makeTempHome();
     const configDir = join(home, 'claude-config');
     mkdirSync(join(configDir, 'sessions'), { recursive: true });
@@ -62,5 +64,4 @@ it('saves the switched conversation, including a return to the inherited id, in 
       };
       expect(saved.sessions[0]?.resumeId).toBe(run === 9 ? 'inherited-id' : `switched-${run}`);
     } finally { await td.stop(); }
-  }
-}, 300_000);
+}, 120_000);
