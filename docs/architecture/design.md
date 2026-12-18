@@ -2628,7 +2628,10 @@ proof is scoped to that reserved registration. The legacy dashboard grant
 retains its replacement semantics. A close command addresses the current
 registered document. The browser attempts script closure and reports refusal
 if blocked. A short reconnect allowance preserves logical identity during
-reload. Actual closure returns panes after that allowance.
+reload, and a sole window can regain its panes within that allowance. An open
+survivor takes a disconnected window's panes and designation immediately.
+If the dashboard credential is replaced, disconnected registrations expire
+with it.
 
 The person applies their change locally, sends a monotonically increasing
 gesture sequence, and renders the authoritative frame plus unacknowledged

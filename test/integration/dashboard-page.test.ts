@@ -408,7 +408,7 @@ describe('passive dashboard page', () => {
       pinnedGrid: string[]; mainAfterPin: string; mainAfterTwoPins: string;
       stripBeforeReorder: string[]; reordered: string[];
       shortcut: string; oldConsumed: boolean; newConsumed: boolean;
-      preference: { mode: string; order: string[]; pins: string[]; prefix: string; autoFit: boolean; fontSize: number | null }; resizes: unknown[];
+      preference: { mode: string; pins: string[]; prefix: string; autoFit: boolean; fontSize: number | null }; resizes: unknown[];
     };
     expect(result.layouts.map((layout) => layout.mode)).toEqual(['grid','grid','grid','grid','focus']);
     for (const layout of result.layouts.slice(0, 4)) expect(layout.ids).toEqual(['one','two','three','four','five'].slice(0, layout.ids.length));
@@ -430,7 +430,7 @@ describe('passive dashboard page', () => {
     expect(result.shortcut).toBe('Ctrl+Shift+Z');
     expect(result.oldConsumed).toBe(false);
     expect(result.newConsumed).toBe(true);
-    expect(result.preference).toEqual({ mode: 'focus', order: ['one', 'two', 'four', 'three', 'five'], pins: ['two', 'three'], prefix: 'z', autoFit: false, fontSize: null });
+    expect(result.preference).toEqual({ mode: 'focus', pins: ['two', 'three'], prefix: 'z', autoFit: false, fontSize: null });
     expect(result.resizes).toEqual([]);
   }, 180_000);
 
