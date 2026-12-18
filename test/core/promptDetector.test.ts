@@ -9,10 +9,73 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 import { createPromptReader, detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
+import { decisionForReport } from '../../src/core/promptText.js';
 import { compileDialogs } from '../../src/core/dialogs.js';
 import { SET_ASIDE_MS } from '../../src/core/regexBudget.js';
 import { readingContext } from '../../src/core/readingContext.js';
 import { museWrappedScreen } from '../fixtures/museWrapped.js';
+import { claudeDraft, completedClaudeTurn } from '../fixtures/claudeDraft.js';
+
+describe('idle Claude Code prose questions and drafts', () => {
+  it.each([80, 170])('ignores a growing draft after a completed turn at %i columns (#511)', cols => {
+    const draft = ['Add some blue flowers along the front.', 'Keep the taller plants near the wall.', 'Could we discuss the colours?'];
+    const prompts = [[], ...draft.map((_, i) => draft.slice(0, i + 1))].map(lines =>
+      detectPrompt(completedClaudeTurn(cols, lines).join('\n'), 'claude', 24, undefined, true, undefined, cols));
+    expect(prompts).toEqual([null, null, null, null]);
+  });
+
+  it.each([80, 170])('ignores a named composer with a three-row draft at %i columns (#224)', cols => {
+    const screen = ['● The work is complete. What should we do next?', '✻ Cooked for 2s · done 10:01',
+      ...claudeDraft(cols, ['Here are some questions for next time.', '1. Discuss the layout first.', '2. Can we review it?'], true)].join('\n');
+    expect(detectPrompt(screen, 'claude', 40, undefined, true, undefined, cols)).toBeNull();
+  });
+
+  it.each([80, 170])('ignores chooser-shaped draft rows at %i columns', cols => {
+    for (const draft of [['1. Blue', '2. Green'], ['[Y] Yes', '[N] No'], ['Would you continue? (y/n)', 'Please discuss first.']]) {
+      expect(detectPrompt(completedClaudeTurn(cols, draft).join('\n'), 'claude')).toBeNull();
+    }
+  });
+
+  it.each([80, 170])('retains the numbered permission chooser above a draft at %i columns', cols => {
+    const permission = [' Bash command', '', '   echo sample', '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel'];
+    const read = (draft: string[]) => detectPrompt([...permission, ...claudeDraft(cols, draft)].join('\n'), 'claude');
+    const first = read(['1. Discuss first.', '2. Review later.']);
+    expect(first).toMatchObject({ question: 'Do you want to proceed?', options: ['1. Yes', '2. No'], optionRows: [5, 6] });
+    const identity = decisionForReport(first!.options);
+    expect(identity).toBeDefined();
+    expect(decisionForReport(read(['More text.', 'Another line.', 'A third line.'])!.options)).toBe(identity);
+  });
+
+  it('keeps a ruled shell chooser with a shortcuts hint in a Claude session', () => {
+    const rule = '─'.repeat(80);
+    const screen = ['Which colour?', rule, '❯ Blue', '  Green', rule, '  ? for shortcuts'].join('\n');
+    expect(detectPrompt(screen, 'claude')).toMatchObject({ question: 'Which colour?', options: ['Blue', 'Green'] });
+  });
+
+  it('keeps a pointer chooser with a confirmation footer above the Claude editor', () => {
+    const menu = ['Choose a destination?', '❯ Local', '  Remote', 'Enter to select · Esc to cancel'];
+    const screen = [...menu, ...claudeDraft(80, ['A note.', 'Another line.'])].join('\n');
+    expect(detectPrompt(screen, 'claude')).toMatchObject({ question: 'Choose a destination?', options: ['Local', 'Remote'], optionRows: [1, 2] });
+  });
+
+  it('retains a real permission dialog above the editor', () => {
+    const dialog = ['  ┃  △ Permission required', '  ┃  Read the sample', '  ┃   Allow once   Always allow   Reject'];
+    const editor = claudeDraft(80, ['A note.']);
+    editor.splice(-2, 1);
+    const screen = [...dialog, ...editor].join('\n');
+    expect(detectPrompt(screen, 'claude')).toMatchObject({ question: 'Permission required', options: ['Allow once', 'Always allow', 'Reject'] });
+  });
+
+  it('retains an independent numbered chooser beneath a typed line within rules', () => {
+    const screen = claudeDraft(80, ['A note.', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel']).join('\n');
+    expect(detectPrompt(screen, 'claude')).toMatchObject({ question: 'Do you want to proceed?', options: ['1. Yes', '2. No'] });
+  });
+
+  it.each(['generic', 'codex', 'grok', 'qoder'])('keeps the existing chooser reading in a %s session', agent => {
+    const screen = completedClaudeTurn(80, ['Blue flowers.', 'Green leaves.']).join('\n');
+    expect(detectPrompt(screen, agent)?.options).toEqual(['Blue flowers.', 'Green leaves.']);
+  });
+});
 
 async function museCapture(name: string): Promise<string> {
   const root = path.join(__dirname, '..', 'fixtures', 'reasoning', name);

@@ -40,6 +40,7 @@ import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
+import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
@@ -207,7 +208,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   let captured: readonly PromptCellRow[] | undefined;
   const cellsForPrompt = () => captured ??= readCells?.();
   const readRows: ReadPromptRows = (rows, first, last) => logicalPromptRows(rows, first, last, styled, cellsForPrompt());
-  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readRows);
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readRows, cols);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
@@ -234,12 +235,24 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
 
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
   styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
-  readRows?: ReadPromptRows): DetectedPrompt | null {
+  readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
+  const claudeComposer = agent === 'claude' ? claudeComposerSpan(raw, cols) : undefined;
+  if (claudeComposer) {
+    const [first, last] = claudeComposer;
+    // Retain the input marker, occupied rows and coordinates for menus and
+    // dialogs drawn around the editor. The person's text cannot supply a
+    // question, option or control to any of the shared shapes.
+    raw[first] = '❯';
+    for (let row = first + 1; row <= last; row++) {
+      if (raw[row]!.trim()) raw[row] = '  …';
+    }
+  }
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
   const tail = lines.slice(-TAIL_WINDOW);
   const composerSpans = qoderComposerSpans(raw);
+  if (claudeComposer) composerSpans.push(claudeComposer);
 
   const shapes = promptShapesFor(agent);
   const rows = shapes.filter((shape): shape is PromptRows => shape.kind === 'rows');
@@ -264,7 +277,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   // Four chooser shapes, most specific first. A block that is found but
   // not LIVE (a numbered list in the transcript, say) does not end the
   // search: the shapes below it, and the single-line tails after, may be.
-  // Builders never see Qoder's composer rows, so a draft drawn like a menu
+  // Builders never see identified composer rows, so a draft drawn like a menu
   // cannot displace a real menu above it as the latest block.
   const inComposer = (index: number): boolean => composerSpans.some(([start, end]) => index >= start && index <= end);
   const chooserTail = composerSpans.length === 0 ? tail : tail.filter((line) => !inComposer(line.index));
@@ -277,7 +290,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   for (const block of blocks) {
     if (block === null) continue;
     if (block.rows.some(({ line }) => inComposer(line.index))) continue;
-    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows);
+    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows, claudeComposer?.[0]);
     if (prompt !== null) return prompt;
   }
 
@@ -538,7 +551,7 @@ function pointerBlock(tail: Line[], raw: string[], shapes: PromptRows[]): Block 
  * prompt as the consumer should see it.
  */
 function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean,
-  guardBusyMenu: boolean, readRows?: ReadPromptRows): DetectedPrompt | null {
+  guardBusyMenu: boolean, readRows?: ReadPromptRows, claudeInput?: number): DetectedPrompt | null {
   const { rows, kind } = block;
   const blockStart = rows[0]!.line.index;
   const blockEnd = rows[rows.length - 1]!.line.index;
@@ -628,7 +641,9 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
     ? raw.slice(0, blockStart).map(line => line.trim()).lastIndexOf('Accessing workspace:') : -1;
   const confirm = below.find(line => /^ *(?:press +)?enter to (?:confirm|continue|select)\b/iu.test(line.text) &&
     shapes.some(shape => shape.footer?.test(line.text)));
-  const menuEnd = confirm ? confirm.index - 1 : raw.length - 1;
+  // An editor below a real chooser can repaint independently of the choices.
+  const menuEnd = Math.min(confirm ? confirm.index - 1 : raw.length - 1,
+    claudeInput !== undefined && blockEnd < claudeInput ? claudeInput - 2 : raw.length - 1);
   if (workspace >= 0) {
     reportRegion(options, workspace, menuEnd, 'pointer');
   } else if (notice || rows.every(row => /^\d+ \([○•●]\)/u.test(row.option))) {
