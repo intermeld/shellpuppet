@@ -243,6 +243,13 @@ it('exposes layout through the CLI and MCP and reads the saved record without st
     const saved = JSON.parse((await cli('dashboard', 'layout', '--saved', '--json')).stdout) as { restorePending: boolean; windows: unknown[] };
     expect(saved.restorePending).toBe(false);
     expect(saved.windows).toHaveLength(2);
+    const privateRecord = parseDashboardLayout(JSON.stringify(saved));
+    expect(privateRecord.windows[1]?.entries[0]).toHaveProperty('folder');
+    expect(privateRecord.windows[1]?.entries[0]).toHaveProperty('resumeId');
+    const publicRecord = JSON.parse((await cli('dashboard', 'layout', '--saved')).stdout) as { windows: { entries: Record<string, unknown>[] }[] };
+    expect(publicRecord.windows[1]?.entries[0]).not.toHaveProperty('folder');
+    expect(publicRecord.windows[1]?.entries[0]).not.toHaveProperty('resumeId');
+    expect(publicRecord.windows[1]?.entries[0]).not.toHaveProperty('agent');
     expect(JSON.parse((await cli('daemon', 'status', '--json')).stdout)).toMatchObject({ running: false });
   } finally { for (const peer of peers) peer.ws.terminate(); await client.close(); await td.stop(); removeTempHome(home); }
 }, 240_000);

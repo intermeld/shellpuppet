@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { DashboardLayout, parseDashboardLayout, type DashboardPredecessor } from '../../src/daemon/dashboardLayout.js';
+import { Daemon } from '../../src/daemon/server.js';
+import type { Session } from '../../src/core/session.js';
+import { NULL_LOGGER } from '../../src/core/types.js';
+import { makeTempHome, removeTempHome } from '../integration/helpers.js';
 
 const old = randomUUID();
 const predecessor = (id: string, name: string | null, resumeId: string | null = null): DashboardPredecessor => ({
@@ -61,6 +65,58 @@ it('refuses ambiguous conversation and generated names, and supports an explicit
   next.add('s4');
   expect(next.replaceSlot('s4', 'w-one', 's1', old)).toBe(true);
   expect(next.entries('w-one')).toEqual(['s4', 's3']);
+});
+
+it('leaves a unique resume slot untouched when its known launch identity contradicts the new session', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  layout.add('s1');
+  const slot = predecessor('s1', 'review', 'conversation');
+  const saved = layout.save(true, () => slot, 0);
+  const next = new DashboardLayout(randomUUID());
+  next.restore(saved);
+  const identity = predecessor('s2', 'review', 'conversation');
+  expect(next.match('s2', { ...identity, profile: 'other', folder: '/other' })).toBeUndefined();
+  expect(next.match('s2', { ...identity, name: 'different' })).toBeUndefined();
+  expect(next.save(true, () => undefined, 0).windows[0]?.entries).toEqual([slot]);
+  expect(next.match('s2', { ...identity, profile: null, folder: null, name: null })).toEqual(slot);
+});
+
+it('records auto-suffixed names as unknown in both matching directions, retaining explicitly requested suffixes', () => {
+  const home = makeTempHome();
+  const daemon = new Daemon({ home, logger: NULL_LOGGER });
+  const manager = daemon['manager'];
+  const identity = (id: string, requested: string) => {
+    const session = { id, label: requested, cwd: '/work', launchProfile: { profile: 'review' }, agent: 'codex',
+      resumeId: null, exited: false, onExit: () => {} } as unknown as Session;
+    const reserved = daemon['reserveMailboxName'](session, requested);
+    manager['sessions'].set(id, session);
+    daemon['registerMailboxSession'](session, reserved);
+    reserved.release();
+    return { reservation: reserved, predecessor: daemon['dashboardPredecessor'](id)! };
+  };
+  try {
+    identity('s1', 'review');
+    const automatic = identity('s2', 'review');
+    expect(automatic.reservation.name).toBe('review-2');
+    expect(automatic.predecessor.name).toBeNull();
+    daemon['mailbox'].end('s2');
+    const explicit = identity('s3', 'review-2');
+    expect(explicit.reservation.name).toBe('review-2');
+    expect(explicit.predecessor.name).toBe('review-2');
+    const layout = new DashboardLayout(old);
+    layout.register('w-one', 1);
+    layout.add('s2');
+    layout.add('s3');
+    const next = new DashboardLayout(randomUUID());
+    next.restore(layout.save(true, id => id === 's2' ? automatic.predecessor : explicit.predecessor, 0));
+    expect(next.match('s4', { ...automatic.predecessor, previousSessionId: 's4' })).toBeUndefined();
+    expect(next.match('s5', { ...explicit.predecessor, previousSessionId: 's5' })?.previousSessionId).toBe('s3');
+    expect(next.read().windows[0]?.entries).toMatchObject([{ previousSessionId: 's2', name: null }, { sessionId: 's5' }]);
+  } finally {
+    daemon['notices']?.stop();
+    removeTempHome(home);
+  }
 });
 
 it('rejects duplicate saved windows and an invalid designation', () => {

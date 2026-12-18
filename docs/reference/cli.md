@@ -380,7 +380,10 @@ and the subsequent start opens no saved windows. `viewer.launchMode` retains
 its role in opening a viewer for a newly started session.
 
 The private `dashboard-layout.json` in the ShellPuppet home can be read with
-`shellpuppet dashboard layout --saved --json` while the daemon is stopped.
+`shellpuppet dashboard layout --saved` while the daemon is stopped. The default
+output omits private predecessor identity details, as the live layout does.
+With `--json`, the owner reads the private saved record including resume IDs,
+folders and agent identities. Treat that output as private.
 This command does not start a daemon. Edit the JSON file between a completed
 stop and start. Keep unique window IDs, order each window's `entries` array,
 and set `newSessionsWindow` to one of those IDs (or null with zero windows).

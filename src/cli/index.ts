@@ -391,11 +391,12 @@ async function main(): Promise<void> {
   if (verb === 'dashboard' && parsed.positionals[0] === 'layout' && parsed.flags.has('saved')) {
     if (parsed.positionals.length !== 1 || parsed.flags.has('operation')) fail(2, '--saved reads the saved layout only.');
     const { ConfigPermissions } = await import('../daemon/configWatcher.js');
-    const { readSavedDashboardLayout } = await import('../daemon/dashboardLayout.js');
+    const { readSavedDashboardLayout, publicSavedDashboardLayout } = await import('../daemon/dashboardLayout.js');
     const permissions = new ConfigPermissions(shellpuppetHome());
     try {
       await permissions.secureHome();
-      printJson(readSavedDashboardLayout(permissions));
+      const saved = readSavedDashboardLayout(permissions);
+      printJson(wantJson ? saved : publicSavedDashboardLayout(saved));
     } finally { permissions.close(); }
     return;
   }

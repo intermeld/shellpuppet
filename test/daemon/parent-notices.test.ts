@@ -262,7 +262,7 @@ it('publishes a confirmed child unparented when its parent ends before launch co
     return child;
   });
   expect(await f.daemon['programStarted'](child, { command: 'generated', cwd: child.cwd, parent: f.parent.claimId },
-    { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, 'generated', child.id)).toBe(child);
+    { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, 'generated', { name: child.id, autoSuffixed: false })).toBe(child);
   expect(child.parent).toBeUndefined();
   expect(f.box.participant(child.id)).toBeDefined();
   expect(f.audit).toContainEqual(['daemon', 'parent-ended', child.id, expect.objectContaining({ former: f.parent.claimId }), undefined]);
@@ -612,7 +612,7 @@ it('scans only the final native attempt when a retry reuses a provisional id', a
   vi.spyOn(manager, 'finishStart').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const response = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
   const pending = f.daemon['programStarted'](first, { command: 'generated', cwd: first.cwd, parent: f.parent.claimId },
-    response, 'generated', first.label);
+    response, 'generated', { name: first.label, autoSuffixed: false });
   await f.daemon['scanForPromptStalls']();
   expect(discarded).not.toHaveBeenCalled();
   expect(f.inbox()).toHaveLength(0);
@@ -724,7 +724,7 @@ it('preserves a newly published decision while an older scan awaits a snapshot',
   vi.spyOn(f.daemon['manager'], 'finishStart').mockResolvedValue(c);
   const response = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
   expect(await f.daemon['programStarted'](c, { command: 'generated', cwd: c.cwd, parent: f.parent.claimId },
-    response, 'generated', c.label)).toBe(c);
+    response, 'generated', { name: c.label, autoSuffixed: false })).toBe(c);
   resume({ screen: '' }); await scan;
   expect(f.daemon['listWithPrompts']().find(row => row.id === c.id)?.waitingOnPrompt).toBeDefined();
   Object.assign(old, { snapshot: () => Promise.resolve({ screen: '' }) });
@@ -2072,7 +2072,7 @@ it('checks the selected parent again when an expiry sweep finishes at publicatio
   });
   try {
     const published = await f.daemon['programStarted'](child, { command: 'generated', cwd: child.cwd, parent: f.parent.claimId },
-      {} as ServerResponse, 'generated start', child.id, undefined, () => {
+      {} as ServerResponse, 'generated start', { name: child.id, autoSuffixed: false }, undefined, () => {
         expect(f.box.inbox(f.parent.claimId, { markRead: false }).map(m => m.notice?.phase)).toEqual(['first']);
         f.time(65000);
       });
