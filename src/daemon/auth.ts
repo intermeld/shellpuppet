@@ -109,6 +109,7 @@ function findKey<T>(store: Map<string, T>, presented: string): string | null {
 
 interface DashboardGrant {
   expiresAt: number;
+  continuation?: string;
 }
 
 export interface DashboardProof {
@@ -250,12 +251,13 @@ export class TokenStore {
    * Mint a one-use dashboard grant. It is not a session credential. The HTTP
    * client cannot choose its lifetime: only a test passes `ttlMs`.
    */
-  mintDashboardGrant(options: { ttlMs?: number; now?: number } = {}): string {
+  mintDashboardGrant(options: { ttlMs?: number; now?: number; continueCredential?: boolean } = {}): string {
     const now = options.now ?? Date.now();
     this.pruneExpiredDashboard(now);
     const token = generateToken();
     this.dashboardGrants.set(token, {
       expiresAt: now + (options.ttlMs ?? VIEWER_GRANT_TTL_MS),
+      ...(options.continueCredential && this.dashboardCredential ? { continuation: this.dashboardCredential.token } : {}),
     });
     return token;
   }
@@ -270,6 +272,7 @@ export class TokenStore {
   redeemDashboardGrant(
     presented: string | undefined | null,
     now: number = Date.now(),
+    cookie?: string | null,
   ): { token: string } | null {
     this.pruneExpiredDashboard(now);
     if (presented === undefined || presented === null || presented === '') return null;
@@ -278,6 +281,9 @@ export class TokenStore {
     const grant = this.dashboardGrants.get(key);
     this.dashboardGrants.delete(key);
     if (grant === undefined || grant.expiresAt <= now) return null;
+    if (grant.continuation !== undefined) {
+      return this.verifyDashboardToken(cookie) && tokensEqual(grant.continuation, cookie!) ? { token: cookie! } : null;
+    }
     const token = generateToken();
     this.dashboardCredential = { token, grant: key, proofs: [] };
     return { token };

@@ -140,7 +140,7 @@ function Reserve-Launcher($root, $target) {
 Reserve-Launcher $env:SP_SCRIPT_ROOT $env:SP_SCRIPT_PATH
 `;
 
-function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'restart-source.json', 'session-sequence.json', 'session-sequence.backup.json', 'message-sequence.json', 'message-sequence.backup.json', 'config.json', 'daemon.log', 'audit.log']) {
+function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'dashboard-layout.json', 'restart-source.json', 'session-sequence.json', 'session-sequence.backup.json', 'message-sequence.json', 'message-sequence.backup.json', 'config.json', 'daemon.log', 'audit.log']) {
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
 }
 
