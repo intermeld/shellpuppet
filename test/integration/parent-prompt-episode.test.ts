@@ -3,6 +3,7 @@ import type { IPty } from 'node-pty';
 import { afterEach, expect, it } from 'vitest';
 import type { SessionDeps } from '../../src/core/session.js';
 import { api, claimFixtureParent, connectWs, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import { completedClaudeTurn } from '../fixtures/claudeDraft.js';
 
 let td: TestDaemon;
 let time: number;
@@ -67,6 +68,50 @@ async function startPermission(agent: Agent, initiallyWaiting = true) {
   const grid = (cols: number) => eventually(() => child.session.cols === cols, 5000, 10, `grid width ${cols}`);
   return { ...child, original, paint, wider, grid };
 }
+
+it.each([80, 170])('keeps an idle Claude child ready while its draft grows at %i columns', async cols => {
+  const draft = ['Add some blue flowers along the front.', 'Keep the taller plants near the wall.', 'Could we discuss the colours?'];
+  let output: (data: string) => void = () => {};
+  const paint = (lines: readonly string[]) => output('\x1b[2J\x1b[H' + completedClaudeTurn(cols, lines).join('\r\n'));
+  const pty = {
+    pid: 99_999_999, cols, rows: 24, process: 'synthetic', handleFlowControl: false,
+    onData(fn: (data: string) => void) {
+      output = fn;
+      queueMicrotask(() => paint([]));
+      return { dispose() {} };
+    },
+    onExit: () => ({ dispose() {} }),
+    resize(cols: number, rows: number) { Object.assign(this, { cols, rows }); },
+    write() {}, clear() {}, kill() {}, pause() {}, resume() {},
+  } satisfies IPty;
+  const { id, session, scan, history, age } = await start('claude', pty, false);
+  const viewer = await connectWs(td.port, id, td.token);
+  try {
+    await eventually(() => session.getScreen().includes('auto mode on'));
+    const ages: (number | undefined)[] = [];
+    const readiness: boolean[] = [];
+    for (let i = 0; i < draft.length; i++) {
+      const input = session.reportInputRevision;
+      viewer.ws.send(JSON.stringify({ type: 'input', data: draft[i] }));
+      await eventually(() => session.reportInputRevision > input);
+      paint(draft.slice(0, i + 1));
+      await session.snapshot();
+      time += 5000;
+      await scan();
+      ages.push(await age());
+      readiness.push(session.summary().ready);
+    }
+    expect(history().map(m => [m.notice?.kind, m.notice?.phase, m.notice?.episode])).toEqual([]);
+    expect(ages).toEqual([undefined, undefined, undefined]);
+    expect(readiness).toEqual([true, true, true]);
+    for (const hide of [0, 1]) {
+      const waited = await api(td.port, td.token, `/sessions/${id}/wait?prompt=true&hideReasoning=${hide}&timeout=200`);
+      expect(waited.body).toMatchObject({ matched: false, reason: 'timeout' });
+    }
+  } finally {
+    viewer.close();
+  }
+});
 
 it('reports a new Muse permission by the deadline while a wider resize stays queued', async () => {
   const { session, paint, wider, scan, history } = await startPermission('muse', false);

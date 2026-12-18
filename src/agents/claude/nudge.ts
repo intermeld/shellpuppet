@@ -1,5 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, footerBelow, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, footerBelow, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -74,6 +74,36 @@ const BACKGROUND_COUNT = /^ {2}\d+ background tasks?$/u;
 /** Every complete Claude-owned row that can end the user status area. */
 function builtInFooter(text: string): boolean {
   return modeLine(text) || STANDALONE_MODE_LINE.test(text) || BACKGROUND_COUNT.test(text);
+}
+
+/** Input rows in Claude's bottom editor, whose cursor can be left on the footer after a paste. */
+export function composerSpan(raw: readonly string[], cols?: number): [number, number] | undefined {
+  const rows = raw.map(row => row.trimEnd());
+  const last = lastMatchingRow(rows, /\S/u);
+  if (!builtInFooter(rows[last] ?? '')) return;
+  const bottom = lastMatchingRow(rows.slice(0, last), PLAIN_RULE);
+  if (bottom < 2) return;
+  const width = rows[bottom]!.length;
+  if (cols !== undefined && (width < cols - 1 || width > cols)) return;
+  let first = bottom - 1;
+  while (first > 0 && (rows[first] === '' || rows[first]!.startsWith('  '))) first--;
+  const top = rows[first - 1] ?? '';
+  const input = rows[first] ?? '';
+  if (!PROMPT.test(input) || !(PLAIN_RULE.test(top) || TITLED_RULE.test(top)) || stringWidth(top) !== width) return;
+  // An independent choice pointer or a box inside a proposed editor may be
+  // a real inset prompt. Leave that drawing to the ordinary prompt readers.
+  if (rows.slice(first + 1, bottom).some(row => /^ {2,}(?:[❯›>]\s|[│┃┌┐└┘╭╮╰╯])/u.test(row))) return;
+
+  // A shortcuts hint alone is shared with real choosers. A typed Claude
+  // marker, its mode line or its completed turn establishes editor ownership.
+  const before = rows.slice(0, first - 1).filter(row => row.trim() && !/^ *new task\? \/clear\b/u.test(row)).at(-1);
+  if (!input.startsWith('❯\u00a0') && input !== '❯' &&
+      !/^ {2}(?:-- INSERT -- )?[⏵⏸]/u.test(rows[last]!) &&
+      !/^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u.test(before ?? '')) return;
+  // Status output can have arbitrary text, but a second built-in mode row
+  // would put the proposed editor above another interface.
+  if (rows.slice(bottom + 1, last).some(builtInFooter)) return;
+  return [first, bottom - 1];
 }
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
