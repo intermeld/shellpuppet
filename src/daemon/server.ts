@@ -806,7 +806,7 @@ export class Daemon {
   private readonly layoutGrants = new Map<string, string>();
   private readonly layoutRedeemed = new Set<string>();
   private readonly layoutProofs = new Map<string, string>();
-  private readonly layoutDisconnects = new Map<string, NodeJS.Timeout>();
+  private readonly layoutDisconnects = new Map<string, { timer: NodeJS.Timeout; credential: string }>();
   private readonly layoutOperations = new Map<string, { change: DashboardChange; actor: string; caller?: string; window: string;
     outcome: 'pending' | 'applied' | 'cancelled' | 'failed'; reason?: string; timer?: NodeJS.Timeout; acknowledged?: boolean;
     expectedGesture?: number; cancelledGeneration?: number; registration?: string; closeDispatched?: boolean;
@@ -1650,7 +1650,7 @@ export class Daemon {
       this.stopping = true;
       this.cancelLayoutOperations('daemon-stopping');
       for (const window of [...this.dashboardLayout.windows.values()]) if (window.state !== 'open') this.dashboardLayout.close(window.id);
-      for (const timer of this.layoutDisconnects.values()) clearTimeout(timer);
+      for (const { timer } of this.layoutDisconnects.values()) clearTimeout(timer);
       this.layoutDisconnects.clear();
       if (this.captureProfileSweepTimer !== null) clearTimeout(this.captureProfileSweepTimer);
       this.captureProfileSweepTimer = null;
@@ -6486,9 +6486,17 @@ export class Daemon {
 
   private retireDashboardSockets(): void {
     let changed = false;
+    for (const [id, disconnected] of this.layoutDisconnects) {
+      if (this.tokens.verifyDashboardToken(disconnected.credential)) continue;
+      clearTimeout(disconnected.timer);
+      this.layoutDisconnects.delete(id);
+      this.dashboardLayout.close(id);
+      this.audit.record('daemon', 'dashboard-close', undefined, { window: id, reason: 'credential-replaced' }, undefined, 'daemon');
+      changed = true;
+    }
     for (const ws of this.sockets) {
       const credential = this.dashboardSocketCredential.get(ws);
-      if (credential !== undefined && ws.readyState === ws.OPEN && !this.tokens.verifyDashboardToken(credential)) {
+      if (credential !== undefined && !this.tokens.verifyDashboardToken(credential)) {
         const window = this.dashboardWindowIds.get(ws);
         if (window) {
           this.dashboardWindowIds.delete(ws);
@@ -6497,7 +6505,7 @@ export class Daemon {
           changed = true;
         }
         this.liveDashboardEventSockets.delete(ws);
-        ws.close(1008, 'Dashboard access expired');
+        if (ws.readyState === ws.OPEN) ws.close(1008, 'Dashboard access expired');
       }
     }
     if (changed) {
@@ -6655,7 +6663,7 @@ export class Daemon {
       }
       this.layoutProofs.delete(proof.token);
       const reconnect = this.layoutDisconnects.get(claim.id);
-      if (reconnect) { clearTimeout(reconnect); this.layoutDisconnects.delete(claim.id); }
+      if (reconnect) { clearTimeout(reconnect.timer); this.layoutDisconnects.delete(claim.id); }
       if (!opening && !reconnect) this.cancelLayoutOperations('person-opened-window');
       const previous = this.dashboardDocumentFocus.get(proof);
       const focused = Math.max(previous?.id === claim.id ? previous.focused : 0, this.dashboardFocusTime(claim.focusedAt));
@@ -6693,10 +6701,10 @@ export class Daemon {
           this.dashboardLayout.reopen(windowClaim.id);
           void this.beginLayoutOpen({ op: 'open', daemonInstanceId: this.instanceId, expectedRevision: this.dashboardLayout.revision,
             operationId: randomUUID() }, 'daemon', undefined, windowClaim.id);
-        } else if (windowClaim.continuity && !closing?.[1].acknowledged) {
+        } else if (windowClaim.continuity && !closing?.[1].acknowledged && this.tokens.verifyDashboardToken(this.dashboardSocketCredential.get(ws))) {
           this.cancelLayoutOperations('dashboard-disconnected');
           this.dashboardLayout.disconnect(windowClaim.id);
-          this.layoutDisconnects.set(windowClaim.id, setTimeout(finish, 3_000).unref());
+          this.layoutDisconnects.set(windowClaim.id, { timer: setTimeout(finish, 3_000).unref(), credential: this.dashboardSocketCredential.get(ws)! });
         } else finish();
         this.publishDashboardWindows();
       }

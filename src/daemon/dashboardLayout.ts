@@ -141,6 +141,9 @@ export class DashboardLayout {
     const window = this.windows.get(id)!;
     window.state = 'open';
     window.focused = Math.max(window.focused, focused);
+    for (const disconnected of this.windows.values()) {
+      if (disconnected.state === 'disconnected') this.handoffDisconnected(disconnected);
+    }
     if (this.designated === id && this.parked.length) {
       window.entries.push(...this.parked);
       this.parked = [];
@@ -155,7 +158,21 @@ export class DashboardLayout {
 
   disconnect(id: string): void {
     const window = this.windows.get(id);
-    if (window) { window.state = 'disconnected'; this.changed(); }
+    if (window) {
+      window.state = 'disconnected';
+      this.handoffDisconnected(window);
+      this.changed();
+    }
+  }
+
+  /** Retain a reconnecting window's identity, while live survivors take its panes at once. */
+  private handoffDisconnected(window: LayoutWindow): void {
+    const open = [...this.windows.values()].filter(item => item.state === 'open');
+    if (!open.length) return;
+    const receiver = open.find(item => item.id === this.designated) ?? open.sort((a, b) => b.focused - a.focused)[0]!;
+    if (this.designated === window.id) this.designated = receiver.id;
+    receiver.entries.push(...window.entries);
+    window.entries = [];
   }
 
   reopen(id: string): void {

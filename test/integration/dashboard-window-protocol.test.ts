@@ -27,7 +27,7 @@ interface Fixture {
   authorise: () => Promise<void>;
   openDocument: () => Promise<void>;
   socket: (route: string) => WebSocket;
-  connect: (id: string, instance: string) => Promise<Peer>;
+  connect: (id: string, instance: string, continuity?: boolean) => Promise<Peer>;
   closedLaunch: (source: string) => Promise<Response>;
   sessionId: string;
 }
@@ -69,7 +69,7 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
       sockets.push(ws);
       return ws;
     };
-    const connect = async (id: string, instance: string) => {
+    const connect = async (id: string, instance: string, continuity = false) => {
       const ws = socket('/dashboard/events');
       const states: State[] = [];
       ws.on('message', (raw) => {
@@ -78,7 +78,7 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
         if (frame.type === 'window-state') states.push(frame);
       });
       await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-      ws.send(JSON.stringify({ type: 'window-register', id, instance }));
+      ws.send(JSON.stringify({ type: 'window-register', id, instance, continuity }));
       await eventually(() => states.length > 0, 10_000);
       return { ws, states, pair: pair(id, instance) };
     };
@@ -95,6 +95,31 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
     await daemon.stop();
   }
 }
+
+it('transfers a disconnected window to a live survivor before its continuity reconnect', () =>
+  withDashboard(async ({ connect, openDocument, sessionId }) => {
+    const owner = await connect('owner-window', 'i-first', true);
+    await openDocument();
+    const next = await connect('next-window', 'i-next', true);
+    owner.ws.close();
+    await eventually(() => next.states.at(-1)?.designated === next.pair && next.states.at(-1)?.assignments[next.pair]?.includes(sessionId) === true);
+    await openDocument();
+    const reconnected = await connect('owner-window', 'i-reconnected', true);
+    expect(reconnected.states.at(-1)?.designated).toBe(next.pair);
+    expect(reconnected.states.at(-1)?.assignments[reconnected.pair]).toEqual([]);
+    expect(reconnected.states.at(-1)?.assignments[next.pair]).toEqual([sessionId]);
+  }), 120_000);
+
+it('designates a new document while the sole previous window is waiting to reconnect', () =>
+  withDashboard(async ({ connect, openDocument, sessionId }) => {
+    const owner = await connect('owner-window', 'i-first', true);
+    owner.ws.close();
+    await new Promise<void>(resolve => owner.ws.once('close', () => resolve()));
+    await openDocument();
+    const next = await connect('next-window', 'i-next', true);
+    expect(next.states.at(-1)?.designated).toBe(next.pair);
+    expect(next.states.at(-1)?.assignments[next.pair]).toEqual([sessionId]);
+  }), 120_000);
 
 it('compares the launching document with the registered window in constant time', () =>
   withDashboard(async ({ connect, openDocument, closedLaunch }) => {
@@ -186,6 +211,17 @@ it('removes the previous credential before assigning the replacement window', ()
     expect(next.states.at(-1)).toMatchObject({ windows: [next.pair], designated: next.pair,
       assignments: { [next.pair]: [sessionId] } });
     await eventually(() => old.ws.readyState === WebSocket.CLOSED);
+  }), 120_000);
+
+it('retires a disconnected registration when a new bootstrap credential is redeemed', () =>
+  withDashboard(async ({ authorise, connect, sessionId }) => {
+    const old = await connect('old-window', 'i-old', true);
+    old.ws.close();
+    await new Promise<void>(resolve => old.ws.once('close', () => resolve()));
+    await authorise();
+    const next = await connect('next-window', 'i-next', true);
+    expect(next.states.at(-1)).toMatchObject({ windows: [next.pair], designated: next.pair,
+      assignments: { [next.pair]: [sessionId] }, layout: { windows: [{ id: 'next-window' }] } });
   }), 120_000);
 
 it('keeps all twelve documents connected and their panes assigned as windows open', () =>

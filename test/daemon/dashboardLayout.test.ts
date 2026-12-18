@@ -52,6 +52,28 @@ it('restores empty windows, ordered slots and designation, even when sessions re
   expect(next.match('s5', predecessor('s5', 'first'))).toBeUndefined();
 });
 
+it('hands disconnected panes to the most recently focused live survivor and keeps a sole window until reconnect', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  layout.register('w-two', 2);
+  layout.register('w-three', 3);
+  layout.syncSessions(['s1', 's2']);
+  layout.focus('w-two', 4);
+  layout.disconnect('w-one');
+  expect(layout.read().newSessionsWindow).toBe('w-two');
+  expect(layout.entries('w-two')).toEqual(['s1', 's2']);
+  layout.register('w-one', 1);
+  expect(layout.entries('w-one')).toEqual([]);
+  expect(layout.read().newSessionsWindow).toBe('w-two');
+  layout.close('w-one');
+  layout.close('w-three');
+  layout.disconnect('w-two');
+  expect(layout.entries('w-two')).toEqual(['s1', 's2']);
+  layout.register('w-new', 5);
+  expect(layout.read().newSessionsWindow).toBe('w-new');
+  expect(layout.entries('w-new')).toEqual(['s1', 's2']);
+});
+
 it('refuses ambiguous conversation and generated names, and supports an explicit slot reference', () => {
   const layout = new DashboardLayout(old);
   layout.register('w-one', 1);

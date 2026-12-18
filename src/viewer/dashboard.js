@@ -1457,7 +1457,13 @@
       pendingCloseCommand = null;
       reply('closing');
       window.close();
-      if (!window.closed) { reply('blocked'); showError('The browser did not close this window. Use its close button.'); }
+      // Chromium can close a script-opened window after this task finishes.
+      // Only report a refusal if the document is still here with its feed open.
+      setTimeout(() => {
+        if (!window.closed && feed?.readyState === WebSocket.OPEN) {
+          reply('blocked'); showError('The browser did not close this window. Use its close button.');
+        }
+      }, 250);
       return;
     }
     if (frame.type === 'window-state' && Array.isArray(frame.windows) && frame.windows.includes(ownPair()) &&
@@ -1576,7 +1582,7 @@
       toggle.setAttribute('aria-pressed', 'false');
       toggle.disabled = true;
       document.getElementById('start').disabled = true;
-      if (!stopped) retry = setTimeout(connect, 1000);
+      if (!stopped) retry = setTimeout(connect, 2000);
     };
     feed.onerror = () => showError('Could not connect to the dashboard session feed.');
   }
