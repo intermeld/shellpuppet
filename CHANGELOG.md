@@ -7,6 +7,12 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.21] - 2026-12-18
+
+Release 0.5.21.
+
+Claude Code mailbox nudges no longer depend on the session's status line, and Hermes receives mail when its status bar is clipped, after a skill review, with a full-width draft and on slow machines. Audit entries identify the authenticated credential behind input and nudges. Clients waiting for a planned daemon restart check the replacement's identity before connecting. Windows shell Enter, console host checks, screenshots, configured browser paths and daemon start-up on busy machines are more reliable, and message ids are recovered even when both sequence copies are lost.
+
 ### Added
 
 - Input, key, terminal report, resize and daemon nudge audit entries now identify the authenticated credential. HTTP clients cannot claim the dashboard, viewer or daemon actor names.
