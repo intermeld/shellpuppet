@@ -1,10 +1,16 @@
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+// Use the runner's existing output directory and test-pass selection.
+export function ciTestPath(extension) {
+  const { RUNNER_TEMP: temp, SP_CI_CAPTURE_PASS: pass } = process.env;
+  if (temp && (pass === 'isolated' || pass === 'remaining')) return join(temp, `vitest-${pass}.${extension}`);
+}
+
 export default class CiTestProgress {
-  #progressPath = process.env.SP_CI_TEST_PROGRESS;
+  #progressPath = ciTestPath('jsonl');
 
   onInit() {
     // A Windows native-worker retry starts a new Vitest process in this pass.
@@ -66,11 +72,14 @@ export function unfinishedFiles(journal) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const progressPath = ciTestPath('jsonl');
   let journal;
-  try {
-    journal = readFileSync(process.env.SP_CI_TEST_PROGRESS, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+  if (progressPath) {
+    try {
+      journal = readFileSync(progressPath, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   const files = unfinishedFiles(journal ?? '');
   if (journal === undefined) {
