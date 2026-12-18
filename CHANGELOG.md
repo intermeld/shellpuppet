@@ -10,6 +10,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - Hiding reasoning in an idle Hermes session keeps the input box, wrapped draft and clipped status bar visible. (Fixes #514)
+- A Grok permission prompt keeps one episode, and one parent notice, while the activity row above it changes its timer, spinner or token count. A different command still starts a new episode. (Fixes #515)
 - A screenshot fails promptly when its browser is killed before it is ready, instead of waiting for the whole capture time limit. When the browser does not start, the error details say whether it was still running or had exited and what it reported, without paths or other private data.
 
 ## [0.5.21] - 2026-12-18

@@ -1632,6 +1632,39 @@ it.each(['command', 'command beneath the question', 'quoted example'])('preserve
   expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
 });
 
+it('counts one first notice while a Grok activity row ticks and another when the command changes', async () => {
+  const f = fixture(), child = renderedChild(f, 'grok', 120);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const frame = (marker: string, timer: string, tokens: string, command: string) => [
+    `   ${marker} Run sample checks… ${timer}          ${timer} ↓${tokens} [↓][stop]`,
+    '  │',
+    '  │  Auto-review cannot approve this action on its own',
+    '  │  │ ' + command,
+    '  │',
+    '  │  1 (○) Always allow this folder',
+    '  │  2 (•) Yes, proceed',
+    '  │  3 (○) No, reject',
+    '  │',
+    '  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel [unified]',
+  ];
+  const scan = async (time: number, rows: string[]) => {
+    f.time(time);
+    await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    await f.daemon['scanForPromptStalls']();
+  };
+  const notices = () => f.history().map(message => [message.notice?.episode, message.notice?.phase]);
+  await scan(5000, frame('♦', '2h17m', '175k', 'inspect sample'));
+  await scan(10000, frame('♦', '2h18m', '175k', 'inspect sample'));
+  await scan(15000, frame('|', '1m29s', '175k', 'inspect sample'));
+  await scan(20000, frame('-', '1m34s', '176k', 'inspect sample'));
+  expect(notices()).toEqual([[1, 'first']]);
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(15000);
+  await scan(25000, frame('-', '1m34s', '176k', 'remove sample'));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+});
+
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
   const { f, frame, scan, age } = grokApproval();
   // The command's first-row bars remain on screen when the headline scrolls away.

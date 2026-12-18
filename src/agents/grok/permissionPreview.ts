@@ -39,8 +39,9 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   let top = first;
   // Retain a possibly repainted row as evidence even when its boundary cannot be joined.
   while (top > 0 && (BAR.test(rows[top - 1]!) || atMargin(top - 1))) top--;
-  // Only the leading continuation of an identifiable outside clock is chrome.
-  if (/^ {3}♦ /u.test(rows[top - 1] ?? '')) {
+  // A wrapped tail of the activity row has no marker of its own. The row above
+  // it is the clock or the spinner, indented by at least three spaces.
+  if (/^ {3,}(?:♦|[|/\\-]) /u.test(rows[top - 1] ?? '')) {
     while (top < first && !BAR.test(rows[top]!)) top++;
   }
   const choices = rows.slice(first, bottom).filter((line, i) => !atMargin(first + i) || BAR.test(line));

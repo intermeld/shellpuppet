@@ -32,7 +32,12 @@ function isBoxAction(line: Row | undefined, footer: string): boolean {
     label?.fg === '#6c6c6c' && label.bg === '#404040' && label.to === line.text.length;
 }
 
-export const actionBoxFooter = /^ {2}1\/([1-9]\d*):select\b/u;
+/**
+ * Grok's key strip. The number before the slash is the highlighted choice
+ * (`2/3:select` while "Yes, proceed" is highlighted). The group is how many
+ * choices the strip says are in the box.
+ */
+export const actionBoxFooter = /^ {2}[1-9]\d*\/([1-9]\d*):select\b/u;
 
 export function hasActionBoxFooter(lines: readonly string[]): boolean {
   return actionBoxFooter.test(lines.at(-1) ?? '');
