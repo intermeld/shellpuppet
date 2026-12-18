@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
 import { readDaemonState, writePrivateRecord, type DaemonState } from '../../src/daemon/paths.js';
-import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { api, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { lockRecord } from './record-lock.js';
@@ -21,11 +20,14 @@ async function withLiveProfile(run: (ctx: {
   headers: Record<string, string>;
   replace: (logger?: typeof NULL_LOGGER) => ReturnType<typeof startTestDaemon>;
 }) => Promise<void>) {
-  const config = parseDaemonConfig({ launcher: { sessionLaunch: ['chair'], profiles: [
+  const settings = { messaging: { enabled: true, allow: [] }, launcher: { sessionLaunch: ['chair'], profiles: [
     { name: 'worker', command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: false },
-  ] } }).config;
-  const options = { home: makeTempHome(), logger: NULL_LOGGER, launchProfiles: config.launcher,
-    messaging: { enabled: true, allow: [] } };
+  ] } };
+  const home = makeTempHome();
+  // Recovery should exercise launch authority from the durable configuration.
+  // A repeated config read can otherwise replace embedded boot-only settings.
+  fs.writeFileSync(join(home, 'config.json'), JSON.stringify(settings));
+  const options = { home, logger: NULL_LOGGER };
   let owner = await startTestDaemon(options);
   try {
     const claim = (await api(owner.port, owner.token, '/messages/claims', { body: { name: 'chair' } })).body;
