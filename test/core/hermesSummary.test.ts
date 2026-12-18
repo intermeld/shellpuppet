@@ -33,8 +33,9 @@ async function paint(rows: string[], cols: number, height: number, cursorX: numb
     const view = { styled, rows: styled.map(row => row.text), cursor: renderer.cursor, viewportRows: height,
       viewportCols: cols, unchangedMs: 2000, composerUnchangedMs: 2000, expectedDraft,
       untrimmedRow: (y: number) => renderer.untrimmedRow(y) };
-    return { verdict: nudgeVerdict(hermes, view), visible: hideReasoning(styled, signatureFor('hermes')!)!.lines,
-      footer: view.rows.at(-1) };
+    const filtered = hideReasoning(styled, signatureFor('hermes')!)!;
+    return { verdict: nudgeVerdict(hermes, view), visible: filtered.lines,
+      footer: view.rows.at(-1), rows: view.rows, filtered };
   } finally { await renderer.dispose(); }
 }
 
@@ -58,6 +59,38 @@ async function idle({ summary = legacy, times = clocks, before = reply('Syntheti
 
 const unknown = { ready: false, reason: 'unknown' };
 const ready = { ready: true };
+
+it.each([80, 112].flatMap(cols => [
+  { cols, editor: 'empty', input: hint },
+  { cols, editor: 'blank', input: cream + '❯ ' },
+  { cols, editor: 'typed', input: cream + '❯ ' + reset + 'Please check the result.' },
+  { cols, editor: 'wrapped', input: cream + '❯ ' + reset + 'Review the example. '.repeat(10) },
+  { cols, editor: 'wrapped at the rule', input: cream + '❯ ' + reset + 'x'.repeat(cols - 3) + '\r\nMore text' },
+]))('keeps the entire idle screen at $cols columns with $editor input and a clipped footer', async ({ cols, input }) => {
+  const fullFooter = ' ☤ Example alias · 26K/80K pinned · [███░░░░░░░] 31% · ◎ 42% · ○ cold · ' +
+    '◷ 2.1s · ↑ 6 t/s · 2h 4m · ⏲ 2m 5s · ✓ 3s';
+  // The clipped footer can occupy one cell fewer than the painted rules.
+  // At 80 columns it ends before the frozen prompt timer.
+  const footer = grey + fullFooter.slice(0, cols - 5) + '...';
+  const edge = grey + '─'.repeat(cols - 1);
+  const top = grey + '─'.repeat(cols - 10) + ' \x1b[38;2;218;165;32mSample' + grey + ' ─';
+  const rows = [...reply('Synthetic answer'), dim + legacy, top, input, edge, footer];
+  const frame = await paint(rows, cols, 26, 2);
+  expect(frame.filtered).toMatchObject({ lines: frame.rows, rows: frame.rows.map((_, i) => i), hiddenLines: 0, hiddenBlocks: 0 });
+  expect(frame.filtered.markers).not.toContain(true);
+  if (cols === 80) expect(frame.verdict).toEqual(unknown);
+  const thinking = await paint([dim + 'Synthetic reasoning', ...rows], cols, 26, 2);
+  expect(thinking.filtered).toMatchObject({
+    lines: ['[reasoning hidden: 1 line]', ...thinking.rows.slice(1)], hiddenLines: 1, hiddenBlocks: 1,
+  });
+});
+
+it('recognises a frozen timer when the clipped footer is one cell shorter than the rules', async () => {
+  const frame = await idle({ times: '3h 5m · ⏲ 17m 4s...', clipped: true,
+    changeFooter: footer => footer.replace('model', 'mode') });
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.filtered).toMatchObject({ lines: frame.rows, hiddenLines: 0, hiddenBlocks: 0 });
+});
 
 it.each([
   '─ 21m57s · read 1 file · ran 2 commands, 14 scripts · updated 2 skills · called 36 tools · 12:58 PM',
@@ -205,18 +238,18 @@ it.each([
   ['frozen clock marker', (footer: string) => footer.replace('⏲', '⏱')],
   ['ellipsis', (footer: string) => footer.replace(/\.\.\.$/u, '???')],
   ['grey paint', (footer: string) => footer.replace(grey, reset)],
-  ['width', (footer: string) => footer.replace('model', 'mode')],
+  ['width', (footer: string) => footer.replace('model', 'mod')],
 ] as const)('hides a clipped footer with the wrong %s', async (_, changeFooter) => {
   const frame = await idle({ times: '3h 5m · ⏲ 15m 19s...', clipped: true, changeFooter });
   expect(frame.verdict).toEqual(unknown);
   expect(frame.visible).not.toContain(frame.footer);
 });
 
-it('hides a lookalike composer without a painted Hermes completion or with unpainted chrome', async () => {
+it.each([false, true])('hides a lookalike composer without a painted Hermes completion or chrome (clock clipped: %s)', async clockClipped => {
   const cols = 96;
   const edge = grey + '─'.repeat(cols - 1);
   const start = ' ☤ Example model · [███░░░░░░░] · ';
-  const end = ' · ⏲ 1...';
+  const end = clockClipped ? '...' : ' · ⏲ 1...';
   const footer = start + 'x'.repeat(cols - 1 - start.length - end.length) + end;
   for (const [summaryInk, footerInk, prompt] of [
     [reset, grey, hint], [dim, reset, hint], [dim, grey, cream + '❯ ' + reset + dim + 'Synthetic reasoning'],
