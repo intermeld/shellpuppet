@@ -98,6 +98,8 @@ export interface CaptureOptions {
    */
   profileRoot?: string;
   logger?: Logger;
+  /** Test-only: receive bounded raw browser stderr for a private CI log. */
+  onBrowserStartupStderr?: (tail: string) => void;
 }
 
 /**
@@ -266,11 +268,74 @@ export class CaptureFailure extends Error {
   constructor(readonly stage: string, readonly method: string | undefined,
     readonly code: number | null, readonly elapsedMs: number, readonly remainingMs: number,
     readonly timings: Readonly<Record<string, number>>, readonly reason: string,
-    diagnostics = '', restartBlocked?: RestartBlock) {
+    diagnostics = '', restartBlocked?: RestartBlock, readonly browserStartup?: BrowserStartupDiagnostics) {
     super(`${reason}; capture stage=${stage}, elapsedMs=${elapsedMs}, remainingMs=${remainingMs}, ` +
       `method=${method ?? 'none'}, code=${String(code)}, timings=${JSON.stringify(timings)}` +
-      (restartBlocked === undefined ? '' : `, restartBlocked=${restartBlocked}`) + diagnostics);
+      (restartBlocked === undefined ? '' : `, restartBlocked=${restartBlocked}`) +
+      (browserStartup === undefined ? '' : `, browserStartup=${JSON.stringify(browserStartup)}`) + diagnostics);
   }
+}
+
+export interface BrowserStartupDiagnostics {
+  browserKind: 'chrome' | 'chromium' | 'edge' | 'brave' | 'vivaldi' | 'other';
+  process: 'running' | 'exited' | 'spawn-failed';
+  exitCode: number | null;
+  signal: string | null;
+  spawnErrorCode: string | null;
+  profileEntries: number | null;
+  profileMarkers: string[];
+  portFile: 'absent' | 'empty' | 'malformed' | 'valid' | 'unreadable';
+  stderrBytes: number;
+  stderrTruncated: boolean;
+  stderrHints: string[];
+}
+
+const STDERR_TAIL_BYTES = 8_192;
+const PROFILE_MARKERS = ['DevToolsActivePort', 'SingletonLock', 'SingletonSocket', 'SingletonCookie',
+  'Local State', 'Default', 'Crashpad'] as const;
+
+function browserStartupDiagnostics(browser: string, profileDir: string, child: ChildProcess, stopped: boolean,
+  spawnErrorCode: string | null, stderr: string, stderrBytes: number): BrowserStartupDiagnostics {
+  let entries: string[] | null = null;
+  try { entries = fs.readdirSync(profileDir); } catch { /* The folder itself may be unavailable. */ }
+  let portFile: BrowserStartupDiagnostics['portFile'] = 'absent';
+  try {
+    const data = fs.readFileSync(path.join(profileDir, 'DevToolsActivePort'), 'utf8');
+    portFile = data.length === 0 ? 'empty' : /^\d{1,5}\r?\n\/devtools\/browser\//.test(data) ? 'valid' : 'malformed';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') portFile = 'unreadable';
+  }
+  const hints: [string, RegExp][] = [
+    ['profile-lock', /singleton|profile.*(?:lock|in use)/i],
+    ['sandbox', /sandbox/i],
+    ['gpu', /gpu|angle/i],
+    ['keychain', /keychain|keyring/i],
+    ['first-run', /first.run|first run/i],
+    ['crash-reporter', /crashpad|breakpad/i],
+    ['permission', /permission denied|operation not permitted/i],
+    ['resource', /out of memory|cannot allocate memory|resource temporarily unavailable/i],
+    ['port-bind', /bind\(\).*fail|address already in use/i],
+    ['fatal', /\bfatal\b|\bcheck failed\b/i],
+  ];
+  const executable = path.basename(browser).toLowerCase();
+  const browserKind = executable.includes('chromium') ? 'chromium'
+    : executable.includes('chrome') ? 'chrome'
+      : executable.includes('edge') || executable === 'msedge.exe' ? 'edge'
+        : executable.includes('brave') ? 'brave'
+          : executable.includes('vivaldi') ? 'vivaldi' : 'other';
+  return {
+    browserKind,
+    process: child.pid === undefined ? 'spawn-failed' : stopped || child.exitCode !== null || child.signalCode != null ? 'exited' : 'running',
+    exitCode: child.exitCode,
+    signal: child.signalCode ?? null,
+    spawnErrorCode,
+    profileEntries: entries?.length ?? null,
+    profileMarkers: PROFILE_MARKERS.filter(marker => entries?.includes(marker)),
+    portFile,
+    stderrBytes,
+    stderrTruncated: stderrBytes > STDERR_TAIL_BYTES,
+    stderrHints: hints.filter(([, pattern]) => pattern.test(stderr)).map(([name]) => name),
+  };
 }
 
 async function requireRemovedProfile(profileDir: string, logger: Logger, started: number,
@@ -416,7 +481,7 @@ async function waitForDevTools(
 ): Promise<string> {
   const file = path.join(profileDir, 'DevToolsActivePort');
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode != null) {
       throw new Error(`The browser exited before it was ready (code ${String(child.exitCode)}).`);
     }
     try {
@@ -611,9 +676,20 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   const child = spawn(
     options.browser,
     captureBrowserArgs(profileDir, options.width, options.height),
-    { stdio: 'ignore', windowsHide: true },
+    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
   );
   let stopped = false;
+  let spawnErrorCode: string | null = null;
+  let stderrBytes = 0;
+  let stderrTail = Buffer.alloc(0);
+  child.stderr?.on('data', (chunk: Buffer | string) => {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    stderrBytes += bytes.length;
+    stderrTail = Buffer.concat([stderrTail, bytes]).subarray(-STDERR_TAIL_BYTES);
+  });
+  child.on('error', (error: NodeJS.ErrnoException) => {
+    spawnErrorCode = typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : 'OTHER';
+  });
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => { stopped = true; resolve(); });
     // A spawn failure has no process to wait for. A signal error does not
@@ -798,9 +874,16 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       timings['createTargetWaitMs'] = error.durationMs;
     }
     const remaining = Math.max(0, deadline - Date.now());
+    const startup = stage === 'browser start'
+      ? browserStartupDiagnostics(options.browser, profileDir, child, stopped, spawnErrorCode, stderrTail.toString('utf8'), stderrBytes)
+      : undefined;
+    if (startup !== undefined && stderrBytes > 0) {
+      try { options.onBrowserStartupStderr?.(stderrTail.toString('utf8')); }
+      catch { /* A test diagnostic must not replace the capture failure. */ }
+    }
     const failure = (restartBlocked?: RestartBlock) => new CaptureFailure(stage, safeMethod,
       error instanceof DevToolsError ? error.code : null, elapsed,
-      remaining, timings, reason, details, restartBlocked);
+      remaining, timings, reason, details, restartBlocked, startup);
     if (!reserveRestart || stage !== 'page setup' ||
         !(error instanceof CaptureTimeout) || error.method !== 'Target.createTarget') throw failure();
     stalled = failure;

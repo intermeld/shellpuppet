@@ -4235,7 +4235,8 @@ export class Daemon {
         } catch (error) {
           const details = error instanceof CaptureFailure
             ? { stage: error.stage, method: error.method, code: error.code,
-              elapsedMs: error.elapsedMs, remainingMs: error.remainingMs, timings: error.timings }
+              elapsedMs: error.elapsedMs, remainingMs: error.remainingMs, timings: error.timings,
+              ...(error.browserStartup === undefined ? {} : { browserStartup: error.browserStartup }) }
             : { stage: 'capture' };
           this.logger.warn('screenshot failed', { id, ...details });
           json(res, 500, {

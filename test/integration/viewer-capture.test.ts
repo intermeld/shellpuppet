@@ -18,8 +18,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DevTools, captureViewer } from '../../src/daemon/screenshot.js';
+import { DevTools, captureViewer as captureProduct } from '../../src/daemon/screenshot.js';
+import type { CaptureOptions } from '../../src/daemon/screenshot.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
+import { logCiBrowserStartupStderr } from './browserStderr.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
@@ -31,6 +33,10 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 let td: TestDaemon;
 let browser: string | null = null;
+
+function captureViewer(options: CaptureOptions) {
+  return captureProduct({ ...options, onBrowserStartupStderr: logCiBrowserStartupStderr });
+}
 
 beforeAll(async () => {
   td = await startTestDaemon();

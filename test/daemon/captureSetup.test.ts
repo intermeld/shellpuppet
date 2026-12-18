@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import * as fs from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
-import { captureViewer } from '../../src/daemon/screenshot.js';
+import { CaptureFailure, captureViewer } from '../../src/daemon/screenshot.js';
 import { reloadDashboard } from '../integration/dashboardReload.js';
 import { captureViewerHint } from '../integration/viewerHint.js';
 
@@ -21,21 +22,29 @@ let failCommand: ((method: string, params: { targetId?: string }) => boolean) | 
 let created = 0;
 let replyOverride: ((method: string, expression?: string) => Record<string, unknown> | undefined) | undefined;
 let raceReload = false;
+let noDevTools = false;
+let signalOnStart = false;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   spawn: (_command: string, args: string[]) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir='))!.slice('--user-data-dir='.length);
-    writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
+    if (!noDevTools) writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
     const child = new EventEmitter();
+    const stderr = new PassThrough();
+    if (noDevTools) {
+      fs.mkdirSync(join(profile, 'Default'));
+      writeFileSync(join(profile, 'SingletonLock'), '');
+      queueMicrotask(() => stderr.write('profile lock at /private/home/secret-user\n'));
+    }
     browsers.push('start');
     let terminating = false;
     const exit = () => {
       browsers.push('stop');
       child.emit('exit');
     };
-    return Object.assign(child, { pid: 100, exitCode: null, kill: (signal = 'SIGTERM') => {
+    const process = Object.assign(child, { pid: 100, exitCode: null, signalCode: null as string | null, stderr, kill: (signal = 'SIGTERM') => {
       shutdownSignals.push(signal);
       if (terminating || ignoresShutdown?.(signal)) return true;
       terminating = true;
@@ -43,6 +52,8 @@ vi.mock('node:child_process', async original => ({
       else exit();
       return true;
     } });
+    if (signalOnStart) queueMicrotask(() => { process.signalCode = 'SIGKILL'; process.emit('exit'); });
+    return process;
   },
 }));
 
@@ -122,6 +133,8 @@ beforeEach(() => {
   failCommand = undefined;
   replyOverride = undefined;
   raceReload = false;
+  noDevTools = false;
+  signalOnStart = false;
   vi.useFakeTimers({ now: 0 });
   // Keep profile removal on the fake clock. A real asynchronous file-system
   // operation can lose to the one-second fake timer while time jumps forward.
@@ -131,6 +144,35 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it('records safe process, profile and stderr facts when Chromium never publishes its endpoint', async () => {
+  noDevTools = true;
+  const raw = vi.fn();
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    timeoutMs: 1_000, onBrowserStartupStderr: raw }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(1_100);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(CaptureFailure);
+  expect((error as CaptureFailure).browserStartup).toMatchObject({
+    browserKind: 'other', process: 'running', exitCode: null, signal: null, profileEntries: 2,
+    profileMarkers: ['SingletonLock', 'Default'], portFile: 'absent',
+    stderrHints: ['profile-lock'],
+  });
+  expect(raw).toHaveBeenCalledWith('profile lock at /private/home/secret-user\n');
+  expect(String(error)).not.toContain('secret-user');
+});
+
+it('reports a browser killed by a signal before waiting out the capture budget', async () => {
+  noDevTools = true;
+  signalOnStart = true;
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 800, height: 600,
+    timeoutMs: 1_000 }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(150);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(CaptureFailure);
+  expect((error as CaptureFailure).elapsedMs).toBeLessThan(1_000);
+  expect((error as CaptureFailure).browserStartup).toMatchObject({ process: 'exited', signal: 'SIGKILL' });
+});
 
 it('loses the evaluation context when the Focus reload commits before its script replies', async () => {
   raceReload = true;
