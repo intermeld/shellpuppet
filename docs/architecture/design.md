@@ -130,7 +130,9 @@ The other waits for a healthy daemon rather than starting another wrapper. The r
 
 While a restart hold is active, waiting clients poll health for the replacement.
 The coordinator retains responsibility for discovery cleanup as the old listener
-closes and the replacement publishes its record.
+closes and the replacement publishes its record. A peer uses the current
+record's token only after checking health on its recorded port and matching the
+reply's PID and instance ID. The instance must differ from the outgoing daemon's.
 
 Windows timeout messages name the client's last observable stage: its home
 permission check, waiting to spawn, or waiting for health. The daemon logs

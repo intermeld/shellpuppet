@@ -486,6 +486,34 @@ describe('dashboard message presentation', () => {
     expect(observed.ran).toBe(0);
   }, 90_000);
 
+  it('shows a cleared unread badge on a fresh dashboard after the recipient reads the message', async (context) => {
+    const browser = await findBrowser();
+    if (!browser) { context.skip(); return; }
+    const daemon = await fixture();
+    addPeers(daemon);
+    const sent = daemon.mailbox.send('s1', 'beta', 'Already read');
+    daemon.mailbox.markNudged([sent.id]);
+    daemon.mailbox.inbox('s2');
+
+    const shot = await captureDashboard({ browser, viewerUrl: await dashboardUrl(daemon), width: 900, height: 650,
+      drive: true, probeOnly: true, timeoutMs: 60_000,
+      probe: `(() => {
+        const feed = window.__dashboardDiagnostics?.streams?.find(s => s.url.endsWith('/dashboard/events'));
+        const toggle = document.getElementById('messages-toggle');
+        if (!feed?.windowState || !toggle) return null;
+        if (!window.__injectedPeer) {
+          window.__injectedPeer = true;
+          window.__dashboardDiagnostics.snapshot(feed.socket, [{ id: 's2', label: 'beta', cols: 80, rows: 24 }]);
+        }
+        if (document.getElementById('messages-view')?.hidden) toggle.click();
+        const row = document.querySelector('#messages-list button');
+        if (row?.dataset.messageId !== ${JSON.stringify(sent.id)} || !row.textContent.endsWith(' · read')) return null;
+        return document.querySelector('[data-session="s2"] .pane-message-count')?.hidden === true || null;
+      })()`,
+    });
+    expect(shot.probe).toBe(true);
+  }, 90_000);
+
   it('shows the empty state when messaging is on', async (context) => {
     const browser = await findBrowser();
     if (!browser) { context.skip(); return; }

@@ -38,12 +38,12 @@ import {
   removeDaemonStateIf,
   shellpuppetHome,
 } from '../daemon/paths.js';
+import type { DaemonState } from '../daemon/paths.js';
 import { daemonRunning } from '../daemon/liveness.js';
 import { DiscoveryCleanupError, DISCOVERY_CLEANUP_EXIT, withRemovalOwner } from '../daemon/homeOwner.js';
 import { packageVersion } from '../daemon/meta.js';
 import { readRestartHold, restartHoldError } from '../daemon/restartHold.js';
 import { openWrappedStart, WRAPPED_START_ID } from '../daemon/wrappedStart.js';
-import type { RestartHold } from '../daemon/restartHold.js';
 import { agentResumeIds, moduleFor } from '../agents/index.js';
 import { childEnv, envValue, setEnvValue } from '../core/environment.js';
 import { removeClaimCredentials, validResumeId, NULL_LOGGER, START_PARENT_REFUSAL } from '../core/types.js';
@@ -490,13 +490,6 @@ export async function withDaemonStartLock<T>(options: ClientOptions, action: (lo
   finally { if (lock !== UNCOORDINATED_START) await releaseStartLock(lock); }
 }
 
-function replacingDaemon(hold: RestartHold, connection: DaemonConnection): boolean {
-  // Older daemons have no identity. Any id-less health response is still the
-  // daemon being replaced; every new daemon has an id.
-  return hold.replacing !== undefined &&
-    (connection.instanceId === undefined || connection.instanceId === hold.replacing.instanceId);
-}
-
 /** A removed or expired hold returns control to the caller's ordinary start loop. */
 async function waitForHeldDaemon(options: ClientOptions, home: string, deadline: number): Promise<DaemonConnection | null> {
   while (Date.now() < deadline) {
@@ -504,10 +497,21 @@ async function waitForHeldDaemon(options: ClientOptions, home: string, deadline:
     if (hold === null) return null;
     // The coordinator owns the transition. A failed health check can mean
     // the old listener closed or the replacement is still starting.
-    const existing = await discover(options, deadline, false);
+    const state = readDaemonState(home);
+    const remaining = deadline - Date.now();
+    const alive = state !== null && remaining > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, remaining)) : null;
     const currentHold = readRestartHold(home, options.logger ?? NULL_LOGGER);
     if (currentHold === null) return null;
-    if (existing !== null && !replacingDaemon(currentHold, existing)) return existing;
+    if (alive !== null && state !== null && Date.now() < deadline) {
+      // The listener may have changed while the old record was still visible.
+      // Only use the credential of the current, matching publication.
+      const current = readDaemonState(home);
+      if (current !== null && current.port === state.port && current.pid === alive.pid &&
+          typeof current.instanceId === 'string' && current.instanceId.length > 0 &&
+          current.instanceId === alive.instanceId && current.instanceId !== currentHold.replacing?.instanceId) {
+        return daemonConnection(current, alive);
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
   }
   const hold = readRestartHold(home, options.logger ?? NULL_LOGGER);
@@ -532,11 +536,7 @@ export async function waitForPendingDaemon(options: ClientOptions = {}): Promise
       try {
         if (readRestartHold(home, options.logger ?? NULL_LOGGER) !== null) continue;
         const existing = await discoverDaemon(options, deadline);
-        const currentHold = readRestartHold(home, options.logger ?? NULL_LOGGER);
-        if (currentHold !== null) {
-          if (existing !== null && !replacingDaemon(currentHold, existing)) return existing;
-          continue;
-        }
+        if (readRestartHold(home, options.logger ?? NULL_LOGGER) !== null) continue;
         return existing;
       }
       finally { if (lock !== UNCOORDINATED_START) await releaseStartLock(lock); }
@@ -558,6 +558,18 @@ function versionWarnings(daemonVersion: string): string[] {
   ];
 }
 
+function daemonConnection(state: DaemonState, alive: HealthResponse): DaemonConnection {
+  return {
+    port: state.port,
+    token: state.token,
+    pid: state.pid,
+    version: alive.version,
+    instanceId: alive.instanceId,
+    inputSubmitMode: alive.inputSubmitMode,
+    warnings: versionWarnings(alive.version),
+  };
+}
+
 /**
  * Discover a healthy daemon via `~/.shellpuppet/daemon.json`, or return null.
  *
@@ -567,11 +579,7 @@ function versionWarnings(daemonVersion: string): string[] {
  * `DaemonNotAnsweringError`. Its record stays, so no second daemon starts
  * beside it.
  */
-export function discoverDaemon(options: ClientOptions = {}, deadline?: number): Promise<DaemonConnection | null> {
-  return discover(options, deadline, true);
-}
-
-async function discover(options: ClientOptions, deadline: number | undefined, recoverStale: boolean): Promise<DaemonConnection | null> {
+export async function discoverDaemon(options: ClientOptions = {}, deadline?: number): Promise<DaemonConnection | null> {
   const home = options.home ?? shellpuppetHome();
   const state = readDaemonState(home);
   if (state === null) return null;
@@ -590,7 +598,6 @@ async function discover(options: ClientOptions, deadline: number | undefined, re
   const firstHealthTimeout = remaining();
   let alive = firstHealthTimeout > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, firstHealthTimeout)) : null;
   if (alive === null) {
-    if (!recoverStale) return null;
     if (await clearedAsGone()) return null;
     for (const timeoutMs of PATIENT_HEALTH_TIMEOUTS_MS) {
       const left = remaining();
@@ -604,15 +611,7 @@ async function discover(options: ClientOptions, deadline: number | undefined, re
       throw new DaemonNotAnsweringError(state.pid, state.port, daemonStatePath(home));
     }
   }
-  return {
-    port: state.port,
-    token: state.token,
-    pid: state.pid,
-    version: alive.version,
-    instanceId: alive.instanceId,
-    inputSubmitMode: alive.inputSubmitMode,
-    warnings: versionWarnings(alive.version),
-  };
+  return daemonConnection(state, alive);
 }
 
 /**
@@ -646,11 +645,7 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
       continue;
     }
     const existing = await discoverDaemon(options, waitDeadline);
-    const currentHold = readRestartHold(home, logger);
-    if (currentHold !== null) {
-      if (existing !== null && !replacingDaemon(currentHold, existing)) return existing;
-      continue;
-    }
+    if (readRestartHold(home, logger) !== null) continue;
     if (existing !== null) return existing;
     lock = await claimStartLock(home, logger);
     if (lock !== null) {
@@ -673,19 +668,17 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
   let previousInstance: string | undefined;
   let healthy = false;
   try {
-    if (heldLock === undefined) {
-      const hold = readRestartHold(home, logger);
-      if (hold !== null) {
-        // An uncoordinated holder could publish a hold after our final check.
-        // Release our endpoint before waiting so an explicit start can use it.
-        if (lock !== UNCOORDINATED_START) await releaseStartLock(lock);
-        lock = UNCOORDINATED_START;
-        const replacement = await waitForHeldDaemon(options, home, waitDeadline);
-        if (replacement !== null) return replacement;
-        return ensureDaemonUntil(options, undefined, waitDeadline);
-      }
+    const heldBeforeDiscovery = heldLock === undefined && readRestartHold(home, logger) !== null;
+    const wonWhileClaiming = heldBeforeDiscovery ? null : await discoverDaemon(options, waitDeadline);
+    if (heldBeforeDiscovery || (heldLock === undefined && readRestartHold(home, logger) !== null)) {
+      // An uncoordinated holder could publish a hold during discovery.
+      // Release our endpoint before waiting so an explicit start can use it.
+      if (lock !== UNCOORDINATED_START) await releaseStartLock(lock);
+      lock = UNCOORDINATED_START;
+      const replacement = await waitForHeldDaemon(options, home, waitDeadline);
+      if (replacement !== null) return replacement;
+      return ensureDaemonUntil(options, undefined, waitDeadline);
     }
-    const wonWhileClaiming = await discoverDaemon(options, waitDeadline);
     if (wonWhileClaiming !== null) return wonWhileClaiming;
     const entry = options.daemonEntry ?? defaultDaemonEntry();
     const cwd = daemonWorkingDirectory();

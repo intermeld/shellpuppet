@@ -199,6 +199,9 @@ describe('planned daemon restart hold', () => {
       const connection = await ensureDaemon({ home: value });
       expect(connection.instanceId).toBe(newId);
       expect(connection.version).toBe('new');
+      expect(connection.port).toBe((newServer.address() as net.AddressInfo).port);
+      expect(connection.pid).toBe(process.pid + 1);
+      expect(connection.token).toBe('new-token');
     } finally {
       await new Promise<void>((resolve) => oldServer.close(() => resolve()));
       await new Promise<void>((resolve) => newServer.close(() => resolve()));
