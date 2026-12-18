@@ -6,9 +6,24 @@ import { expect, it, vi } from 'vitest';
 import { monitorCapture } from '../integration/captureMonitor.js';
 import { captureViewer, checkCaptureTransport } from '../integration/browserCapture.js';
 import { observeNoticeStream } from '../integration/noticeStream.js';
-import { captureViewer as capture } from '../../src/daemon/screenshot.js';
+import { CaptureFailure, captureViewer as capture } from '../../src/daemon/screenshot.js';
 
-vi.mock('../../src/daemon/screenshot.js', () => ({ captureViewer: vi.fn() }));
+vi.mock('../../src/daemon/screenshot.js', async original => ({
+  ...await original<typeof import('../../src/daemon/screenshot.js')>(), captureViewer: vi.fn(),
+}));
+
+it('keeps safe browser startup state when the capture wrapper sanitises a failure', async () => {
+  vi.mocked(capture).mockRejectedValueOnce(new CaptureFailure('browser start', undefined, null, 1_000, 0, {},
+    'private-capture-marker', '', undefined, {
+      browserKind: 'chrome', process: 'running', exitCode: null, signal: null, spawnErrorCode: null,
+      profileEntries: 2, profileMarkers: ['SingletonLock', 'Default'], portFile: 'absent',
+      stderrBytes: 50, stderrTruncated: false, stderrHints: ['profile-lock'],
+    }));
+  const error = await captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 10, height: 10 })
+    .catch((failure: unknown) => String(failure));
+  expect(error).toContain('"browserStartup":{"browserKind":"chrome","process":"running"');
+  expect(error).not.toContain('private-capture-marker');
+});
 
 it('keeps capture timing and page counts without exposing exception text, URLs or nested causes', async () => {
   const secret = 'private-capture-marker';

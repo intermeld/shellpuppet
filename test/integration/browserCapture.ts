@@ -1,8 +1,9 @@
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { captureViewer as capture, type CaptureOptions } from '../../src/daemon/screenshot.js';
+import { CaptureFailure, captureViewer as capture, type CaptureOptions } from '../../src/daemon/screenshot.js';
 import { monitorCapture } from './captureMonitor.js';
+import { logCiBrowserStartupStderr } from './browserStderr.js';
 
 function transportFailure(message: string): string | undefined {
   if (message.includes('browser did not expose DevTools')) return 'no DevTools endpoint';
@@ -165,6 +166,10 @@ export async function captureViewer({ failureFacts, captureNetwork, ...options }
   lag.enable();
   try {
     return await capture({ ...options,
+      onBrowserStartupStderr: tail => {
+        logCiBrowserStartupStderr(tail);
+        options.onBrowserStartupStderr?.(tail);
+      },
       ...(cpuRate > 1 && options.cpuThrottlingRate === undefined ? { cpuThrottlingRate: cpuRate } : {}),
       ...(profileRoot ? { profileRoot } : {}),
       ...(network ? { beforeNavigate: async (page: Parameters<NonNullable<CaptureOptions['beforeNavigate']>>[0]) => {
@@ -174,7 +179,9 @@ export async function captureViewer({ failureFacts, captureNetwork, ...options }
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     const reason = transportFailure(message);
-    const details = { ...captureFacts(message), test: failureFacts?.(), assetFailures: network?.failures(),
+    const details = { ...captureFacts(message),
+      ...(error instanceof CaptureFailure && error.browserStartup !== undefined ? { browserStartup: error.browserStartup } : {}),
+      test: failureFacts?.(), assetFailures: network?.failures(),
       freeBeforeMiB, freeAfterMiB: Math.round(freemem() / 2 ** 20), browser: monitor?.details(),
       maxWorkerDelayMs: lag.count ? Math.round(lag.max / 1e6) : null };
     // eslint-disable-next-line preserve-caught-error -- Vitest prints the cause, including private URLs and paths.
