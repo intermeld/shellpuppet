@@ -9,9 +9,11 @@
 
 import { spawn } from 'node:child_process';
 import { Buffer } from 'node:buffer';
+import { closeSync, openSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { ciTestPath } from './ci-test-progress.mjs';
 
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const ANSI_COLOUR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
@@ -28,7 +30,12 @@ export function isRetryableNativeWorkerCrash({ code, signal, output, truncated }
     WORKER_CRASH.test(plain) && !TEST_FAILURE.test(plain);
 }
 
-function runVitest(args) {
+function writeOutput(stream, data, log) {
+  stream.write(data);
+  if (log !== undefined) writeFileSync(log, data);
+}
+
+function runVitest(args, log) {
   const entry = resolve('node_modules', 'vitest', 'vitest.mjs');
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, [entry, 'run', ...args], {
@@ -39,7 +46,7 @@ function runVitest(args) {
     let output = '';
     let truncated = false;
     const capture = (chunk, stream) => {
-      stream.write(chunk);
+      writeOutput(stream, chunk, log);
       if (truncated) return;
       output += chunk.toString('utf8');
       if (Buffer.byteLength(output) > MAX_OUTPUT_BYTES) {
@@ -68,5 +75,18 @@ export async function main(args = [], { run = runVitest, platform = process.plat
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const logPath = args[0] === '--ci-log' ? ciTestPath('log') : undefined;
+  if (args[0] === '--ci-log') args.shift();
+  const log = logPath === undefined ? undefined : openSync(logPath, 'w');
+  try {
+    // The wrapper already captures both streams. Save them here so Windows
+    // can launch the wrapper directly from the runner's PowerShell shell.
+    process.exitCode = await main(args, {
+      run: testArgs => runVitest(testArgs, log),
+      warn: message => writeOutput(process.stderr, message, log),
+    });
+  } finally {
+    if (log !== undefined) closeSync(log);
+  }
 }

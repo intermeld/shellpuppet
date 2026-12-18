@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
+import { fileURLToPath, URL } from 'node:url';
 import { isRetryableNativeWorkerCrash, main } from './retry-native-worker-crash.mjs';
 
 const crash = [
@@ -65,4 +71,33 @@ test('does not rerun when a test failed', async () => {
   });
   assert.equal(code, 1);
   assert.equal(calls, 1);
+});
+
+test('saves both Vitest streams without forwarding the log flag or changing the exit code', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'shellpuppet-ci-log-'));
+  try {
+    const vitest = join(directory, 'node_modules', 'vitest');
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, 'vitest.mjs'), `
+      console.log(JSON.stringify(process.argv.slice(2)));
+      console.error('A failing test');
+      process.exitCode = 7;
+    `);
+    const wrapper = fileURLToPath(new URL('./retry-native-worker-crash.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [wrapper, '--ci-log', '--reporter=default'], {
+      cwd: directory,
+      env: { ...process.env, RUNNER_TEMP: directory, SP_CI_CAPTURE_PASS: 'remaining' },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 7);
+    assert.deepEqual(JSON.parse(result.stdout), ['run', '--reporter=default']);
+    assert.match(result.stderr, /A failing test/);
+    const log = readFileSync(join(directory, 'vitest-remaining.log'), 'utf8');
+    assert.ok(log.includes(result.stdout));
+    assert.ok(log.includes(result.stderr));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
