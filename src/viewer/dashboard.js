@@ -289,7 +289,7 @@
   const SESSION_NAME = /^[A-Za-z0-9._-]{1,40}$/;
   let saved = {};
   try { saved = JSON.parse(window.localStorage.getItem(PREF) || '{}') || {}; } catch { /* Preferences are optional. */ }
-  let order = Array.isArray(saved.order) ? saved.order.filter((id) => typeof id === 'string') : [];
+  let order = [];
   let pins = Array.isArray(saved.pins) ? saved.pins.filter((id) => typeof id === 'string') : [];
   let mode = ['auto', 'grid', 'focus'].includes(saved.mode) ? saved.mode : 'auto';
   let autoFit = saved.autoFit !== false;
@@ -336,11 +336,28 @@
   let registered = false;
   let lastFocusedAt = document.hasFocus() ? window.performance.timeOrigin + window.performance.now() : 0;
   const screenParams = new URLSearchParams(location.hash.slice(1));
-  const hashWindowId = screenParams.get('screen');
+  const reservedWindowId = new URLSearchParams(location.search).get('window');
+  let rememberedWindowId;
+  try {
+    const remembered = JSON.parse(window.sessionStorage.getItem('shellpuppet.dashboard.window') || 'null');
+    if (remembered?.owner === window.name) rememberedWindowId = remembered.id;
+  } catch { /* Window identity can also come from its URL. */ }
+  const hashWindowId = reservedWindowId || screenParams.get('screen') || rememberedWindowId;
   const windowId = hashWindowId && /^[a-z0-9]+-[a-z0-9]+(?:-[1-9][0-9]*)?$/.test(hashWindowId) &&
     hashWindowId.length <= 100 ? hashWindowId : windowToken;
   const windowPair = (id, instance) => JSON.stringify([id, instance]);
   const ownPair = () => windowPair(windowId, windowInstance);
+  if (proof) {
+    try { window.sessionStorage.setItem('shellpuppet.dashboard.window', JSON.stringify({ owner: window.name, id: windowId })); } catch { /* The URL can still keep a reserved ID. */ }
+    if (reservedWindowId) window.history.replaceState(null, '', `/dashboard#screen=${encodeURIComponent(windowId)}`);
+  }
+  let gestureSequence = 0;
+  const pendingGestures = new Map();
+  let stopped = false;
+  let lastPlacement = '';
+  let screenDetails = null;
+  let placementTimer = null;
+  let pendingCloseCommand = null;
   let assigned = new Set();
   let receivedWindowState = false;
   let daemonWindows = [];
@@ -403,7 +420,7 @@
   }
 
   const persist = () => {
-    try { window.localStorage.setItem(PREF, JSON.stringify({ mode, order, pins, prefix, autoFit, fontSize })); } catch { /* Layout still works. */ }
+    try { window.localStorage.setItem(PREF, JSON.stringify({ mode, pins, prefix, autoFit, fontSize })); } catch { /* Layout still works. */ }
   };
   function saveTracks() {
     try { window.sessionStorage.setItem(TRACK_PREF, JSON.stringify({ ...tracks, owner: window.name })); }
@@ -473,7 +490,7 @@
   };
   const sorted = () => order.map((id) => panes.get(id)).filter(Boolean);
   /** Panes this window holds after the roster's assignment. */
-  const shown = () => sorted().filter((item) => assigned.has(item.id));
+  const shown = () => [...assigned].map(id => panes.get(id)).filter(Boolean);
   function renderShareCount() {
     const total = sorted().length;
     const here = shown().length;
@@ -603,7 +620,8 @@
 
   function applyAssignment(ids, byWindow) {
     const next = new Set(ids);
-    if (next.size === assigned.size && [...next].every((id) => assigned.has(id))) return;
+    const previousOrder = [...assigned];
+    if (next.size === assigned.size && [...next].every((id, index) => id === previousOrder[index])) return;
     settleAssignmentFits();
     const previous = assigned;
     assigned = next;
@@ -623,6 +641,7 @@
     return child;
   }
   function openScreen() {
+    personGesture({ type: 'window-person' });
     const id = `${windowToken}-${++nextFallback}`;
     const hash = new URLSearchParams({ screen: id });
     const child = openDashboard(`#${hash}`, `shellpuppet-window-${id}`, 'popup');
@@ -799,6 +818,7 @@
     head.draggable = true;
     head.addEventListener('dragstart', (event) => {
       if (event.target.closest('button')) { event.preventDefault(); return; }
+      personGesture({ type: 'window-person' });
       event.dataTransfer.setData('application/x-shellpuppet-pane', JSON.stringify({ id: item.id, source: ownPair() }));
       event.dataTransfer.effectAllowed = 'move';
     });
@@ -922,16 +942,66 @@
     const index = local.indexOf(id);
     const target = index + delta;
     if (index < 0 || target < 0 || target >= local.length) return;
-    const from = order.indexOf(id);
-    const to = order.indexOf(local[target]);
-    [order[from], order[to]] = [order[to], order[from]];
-    persist(); arrange('move');
-    const current = shown();
-    const position = current.findIndex((item) => item.id === id);
-    if (position >= 0 && feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify({
-      type: 'window-move', session: id, source: ownPair(), target: ownPair(),
-      before: current[position + 1]?.id,
-    }));
+    local.splice(index, 1);
+    local.splice(target, 0, id);
+    personMove(id, ownPair(), ownPair(), local[target + 1]);
+  }
+
+  function projectMove(ids, intent) {
+    if (intent.session === intent.before) return ids;
+    const result = ids.filter(id => id !== intent.session);
+    if (intent.target === ownPair()) {
+      const anchor = result.indexOf(intent.before);
+      result.splice(anchor < 0 ? result.length : anchor, 0, intent.session);
+    }
+    return result;
+  }
+
+  function personGesture(intent, optimistic = false) {
+    if (feed?.readyState !== WebSocket.OPEN) return;
+    const gesture = ++gestureSequence;
+    if (optimistic) pendingGestures.set(gesture, intent);
+    feed.send(JSON.stringify({ ...intent, gesture }));
+  }
+
+  function personMove(session, source, target, before) {
+    const intent = { type: 'window-move', session, source, target, before };
+    if (feed?.readyState !== WebSocket.OPEN || session === before) return;
+    for (const [id, pending] of pendingWindowMoves) if (pending === session) pendingWindowMoves.delete(id);
+    applyAssignment(projectMove([...assigned], intent), { [target]: [session] });
+    arrange('person move');
+    personGesture(intent, true);
+  }
+
+  function reportPlacement() {
+    if (feed?.readyState !== WebSocket.OPEN || !receivedWindowState || document.hidden) return;
+    const finite = Number.isSafeInteger(window.screenX) && Number.isSafeInteger(window.screenY);
+    const current = screenDetails?.currentScreen;
+    const screen = current || window.screen;
+    const display = [screen.width, screen.height, screen.availWidth, screen.availHeight].every(value => Number.isSafeInteger(value) && value > 0) ? {
+      width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
+      availLeft: Number.isSafeInteger(screen.availLeft) ? screen.availLeft : undefined,
+      availTop: Number.isSafeInteger(screen.availTop) ? screen.availTop : undefined,
+      ...(current ? { label: String(current.label || '').slice(0, 200), left: current.left, top: current.top,
+        isPrimary: current.isPrimary, isInternal: current.isInternal, devicePixelRatio: current.devicePixelRatio } : {}),
+    } : null;
+    const placement = { position: finite ? { x: window.screenX, y: window.screenY } : null, display };
+    const serialised = JSON.stringify(placement);
+    if (serialised === lastPlacement) return;
+    lastPlacement = serialised;
+    feed.send(JSON.stringify({ type: 'window-placement', placement }));
+  }
+
+  async function observeScreens() {
+    try {
+      if (typeof window.getScreenDetails !== 'function') return;
+      const permission = await navigator.permissions.query({ name: 'window-management' });
+      // Observation uses only an existing permission. This round never prompts.
+      if (permission.state === 'granted') screenDetails = await window.getScreenDetails();
+      else screenDetails = null;
+      permission.onchange = () => { screenDetails = null; void observeScreens(); };
+      reportPlacement();
+    } catch { /* Coordinates alone are still useful. */ }
   }
   function activate(item) {
     const width = item.term.clientWidth;
@@ -1360,40 +1430,71 @@
   function receive(frame) {
     if (frame?.type === 'profiles-changed') { void loadProfiles(); return; }
     if (!frame || typeof frame.type !== 'string') return;
+    if (frame.type === 'dashboard-stopped') {
+      stopped = true;
+      clearTimeout(retry);
+      connection.textContent = 'Daemon stopped';
+      showError('The daemon stopped. Close this dashboard window.');
+      window.close();
+      return;
+    }
+    if (frame.type === 'window-registration-refused') {
+      stopped = true;
+      showError('This dashboard window could not register. Open a new dashboard.');
+      if (reservedWindowId) window.close();
+      return;
+    }
+    if (frame.type === 'window-person-refused') { showError('The session or window changed before the move could be applied.'); return; }
+    if (frame.type === 'window-command' && frame.op === 'cancel-close' && frame.operationId === pendingCloseCommand) {
+      pendingCloseCommand = null;
+      return;
+    }
+    if (frame.type === 'window-command' && ['prepare-close', 'close'].includes(frame.op) && frame.windowId === windowId && frame.registration === windowInstance) {
+      const reply = outcome => feed?.send(JSON.stringify({ type: 'window-command-result', operationId: frame.operationId, outcome }));
+      if (frame.gestureSequence !== gestureSequence) { reply('cancelled'); return; }
+      if (frame.op === 'prepare-close') { pendingCloseCommand = frame.operationId; reply('ready'); return; }
+      if (pendingCloseCommand !== frame.operationId) { reply('cancelled'); return; }
+      pendingCloseCommand = null;
+      reply('closing');
+      window.close();
+      if (!window.closed) { reply('blocked'); showError('The browser did not close this window. Use its close button.'); }
+      return;
+    }
     if (frame.type === 'window-state' && Array.isArray(frame.windows) && frame.windows.includes(ownPair()) &&
-        typeof frame.designated === 'string' && frame.assignments && typeof frame.assignments === 'object') {
+        (typeof frame.designated === 'string' || frame.designated === null) && frame.assignments && typeof frame.assignments === 'object') {
       daemonWindows = frame.windows;
-      const designated = frame.designated === ownPair();
+      const acknowledged = frame.gestures?.[ownPair()] ?? 0;
+      for (const gesture of pendingGestures.keys()) if (gesture <= acknowledged) pendingGestures.delete(gesture);
+      const designated = frame.designated === ownPair() || [...pendingGestures.values()].some(intent => intent.type === 'window-designate');
       const toggle = document.getElementById('designated-window');
       toggle.setAttribute('aria-pressed', String(designated));
       toggle.classList.toggle('active', designated);
       toggle.disabled = false;
       document.getElementById('start').disabled = launcher.hidden;
-      const ids = Array.isArray(frame.assignments[ownPair()]) ? frame.assignments[ownPair()] : [];
+      let ids = Array.isArray(frame.assignments[ownPair()]) ? frame.assignments[ownPair()] : [];
       receivedWindowState = true;
       if (typeof frame.move?.session === 'string') {
         const id = frame.move.session;
         movedSessions.add(id);
         pendingOpen.delete(id);
-        for (const [target, session] of pendingWindowMoves) {
-          if (session === id) pendingWindowMoves.delete(target);
-        }
       }
-      if (frame.move?.target === ownPair() && typeof frame.move.session === 'string') {
-        order = order.filter((id) => id !== frame.move.session);
-        const before = typeof frame.move.before === 'string' ? order.indexOf(frame.move.before) : -1;
-        order.splice(before < 0 ? order.length : before, 0, frame.move.session);
-        persist();
-      }
+      for (const id of assigned) if (!ids.includes(id)) { movedSessions.add(id); pendingOpen.delete(id); }
+      for (const intent of pendingGestures.values()) if (intent.type === 'window-move') ids = projectMove(ids, intent);
       applyAssignment(ids, frame.assignments);
       arrange('window state');
+      const recovery = document.getElementById('layout-recovery');
+      const slots = frame.layout?.windows?.find(window => window.id === windowId)?.entries?.filter(entry => entry.previousSessionId) ?? [];
+      const warnings = frame.layout?.restoreWarnings ?? [];
+      recovery.textContent = [slots.length ? `Previous sessions awaiting relaunch (${slots.map(slot => slot.name || slot.label || slot.previousSessionId).join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
+      recovery.hidden = recovery.textContent === '';
+      reportPlacement();
       for (const id of [...pendingOpen.keys()]) enactOpen(id);
       for (const [id, session] of pendingWindowMoves) {
         const target = frame.windows.find((pair) => {
           try { return JSON.parse(pair)[0] === id; } catch { return false; }
         });
         if (!target) continue;
-        feed?.send(JSON.stringify({ type: 'window-move', session, source: ownPair(), target }));
+        personMove(session, ownPair(), target);
         pendingWindowMoves.delete(id);
       }
       renderShareCount();
@@ -1442,18 +1543,26 @@
       if (registered) {
         windowInstance = newInstance();
       }
+      gestureSequence = 0;
+      lastPlacement = '';
       registered = true;
       feed.send(JSON.stringify({ type: 'window-register', id: windowId, instance: windowInstance,
-        focusedAt: lastFocusedAt }));
+        focusedAt: lastFocusedAt, continuity: true }));
+      void observeScreens();
+      clearInterval(placementTimer);
+      placementTimer = setInterval(reportPlacement, 2000);
     };
     feed.onmessage = (event) => {
       try { receive(JSON.parse(event.data)); } catch { showError('The session feed sent an unreadable update.'); }
     };
     feed.onclose = () => {
-      connection.textContent = 'Reconnecting';
+      connection.textContent = stopped ? 'Disconnected' : 'Reconnecting';
       receivedWindowState = false;
       daemonWindows = [];
       pendingWindowMoves.clear();
+      pendingGestures.clear();
+      pendingCloseCommand = null;
+      clearInterval(placementTimer);
       pendingOpen.clear();
       movedSessions.clear();
       endActiveDivider?.();
@@ -1467,7 +1576,7 @@
       toggle.setAttribute('aria-pressed', 'false');
       toggle.disabled = true;
       document.getElementById('start').disabled = true;
-      retry = setTimeout(connect, 2000);
+      if (!stopped) retry = setTimeout(connect, 1000);
     };
     feed.onerror = () => showError('Could not connect to the dashboard session feed.');
   }
@@ -1751,6 +1860,7 @@
   }
 
   function dismiss(id) {
+    personGesture({ type: 'window-dismiss', session: id });
     dismissed.add(id);
     dropLaunch(id);
     const item = panes.get(id);
@@ -1822,9 +1932,7 @@
         : event.clientX > box.left + box.width / 2;
       if (after) before = shown()[shown().findIndex((item) => item.id === before) + 1]?.id;
     }
-    if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify({
-      type: 'window-move', session: drag.id, source: drag.source, target: ownPair(), before,
-    }));
+    personMove(drag.id, drag.source, ownPair(), before);
   });
   document.getElementById('auto-fit').addEventListener('click', () => {
     assignmentSettleUntil = 0;
@@ -1835,13 +1943,19 @@
     renderPreferences(); persist(); scheduleAutoFit(shown(), 'toggle'); broadcastPreferences();
   });
   document.getElementById('designated-window').addEventListener('click', () => {
-    if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify({ type: 'window-designate' }));
+    if (feed?.readyState === WebSocket.OPEN) {
+      const toggle = document.getElementById('designated-window');
+      toggle.setAttribute('aria-pressed', 'true');
+      toggle.classList.add('active');
+      personGesture({ type: 'window-designate' }, true);
+    }
   });
   document.getElementById('new-window').addEventListener('click', () => { openScreen(); });
   window.addEventListener('focus', (event) => {
     if (!event.isTrusted) return;
     lastFocusedAt = window.performance.timeOrigin + event.timeStamp;
     if (feed?.readyState === WebSocket.OPEN) feed.send(JSON.stringify({ type: 'window-focus', focusedAt: lastFocusedAt }));
+    reportPlacement();
   });
   document.getElementById('text-smaller').addEventListener('click', () => setFontSize(Math.max(8, (fontSize ?? 13) - 1)));
   document.getElementById('text-auto').addEventListener('click', () => setFontSize(null));
@@ -1873,6 +1987,7 @@
   document.getElementById('start').addEventListener('click', startSelected);
   if (channel !== null) channel.onmessage = onWindowMessage;
   window.addEventListener('resize', () => {
+    reportPlacement();
     if (root.clientWidth - 12 !== lastArrangedWidth || root.clientHeight - 12 !== lastArrangedHeight)
       arrange('window resize');
   });
@@ -1882,11 +1997,19 @@
     clearTimeout(messageTimer);
     clearTimeout(ageRefreshTimer);
     clearTimeout(autoFitTimer);
+    clearInterval(placementTimer);
     window.cancelAnimationFrame(fontFitFrame);
     feed?.close();
     for (const item of panes.values()) deactivate(item);
   });
   window.addEventListener('pagehide', () => { endActiveDivider?.(); });
+  function cancelCloseForPerson(event) {
+    if (pendingCloseCommand === null || !event.isTrusted) return;
+    pendingCloseCommand = null;
+    personGesture({ type: 'window-person' });
+  }
+  document.addEventListener('pointerdown', cancelCloseForPerson, true);
+  document.addEventListener('keydown', cancelCloseForPerson, true);
   document.addEventListener('keydown', (event) => {
     if (event.target.closest?.('.prompt-toggle') && ['Enter', ' ', 'Tab'].includes(event.key)) return;
     if (choosingPrefix) {

@@ -309,7 +309,37 @@ returns HTTP 409 for missing evidence, including before the first restart, or
 for a snapshot with a different or absent stamp. A successfully recorded empty
 snapshot returns HTTP 200 with an empty array. A granted caller reads
 `GET /launcher/previous` and chooses entries to launch through the normal
-profile checks. A normal stop or process crash does not produce this record.
+  profile checks. A normal stop or process crash does not produce this record.
+
+**Dashboard layout after a clean stop.** Under home ownership, before the
+listener and pane sockets close, write private `dashboard-layout.json` using
+atomic durable publication. The version 1 file contains the outgoing instance,
+saved time, windows in creation order, ordered predecessor entries, designation,
+parked entries and optional observed display and position. Each predecessor
+carries the old session ID, original instance, name, label, profile, agent,
+folder and validated resume ID if known. The record stores no terminal data or
+pane/window dimensions. A clean stop records the layout even without a reopen
+request. A refused stop writes nothing. `daemon restart --reopen-dashboards`
+or `daemon stop --reopen-dashboards` sets `reopenDashboards: true` in the shutdown
+request and records `restorePending: true`. The next daemon consumes that flag
+before launching windows. Without it there is no automatic layout replay. The
+owner may read and edit the file between stop and start (`dashboard layout
+--saved` reads it without auto-start). The existing restart snapshot and ADR-011
+permission remain the route to relaunching programs.
+
+The replacement daemon seeds ordered predecessor slots before the first new
+window registers. Reopen windows empty in creation order and keep the saved
+designation. Use the saved place of a uniquely matched predecessor when a
+session starts successfully, before publishing its session-added frame.
+An explicit source instance and old session ID take priority, then a unique
+agent-scoped resume ID, then a compatible explicit name within profile, agent
+and folder. Ambiguous/unknown identities use the normal assignment and leave
+the previous slot visible to the owner as recovery metadata. The owner may
+fill a slot explicitly. A failed start consumes no slot. An ordinary window
+close returns its slots to the designated survivor, or parks them if none.
+Restoration launches asynchronously, with bounded per-window registration
+deadlines. Failures are reported through the layout response, the dashboard
+and local log. The separate `viewer.launchMode` is unchanged.
 
 ### 2.4 Module layout
 
@@ -1697,7 +1727,9 @@ Token-based, following the Jupyter / SSH-agent model, with **five credentials**:
   cannot choose a shorter or longer one.
 - **Dashboard credential.** What that grant becomes: one `HttpOnly`, `SameSite=Strict`
   cookie named `sp_dash`, `Path=/`, with no `Max-Age`, no `Secure` and no `Domain`. A
-  second successful redemption replaces it and drops its proofs. Each accepted navigation
+  second bootstrap redemption replaces it and drops its proofs. An additive
+  layout-open grant requires the current cookie and preserves its credential and proofs.
+  Each accepted navigation
   embeds a fresh proof in `<meta name="sp-csrf">`. The proof stays valid while a
   dashboard socket uses it and the credential is current.
   The file on disk has an empty content, and the daemon fills it only for an authenticated
@@ -1705,7 +1737,7 @@ Token-based, following the Jupyter / SSH-agent model, with **five credentials**:
   and `/sessions/<id>/stream` require it as the WebSocket subprotocol `sp-csrf.` plus the
   64 hex digits. A header on the upgrade is not the proof. The compare hashes both strings
   and then compares the digests in constant time, the same way bearer tokens are compared.
-  The cookie may open `GET /dashboard`, `GET /sessions`, `GET /dashboard/profiles`,
+  The cookie may open `GET /dashboard`, `GET /sessions`, `GET /dashboard/profiles`, `GET /dashboard/layout`,
   `/dashboard/events` and a session stream. With the document proof, an `Origin` matching
   `Host` and `Sec-Fetch-Site: same-origin`, it may launch a profile with
   `POST /dashboard/launch` or end a session with `DELETE /sessions/<id>`.
@@ -1728,9 +1760,10 @@ Token-based, following the Jupyter / SSH-agent model, with **five credentials**:
   carries the cookie and a proof from the dashboard document. The grant and
   URL appear in no CLI output, tool result, response body or log. A failed
   isolated-window launch revokes the grant and fails the command, with no
-  default-browser fallback or MCP minting tool. Bad, spent and expired grants
+  default-browser fallback or tool that returns the minted grant. Bad, spent and expired grants
   return a page without a cookie, proof, session id or profile command.
-  Another successful redemption replaces the credential and its proofs.
+  Another bootstrap redemption replaces the credential and its proofs. The
+  additive layout grant keeps the current credential when the matching cookie is presented.
   The cookie may list sessions and profiles, open any session stream, type,
   resize through a deliberate takeover, kill and launch a named profile. It
   cannot call free-form `POST /sessions`, viewer minting, screenshot,
@@ -2372,6 +2405,8 @@ gets a fresh proof, without replacing the cookie. The routes are:
 | Route | Dashboard behaviour |
 |---|---|
 | `POST /dashboard/open` | Client token only; opens the isolated window and returns `{ "opened": true }`, never its URL or grant |
+| `GET /dashboard/layout` | Client token or same-origin dashboard cookie plus document proof; coherent ordered layout or operation outcome |
+| `POST /dashboard/layout` | Client token; one revision/instance-fenced layout operation with UUID id, audit and resulting layout |
 | `GET /dashboard/profiles` | Cookie read; profile descriptions and problems, never environment values |
 | `GET /dashboard/messages` | Cookie and document proof; owner-wide message history, or unread counts per session for `summary=1` |
 | `POST /dashboard/launch` | Cookie, document proof and JSON profile name; optional registered source window; limits in §4.3 |
@@ -2419,13 +2454,14 @@ and typing in shipped agent CLIs at 80 by 24; if it fails, raise it to the
 smallest size proven readable. Forced Grid divides panes evenly in stable
 contiguous order even below the floor. Focus gives one pane most of the
 window and a strip. The default strip takes at most 40% of the pane area width.
-New panes append. Attention adds a badge and a title count after twenty seconds
+New panes append. The daemon owns their ordered per-window assignment. Attention adds a badge and a title count after twenty seconds
 for prompts, or as soon as a provider stall settles,
 without moving or focusing a pane; the jump key selects a pane needing attention
 where it stands. Pin does not reorder a grid; the
 earliest pinned pane takes the large slot in Focus. Only an explicit reorder
-changes order. Mode, order, pin, Auto fit and text size live in `localStorage` in the isolated
-profile; gone session ids are dropped. Focus has a draggable boundary between
+changes order. Mode, pin, Auto fit and text size live in `localStorage` in the isolated
+profile. Gone session ids are dropped. The page renders the daemon's ordered assignment.
+Focus has a draggable boundary between
 its large pane and strip. Forced Grid has draggable column and row boundaries,
 with one size per track. A boundary is keyboard focusable: arrows move it,
 Shift with an arrow takes larger steps, and Home resets that direction. Panes
@@ -2549,8 +2585,8 @@ for the lifetime of the document proof, so a background reconnect preserves
 the order of actual focus changes. If no survivor has reported focus, the daemon
 selects the earliest surviving registration.
 The daemon publishes `window-state` with the open roster, designation and
-assignments. A move frame also identifies the insertion point, so a window
-can keep its remembered order when a new session arrives. `window-focus`,
+ordered assignments, layout revision and acknowledged person gestures. A move
+frame also identifies the insertion point. `window-focus`,
 `window-designate` and `window-move` are accepted only from a registered
 socket with the dashboard credential.
 Moving checks that both endpoints are open, that the caller is one of them, and
@@ -2568,6 +2604,45 @@ The launch route accepts the registered source window as an optional `window`
 field and rejects a closed source. `BroadcastChannel` only synchronises
 preferences; it never authorises a roster or assignment.
 
+**Client layout operations.** `dashboard_layout` and `dashboard_change` in MCP,
+and `shellpuppet dashboard layout|open|close|add|remove|reorder|designate` in
+the CLI, use the layout HTTP routes above. A change carries the observed
+daemon instance, layout revision and operation UUID. The daemon rejects stale
+client selections and duplicate IDs with different contents. Add transfers a
+session, reorder inserts before an anchor or appends, remove returns the
+session to the designated window. Close returns its entries in order. These
+operations do not kill sessions. The existing client token supplies authority,
+with no new layout grant. The dashboard feed carries the person's gestures and
+reports changed observations of CSS screen position and available display
+details. Use detailed screen information only if the browser already grants
+the permission. Window placement writes are deferred. No credentials, terminal
+content or display fingerprint are written into action audits.
+
+The daemon reserves and launches a new isolated app window, reporting success
+on authenticated registration. A one-use continuation grant bound to the
+current dashboard credential and logical window ID lets another window open
+without replacing its siblings' proofs. It requires the current cookie on
+redemption. The grant is removed before page scripts run, and the next page
+proof is scoped to that reserved registration. The legacy dashboard grant
+retains its replacement semantics. A close command addresses the current
+registered document. The browser attempts script closure and reports refusal
+if blocked. A short reconnect allowance preserves logical identity during
+reload. Actual closure returns panes after that allowance.
+
+The person applies their change locally, sends a monotonically increasing
+gesture sequence, and renders the authoritative frame plus unacknowledged
+intent. The daemon serialises changes in its event loop and cancels pending
+agent operations upon a person change. A late acknowledgement or stale
+registration cannot apply a cancelled layout change. A target checks the
+gesture fence before attempting browser closure. All accepted operations,
+refusals and restore results record the caller, authenticated credential,
+window/session IDs, revision and outcome in the local audit.
+An outstanding close is prepared and acknowledged before the daemon dispatches
+the browser close. If the browser already accepted a cancelled close while
+the person was arranging a different window, reopen that command-closed
+window once with its current ordered entries, provided the person's layout
+generation still agrees. A later person change cancels that recovery too.
+
 **Controls and content.** Terminal mode sends keys to the focused pane.
 The configurable `Ctrl+Shift+A` prefix enters navigation and is consumed
 by the page, and so is every follow-up key while navigation is active,
@@ -2581,7 +2656,9 @@ header, not an icon on the header itself, and it is one
 `DELETE /sessions/<id>`. Copy session id copies the id only: it helps an
 agent join with existing tools, mints no viewer grant and creates no lock.
 An ended pane remains until dismissed or reaped on the existing
-fifteen-minute grace. The page does not start a timer of its own for that.
+fifteen-minute grace. Dismiss removes the ended pane from the daemon layout
+while the retained terminal remains listable for its grace period. The page
+does not start a timer of its own for that.
 Restart is available only for a session the page started from a profile,
 and posts its profile and selected folder again. The page remembers that
 profile name and folder name in `localStorage` in the same browser profile,

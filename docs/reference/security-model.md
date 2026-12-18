@@ -172,7 +172,7 @@ make a reachable terminal safe.
   document exchanges it, once, for an `HttpOnly` `SameSite=Strict` cookie named
   `sp_dash` at
   `Path=/`, with no `Max-Age`, no `Secure` and no `Domain`. That cookie may
-  open the dashboard page, `GET /sessions`, the `/dashboard/events` socket
+  open the dashboard page, `GET /sessions`, `GET /dashboard/layout`, the `/dashboard/events` socket
   and a session stream. It may kill with `DELETE /sessions/<id>` when the
   request also carries the document proof, an `Origin` whose host matches
   `Host`, and `Sec-Fetch-Site: same-origin`: the same rules as
@@ -216,16 +216,30 @@ make a reachable terminal safe.
   the isolated profile when it is not connected; a failed launch revokes the
   dashboard grant and returns a single-session viewer link. `no-window` opens
   no browser window and returns a viewer link. A second
-  redemption replaces the cookie and drops the proofs it had. Cookies ignore
+  bootstrap redemption replaces the cookie and drops the proofs it had. Cookies ignore
   ports, so a planted `sp_dash` is tried and skipped. The value the daemon
   issued still wins.
   Dashboard windows opened from the page use the same browser profile and
   `sp_dash` cookie. The URL fragment carries only a window identifier, no
   grant or cookie. The authenticated dashboard feed owns the window roster,
-  designation and pane assignments. Its move command checks the recorded
-  source owner and an open target. `BroadcastChannel` synchronises preferences;
-  its messages cannot assign panes. Closing a window returns its
-  panes to another open window.
+  designation and ordered pane assignments. Its move command checks the
+  registered source or receiving document and the open target. A person's
+  gesture takes precedence over an overlapping client selection.
+  `BroadcastChannel` synchronises preferences and cannot assign panes.
+  Closing a window returns its panes to the designated surviving window.
+  Client-token `GET /dashboard/layout` and `POST /dashboard/layout` expose
+  the same layout with revision/instance checks. They open, close and arrange
+  dashboards without starting or killing programs. An additive layout open
+  uses a one-use grant scoped to the reserved window and current dashboard
+  credential. Redemption requires the matching cookie and preserves other
+  documents' proofs. The redirect carries the non-secret ID and the daemon
+  binds the new document proof to that reservation. Dashboard-cookie layout
+  reads require the same-origin document proof as session reads. A private
+  `dashboard-layout.json` records order, designation, predecessor identity
+  and observed position/display for clean restart. It uses the home record
+  permissions and is editable by the local owner when stopped. The layout
+  tools expose no resume IDs, folder paths, credentials or terminal contents
+  from that record.
 - **DNS-rebinding defences.** Any website you visit can make your browser send
   requests to loopback ports. The daemon rejects requests whose `Host` header
   is not its own, rejects WebSocket upgrades from foreign `Origin`s, sends no

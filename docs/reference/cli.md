@@ -166,6 +166,35 @@ A window's profile launcher starts in that window. Moving the pane overrides
 the profile's requested layout. **New window** opens an empty window. Drag panes between
 windows or use **Pop out** to open a window for one pane.
 
+`shellpuppet dashboard layout [--json]` reads the daemon's window IDs, ordered
+session IDs, designation, pending predecessor slots and observed placement.
+The daemon's revision and instance identify the layout you read. Changes use
+the same authenticated client connection as other CLI commands.
+
+```text
+shellpuppet dashboard open
+shellpuppet dashboard close WINDOW
+shellpuppet dashboard add WINDOW SESSION [--from WINDOW] [--before SESSION]
+shellpuppet dashboard remove WINDOW SESSION
+shellpuppet dashboard reorder WINDOW SESSION [--before SESSION]
+shellpuppet dashboard designate WINDOW
+shellpuppet dashboard layout --operation OPERATION_ID
+```
+
+Add moves an existing session to the chosen window. Remove returns a pane to
+the **New sessions here** window, and removing it there leaves it in place.
+Reorder moves a pane before another pane or appends it. Closing a window
+returns its panes in order to the designated survivor. These commands leave
+the programs running. Open and close return an operation ID and may be pending.
+Read its outcome with `layout --operation`. Use `--instance`, `--revision`
+and optionally `--operation-id` for a selection made from an earlier read.
+Without those flags the CLI reads the current layout once for that change.
+A stale selection fails and the person's gestures cancel pending agent work.
+
+The layout reports observed position and display details where available.
+Browser restrictions and native Wayland may limit the readings. Automatic
+positioning follows in a later release.
+
 ```text
 shellpuppet start [options] <command> [args...]
   --wait-ready
@@ -340,6 +369,27 @@ is bounded; stop does not claim that every descendant was observed exiting.
 
 Run `shellpuppet daemon restart --force` to record live profile sessions and
 end them before restarting. A stop with `--hold` also requests a record.
+
+To reopen the recorded dashboard windows, use
+`shellpuppet daemon restart --force --reopen-dashboards`. The switch is also
+accepted on `daemon stop`, including `daemon stop --force --hold --reopen-dashboards`.
+The next start reopens the recorded windows empty, in creation order with the
+same designation. As sessions relaunch, unique predecessor identities fill
+their saved places. Without the switch, a clean stop still records the layout
+and the subsequent start opens no saved windows. `viewer.launchMode` retains
+its role in opening a viewer for a newly started session.
+
+The private `dashboard-layout.json` in the ShellPuppet home can be read with
+`shellpuppet dashboard layout --saved --json` while the daemon is stopped.
+This command does not start a daemon. Edit the JSON file between a completed
+stop and start. Keep unique window IDs, order each window's `entries` array,
+and set `newSessionsWindow` to one of those IDs (or null with zero windows).
+Move a saved entry between windows or the `parked` array, preserving its
+predecessor metadata. `restorePending` is the one-shot request to reopen the
+saved arrangement. The daemon validates the record and consumes the request
+before spawning windows. A hold prevents ordinary clients starting a daemon
+during the edit. `daemon start` ends the hold explicitly.
+
 From a granted session, run `shellpuppet previous --json`. For each entry
 you want to restore, supply its profile, name, saved folder choice and known
 resume id to `shellpuppet launch`. For example:
@@ -355,6 +405,13 @@ An empty list means the daemon successfully recorded zero live profile sessions.
 An entry with a null resume id can be started fresh. Resume requires the
 current profile to declare a resume template. Changing the configured command
 or named folder changes the next launch.
+
+For an explicit placement match, supply `--previous-session SESSION_ID
+--previous-instance INSTANCE_ID` when using `launch`, from the previous
+record's `sessionId` and `outgoingInstanceId` or the layout's pending entry.
+The normal profile launch permission applies. With an already running session,
+`dashboard add WINDOW SESSION --replace-previous OLD_ID --previous-instance OLD_INSTANCE`
+fills an unresolved slot directly. Ambiguous matches use the ordinary new-session route.
 
 For a recognised Claude Code process, the saved id follows the conversation
 selected with `/resume`. If the daemon cannot verify the live id, including

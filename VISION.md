@@ -33,7 +33,7 @@ The pieces:
 - an **MCP server** exposing fourteen small, semantic tools (start, snapshot,
   type, key, wait, find, result, list, resize, screenshot, viewer-url, kill, adopt, reassign)
   for driving a terminal, plus seven messaging tools for exchanging mail
-  between sessions.
+  between sessions and two dashboard layout tools for arranging the person's windows.
 - a **CLI** with the same verbs, for scripts and for agents that prefer a
   shell to a tool call;
 - a **browser viewer**, opened by default in its own chromeless window, where
@@ -93,7 +93,7 @@ These are properties of the product, not settings.
    grants shell access; anything running as your user can drive the daemon; a
    viewer link grants typing. The security documentation says what the design
    does not defend against, and we'd rather you knew than found out.
-6. **Small surface, measured claims.** Fourteen terminal tools and seven messaging tools. A number
+6. **Small surface, measured claims.** Fourteen terminal tools and seven messaging tools, plus two dashboard layout tools. A number
    appears in the documentation because it was measured, and the drills we run
    are published with what actually happened, whatever the result.
 7. **You can check what leaves your machine.** The client side of every

@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- Agents and scripts can read and change dashboard windows, session order and the new-sessions window using MCP, the CLI or the daemon API. Clean shutdown records the layout, and `daemon restart --reopen-dashboards` reopens the saved dashboards and places relaunched sessions in their former order. Display and position are recorded where available. (#509)
+
 ### Fixed
 
 - Hiding reasoning in an idle Hermes session keeps the input box, wrapped draft and clipped status bar visible. (Fixes #514)

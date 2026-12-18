@@ -40,7 +40,7 @@ this repository runs on your machine and needs nothing we operate.
   Windows), rendered through a real terminal emulator and exposed as fourteen
   small MCP tools: start, snapshot, type, key, wait, find, result, list,
   resize, screenshot, viewer-url, kill, adopt, reassign. The CLI has a verb for each, spelled
-  `snap` for the snapshot. Seven messaging tools share the MCP connection.
+  `snap` for the snapshot. Seven messaging tools and two dashboard layout tools share the MCP connection.
 - **An agent's answer without its reasoning.** Several agent CLIs draw the
   model's reasoning on screen as they work. A supervising agent can read a
   session with that left out (snapshot, find and wait take `hideReasoning`),
@@ -239,6 +239,7 @@ The fourteen terminal tools are `terminal_adopt`, `terminal_reassign`, `terminal
 `terminal_screenshot`, `terminal_viewer_url` and `terminal_kill`. The
 `session_*` messaging tools use the daemon's current permissions and settings
 ([ADR-010](docs/decisions/ADR-010-messages-between-sessions.md)).
+`dashboard_layout` and `dashboard_change` read and change the person's dashboard arrangement, subject to the existing authenticated connection. The person's own changes take precedence.
 
 | Tool | Prompt supervision |
 | --- | --- |

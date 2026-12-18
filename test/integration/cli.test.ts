@@ -672,13 +672,20 @@ describe('shellpuppet CLI', () => {
       const again = await cliFromHome(jsonHome, 'daemon', 'start', '--json');
       expect(JSON.parse(again.stdout)).toMatchObject({ running: true, port: startBody['port'] });
 
-      const restarted = await cliFromHome(jsonHome, 'daemon', 'restart', '--json');
+      const restarted = await cliFromHome(jsonHome, 'daemon', 'restart', '--reopen-dashboards', '--json');
       expect(restarted.code, whatHappened(restarted, jsonHome)).toBe(0);
       expect(JSON.parse(restarted.stdout)).toMatchObject({ running: true });
+      const layoutPath = path.join(jsonHome, 'dashboard-layout.json');
+      await eventually(() => (JSON.parse(fs.readFileSync(layoutPath, 'utf8')) as { restorePending: boolean }).restorePending === false);
+      expect(JSON.parse(fs.readFileSync(layoutPath, 'utf8'))).toMatchObject({ version: 1, restorePending: false, windows: [] });
 
-      const stopped = await cliFromHome(jsonHome, 'daemon', 'stop', '--json');
+      const stopped = await cliFromHome(jsonHome, 'daemon', 'stop', '--reopen-dashboards', '--json');
       expect(stopped.code, whatHappened(stopped, jsonHome)).toBe(0);
       expect(JSON.parse(stopped.stdout)).toEqual({ running: false, stopped: true });
+      const saved = await cliFromHome(jsonHome, 'dashboard', 'layout', '--saved', '--json');
+      expect(saved.code, whatHappened(saved, jsonHome)).toBe(0);
+      expect(JSON.parse(saved.stdout)).toMatchObject({ restorePending: true, windows: [] });
+      expect(JSON.parse((await cliFromHome(jsonHome, 'daemon', 'status', '--json')).stdout)).toMatchObject({ running: false });
 
       // And a stop with nothing to stop reads the same to a script.
       const again2 = await cliFromHome(jsonHome, 'daemon', 'stop', '--json');

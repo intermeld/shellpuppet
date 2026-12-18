@@ -87,6 +87,7 @@ it('records a live agent conversation before restart and relaunches it from the 
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], env }));
     const names = (await client.listTools()).tools.map(tool => tool.name);
     expect(names.sort()).toEqual([
+      'dashboard_change', 'dashboard_layout',
       'session_claim', 'session_directory', 'session_inbox', 'session_outbox', 'session_release',
       'session_send', 'session_wait_message', 'terminal_adopt', 'terminal_find', 'terminal_key', 'terminal_kill',
       'terminal_list', 'terminal_reassign', 'terminal_resize', 'terminal_result', 'terminal_screenshot', 'terminal_snapshot',

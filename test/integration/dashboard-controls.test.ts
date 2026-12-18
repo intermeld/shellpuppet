@@ -554,7 +554,7 @@ describe('human controls in the browser', () => {
     });
   }, 180_000);
 
-  it('restores mode, order and pin from the browser and writes nothing to the daemon home', async (context) => {
+  it('restores browser mode and pins while retaining daemon order across reload', async (context) => {
     if (!browser) { context.skip(); return; }
     const daemon = await startPageDaemon();
     const first = await startLive(daemon, 'layout-first');
@@ -648,9 +648,9 @@ describe('human controls in the browser', () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.connection).toBe('Connected');
     expect(result.layout).toBe('grid');
-    expect(result.ids).toEqual([second, first]);
-    expect(result.pref).toEqual({ mode: 'grid', order: [second, first], pins: [first], prefix: 'a', autoFit: true, fontSize: null });
-    expect(result.pref?.order).not.toContain('gone-session');
+    expect(result.ids).toEqual([first, second]);
+    expect(result.pref).toEqual({ mode: 'grid', pins: [first], prefix: 'a', autoFit: true, fontSize: null });
+    expect(result.pref?.order).toBeUndefined();
     expect(fs.readdirSync(daemon.home).sort()).toEqual(beforeNames);
     expect(fs.readFileSync(path.join(daemon.home, 'config.json'))).toEqual(beforeConfig);
     expect(fs.existsSync(path.join(daemon.home, 'dashboard.json'))).toBe(false);
