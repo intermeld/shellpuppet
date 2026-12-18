@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.21** (2026-12-18). Claude Code nudges independent of the status line, Hermes nudge fixes, input credential in the audit, restart identity checks and Windows reliability fixes.
 - **0.5.20** (2026-12-16). One Enter per idle Claude Code nudge and held-mail notices to parents; one notice per unanswered prompt; session and message ids kept across restarts; safer browser captures.
 - **0.5.19** (2026-12-13). Claude Code mailbox nudges confirmed by the inbox read and stranded lines recovered; Codex and OpenCode wrapped input submitted; Claude Code question with a draft reported; bounded daemon startup during cleanup.
 - **0.5.18** (2026-12-12). Stranded Claude Code nudge lines cleared safely; person input first for every agent; shell and PowerShell Enter fixes; MiMo mail after long answers; Windows console hosts exit with their sessions.
