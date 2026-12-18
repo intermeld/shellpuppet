@@ -58,6 +58,31 @@ describe('idle Claude Code prose questions and drafts', () => {
     expect(detectPrompt(screen, 'claude')).toMatchObject({ question: 'Choose a destination?', options: ['Local', 'Remote'], optionRows: [1, 2] });
   });
 
+  describe('pasted drafts above the tail-window limit', () => {
+    for (const cols of [80, 170]) {
+      for (const rows of [18, 40]) {
+        for (const partial of [false, true]) {
+          it(`retains the chooser at ${cols} columns with ${rows} pasted rows (${partial ? 'one option' : 'both options'} outside the old window)`, () => {
+            const menu = ['Which trail should I use?', '❯ Pine path', '  River path', 'Enter to select · Esc to cancel'];
+            // Fourteen occupied input rows put the pointer just above the old
+            // 20-content-row tail, with the second option still inside it.
+            const draft = Array.from({ length: rows }, (_, i) => partial && i >= 14 ? '' : `Notebook entry ${i + 1}.`);
+            const height = rows === 18 ? 40 : 60;
+            const above = [...Array<string>(height - menu.length - rows - 4).fill(''), ...menu];
+            const read = (input: string[]) => detectPrompt([...above, ...claudeDraft(cols, input)].join('\n'),
+              'claude', height, undefined, true, undefined, cols);
+            const empty = read([]);
+            expect(empty).toMatchObject({ question: menu[0], options: ['Pine path', 'River path'],
+              optionRows: [above.length - 3, above.length - 2] });
+            const pasted = read(draft);
+            expect(pasted).toEqual(empty);
+            expect(decisionForReport(pasted!.options)).toBe(decisionForReport(empty!.options));
+          });
+        }
+      }
+    }
+  });
+
   it('retains a real permission dialog above the editor', () => {
     const dialog = ['  ┃  △ Permission required', '  ┃  Read the sample', '  ┃   Allow once   Always allow   Reject'];
     const editor = claudeDraft(80, ['A note.']);
