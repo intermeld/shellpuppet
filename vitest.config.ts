@@ -1,19 +1,12 @@
 import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from 'node:url';
+import { captureFiles } from './test/ci/capture-files.js';
 
 // Browser startup and page waits expired under concurrent CI load.
-// Give each file the runner for its capture and cleanup.
-const isolatedCaptures = [
-  'dashboard-auto-fit',
-  'dashboard-following-fit',
-  'dashboard-geometry',
-  'dashboard-name-page',
-  'live-config-reads',
-  'reasoning-screenshot',
-  'viewer-capture',
-  'viewer-clipboard-gestures',
-  'viewer-notice-attachment',
-].map(name => `test/integration/${name}.test.ts`);
+// Give every browser-using file the runner for its capture and cleanup.
 const capturePass = process.env['SP_CI_CAPTURE_PASS'];
+const isolatedCaptures = capturePass === 'isolated' || capturePass === 'remaining'
+  ? captureFiles(fileURLToPath(new URL('.', import.meta.url))) : [];
 
 export default defineConfig({
   test: {
