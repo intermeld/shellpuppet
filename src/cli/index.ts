@@ -13,6 +13,7 @@
 
 import { writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import process from 'node:process';
@@ -149,6 +150,9 @@ Usage:
       the human needs one. --read-only grants watching without typing, and the
       daemon enforces it rather than the page.
   shellpuppet dashboard                             Open the dashboard in its own window
+  shellpuppet dashboard layout [--saved] [--operation ID] [--json]
+  shellpuppet dashboard open|close|add|remove|reorder|designate [WINDOW] [SESSION]
+      Changes accept --instance ID --revision N and --operation-id ID. Add and reorder accept --before SESSION.
       One window for every session, in ShellPuppet's isolated browser profile.
       Prints whether a window opened, never the link.
   shellpuppet desktop [--install|--uninstall]       Start ShellPuppet and open its dashboard
@@ -159,6 +163,7 @@ Usage:
       find or result to read it. Pass --hold to keep a fixed size.
   shellpuppet kill <id>                             Kill the session and its process tree
   shellpuppet daemon status|start|stop|restart      Manage the shared daemon
+      stop/restart: --reopen-dashboards records a request to reopen saved dashboards at the next start.
       start/restart: --direct starts without daemon.startWith.
       stop/restart: --force to kill live sessions. status and stop never
       start a daemon: one that has gone is reported as not running.
@@ -225,6 +230,7 @@ const VALUE_FLAGS = new Set([
   'participant',
   'folder', 'folder-path', 'root-index', 'resume-id', 'name', 'parent', 'parent-instance',
   'instance', 'expected-parent-revision', 'request-id', 'mark-read',
+  'revision', 'operation', 'operation-id', 'before', 'replace-previous', 'previous-instance', 'previous-session',
 ]);
 
 /**
@@ -382,6 +388,17 @@ async function main(): Promise<void> {
     await daemonVerb(parsed, wantJson);
     process.exit(0);
   }
+  if (verb === 'dashboard' && parsed.positionals[0] === 'layout' && parsed.flags.has('saved')) {
+    if (parsed.positionals.length !== 1 || parsed.flags.has('operation')) fail(2, '--saved reads the saved layout only.');
+    const { ConfigPermissions } = await import('../daemon/configWatcher.js');
+    const { readSavedDashboardLayout } = await import('../daemon/dashboardLayout.js');
+    const permissions = new ConfigPermissions(shellpuppetHome());
+    try {
+      await permissions.secureHome();
+      printJson(readSavedDashboardLayout(permissions));
+    } finally { permissions.close(); }
+    return;
+  }
   if (verb === 'desktop' && (parsed.flags.has('install') || parsed.flags.has('uninstall'))) {
     if (parsed.flags.has('install') && parsed.flags.has('uninstall')) fail(2, 'Choose --install or --uninstall.');
     if (parsed.positionals.length > 0) fail(2, 'desktop takes no positional arguments.');
@@ -479,12 +496,13 @@ async function main(): Promise<void> {
       return;
     case 'launch': {
       if (parsed.positionals.length !== 1 || parsed.lists.size || [...parsed.flags.keys()].some(key =>
-        !['json', 'name', 'folder', 'folder-path', 'root-index', 'resume-id', 'parent', 'parent-instance'].includes(key))) {
+        !['json', 'name', 'folder', 'folder-path', 'root-index', 'resume-id', 'parent', 'parent-instance', 'previous-session', 'previous-instance'].includes(key))) {
         fail(2, 'launch requires one profile and accepts only profile launch options.');
       }
       const payload = await call(connection, 'POST', '/launcher/launch', { profile: parsed.positionals[0],
         name: parsed.flags.get('name'), folder: parsed.flags.get('folder'), folderPath: parsed.flags.get('folder-path'),
-        rootIndex: intFlag(parsed, 'root-index'), resumeId: parsed.flags.get('resume-id'), parent: parsed.flags.get('parent') },
+        rootIndex: intFlag(parsed, 'root-index'), resumeId: parsed.flags.get('resume-id'), parent: parsed.flags.get('parent'),
+        previousSessionId: parsed.flags.get('previous-session'), previousInstanceId: parsed.flags.get('previous-instance') },
         { expectedInstanceId: parsed.flags.has('parent-instance') ? String(parsed.flags.get('parent-instance')) : undefined });
       if (wantJson) printJson(payload);
       else console.log(`Started session ${String(payload['id'])} from profile ${String(payload['profile'])}.`);
@@ -877,9 +895,31 @@ async function main(): Promise<void> {
     }
 
     case 'dashboard': {
-      const result = await call(connection, 'POST', '/dashboard/open', {});
-      if (wantJson) printJson(result);
-      else console.log('dashboard: window opened');
+      const [op, window, session, ...extra] = parsed.positionals;
+      if (op === undefined) {
+        const result = await call(connection, 'POST', '/dashboard/open', {});
+        if (wantJson) printJson(result);
+        else console.log('dashboard: window opened');
+        break;
+      }
+      if (op === 'layout') {
+        if (window !== undefined) fail(2, 'dashboard layout takes no positional arguments.');
+        const operation = parsed.flags.get('operation');
+        printJson(await call(connection, 'GET', `/dashboard/layout${operation === undefined ? '' : `?operation=${encodeURIComponent(String(operation))}`}`));
+        break;
+      }
+      if (!['open', 'close', 'add', 'remove', 'reorder', 'designate'].includes(op) || extra.length ||
+          (op === 'open' ? window !== undefined : window === undefined) ||
+          (['add', 'remove', 'reorder'].includes(op) ? session === undefined : session !== undefined)) {
+        fail(2, 'Use dashboard open, close WINDOW, add WINDOW SESSION, remove WINDOW SESSION, reorder WINDOW SESSION or designate WINDOW.');
+      }
+      const layout = await call(connection, 'GET', '/dashboard/layout');
+      const change = { op, window, session, before: parsed.flags.get('before'), fromWindow: parsed.flags.get('from'),
+        replacePreviousSessionId: parsed.flags.get('replace-previous'), previousInstanceId: parsed.flags.get('previous-instance'),
+        daemonInstanceId: parsed.flags.get('instance') ?? layout['daemonInstanceId'],
+        expectedRevision: intFlag(parsed, 'revision') ?? layout['revision'], operationId: parsed.flags.get('operation-id') ?? randomUUID() };
+      const result = await call(connection, 'POST', '/dashboard/layout', change, { autoStart: false });
+      printJson(result);
       break;
     }
     case 'desktop': {
@@ -1047,6 +1087,8 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
   const sub = parsed.positionals[0];
   const force = parsed.flags.get('force') === true;
   const direct = parsed.flags.get('direct') === true;
+  const reopenDashboards = parsed.flags.get('reopen-dashboards') === true;
+  if (reopenDashboards && sub !== 'restart' && sub !== 'stop') fail(2, '--reopen-dashboards applies only to daemon stop or restart.');
   if (direct && sub !== 'start' && sub !== 'restart') fail(2, '--direct applies only to daemon start or restart.');
   const holdFlag = parsed.flags.get('hold');
   if (holdFlag !== undefined && sub !== 'stop') fail(2, '--hold applies only to daemon stop.');
@@ -1140,7 +1182,8 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
     try {
       response = await request(connection, 'POST', '/daemon/shutdown', {
         force,
-        ...(sub === 'restart' || holdSeconds !== undefined ? { restart: true } : {}),
+        ...(sub === 'restart' || holdSeconds !== undefined || reopenDashboards ? { restart: true } : {}),
+        ...(reopenDashboards ? { reopenDashboards: true } : {}),
         // The watcher consumed part of this deadline. Reserve time for it
         // to observe the daemon's exit after the final host sweep returns.
         ...(standalone && process.platform === 'win32' ? { consoleHostDeadline: stopDeadline - 2_000 } : {}),
@@ -1389,15 +1432,24 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
         }
       });
       surfaceWarnings(connection);
+      let dashboardRestore: unknown;
+      if (reopenDashboards) {
+        try {
+          const result = await request(connection, 'GET', '/dashboard/layout', undefined, { logger: stderrLogger, actor: 'cli', autoStart: false });
+          dashboardRestore = result.status === 200 ? result.body : { outcome: 'pending' };
+        } catch { dashboardRestore = { outcome: 'pending' }; }
+      }
       if (wantJson) {
-        printJson({ running: true, ...warningFields(), port: connection.port, version: connection.version, startedWrapped: readDaemonState(shellpuppetHome())?.startedWrapped === true });
+        printJson({ running: true, ...warningFields(), port: connection.port, version: connection.version, startedWrapped: readDaemonState(shellpuppetHome())?.startedWrapped === true,
+          ...(dashboardRestore === undefined ? {} : { dashboardRestore }) });
       } else {
         console.log(`restarted on port ${String(connection.port)}, version ${connection.version}`);
+        if (dashboardRestore !== undefined) console.log('Dashboard reopening requested. Run shellpuppet dashboard layout to check progress and warnings.');
       }
       return;
     }
     default:
-      fail(2, 'daemon needs one of: status, start, stop [--force] [--hold [seconds]], restart [--force]');
+      fail(2, 'daemon needs one of: status, start, stop [--force] [--hold [seconds]] [--reopen-dashboards], restart [--force] [--reopen-dashboards]');
   }
 }
 

@@ -1,5 +1,44 @@
 # MCP reference
 
+## Dashboard layout
+
+`dashboard_layout({})` returns the authenticated owner's layout, with
+`daemonInstanceId`, `revision`, `newSessionsWindow`, windows in creation order,
+ordered `entries` (current session or previous-session slot), a current
+`sessions` projection per window, and optional observed placement. Layout
+data, including labels, is untrusted data. `dashboard_layout({"operationId":"…"})`
+reads a pending or completed operation.
+
+`dashboard_change({"op":"add","window":"w-…","session":"s21",…})`
+applies one operation. Supply `daemonInstanceId` and `expectedRevision` from
+the read, with an optional UUID `operationId` for retry identification.
+
+| `op` | Additional arguments |
+|---|---|
+| `open` | None. Open an empty dashboard window. |
+| `close` | `window`. Close the current registered window and return its panes to the designated survivor. |
+| `add` | `window`, `session`, optional `fromWindow` and `before`. Add or transfer an existing session. |
+| `remove` | `window`, `session`. Return it to the new-sessions window. |
+| `reorder` | `window`, `session`, optional `before`. Omit the anchor to append. |
+| `designate` | `window`. Choose which window receives agent/CLI starts. |
+
+An `add` may also fill an unresolved predecessor slot using
+`replacePreviousSessionId` and `previousInstanceId`. A stale revision or instance
+is refused. Read again before choosing a new change. Open and close may return
+`pending` with a correlation ID, and the person's changes cancel pending work.
+These tools change presentation and leave terminal programs running. They
+require the existing client token. The same operations are available through
+`GET /dashboard/layout` and `POST /dashboard/layout` (the latter requires an
+explicit UUID operation ID). Dashboard-cookie reads require the document proof,
+and the registered dashboard feed carries person gestures. All actions and
+refusals are audited. Window placement is observed only in this release.
+
+For clean restart, the person or script can request `daemon restart
+--reopen-dashboards`, which reopens the saved windows empty. Profile relaunches
+can pass an explicit `previousSessionId` and `previousInstanceId` to
+`terminal_start` alongside the ordinary profile options. The normal launch
+permission and policy apply.
+
 `terminal_type` submits by default for a live built-in agent whose policy-visible
 launch command matches that agent's program list. `submit: false` types only;
 `submit: true` explicitly requests Enter for any session. An interactive shell

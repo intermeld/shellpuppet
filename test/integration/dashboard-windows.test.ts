@@ -1,5 +1,6 @@
 /** Browser proof of the dashboard window protocol. */
 import { beforeAll, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { captureDashboard, dashboardDiagnosticsScript } from './dashboardCapture.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import type { LaunchOpen } from '../../src/daemon/launchProfiles.js';
@@ -150,6 +151,42 @@ it('opens a New window empty with the same controls', async (context) => {
   const diagnostics = (result as { diagnostics: unknown }).diagnostics;
   expect(result, `New window state: ${JSON.stringify(diagnostics)}`)
     .toMatchObject({ primary: [expect.any(String)], child: [], controls: true, screens: 0 });
+}, 240_000);
+
+it('renders the daemon order after client changes and lets the person reorder immediately', async (context) => {
+  if (!browser) { context.skip(); return; }
+  const state = await exercise(3, async (primary, openChild, _start, daemon) => {
+    const child = await openChild(true);
+    const original = await ids(primary.evaluate) as string[];
+    const change = async (fields: Record<string, unknown>) => {
+      const layout = (await api(daemon.port, daemon.token, '/dashboard/layout')).body;
+      const response = await api(daemon.port, daemon.token, '/dashboard/layout', { body: {
+        ...fields, daemonInstanceId: layout['daemonInstanceId'], expectedRevision: layout['revision'], operationId: randomUUID(),
+      } });
+      expect(response.status).toBe(200);
+      return response.body;
+    };
+    const layout = (await api(daemon.port, daemon.token, '/dashboard/layout')).body;
+    const [a, b] = layout['windows'] as { id: string }[];
+    await change({ op: 'add', window: b!.id, session: original[1] });
+    await until(async () => (await ids(child.evaluate) as string[]).includes(original[1]!) ? true : null);
+    await change({ op: 'reorder', window: a!.id, session: original[2], before: original[0] });
+    await until(async () => JSON.stringify(await ids(primary.evaluate)) === JSON.stringify([original[2], original[0]]) ? true : null);
+    await change({ op: 'remove', window: b!.id, session: original[1] });
+    await until(async () => (await ids(primary.evaluate) as string[]).length === 3 ? true : null);
+    const local = await primary.evaluate(`(() => {
+      document.getElementById('grid').click();
+      const pane = document.querySelector('[data-session="${original[1]}"]');
+      pane.querySelector('button[aria-label="Move left"]').click();
+      return [...document.querySelectorAll('#panes .pane')].map(p => p.dataset.session);
+    })()`);
+    await until(async () => {
+      const current = (await api(daemon.port, daemon.token, '/dashboard/layout')).body['windows'] as { sessions: string[] }[];
+      return JSON.stringify(current[0]?.sessions) === JSON.stringify(local) ? true : null;
+    });
+    return { local, expected: [original[2], original[1], original[0]], child: await ids(child.evaluate) };
+  });
+  expect(state).toMatchObject({ local: (state as { expected: string[] }).expected, child: [] });
 }, 240_000);
 
 it('designates one window and hands it to the survivor on close', async (context) => {

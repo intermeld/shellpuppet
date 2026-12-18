@@ -215,6 +215,8 @@ describe('MCP adapter', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      'dashboard_change',
+      'dashboard_layout',
       'session_claim',
       'session_directory',
       'session_inbox',
@@ -241,7 +243,7 @@ describe('MCP adapter', () => {
     // No agent path mints a dashboard link. The dashboard is the person's
     // window, opened by the CLI; a tool that returned its URL would put the
     // grant in the agent's transcript.
-    expect(tools.some((tool) => /dashboard/i.test(tool.name))).toBe(false);
+    expect(tools.filter((tool) => /dashboard/i.test(tool.name)).map(tool => tool.name).sort()).toEqual(['dashboard_change', 'dashboard_layout']);
     expect(JSON.stringify(tools)).not.toContain('/dashboard');
     expect(JSON.stringify(tools)).not.toContain('dt=');
 
@@ -338,8 +340,9 @@ describe('MCP adapter', () => {
     const registered = tools.map((t) => t.name).sort();
     const reference = flatten('docs/reference/mcp.md');
     const messaging = [...new Set(Array.from(reference.matchAll(/`(session_[a-z_]+)\(/g), match => match[1]!))];
+    const layouts = [...new Set(Array.from(reference.matchAll(/`(dashboard_[a-z_]+)\(/g), match => match[1]!))];
     for (const list of [inReadme, inVision]) {
-      expect([...toolNames(list?.[1] ?? ''), ...messaging].sort()).toEqual(registered);
+      expect([...toolNames(list?.[1] ?? ''), ...messaging, ...layouts].sort()).toEqual(registered);
     }
 
     // And the counts these documents state in words: a list can be right
@@ -353,7 +356,7 @@ describe('MCP adapter', () => {
       13: 'thirteen',
       14: 'fourteen',
     };
-    const word = words[registered.length - messaging.length];
+    const word = words[registered.length - messaging.length - layouts.length];
     const messagingWord = words[messaging.length];
     expect(word).toBeDefined();
     expect(messagingWord).toBeDefined();
@@ -363,6 +366,7 @@ describe('MCP adapter', () => {
     );
     expect(readme).toContain(`${String(word)} small MCP tools`);
     expect(readme.toLowerCase()).toContain(`${String(messagingWord)} messaging tools`);
+    expect(layouts).toEqual(['dashboard_layout', 'dashboard_change']);
   });
 
   it('drives a session end to end with framed screen content', async () => {

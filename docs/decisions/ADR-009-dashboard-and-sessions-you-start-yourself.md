@@ -183,3 +183,20 @@ agent and CLI starts. A profile launch belongs to its launching window. If
 the designated window closes, the most recently focused surviving window
 takes over. The dashboard feed authenticates each window and publishes its
 assignment. Browser broadcasts continue to carry display preferences.
+
+## Amendment, 18 December 2026 (#509)
+
+The ordered assignment is daemon state, exposed through the authenticated
+layout API, MCP tools and CLI. A removal sends its session to the designated
+window. A close returns sessions in order. The person's gestures take effect
+immediately and cancel pending agent changes. The existing client token and
+dashboard document proof supply authority. Profile launches still follow
+ADR-011. Record layout changes, refusals and restore outcomes in the audit.
+
+Every clean shutdown records the arrangement in the private home. A planned
+restart with `--reopen-dashboards` reopens those dashboards empty and replaces
+saved predecessor entries as sessions are relaunched. The file remains
+editable while stopped. The switch is independent of `viewer.launchMode`.
+The initial release records observed display and position where available.
+Automated screen placement follows later because browser and compositor
+support varies. See the architecture design for recovery and operation details.

@@ -110,6 +110,7 @@ import { SessionIds } from './sessionIds.js';
 import {
   claimDaemonState,
   hasRestartEvidence,
+  isRestartInstanceId,
   HomeIdentityError,
   HomeOwnershipError,
   isHomeError,
@@ -132,6 +133,8 @@ import { ViewerSync } from './viewerSync.js';
 import { startSocketHeartbeat } from './socketHeartbeat.js';
 import type { SocketHeartbeat } from './socketHeartbeat.js';
 import { SessionFeed } from './sessionFeed.js';
+import { DashboardLayout, DASHBOARD_LAYOUT_FILE, dashboardChangeSchema, readSavedDashboardLayout, placementSchema, windowIdSchema } from './dashboardLayout.js';
+import type { DashboardChange, DashboardPredecessor, SavedDashboardLayout } from './dashboardLayout.js';
 import type { FeedFrame, FeedSummary } from './sessionFeed.js';
 import {
   compileProfilePolicy,
@@ -786,8 +789,9 @@ export class Daemon {
    */
   private readonly dashboardEventSockets = new Set<WebSocket>();
   /** Dashboard windows and assignments are owned by the authenticated feed. */
-  private readonly dashboardWindowIds = new Map<WebSocket, { id: string; instance: string; focused: number }>();
+  private readonly dashboardWindowIds = new Map<WebSocket, { id: string; instance: string; focused: number; continuity?: boolean; gesture: number }>();
   private readonly dashboardAssignments = new Map<string, string[]>();
+  /** Registration-pair projection for the existing window feed. */
   private dashboardDesignated: string | null = null;
   /** Remember focus across reconnects for the lifetime of the document proof. */
   private readonly dashboardDocumentFocus = new WeakMap<DashboardProof, { id: string; focused: number }>();
@@ -797,6 +801,18 @@ export class Daemon {
   private dashboardWindowStartedAt = 0;
   private dashboardOpenPromise: Promise<boolean> | null = null;
   private readonly pendingDashboardGrants = new Set<string>();
+  private readonly layoutGrants = new Map<string, string>();
+  private readonly layoutRedeemed = new Set<string>();
+  private readonly layoutProofs = new Map<string, string>();
+  private readonly layoutDisconnects = new Map<string, NodeJS.Timeout>();
+  private readonly layoutOperations = new Map<string, { change: DashboardChange; actor: string; caller?: string; window: string;
+    outcome: 'pending' | 'applied' | 'cancelled' | 'failed'; reason?: string; timer?: NodeJS.Timeout; acknowledged?: boolean;
+    expectedGesture?: number; cancelledGeneration?: number; registration?: string; closeDispatched?: boolean;
+    acknowledgedAt?: number; done?: () => void }>();
+  private layoutPersonGeneration = 0;
+  private layoutReady = false;
+  private restoringLayout = false;
+  private savedLayoutRestore?: SavedDashboardLayout;
   private stopping = false;
   /**
    * Per-session prompt tracking for stall alerts: the signature of the prompt
@@ -833,6 +849,7 @@ export class Daemon {
   /** What this daemon published in daemon.json, once it has claimed it. */
   private publishedState: DaemonState | null = null;
   private readonly instanceId = randomUUID();
+  private readonly dashboardLayout = new DashboardLayout(this.instanceId);
   /** The pid of another running daemon already reported as owning daemon.json. */
   private foreignOwnerReported: number | null = null;
   private promptScanTimer: NodeJS.Timeout | null = null;
@@ -930,6 +947,7 @@ export class Daemon {
     }, (id) => {
       this.endMailboxParticipant(id);
       this.sessionFeed.remove(id);
+      if (!this.stopping) this.publishDashboardWindows();
     }, () => this.sessionIds!.next());
     this.mailbox = new Mailbox({
       onHeldMail: (id, hold) => this.notifyHeldMail(id, hold),
@@ -1348,6 +1366,7 @@ export class Daemon {
       if (this.stopping) throw new Error('Daemon stopped during startup.');
       if (file.kind === 'unreadable') throw new Error('Could not read daemon.json to claim the home.');
       Object.assign(state, restoreRestartSource(permissions, file, this.logger));
+      this.prepareDashboardLayout();
       for (const problem of diagnostics) this.logger.warn('CONFIG PROBLEM', { problem });
       permissions.verifiedHome();
       if (file.kind === 'missing') {
@@ -1458,6 +1477,7 @@ export class Daemon {
     if (this.reload?.status.reason) this.logger.warn('Degraded configuration at startup', { reason: this.reload.status.reason });
     await this.configWatcher!.start();
     if (this.stopping) throw new Error('Daemon stopped during startup.');
+    this.activateDashboardLayout();
     this.promptScheduler.start();
 
     this.logger.info('daemon started', {
@@ -1620,12 +1640,16 @@ export class Daemon {
    * restart leaves a credential-free handoff for the next owner.
    * The daemon must never exit and strand running agent CLIs (design §2.3).
    */
-  stop(opts: { removeState?: boolean; restart?: boolean; consoleHostDeadline?: number } = {}): Promise<void> {
+  stop(opts: { removeState?: boolean; restart?: boolean; reopenDashboards?: boolean; consoleHostDeadline?: number } = {}): Promise<void> {
     // Idle-stop, signal handlers and explicit stops can overlap, so everyone
     // awaits the one real shutdown.
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
+      this.cancelLayoutOperations('daemon-stopping');
+      for (const window of [...this.dashboardLayout.windows.values()]) if (window.state !== 'open') this.dashboardLayout.close(window.id);
+      for (const timer of this.layoutDisconnects.values()) clearTimeout(timer);
+      this.layoutDisconnects.clear();
       if (this.captureProfileSweepTimer !== null) clearTimeout(this.captureProfileSweepTimer);
       this.captureProfileSweepTimer = null;
       this.mailbox.withdrawNotices('daemon-stopped', {});
@@ -1639,12 +1663,19 @@ export class Daemon {
     return this.stopPromise;
   }
 
-  private saveShutdownRecords(opts: { removeState?: boolean; restart?: boolean }): Promise<void> {
+  private saveShutdownRecords(opts: { removeState?: boolean; restart?: boolean; reopenDashboards?: boolean }): Promise<void> {
     return Promise.resolve().then(() => {
       const state = opts.removeState !== false && this.homeOwner ? this.publishedState : null;
       if (state) {
         // Publish the final claims, source, snapshot and handoff in one turn.
         this.writeShutdownRecord('launcher-claims.json', () => this.saveLauncherClaims());
+        if (this.layoutReady) this.writeShutdownRecord(DASHBOARD_LAYOUT_FILE, () => {
+          this.requireHomeOwner();
+          this.syncDashboardSessions();
+          const saved = this.dashboardLayout.save(opts.reopenDashboards === true, id => this.dashboardPredecessor(id), this.now());
+          writePrivateRecord(path.join(this.configPermissions!.homePath, DASHBOARD_LAYOUT_FILE), saved, () => this.requireHomeOwner(), true);
+          this.audit.record('daemon', 'dashboard-layout-save', undefined, { windows: saved.windows.length, reopen: saved.restorePending }, undefined, 'daemon');
+        });
         if (opts.restart) {
           this.writeShutdownRecord('restart-source.json', () => {
             this.requireHomeOwner();
@@ -1730,6 +1761,7 @@ export class Daemon {
     const widerDeadline = Date.now() + 250;
     await this.closeMessageIds();
     await this.shutdownRecords;
+    for (const { socket } of this.dashboardWindows()) socket.send(JSON.stringify({ type: 'dashboard-stopped' }));
     // A free port lets a successor retire the ownership marker. Keep it
     // bound through publication, then close without waiting for PTY teardown.
     const listenerClosed = this.closeServerOnly();
@@ -1955,12 +1987,15 @@ export class Daemon {
     const cookie = this.dashboardCookieToken(req.headers.cookie);
     if (this.isDocumentNavigation(req)) {
       if (grantPresented) {
-        const redeemed = this.tokens.redeemDashboardGrant(grant, this.now());
+        const target = this.layoutGrants.get(grant);
+        this.layoutGrants.delete(grant);
+        const redeemed = this.tokens.redeemDashboardGrant(grant, this.now(), cookie);
         if (redeemed !== null) {
           this.retireDashboardSockets();
           this.audit.record('dashboard', 'grant-redeem');
+          if (target && this.dashboardLayout.windows.get(target)?.state === 'opening') this.layoutRedeemed.add(target);
           res.writeHead(303, {
-            location: '/dashboard',
+            location: target ? `/dashboard?window=${encodeURIComponent(target)}` : '/dashboard',
             'set-cookie': dashboardCookie(redeemed.token),
             'cache-control': 'no-store',
           });
@@ -1978,6 +2013,16 @@ export class Daemon {
         res.end('Too many dashboard windows are open. Close one and reload this page.');
         return;
       }
+      const target = url.searchParams.get('window');
+      if (target !== null) {
+        const prior = [...this.layoutProofs].find(([, id]) => id === target);
+        if (!proof || this.dashboardLayout.windows.get(target)?.state !== 'opening' || (!this.layoutRedeemed.delete(target) && !prior)) {
+          this.sendDashboardPage(res, null, req.method === 'HEAD');
+          return;
+        }
+        if (prior) this.layoutProofs.delete(prior[0]);
+        this.layoutProofs.set(proof, target);
+      }
       this.sendDashboardPage(res, proof, req.method === 'HEAD');
       return;
     }
@@ -1991,9 +2036,10 @@ export class Daemon {
     this.sendDashboardPage(res, null, req.method === 'HEAD');
   }
 
-  private async openDashboardWindow(req: http.IncomingMessage, actor: string): Promise<boolean> {
-    if (this.stopping) return false;
-    const grant = this.tokens.mintDashboardGrant({ now: this.now() });
+  private async openDashboardWindow(req: http.IncomingMessage | undefined, actor: string, window?: string, current = () => true): Promise<boolean> {
+    if (this.stopping || !current()) return false;
+    const grant = this.tokens.mintDashboardGrant({ now: this.now(), continueCredential: window !== undefined && this.dashboardWindows().length > 0 });
+    if (window !== undefined) this.layoutGrants.set(grant, window);
     this.pendingDashboardGrants.add(grant);
     const pageUrl = `http://127.0.0.1:${String(this.port)}/dashboard?dt=${grant}`;
     // The dashboard opens only in the isolated profile. The viewer launcher
@@ -2003,17 +2049,19 @@ export class Daemon {
     let opened: ViewerLaunchResult;
     try {
       opened = await launch(pageUrl, this.configPermissions!.homePath, this.viewer, this.logger, {
-        shouldLaunch: () => !this.stopping,
+        shouldLaunch: () => !this.stopping && current(),
       });
     } catch {
       // The thrown text can carry the URL. It is not logged and not returned.
       opened = { launched: false, mode: 'no-window' };
     }
     this.pendingDashboardGrants.delete(grant);
-    if (this.stopping || !opened.launched || opened.mode === 'default-browser') {
-      this.tokens.revokeDashboardGrant(grant);
+    if (this.stopping || (!current() && this.dashboardLayout.windows.get(window ?? '')?.state !== 'open') || !opened.launched || opened.mode === 'default-browser') {
+      // A completed additive registration may arrive before the spawn result.
+      // Revocation of an unused grant must never retire that new document.
+      if (window === undefined || this.layoutGrants.delete(grant)) this.tokens.revokeDashboardGrant(grant);
       this.retireDashboardSockets();
-      this.auditDashboardRefusal(req, 'launch-failed');
+      if (req) this.auditDashboardRefusal(req, 'launch-failed');
       return false;
     }
     this.audit.record(actor, 'grant-mint', undefined, { credential: 'dashboard' });
@@ -2065,6 +2113,7 @@ export class Daemon {
     if (this.hasLiveDashboardSocket()) {
       return { launched: false, mode: 'dashboard', reason: 'a dashboard is connected' };
     }
+    if (this.restoringLayout) return { launched: false, mode: 'dashboard', reason: 'a dashboard window is opening' };
     if (this.dashboardWindowStartedAt > 0 && this.now() - this.dashboardWindowStartedAt < 30_000) {
       return { launched: false, mode: 'dashboard', reason: 'a dashboard window is opening' };
     }
@@ -2473,7 +2522,7 @@ export class Daemon {
       json(res, 400, { error: 'profile (string) is required.' });
       return;
     }
-    const allowedKeys = ['profile', 'name', 'folder', 'rootIndex', 'folderPath', 'resumeId', 'parent'];
+    const allowedKeys = ['profile', 'name', 'folder', 'rootIndex', 'folderPath', 'resumeId', 'parent', 'previousSessionId', 'previousInstanceId'];
     if (documentProof !== undefined) allowedKeys.push('window');
     for (const key of Object.keys(body)) {
       if (!allowedKeys.includes(key)) {
@@ -2487,6 +2536,13 @@ export class Daemon {
       }
     }
     const requestedWindow = body['window'];
+    const previousSessionId = asString(body['previousSessionId']);
+    const previousInstanceId = asString(body['previousInstanceId']);
+    if ((body['previousSessionId'] !== undefined || body['previousInstanceId'] !== undefined) &&
+        (!previousSessionId || !/^s[0-9]+$/.test(previousSessionId) || !isRestartInstanceId(previousInstanceId))) {
+      json(res, 400, { error: 'Supply a previous session id and instance together.' });
+      return;
+    }
     const launchingWindow = requestedWindow === undefined || documentProof === undefined ? undefined
       : this.dashboardWindows().find(window => window.pair === requestedWindow &&
         tokensEqual(window.socket.protocol, `sp-csrf.${documentProof}`));
@@ -2723,6 +2779,7 @@ export class Daemon {
     if (!link) return;
     const options = { ...profileOptions, ...link };
     let session: Session;
+    let recoveredLayout = false;
     try {
       session = (this.options.dashboardSessionFactory ?? ((value) => this.manager.create(value)))(options);
     } catch (error) {
@@ -2757,12 +2814,10 @@ export class Daemon {
     this.pendingProfileStarts.add(reserved);
     const releaseReservation = (): void => { this.pendingProfileStarts.delete(reserved); mailboxName.release(); };
     try {
-      const started = await this.programStarted(session, options, res, 'dashboard session start failed', mailboxName.name, releaseReservation, () => {
-        if (launchingWindow && launchingWindow.socket.readyState === launchingWindow.socket.OPEN &&
-            this.dashboardWindowIds.has(launchingWindow.socket)) {
-          const { pair } = launchingWindow;
-          this.dashboardAssignments.set(pair, [...(this.dashboardAssignments.get(pair) ?? []), session.id]);
-        }
+      const started = await this.programStarted(session, options, res, 'dashboard session start failed', mailboxName.name, releaseReservation, (final, mayMatch) => {
+        const window = launchingWindow && this.dashboardWindowIds.has(launchingWindow.socket) ? launchingWindow.id : undefined;
+        recoveredLayout = this.assignDashboardSession(final, window,
+          previousSessionId && previousInstanceId ? { id: previousSessionId, instance: previousInstanceId } : undefined, mayMatch);
       });
       if (started === null) return;
       session = started;
@@ -2806,7 +2861,7 @@ export class Daemon {
     // window, and it acts on the profile's `open` value.
     json(res, 200, {
       id: session.id,
-      open: profile.open,
+      open: recoveredLayout ? 'grid' : profile.open,
       profile: profile.name,
       ...(profile.envFromDaemon === 'all'
         ? { envFromDaemon: 'all' }
@@ -3153,6 +3208,17 @@ export class Daemon {
 
     const auth = this.tokens.verify(bearerToken(req.headers.authorization));
     if (auth === null || auth.kind !== 'client') {
+      if (req.method === 'GET' && url.pathname === '/dashboard/layout') {
+        const cookie = this.dashboardCookieToken(req.headers.cookie);
+        if (!cookie || !this.isSameOriginRead(req) || !this.tokens.acceptsDashboardProof(headerOne(req, 'x-shellpuppet-csrf'))) {
+          this.audit.record('dashboard', 'refuse', undefined, { path: '/dashboard/layout', reason: 'credential-or-proof' }, undefined, 'dashboard');
+          json(res, cookie ? 403 : 401, { error: 'Dashboard credential and document proof required.' });
+          return;
+        }
+        this.lastActivity = Date.now();
+        await this.handleDashboardLayout(req, res, url, 'dashboard');
+        return;
+      }
       // `GET /sessions` is the HTTP read the dashboard cookie may make.
       // `DELETE /sessions/<id>` is the kill: the same origin, Fetch Metadata
       // and document proof as launch. A bearer token, handled above, does
@@ -3268,7 +3334,7 @@ export class Daemon {
       // A deferred start has no participant until the program has started and acquired its name.
       const participant = this.mailbox.participant(session.id);
       if (!participant) return [];
-      return [{ ...session.launchProfile, name: participant.name === session.id ? null : participant.name,
+      return [{ ...session.launchProfile, sessionId: session.id, name: participant.name === session.id ? null : participant.name,
         agent: session.agent, resumeId: session.resumeId, endedAt }];
     });
     writePrivateRecord(path.join(this.configPermissions!.homePath, 'previous-sessions.json'), { version: 1, outgoingInstanceId: this.instanceId, sessions });
@@ -3889,6 +3955,10 @@ export class Daemon {
     actor: string,
   ): Promise<void> {
     try {
+      if (url.pathname === '/dashboard/layout' && (req.method === 'GET' || req.method === 'POST')) {
+        await this.handleDashboardLayout(req, res, url, actor);
+        return;
+      }
       if (url.pathname === '/schedules' && req.method === 'GET') {
         json(res, 200, { schedules: this.promptScheduler.list() });
         return;
@@ -3937,9 +4007,9 @@ export class Daemon {
           });
           return;
         }
-        const stopping = this.stop({ restart: body['restart'] === true,
+        const stopping = this.stop({ restart: body['restart'] === true || body['reopenDashboards'] === true, reopenDashboards: body['reopenDashboards'] === true,
           consoleHostDeadline: asNumber(body['consoleHostDeadline']) });
-        this.audit.record(actor, 'shutdown', undefined, { force, liveSessions: live });
+        this.audit.record(actor, 'shutdown', undefined, { force, liveSessions: live, reopenDashboards: body['reopenDashboards'] === true }, undefined, 'client');
         await this.shutdownRecords;
         json(res, 200, { ok: true, stopping: true, warnings: this.shutdownWarnings, completion });
         void stopping.then(() => {
@@ -5343,7 +5413,8 @@ export class Daemon {
    * timeout gets one replacement attempt under the same id.
    */
   private async programStarted(session: Session, options: SessionOptions, res: http.ServerResponse, logMessage: string,
-    mailboxName: string, onTerminalFailure?: () => void, beforePublish?: () => void): Promise<Session | null> {
+    mailboxName: string, onTerminalFailure?: () => void, beforePublish?: (session: Session, mayMatch: boolean) => void): Promise<Session | null> {
+    const layoutGeneration = this.layoutPersonGeneration;
     const parentLive = () => {
       if (!options.parent) return true;
       this.lapseIdleClaims();
@@ -5384,7 +5455,9 @@ export class Daemon {
         }
         this.updatePromptState(session, prompt, false, input, resize);
       }
-      beforePublish?.();
+      const mayMatch = layoutGeneration === this.layoutPersonGeneration;
+      if (beforePublish) beforePublish(session, mayMatch);
+      else this.assignDashboardSession(session, undefined, undefined, mayMatch);
       let summary = this.summaryWithPrompt(session.summary());
       // Prepare the row before the last live-parent sample. Publication follows synchronously.
       if (session.parent && !parentLive()) {
@@ -5393,6 +5466,7 @@ export class Daemon {
       }
       this.startingIds.delete(session.id);
       this.sessionFeed.add(summary);
+      this.publishDashboardWindows();
       return session;
     } catch (error) {
       if (finalAttempt) {
@@ -6118,10 +6192,249 @@ export class Daemon {
     return JSON.stringify([window.id, window.instance]);
   }
 
-  private dashboardWindows(): { socket: WebSocket; pair: string; focused: number }[] {
+  private dashboardWindows(): { socket: WebSocket; pair: string; id: string; focused: number }[] {
     return [...this.dashboardWindowIds.entries()]
       .filter(([socket]) => socket.readyState === socket.OPEN)
-      .map(([socket, window]) => ({ socket, pair: this.dashboardPair(window), focused: window.focused }));
+      .map(([socket, window]) => ({ socket, id: window.id, pair: this.dashboardPair(window), focused: window.focused }));
+  }
+
+  private dashboardPredecessor(id: string): DashboardPredecessor | undefined {
+    const session = this.manager.get(id);
+    if (!session) return undefined;
+    const name = this.mailbox.participant(id)?.name;
+    return { previousSessionId: id, fromInstanceId: this.instanceId, name: name && name !== id ? name : null,
+      label: session.label.slice(0, 4096), profile: session.launchProfile?.profile ?? null, agent: session.agent,
+      folder: session.cwd, resumeId: session.resumeId, wasLive: !session.exited };
+  }
+
+  private assignDashboardSession(session: Session, window?: string, explicit?: { id: string; instance: string }, mayMatch = true): boolean {
+    const identity = this.dashboardPredecessor(session.id);
+    const match = mayMatch && identity && this.dashboardLayout.match(session.id, identity, explicit);
+    if (match) {
+      this.audit.record('daemon', 'dashboard-layout-match', session.id, { previousSessionId: match.previousSessionId,
+        fromInstanceId: match.fromInstanceId }, undefined, 'daemon');
+      return true;
+    }
+    this.dashboardLayout.add(session.id, window);
+    this.audit.record('daemon', 'dashboard-assigned', session.id, { window: window ?? this.dashboardLayout.designated,
+      revision: this.dashboardLayout.revision }, undefined, 'daemon');
+    return false;
+  }
+
+  private syncDashboardSessions(): void {
+    this.dashboardLayout.syncSessions(this.manager.list().filter(session => !this.startingIds.has(session.id)).map(session => session.id));
+  }
+
+  private prepareDashboardLayout(): void {
+    try {
+      const home = this.configPermissions!;
+      const saved = readSavedDashboardLayout(home);
+      if (saved.restorePending) {
+        this.savedLayoutRestore = saved;
+        this.dashboardLayout.restore(saved);
+        this.restoringLayout = true;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.layoutWarning('Could not read dashboard-layout.json.');
+        this.audit.record('daemon', 'refuse', undefined, { path: DASHBOARD_LAYOUT_FILE, reason: 'layout-record' }, undefined, 'daemon');
+      }
+    }
+  }
+
+  private activateDashboardLayout(): void {
+    this.layoutReady = true;
+    const saved = this.savedLayoutRestore;
+    if (!saved) return;
+    this.savedLayoutRestore = undefined;
+    try {
+      this.requireHomeOwner();
+      writePrivateRecord(path.join(this.configPermissions!.homePath, DASHBOARD_LAYOUT_FILE), { ...saved, restorePending: false },
+        () => this.requireHomeOwner(), true);
+      const generation = this.layoutPersonGeneration;
+      setImmediate(() => { void this.reopenDashboardLayout(generation); });
+    } catch {
+      for (const window of [...this.dashboardLayout.windows.values()]) if (window.state === 'opening') this.dashboardLayout.close(window.id);
+      this.restoringLayout = false;
+      this.layoutWarning('Could not consume dashboard-layout.json. Saved dashboards were not reopened.');
+      this.audit.record('daemon', 'refuse', undefined, { path: DASHBOARD_LAYOUT_FILE, reason: 'layout-consume' }, undefined, 'daemon');
+    }
+  }
+
+  private layoutWarning(message: string): void {
+    this.dashboardLayout.warnings.push(message);
+    this.logger.warn(message);
+  }
+
+  private async handleDashboardLayout(req: http.IncomingMessage, res: http.ServerResponse, url: URL, actor: string): Promise<void> {
+    const credential = actor === 'dashboard' ? 'dashboard' : 'client';
+    this.lapseIdleClaims();
+    const claim = this.presentedClaim(req);
+    const caller = this.callerContext.getStore() ?? claim.id;
+    const refuse = (status: number, reason: string, error: string): void => {
+      this.audit.record(actor, 'refuse', undefined, { path: '/dashboard/layout', reason }, caller, credential);
+      json(res, status, { error, layout: status === 409 ? this.dashboardLayout.read() : undefined });
+    };
+    if (claim.refused) { refuse(403, 'invalid-claim', 'Session claim was not recognised.'); return; }
+    if (!this.layoutReady || this.stopping) { refuse(503, 'unavailable', 'Dashboard layout is unavailable.'); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    this.syncDashboardSessions();
+    if (req.method === 'GET') {
+      const id = url.searchParams.get('operation');
+      const operation = id === null ? undefined : this.layoutOperations.get(id);
+      if (id !== null && !operation) { refuse(404, 'operation-missing', 'No such dashboard operation.'); return; }
+      this.audit.record(actor, 'dashboard-layout-read', undefined, { revision: this.dashboardLayout.revision }, caller, credential);
+      json(res, 200, operation ? { operationId: id, outcome: operation.outcome, reason: operation.reason, window: operation.window,
+        layout: this.dashboardLayout.read() } : this.dashboardLayout.read());
+      return;
+    }
+    let raw: unknown;
+    try { raw = await readBody(req, true); }
+    catch (error) { refuse(error instanceof RequestBodyTooLargeError ? 413 : 400, 'body', 'Invalid layout change body.'); return; }
+    const parsed = dashboardChangeSchema.safeParse(raw);
+    if (!parsed.success) { refuse(400, 'body', 'Invalid layout change. Supply an operation, daemonInstanceId, expectedRevision and operationId.'); return; }
+    const change = parsed.data;
+    if (this.stopping) { refuse(503, 'stopping', 'The daemon is stopping.'); return; }
+    const prior = this.layoutOperations.get(change.operationId);
+    if (prior) {
+      if (!isDeepStrictEqual(prior.change, change)) { refuse(409, 'operation-reused', 'Operation id was already used.'); return; }
+      json(res, prior.outcome === 'pending' ? 202 : 200, { operationId: change.operationId, outcome: prior.outcome,
+        window: prior.window, reason: prior.reason, layout: this.dashboardLayout.read() });
+      return;
+    }
+    if (change.daemonInstanceId !== this.instanceId || change.expectedRevision !== this.dashboardLayout.revision) {
+      refuse(409, 'stale-layout', 'Dashboard layout changed. Read it again before making a change.'); return;
+    }
+    const windows = this.dashboardWindows();
+    const target = 'window' in change ? windows.find(window => window.id === change.window) : undefined;
+    if ('window' in change && !target) { refuse(404, 'window-missing', 'Dashboard window is not connected.'); return; }
+    if ('session' in change && !this.manager.get(change.session)) { refuse(404, 'session-missing', 'No such session.'); return; }
+    if (change.op === 'open' && (this.dashboardLayout.windows.size >= 256 || this.restoringLayout ||
+        [...this.layoutOperations.values()].some(operation => operation.outcome === 'pending' && operation.change.op === 'open'))) {
+      refuse(409, 'window-opening', 'A dashboard window is already opening or the window limit was reached.'); return;
+    }
+    if (change.op === 'close' && [...this.layoutOperations.values()].some(operation => operation.outcome === 'pending' && operation.window === change.window)) {
+      refuse(409, 'window-closing', 'A dashboard operation is already pending for this window.'); return;
+    }
+    if (change.op === 'remove' || change.op === 'reorder') {
+      if (!this.dashboardLayout.entries(change.window).includes(change.session)) { refuse(409, 'source-missing', 'Session is no longer in that window.'); return; }
+    }
+    if (change.op === 'remove' && !windows.some(window => window.id === this.dashboardLayout.designated)) {
+      refuse(409, 'designation-unavailable', 'The new-sessions window is not connected.'); return;
+    }
+    if (change.op === 'add' && change.fromWindow && !this.dashboardLayout.entries(change.fromWindow).includes(change.session)) {
+      refuse(409, 'source-missing', 'Session is no longer in the source window.'); return;
+    }
+    if ('before' in change && change.before !== undefined && !this.dashboardLayout.entries(change.window).includes(change.before)) {
+      refuse(409, 'anchor-missing', 'The insertion anchor is no longer in the destination window.'); return;
+    }
+    const auditMeta = { ...change, outcome: 'accepted', revision: this.dashboardLayout.revision };
+    try { (this.audit.recordRequired ?? this.audit.record)(actor, `dashboard-${change.op}`, 'session' in change ? change.session : undefined,
+      auditMeta, caller, credential); }
+    catch { refuse(503, 'audit-failed', 'Could not audit the layout change.'); return; }
+    if (this.layoutOperations.size >= 256) {
+      for (const [id, operation] of this.layoutOperations) {
+        if (operation.outcome !== 'pending') this.layoutOperations.delete(id);
+        if (this.layoutOperations.size < 256) break;
+      }
+    }
+    if (change.op === 'open') {
+      void this.beginLayoutOpen(change, actor, caller);
+    } else if (change.op === 'close') {
+      const registration = this.dashboardWindowIds.get(target!.socket)!;
+      const timer = setTimeout(() => this.finishLayoutOperation(change.operationId, 'failed', 'close-timeout'), 30_000).unref();
+      this.layoutOperations.set(change.operationId, { change, actor, caller, window: change.window, outcome: 'pending', timer,
+        expectedGesture: registration.gesture, registration: registration.instance });
+      target!.socket.send(JSON.stringify({ type: 'window-command', op: 'prepare-close', operationId: change.operationId,
+        windowId: change.window, registration: registration.instance, gestureSequence: registration.gesture }));
+    } else {
+      let applied: boolean;
+      if (change.op === 'designate') applied = this.dashboardLayout.designate(change.window);
+      else if (change.op === 'remove') {
+        const designated = this.dashboardLayout.designated;
+        applied = designated === change.window || (designated !== null && this.dashboardLayout.move(change.session, designated, undefined, change.window));
+      } else if (change.op === 'add' && change.replacePreviousSessionId !== undefined) {
+        applied = change.previousInstanceId !== undefined && this.dashboardLayout.replaceSlot(change.session, change.window, change.replacePreviousSessionId, change.previousInstanceId);
+      } else applied = this.dashboardLayout.move(change.session, change.window, change.before,
+        change.op === 'reorder' ? change.window : change.fromWindow);
+      if (!applied) { refuse(409, 'placement-conflict', 'The session or predecessor placement changed.'); return; }
+      this.layoutOperations.set(change.operationId, { change, actor, caller, window: change.window, outcome: 'pending' });
+      this.finishLayoutOperation(change.operationId, 'applied', undefined, false);
+      const destination = 'session' in change ? windows.find(window => window.id === (change.op === 'remove' ? this.dashboardLayout.designated : change.window)) : undefined;
+      this.publishDashboardWindows(destination && 'session' in change ? { session: change.session, target: destination.pair,
+        ...('before' in change && change.before !== undefined ? { before: change.before } : {}) } : undefined);
+    }
+    const result = this.layoutOperations.get(change.operationId)!;
+    json(res, result.outcome === 'pending' ? 202 : 200, { operationId: change.operationId, outcome: result.outcome,
+      window: result.window, reason: result.reason, layout: this.dashboardLayout.read() });
+  }
+
+  private async reopenDashboardLayout(generation: number): Promise<void> {
+    const ids = [...this.dashboardLayout.windows.keys()];
+    try {
+      for (const id of ids) {
+        if (this.stopping || generation !== this.layoutPersonGeneration) break;
+        const change: DashboardChange = { op: 'open', daemonInstanceId: this.instanceId,
+          expectedRevision: this.dashboardLayout.revision, operationId: randomUUID() };
+        await this.beginLayoutOpen(change, 'daemon', undefined, id);
+      }
+    } finally {
+      for (const id of ids) if (this.dashboardLayout.windows.get(id)?.state === 'opening') {
+        this.dashboardLayout.close(id);
+        this.layoutWarning(`Dashboard ${id} was not reopened.`);
+      }
+      this.restoringLayout = false;
+      if (!this.stopping) {
+        this.publishDashboardWindows();
+        this.audit.record('daemon', 'dashboard-layout-restore', undefined, { windows: this.dashboardLayout.windows.size,
+          warnings: this.dashboardLayout.warnings.length }, undefined, 'daemon');
+      }
+    }
+  }
+
+  private finishLayoutOperation(id: string, outcome: 'applied' | 'cancelled' | 'failed', reason?: string, publish = true): void {
+    const operation = this.layoutOperations.get(id);
+    if (!operation || operation.outcome !== 'pending') return;
+    clearTimeout(operation.timer);
+    operation.outcome = outcome;
+    operation.reason = reason;
+    if (outcome === 'cancelled') operation.cancelledGeneration = this.layoutPersonGeneration;
+    if (operation.change.op === 'open' && outcome !== 'applied') {
+      for (const [grant, window] of this.layoutGrants) if (window === operation.window) {
+        this.layoutGrants.delete(grant);
+        this.tokens.revokeDashboardGrant(grant);
+      }
+      this.layoutRedeemed.delete(operation.window);
+      this.dashboardLayout.close(operation.window);
+      if (operation.actor === 'daemon') this.layoutWarning(`Dashboard ${operation.window} was not reopened (${reason ?? outcome}).`);
+    }
+    if (operation.change.op === 'close' && outcome !== 'applied') {
+      const target = this.dashboardWindows().find(window => window.id === operation.window);
+      if (target) target.socket.send(JSON.stringify({ type: 'window-command', op: 'cancel-close', operationId: id,
+        windowId: target.id, registration: this.dashboardWindowIds.get(target.socket)?.instance }));
+    }
+    this.audit.record(operation.actor, `dashboard-${operation.change.op}`, undefined,
+      { operationId: id, window: operation.window, outcome, reason, revision: this.dashboardLayout.revision }, operation.caller,
+      operation.actor === 'daemon' ? 'daemon' : operation.actor === 'dashboard' ? 'dashboard' : 'client');
+    operation.done?.();
+    if (publish) this.publishDashboardWindows();
+  }
+
+  private cancelLayoutOperations(reason: string): void {
+    this.layoutPersonGeneration++;
+    for (const [id, operation] of this.layoutOperations) if (operation.outcome === 'pending') this.finishLayoutOperation(id, 'cancelled', reason, false);
+  }
+
+  private beginLayoutOpen(change: DashboardChange, actor: string, caller?: string, id = `w-${randomUUID().replaceAll('-', '')}`): Promise<void> {
+    this.dashboardLayout.reserve(id);
+    return new Promise(resolve => {
+      const operation = { change, actor, caller, window: id, outcome: 'pending' as const, done: resolve,
+        timer: setTimeout(() => this.finishLayoutOperation(change.operationId, 'failed', 'registration-timeout'), 30_000).unref() };
+      this.layoutOperations.set(change.operationId, operation);
+      this.publishDashboardWindows();
+      void this.openDashboardWindow(undefined, actor, id, () => this.layoutOperations.get(change.operationId)?.outcome === 'pending')
+        .then(opened => { if (!opened) this.finishLayoutOperation(change.operationId, 'failed', 'launch-failed'); });
+    });
   }
 
   private dashboardFocusTime(value: unknown): number {
@@ -6147,31 +6460,14 @@ export class Daemon {
   private publishDashboardWindows(move?: { session: string; target: string; before?: string }): void {
     const windows = this.dashboardWindows();
     const roster = [...new Set(windows.map((window) => window.pair))];
-    if (windows.length === 0) {
-      this.dashboardDesignated = null;
-      this.dashboardAssignments.clear();
-      this.updateDashboardOffers(windows);
-      return;
-    }
-    if (!windows.some((window) => window.pair === this.dashboardDesignated)) {
-      this.dashboardDesignated = [...windows].sort((a, b) => b.focused - a.focused)[0]!.pair;
-    }
-    const live = new Set(this.manager.list().filter((session) => !this.startingIds.has(session.id)).map((session) => session.id));
-    for (const [pair, ids] of this.dashboardAssignments) {
-      if (!roster.includes(pair)) {
-        this.dashboardAssignments.delete(pair);
-        this.dashboardAssignments.set(this.dashboardDesignated!, [
-          ...(this.dashboardAssignments.get(this.dashboardDesignated!) ?? []), ...ids.filter((id) => live.has(id)),
-        ]);
-      } else this.dashboardAssignments.set(pair, ids.filter((id) => live.has(id)));
-    }
-    const placed = new Set([...this.dashboardAssignments.values()].flat());
-    for (const id of live) {
-      if (placed.has(id)) continue;
-      this.dashboardAssignments.set(this.dashboardDesignated!, [...(this.dashboardAssignments.get(this.dashboardDesignated!) ?? []), id]);
-    }
+    this.syncDashboardSessions();
+    this.dashboardAssignments.clear();
+    for (const window of windows) this.dashboardAssignments.set(window.pair, this.dashboardLayout.entries(window.id));
+    this.dashboardDesignated = windows.find(window => window.id === this.dashboardLayout.designated)?.pair ?? null;
     const frame = JSON.stringify({ type: 'window-state', designated: this.dashboardDesignated,
       windows: roster, assignments: Object.fromEntries(this.dashboardAssignments),
+      revision: this.dashboardLayout.revision, layout: this.dashboardLayout.read(),
+      gestures: Object.fromEntries(windows.map(window => [window.pair, this.dashboardWindowIds.get(window.socket)!.gesture])),
       ...(move === undefined ? {} : { move }) });
     for (const window of windows) window.socket.send(frame);
     this.updateDashboardOffers(windows);
@@ -6187,12 +6483,21 @@ export class Daemon {
     for (const ws of this.sockets) {
       const credential = this.dashboardSocketCredential.get(ws);
       if (credential !== undefined && ws.readyState === ws.OPEN && !this.tokens.verifyDashboardToken(credential)) {
-        if (this.dashboardWindowIds.delete(ws)) changed = true;
+        const window = this.dashboardWindowIds.get(ws);
+        if (window) {
+          this.dashboardWindowIds.delete(ws);
+          this.dashboardLayout.close(window.id);
+          this.audit.record('daemon', 'dashboard-close', undefined, { window: window.id, reason: 'credential-replaced' }, undefined, 'daemon');
+          changed = true;
+        }
         this.liveDashboardEventSockets.delete(ws);
         ws.close(1008, 'Dashboard access expired');
       }
     }
-    if (changed) this.publishDashboardWindows();
+    if (changed) {
+      this.cancelLayoutOperations('dashboard-credential-replaced');
+      this.publishDashboardWindows();
+    }
   }
 
   private retainSocketProof(ws: WebSocket, credential: string): DashboardProof | undefined {
@@ -6227,11 +6532,9 @@ export class Daemon {
     });
     const unsubscribe = this.subscribeDashboardFeed((frame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
-      if ((frame.type === 'session-added' || frame.type === 'session-removed') &&
-          this.dashboardWindows()[0]?.socket === ws) this.publishDashboardWindows();
     });
     ws.on('message', (raw) => {
-      if (!this.dashboardFeedCurrent(ws)) return;
+      if (!this.dashboardFeedCurrent(ws) || this.stopping) return;
       let frame: unknown;
       try {
         const bytes = Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw as ArrayBuffer);
@@ -6241,52 +6544,156 @@ export class Daemon {
       } catch { return; }
       if (typeof frame !== 'object' || frame === null) return;
       const claim = frame as { type?: unknown; id?: unknown; instance?: unknown; focusedAt?: unknown;
-        target?: unknown; source?: unknown; session?: unknown; before?: unknown };
+        target?: unknown; source?: unknown; session?: unknown; before?: unknown; continuity?: unknown;
+        gesture?: unknown; placement?: unknown; operationId?: unknown; outcome?: unknown };
       const current = this.dashboardWindowIds.get(ws);
       if (current !== undefined) {
         const pair = this.dashboardPair(current);
+        const gesture = typeof claim.gesture === 'number' && Number.isSafeInteger(claim.gesture) && claim.gesture > current.gesture;
+        const humanChange = (): void => {
+          if (gesture) current.gesture = claim.gesture as number;
+          this.dashboardLayout.personChanged();
+          this.cancelLayoutOperations('person-changed-layout');
+        };
         if (claim.type === 'window-focus') {
           const at = claim.focusedAt === undefined ? performance.timeOrigin + performance.now() : claim.focusedAt;
           current.focused = Math.max(current.focused, this.dashboardFocusTime(at));
           this.dashboardDocumentFocus.set(proof, { id: current.id, focused: current.focused });
+          this.dashboardLayout.focus(current.id, current.focused);
           this.publishDashboardWindows();
         } else if (claim.type === 'window-designate') {
-          this.dashboardDesignated = pair;
+          humanChange();
+          this.dashboardLayout.designate(current.id);
+          this.audit.record('dashboard', 'dashboard-designate', undefined, { window: current.id, revision: this.dashboardLayout.revision }, undefined, 'dashboard');
           this.publishDashboardWindows();
+        } else if (claim.type === 'window-person' && gesture) {
+          humanChange();
+          this.publishDashboardWindows();
+        } else if (claim.type === 'window-dismiss' && typeof claim.session === 'string') {
+          const ended = this.manager.get(claim.session);
+          if (ended?.exited && this.dashboardLayout.entries(current.id).includes(claim.session)) {
+            humanChange();
+            this.dashboardLayout.dismissEnded(claim.session);
+            this.audit.record('dashboard', 'dashboard-dismiss', claim.session, { window: current.id, revision: this.dashboardLayout.revision }, undefined, 'dashboard');
+            this.publishDashboardWindows();
+          } else {
+            this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-dismiss', window: current.id }, undefined, 'dashboard');
+          }
+        } else if (claim.type === 'window-placement') {
+          const placement = placementSchema.safeParse(claim.placement);
+          if (placement.success) {
+            if (this.dashboardLayout.observe(current.id, placement.data, this.now())) this.audit.record('dashboard', 'dashboard-placement-observed', undefined,
+              { window: current.id, positionKnown: placement.data.position !== null, displayKnown: placement.data.display !== null }, undefined, 'dashboard');
+          }
+          else this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-placement', window: current.id }, undefined, 'dashboard');
+        } else if (claim.type === 'window-command-result' && typeof claim.operationId === 'string') {
+          const operation = this.layoutOperations.get(claim.operationId);
+          if (operation?.outcome === 'cancelled' && operation.window === current.id && operation.registration === current.instance &&
+              operation.change.op === 'close' && operation.closeDispatched && claim.outcome === 'closing') {
+            operation.acknowledged = true;
+            operation.acknowledgedAt = Date.now();
+          }
+          if (operation?.outcome === 'pending' && operation.window === current.id && operation.registration === current.instance && operation.change.op === 'close') {
+            if (claim.outcome === 'ready' && current.gesture === operation.expectedGesture) {
+              if (!operation.closeDispatched) {
+                operation.closeDispatched = true;
+                ws.send(JSON.stringify({ type: 'window-command', op: 'close', operationId: claim.operationId,
+                  windowId: current.id, registration: current.instance, gestureSequence: current.gesture }));
+              }
+            } else if (claim.outcome === 'closing' && operation.closeDispatched) {
+              operation.acknowledged = true;
+              operation.acknowledgedAt = Date.now();
+            }
+            else this.finishLayoutOperation(claim.operationId, claim.outcome === 'cancelled' ? 'cancelled' : 'failed', 'browser-close-refused');
+          }
         } else if (claim.type === 'window-move' && typeof claim.session === 'string' &&
             typeof claim.source === 'string' && typeof claim.target === 'string' &&
             (claim.source === pair || claim.target === pair) &&
-            claim.session.length <= 100 &&
-            this.dashboardAssignments.get(claim.source)?.includes(claim.session)) {
-          const open = this.dashboardWindows().map((window) => window.pair);
-          if (!open.includes(claim.source) || !open.includes(claim.target)) return;
-          if (claim.source === claim.target && claim.before === claim.session) return;
-          this.dashboardAssignments.set(claim.source, this.dashboardAssignments.get(claim.source)!.filter((id) => id !== claim.session));
-          const target = this.dashboardAssignments.get(claim.target) ?? [];
-          const before = typeof claim.before === 'string' ? target.indexOf(claim.before) : -1;
-          const anchor = target[before];
-          target.splice(before < 0 ? target.length : before, 0, claim.session);
-          this.dashboardAssignments.set(claim.target, target);
+            claim.session.length <= 100) {
+          const open = this.dashboardWindows();
+          const source = open.find(window => window.pair === claim.source);
+          const target = open.find(window => window.pair === claim.target);
+          if (!target || (!gesture && (!source || !this.dashboardLayout.entries(source.id).includes(claim.session)))) {
+            if (gesture) { humanChange(); this.publishDashboardWindows(); }
+            this.audit.record('dashboard', 'refuse', undefined, { reason: 'stale-window-move', window: current.id }, undefined, 'dashboard');
+            ws.send(JSON.stringify({ type: 'window-person-refused' }));
+            return;
+          }
+          humanChange();
+          const anchor = typeof claim.before === 'string' && this.dashboardLayout.entries(target.id).includes(claim.before) ? claim.before : undefined;
+          const applied = this.dashboardLayout.move(claim.session, target.id, anchor, gesture ? undefined : source!.id, false);
+          this.audit.record('dashboard', applied ? 'dashboard-reorder' : 'refuse', claim.session,
+            { source: source?.id, target: target.id, before: anchor, revision: this.dashboardLayout.revision }, undefined, 'dashboard');
+          if (!applied) ws.send(JSON.stringify({ type: 'window-person-refused' }));
           this.publishDashboardWindows({ session: claim.session, target: claim.target,
             ...(anchor === undefined ? {} : { before: anchor }) });
+        } else {
+          this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-window-control', window: current.id }, undefined, 'dashboard');
         }
         return;
       }
-      if (claim.type !== 'window-register' || typeof claim.id !== 'string' ||
-          !/^[a-z0-9]+-[a-z0-9]+(?:-[1-9][0-9]*)?$/.test(claim.id) || claim.id.length > 100 ||
+      if (claim.type !== 'window-register' || typeof claim.id !== 'string' || !windowIdSchema.safeParse(claim.id).success ||
           typeof claim.instance !== 'string' ||
           !/^[a-z0-9]+-[a-z0-9]+(?:-[1-9][0-9]*)?$/.test(claim.instance) ||
           claim.instance.length > 100) return;
+      const reserved = this.layoutProofs.get(proof.token);
+      const opening = [...this.layoutOperations.entries()].find(([, operation]) => operation.outcome === 'pending' &&
+        operation.change.op === 'open' && operation.window === claim.id);
+      if ((reserved !== undefined && (reserved !== claim.id || !opening)) ||
+          (this.dashboardLayout.windows.get(claim.id)?.state === 'opening' && (!opening || reserved !== claim.id)) ||
+          this.dashboardWindows().some(window => window.id === claim.id) || this.dashboardLayout.windows.size >= 256 && !this.dashboardLayout.windows.has(claim.id)) {
+        this.audit.record('dashboard', 'refuse', undefined, { reason: 'window-registration', window: claim.id }, undefined, 'dashboard');
+        ws.send(JSON.stringify({ type: 'window-registration-refused' }));
+        ws.close(1008, 'Window registration refused');
+        return;
+      }
+      this.layoutProofs.delete(proof.token);
+      const reconnect = this.layoutDisconnects.get(claim.id);
+      if (reconnect) { clearTimeout(reconnect); this.layoutDisconnects.delete(claim.id); }
+      if (!opening && !reconnect) this.cancelLayoutOperations('person-opened-window');
       const previous = this.dashboardDocumentFocus.get(proof);
       const focused = Math.max(previous?.id === claim.id ? previous.focused : 0, this.dashboardFocusTime(claim.focusedAt));
-      this.dashboardWindowIds.set(ws, { id: claim.id, instance: claim.instance, focused });
+      this.dashboardWindowIds.set(ws, { id: claim.id, instance: claim.instance, focused, continuity: claim.continuity === true, gesture: 0 });
       this.dashboardDocumentFocus.set(proof, { id: claim.id, focused });
+      this.dashboardLayout.register(claim.id, focused);
+      if (opening) this.finishLayoutOperation(opening[0], 'applied');
+      else this.audit.record('dashboard', 'dashboard-open', undefined, { window: claim.id, reconnect: reconnect !== undefined }, undefined, 'dashboard');
       this.publishDashboardWindows();
     });
     ws.on('close', () => {
       const windowClaim = this.dashboardWindowIds.get(ws);
       this.dashboardWindowIds.delete(ws);
-      if (windowClaim !== undefined) this.publishDashboardWindows();
+      if (windowClaim !== undefined && !this.stopping) {
+        const cancelledClose = [...this.layoutOperations.values()].find(operation => operation.change.op === 'close' &&
+          operation.window === windowClaim.id && operation.registration === windowClaim.instance && operation.outcome === 'cancelled' && operation.acknowledged &&
+          operation.acknowledgedAt !== undefined && Date.now() - operation.acknowledgedAt < 3_000 &&
+          operation.reason === 'person-changed-layout' && operation.cancelledGeneration === this.layoutPersonGeneration);
+        const closing = [...this.layoutOperations.entries()].find(([, operation]) => operation.outcome === 'pending' &&
+          operation.change.op === 'close' && operation.window === windowClaim.id);
+        const finish = (): void => {
+          this.layoutDisconnects.delete(windowClaim.id);
+          this.dashboardLayout.close(windowClaim.id);
+          if (closing?.[1].acknowledged) this.finishLayoutOperation(closing[0], 'applied');
+          else {
+            this.cancelLayoutOperations('person-closed-window');
+            this.audit.record('dashboard', 'dashboard-close', undefined, { window: windowClaim.id }, undefined, 'dashboard');
+          }
+          this.publishDashboardWindows();
+        };
+        if (cancelledClose) {
+          // A close already accepted by a browser can race a person gesture in
+          // another document. Recover the person's winning logical window once.
+          cancelledClose.acknowledged = false;
+          this.dashboardLayout.reopen(windowClaim.id);
+          void this.beginLayoutOpen({ op: 'open', daemonInstanceId: this.instanceId, expectedRevision: this.dashboardLayout.revision,
+            operationId: randomUUID() }, 'daemon', undefined, windowClaim.id);
+        } else if (windowClaim.continuity && !closing?.[1].acknowledged) {
+          this.cancelLayoutOperations('dashboard-disconnected');
+          this.dashboardLayout.disconnect(windowClaim.id);
+          this.layoutDisconnects.set(windowClaim.id, setTimeout(finish, 3_000).unref());
+        } else finish();
+        this.publishDashboardWindows();
+      }
       unsubscribe();
       this.sockets.delete(ws);
       this.dashboardEventSockets.delete(ws);
