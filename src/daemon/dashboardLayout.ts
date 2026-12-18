@@ -26,10 +26,17 @@ const predecessorSchema = z.object({
   fromInstanceId: instanceSchema,
   name: z.string().max(100).nullable(), label: z.string().max(4096),
   profile: z.string().max(100).nullable(), agent: z.string().max(100).nullable(),
-  folder: z.string().max(32768), resumeId: z.string().max(128).nullable(), wasLive: z.boolean(),
+  folder: z.string().max(32768).nullable(), resumeId: z.string().max(128).nullable(), wasLive: z.boolean(),
 }).strict();
 export type DashboardPredecessor = z.infer<typeof predecessorSchema>;
 type Entry = { sessionId: string } | DashboardPredecessor;
+
+function publicEntry(entry: Entry) {
+  return 'sessionId' in entry ? entry : {
+    previousSessionId: entry.previousSessionId, fromInstanceId: entry.fromInstanceId,
+    name: entry.name, label: entry.label, profile: entry.profile, wasLive: entry.wasLive,
+  };
+}
 type WindowState = 'opening' | 'open' | 'disconnected';
 interface LayoutWindow {
   id: string;
@@ -56,6 +63,11 @@ const savedSchema = z.object({
   }
 });
 export type SavedDashboardLayout = z.infer<typeof savedSchema>;
+
+export function publicSavedDashboardLayout(saved: SavedDashboardLayout) {
+  return { ...saved, windows: saved.windows.map(window => ({ ...window, entries: window.entries.map(publicEntry) })),
+    parked: saved.parked.map(publicEntry) };
+}
 export function parseDashboardLayout(text: string): SavedDashboardLayout {
   if (Buffer.byteLength(text) > MAX_LAYOUT_BYTES) throw new Error('Dashboard layout record is too large.');
   return savedSchema.parse(JSON.parse(text));
@@ -108,15 +120,11 @@ export class DashboardLayout {
   personChanged(): void { this.changed(); }
 
   read() {
-    const displayEntry = (entry: Entry) => 'sessionId' in entry ? entry : {
-      previousSessionId: entry.previousSessionId, fromInstanceId: entry.fromInstanceId,
-      name: entry.name, label: entry.label, profile: entry.profile, wasLive: entry.wasLive,
-    };
     return { version: 1, daemonInstanceId: this.instanceId, revision: this.revision, newSessionsWindow: this.designated,
       windows: [...this.windows.values()].map(window => ({ id: window.id, state: window.state,
-        entries: window.entries.map(displayEntry), sessions: currentIds(window.entries), placement: window.placement,
+        entries: window.entries.map(publicEntry), sessions: currentIds(window.entries), placement: window.placement,
         placementObservedAt: window.placementObservedAt })),
-      parked: this.parked.map(displayEntry), restoreWarnings: [...this.warnings] };
+      parked: this.parked.map(publicEntry), restoreWarnings: [...this.warnings] };
   }
 
   entries(id: string): string[] { return currentIds(this.windows.get(id)?.entries ?? []); }
@@ -244,8 +252,9 @@ export class DashboardLayout {
     let matches = explicit ? slots.filter(({ slot }) => slot.previousSessionId === explicit.id && slot.fromInstanceId === explicit.instance) :
       slots.filter(({ slot }) => identity.resumeId !== null && slot.resumeId === identity.resumeId && slot.agent === identity.agent);
     const resumeMatch = matches.length > 0;
-    if (!explicit && matches.length > 1) matches = matches.filter(({ slot }) => slot.profile === identity.profile && slot.folder === identity.folder);
-    if (!explicit && matches.length > 1 && identity.name !== null) matches = matches.filter(({ slot }) => slot.name === identity.name);
+    if (!explicit && resumeMatch) matches = matches.filter(({ slot }) =>
+      (['profile', 'folder', 'name'] as const).every(field =>
+        slot[field] === null || identity[field] === null || slot[field] === identity[field]));
     if (!explicit && !resumeMatch) matches = slots.filter(({ slot }) => identity.name !== null && slot.name === identity.name &&
       slot.profile === identity.profile && slot.agent === identity.agent && slot.folder === identity.folder &&
       !(slot.resumeId !== null && identity.resumeId !== null && slot.resumeId !== identity.resumeId));

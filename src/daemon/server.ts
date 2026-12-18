@@ -395,6 +395,7 @@ const CLAIM_RECOVERY_HINT = 'Claim the name again, using --replace if it is stil
 const invalidClaim = { code: 'invalid-claim', hint: CLAIM_RECOVERY_HINT };
 
 type JsonBody = Record<string, unknown>;
+type MailboxName = { name: string; autoSuffixed: boolean };
 
 type DashboardSocketCredential = { kind: 'dashboard'; readOnly: false; dashboardToken: string; protocol: string };
 type SessionStreamCredential = DashboardSocketCredential | { kind: 'client' | 'viewer'; readOnly: boolean };
@@ -795,6 +796,7 @@ export class Daemon {
   private dashboardDesignated: string | null = null;
   /** Remember focus across reconnects for the lifetime of the document proof. */
   private readonly dashboardDocumentFocus = new WeakMap<DashboardProof, { id: string; focused: number }>();
+  private readonly autoSuffixedSessionNames = new WeakSet<Session>();
 
   private readonly liveDashboardEventSockets = new Set<WebSocket>();
   /** A launched dashboard has 30 seconds to connect before a start may retry. */
@@ -2814,7 +2816,7 @@ export class Daemon {
     this.pendingProfileStarts.add(reserved);
     const releaseReservation = (): void => { this.pendingProfileStarts.delete(reserved); mailboxName.release(); };
     try {
-      const started = await this.programStarted(session, options, res, 'dashboard session start failed', mailboxName.name, releaseReservation, (final, mayMatch) => {
+      const started = await this.programStarted(session, options, res, 'dashboard session start failed', mailboxName, releaseReservation, (final, mayMatch) => {
         const window = launchingWindow && this.dashboardWindowIds.has(launchingWindow.socket) ? launchingWindow.id : undefined;
         recoveredLayout = this.assignDashboardSession(final, window,
           previousSessionId && previousInstanceId ? { id: previousSessionId, instance: previousInstanceId } : undefined, mayMatch);
@@ -2976,6 +2978,7 @@ export class Daemon {
     }
     const oldLabel = session.label;
     session.label = body['name'];
+    this.autoSuffixedSessionNames.delete(session);
     this.audit.record('dashboard', 'rename', id, { oldName: previous, newName: body['name'], oldLabel });
     this.updateFeedSession(id);
     json(res, 200, { id, name: body['name'], label: session.label });
@@ -3746,18 +3749,20 @@ export class Daemon {
     let name = !granted && NAME_PATTERN.test(label) &&
       (!/^s[0-9]+$/.test(label) || label === session.id) &&
       !this.mailbox.nameTaken(label) ? label : session.id;
+    let autoSuffixed = false;
     if (profileName !== undefined && name === session.id && NAME_PATTERN.test(label) &&
       !/^s[0-9]+$/.test(label) && !this.isReservedClaimName(label)) {
       for (let index = 2; index < 10_000; index++) {
         const candidate = `${label.slice(0, 40 - String(index).length - 1)}-${index}`;
-        if (!this.mailbox.nameTaken(candidate)) { name = candidate; break; }
+        if (!this.mailbox.nameTaken(candidate)) { name = candidate; autoSuffixed = true; break; }
       }
     }
-    return { name, release: this.mailbox.reserveSessionName(name, session.id) };
+    return { name, autoSuffixed, release: this.mailbox.reserveSessionName(name, session.id) };
   }
 
-  private registerMailboxSession(session: Session, name: string): void {
+  private registerMailboxSession(session: Session, { name, autoSuffixed }: MailboxName): void {
     this.mailbox.register({ kind: 'session', id: session.id, name, role: session.role });
+    if (autoSuffixed) this.autoSuffixedSessionNames.add(session);
     if (NAME_PATTERN.test(session.label)) session.label = name;
     session.onExit(() => this.endMailboxParticipant(session.id));
     if (session.exited) this.endMailboxParticipant(session.id);
@@ -5100,7 +5105,7 @@ export class Daemon {
     // it always was: a started session has a program, and its pid is real.
     const mailboxName = this.reserveMailboxName(session);
     try {
-      const started = await this.programStarted(session, options, res, 'session start failed', mailboxName.name, mailboxName.release);
+      const started = await this.programStarted(session, options, res, 'session start failed', mailboxName, mailboxName.release);
       if (!started) return;
       session = started;
     } finally { mailboxName.release(); }
@@ -5413,7 +5418,7 @@ export class Daemon {
    * timeout gets one replacement attempt under the same id.
    */
   private async programStarted(session: Session, options: SessionOptions, res: http.ServerResponse, logMessage: string,
-    mailboxName: string, onTerminalFailure?: () => void, beforePublish?: (session: Session, mayMatch: boolean) => void): Promise<Session | null> {
+    mailboxName: MailboxName, onTerminalFailure?: () => void, beforePublish?: (session: Session, mayMatch: boolean) => void): Promise<Session | null> {
     const layoutGeneration = this.layoutPersonGeneration;
     const parentLive = () => {
       if (!options.parent) return true;
@@ -6202,7 +6207,8 @@ export class Daemon {
     const session = this.manager.get(id);
     if (!session) return undefined;
     const name = this.mailbox.participant(id)?.name;
-    return { previousSessionId: id, fromInstanceId: this.instanceId, name: name && name !== id ? name : null,
+    return { previousSessionId: id, fromInstanceId: this.instanceId,
+      name: name && name !== id && !this.autoSuffixedSessionNames.has(session) ? name : null,
       label: session.label.slice(0, 4096), profile: session.launchProfile?.profile ?? null, agent: session.agent,
       folder: session.cwd, resumeId: session.resumeId, wasLive: !session.exited };
   }
