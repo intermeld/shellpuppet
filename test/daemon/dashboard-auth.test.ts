@@ -77,6 +77,24 @@ describe('dashboard grant', () => {
     expect(fresh).not.toBe(oldProof);
   });
 
+  it('an additive grant needs the current cookie and leaves existing proofs intact', () => {
+    const store = new TokenStore();
+    const original = store.redeemDashboardGrant(store.mintDashboardGrant())!;
+    const proof = store.issueDashboardProof();
+    const continuation = store.mintDashboardGrant({ continueCredential: true });
+    expect(store.redeemDashboardGrant(continuation, Date.now(), original.token)).toEqual(original);
+    expect(store.redeemDashboardGrant(continuation, Date.now(), original.token)).toBeNull();
+    store.revokeDashboardGrant(continuation);
+    expect(store.verifyDashboardToken(original.token)).toBe(true);
+    expect(store.acceptsDashboardProof(proof)).toBe(true);
+    const wrong = store.mintDashboardGrant({ continueCredential: true });
+    expect(store.redeemDashboardGrant(wrong, Date.now(), 'wrong')).toBeNull();
+    const stale = store.mintDashboardGrant({ continueCredential: true });
+    const replacement = store.redeemDashboardGrant(store.mintDashboardGrant())!;
+    expect(store.redeemDashboardGrant(stale, Date.now(), replacement.token)).toBeNull();
+    expect(store.verifyDashboardToken(replacement.token)).toBe(true);
+  });
+
   it('keeps the eight newest unused proofs and drops the oldest', () => {
     const store = new TokenStore();
     store.redeemDashboardGrant(store.mintDashboardGrant());
