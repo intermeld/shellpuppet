@@ -250,7 +250,12 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   }
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
-  const tail = lines.slice(-TAIL_WINDOW);
+  // A pasted Claude draft must not consume the window used to find a chooser
+  // above its editor. The other readers still have the full drawing and its
+  // original row coordinates, including the editor rules and footer.
+  const tail = (claudeComposer
+    ? lines.filter(line => line.index < claudeComposer[0] || line.index > claudeComposer[1])
+    : lines).slice(-TAIL_WINDOW);
   const composerSpans = qoderComposerSpans(raw);
   if (claudeComposer) composerSpans.push(claudeComposer);
 
