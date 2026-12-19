@@ -56,6 +56,17 @@ function childCount(result, pid) {
   }).length;
 }
 
+function threadCount(result, pid) {
+  if (result.exitCode !== 0) return null;
+  // macOS ps -M prints its own header and one row per thread. The user
+  // field may be blank after the first row. Reject incomplete or unexpected
+  // output rather than mistake unavailable thread information for zero.
+  const [header, ...rows] = (result.stdout ?? '').trim().split(/\r?\n/);
+  if (!/^USER\s+PID\b/.test(header) || rows.length === 0) return null;
+  const threadRow = new RegExp(`^\\s*(?:\\S+\\s+)?${pid}\\s+`);
+  return rows.every(row => threadRow.test(row)) ? rows.length : null;
+}
+
 function memoryFreePercent(result) {
   if (result.exitCode !== 0) return null;
   const percentage = count(/System-wide memory free percentage:\s*(\d{1,3})%/i.exec(result.stdout ?? '')?.[1]);
@@ -70,60 +81,24 @@ function vmCounters(result) {
     swapins: field('Swapins'), swapouts: field('Swapouts'), compressedPages: field('Pages occupied by compressor') };
 }
 
-// Recognise only fixed symbol names in call-graph lines. Do not record stack
-// addresses, raw frames, paths, other symbols or any sample report header.
-const framePatterns = {
-  'security-assessment': /^(?:SecAssessment\w*|SecTrustEvaluate\w*|__SecTrustEvaluate\w*)\b/,
-  'code-signing': /^(?:SecStaticCodeCheckValidity\w*|SecCodeCheckValidity\w*|csops\w*|amfi_check_dyld_policy_self|__mac_syscall)\b/,
-  'dynamic-loader': /^(?:dyld4::|dyld3::|dlopen\b|__dyld_start\b)/,
-  'graphics': /^(?:MTLCopyAllDevices\b|MTLCreateSystemDefaultDevice\b|IOGPUDeviceCreateWithOptions\b|IOServiceOpen\b|_NXCreateWindow\b|\[NSWindow\b)/,
-  'ipc-wait': /^(?:mach_msg\w*|xpc_connection_send_message_with_reply_sync|__ulock_wait\w*)\b/,
-  'file-io': /^(?:open\b|openat\b|__open\w*|read\b|pread\b|__read\w*|stat\b|__stat\w*|fcntl\b|fsync\b)/,
-  'initialisation': /^(?:(?:[\w]+::)*ChromeMain\w*\b|(?:[\w]+::)*BrowserMain\w*\b|ProfileManager::|first_run::)/,
-};
-
-function sampleFrames(result) {
-  if (result.exitCode !== 0) return { sampleGraphPresent: false, sampleFrames: [], mainThreadFrames: null };
-  const graph = (result.stdout ?? '').split('Call graph:')[1]?.split(/Total number in stack|Binary Images:/)[0] ?? '';
-  const seen = new Set();
-  const main = new Set();
-  let mainFound = false;
-  let onMain = false;
-  for (const line of graph.split(/\r?\n/)) {
-    if (/^\s*\d+\s+Thread_/.test(line)) {
-      onMain = /\b(?:com\.apple\.main-thread|Main Thread)\b/.test(line);
-      mainFound ||= onMain;
-      continue;
-    }
-    const frame = /^\s*[+!|:\s-]*\d+\s+(.+)$/.exec(line)?.[1];
-    if (!frame) continue;
-    for (const [name, pattern] of Object.entries(framePatterns)) {
-      if (pattern.test(frame)) {
-        seen.add(name);
-        if (onMain) main.add(name);
-      }
-    }
-  }
-  return { sampleGraphPresent: graph.trim() !== '', sampleFrames: [...seen].sort(), mainThreadFrames: mainFound ? [...main].sort() : null };
-}
-
 export async function inspectBrowserHold(executable, pid, parent, run = runTool) {
   const browser = macBrowserBundle(executable);
   if (!browser || !Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(parent) || parent <= 0) return null;
   const snapshot = await run('/bin/ps', ['-ww', '-p', String(pid), '-o', 'ppid=,state=,rss=,time=,comm=']);
   const observedProcess = processSnapshot(snapshot, parent, browser.name);
   // The child may have exited in the meantime. Check its parent and image
-  // before sampling, so a stale PID cannot intentionally target another job.
+  // before collecting further process information.
   if (!observedProcess) return { executable: browser.name, process: null, snapshotState: snapshot.exitCode === 0 ? 'identity-unconfirmed' : 'unavailable' };
-  const [sample, children, memory, vm] = await Promise.all([
-    run('/usr/bin/sample', [String(pid), '1', '10', '-file', '/dev/stdout'], 1_048_576),
+  // A capture can still succeed during these observations. Use only status
+  // queries: sampling stacks would suspend the browser and consume its budget.
+  const [threads, children, memory, vm] = await Promise.all([
+    run('/bin/ps', ['-M', '-c', '-p', String(pid)], 262_144),
     run('/bin/ps', ['-ax', '-o', 'pid=,ppid='], 262_144),
     run('/usr/bin/memory_pressure', ['-Q']),
     run('/usr/bin/vm_stat', []),
   ]);
   return { executable: browser.name, process: observedProcess, snapshotState: 'matched', childCount: childCount(children, pid),
-    memoryFreePercent: memoryFreePercent(memory), vm: vmCounters(vm), sampleExitCode: Number.isInteger(sample.exitCode) && sample.exitCode >= 0 && sample.exitCode <= 255 ? sample.exitCode : null,
-    ...sampleFrames(sample) };
+    threadCount: threadCount(threads, pid), memoryFreePercent: memoryFreePercent(memory), vm: vmCounters(vm) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -137,6 +112,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const checkedAtMs = Date.now();
     const result = await inspectBrowserHold(executable, pid, parent);
     await appendFile(log, JSON.stringify({ ...context, checkedAtMs, finishedAtMs: Date.now(), ...result }) + '\n');
-  } catch { process.exitCode = 1; } // No raw stack or tool diagnostics.
+  } catch { process.exitCode = 1; } // No raw tool diagnostics.
   finally { clearTimeout(limit); }
 }
