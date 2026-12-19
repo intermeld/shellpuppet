@@ -15,7 +15,8 @@ it('delivers mail through the empty unified-channel Grok composer', async () => 
       `  ┌${'─'.repeat(cols - 4)}┐`, `  │ > ${draft}`.padEnd(cols - 1) + '│',
       `  └${'─'.repeat(cols - 3 - label.length)}${label}`, '', footer];
     f.bytes('\x1b[2J\x1b[H' + rows.map((row, index) =>
-      row.length === cols && rows[index + 1] !== '' ? row : row + '\r\n').join(''));
+      row.length === cols && rows[index + 1] !== '' ? row : row + '\r\n').join('') +
+      `\x1b[6;${7 + draft.length}H`);
   };
   paint('');
   await f.settle();
