@@ -3,11 +3,12 @@ import * as vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 /** Exercise the shipped pane script without starting a browser or a daemon. */
-function fixture(captureMode = false, withScreen = false) {
+function fixture(captureMode = false, withScreen = false, dashboard = false) {
   const fonts = new EventTarget();
   const cell = { width: 8, height: 16 };
   let glyphWidth = cell.width;
-  const screen = { clientWidth: 889, clientHeight: 606, addEventListener() {}, removeEventListener() {}, getBoundingClientRect: () => ({ top: 0, bottom: 240, height: 240 }) };
+  const screen = { clientWidth: 889, clientHeight: 606, offsetWidth: 889, offsetHeight: 606,
+    classList: { toggle() {} }, addEventListener() {}, removeEventListener() {}, getBoundingClientRect: () => ({ top: 0, bottom: 240, height: 240 }) };
   let input: (data: string) => void = () => {};
   let binaryInput: (data: string) => void = () => {};
   const sent: (string | Uint8Array)[] = [];
@@ -54,16 +55,20 @@ function fixture(captureMode = false, withScreen = false) {
     dispose() { calls.push('dispose'); }
   }
   let message: (event: { data: string | ArrayBuffer }) => void = () => {};
+  const sockets: Socket[] = [];
   class Socket {
     readyState = 1;
+    onopen = () => {};
+    onclose = () => {};
+    constructor() { sockets.push(this); }
     set onmessage(callback: typeof message) { message = callback; }
     send(data: string | Uint8Array) { sent.push(data); }
-    close() {}
+    close() { this.readyState = 3; this.onclose(); }
   }
   const window = Object.assign(new EventTarget(), {
     atob, btoa, TextDecoder,
     queueMicrotask, devicePixelRatio: 1,
-    getComputedStyle: () => ({ paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0 }),
+    getComputedStyle: () => ({ width: '889px', height: '606px', paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0 }),
     requestAnimationFrame: (callback: () => void) => { frames.push(callback); },
     cancelAnimationFrame() {},
     performance: { now: () => Date.now() },
@@ -73,14 +78,19 @@ function fixture(captureMode = false, withScreen = false) {
     navigator: { userAgent: 'test', clipboard }, location: { host: 'localhost' },
     Terminal, WebSocket: Socket, ArrayBuffer, Uint8Array, Date, setTimeout, clearTimeout,
   });
+  const readyReasons: string[] = [];
   const pane = (Reflect.get(window, 'ShellPuppetPane') as { create(config: unknown): {
     belowDashboardFloor(): boolean; destroy(): void; relayout(deliberate: boolean): void;
     setFontOverride(value: number): void; setReadOnly(value: boolean): void;
-  } }).create({ container: { parentElement: withScreen ? screen : null, dataset: {} },
+    registerLayout(eligible: boolean, real?: boolean): void; autoFitGrid(): boolean;
+  } }).create({ container: { clientWidth: 889, clientHeight: 606, parentElement: withScreen ? screen : null, dataset: {} },
     sessionId: 'fixture',
-    captureMode, initialFontOverride: 13, elements: { banner } });
+    captureMode, initialFontOverride: 13, elements: { banner },
+    ...(dashboard ? { dashboardProof: 'test-proof', onGeometryReady: (reason: string) => readyReasons.push(reason) } : {}) });
   return {
     pane, calls, window, clipboard, document, textarea, sent, banner, showBanner,
+    readyReasons, closeSocket: () => sockets.at(-1)!.close(), openSocket: () => sockets.at(-1)!.onopen(),
+    control: (frame: Record<string, unknown>) => { message({ data: JSON.stringify({ type: 'geometry', ...frame }) }); },
     input: (data: string) => input(data), binaryInput: (data: string) => binaryInput(data),
     osc: (data: string) => osc(data),
     gesture(type = 'keydown', trusted = true, values: Record<string, unknown> = {}) {
@@ -294,6 +304,41 @@ describe('OSC 52 clipboard writes', () => {
 });
 
 describe('pane parser lifetime', () => {
+  it('registers virtually on reconnect and schedules exactly one stale-layout recovery', () => {
+    vi.useFakeTimers();
+    const f = fixture(false, true, true);
+    try {
+      f.openSocket();
+      f.control({ cols: 83, rows: 25, control: 'adopt', owned: true, choiceRevision: 1 });
+      expect(f.readyReasons).toEqual(['connect']);
+      f.pane.registerLayout(true, true);
+      expect(f.pane.autoFitGrid()).toBe(false);
+      f.closeSocket();
+      vi.advanceTimersByTime(2000);
+      f.openSocket();
+      f.sent.length = 0;
+      f.readyReasons.length = 0;
+      f.control({ cols: 83, rows: 25, control: 'adopt', owned: false, choiceRevision: 3 });
+      expect(f.readyReasons).toEqual(['connect']);
+      f.pane.registerLayout(true, false);
+      expect(f.pane.autoFitGrid()).toBe(true);
+      f.control({ cols: 83, rows: 25, control: 'adopt', owned: false, choiceRevision: 3,
+        refusedTakeId: 1, staleLayoutId: true });
+      expect(f.readyReasons).toEqual(['connect', 'ready']);
+      expect(f.pane.autoFitGrid()).toBe(true);
+      expect(f.sent.map(data => JSON.parse(String(data)) as unknown)).toEqual([
+        { type: 'layout', layoutId: 2, eligible: true, real: false },
+        expect.objectContaining({ type: 'resize', automatic: true, takeId: 1, layoutId: 2 }),
+        { type: 'layout', layoutId: 3, eligible: true, real: false },
+        expect.objectContaining({ type: 'resize', automatic: true, takeId: 2, layoutId: 3 }),
+      ]);
+      f.control({ cols: 83, rows: 25, control: 'adopt', owned: false, choiceRevision: 3,
+        refusedTakeId: 2, staleLayoutId: true });
+      expect(f.readyReasons).toEqual(['connect', 'ready']);
+      expect(f.sent).toHaveLength(4);
+    } finally { f.pane.destroy(); vi.useRealTimers(); }
+  });
+
   it('uses the loaded font for a floor check before the font refresh frame', () => {
     const f = fixture(false, true);
     try {
