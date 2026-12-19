@@ -4,6 +4,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { CaptureFailure, captureViewer as capture, type CaptureOptions } from '../../src/daemon/screenshot.js';
 import { monitorCapture } from './captureMonitor.js';
 import { logCiBrowserStartupStderr } from './browserStderr.js';
+import { monitorLinuxCaptures } from './linuxCaptureMonitor.js';
 
 function transportFailure(message: string): string | undefined {
   if (message.includes('browser did not expose DevTools')) return 'no DevTools endpoint';
@@ -102,7 +103,7 @@ function captureFacts(message: string) {
   const stage = /capture stage=(browser start|DevTools connection|page setup|readiness probe|interaction|read viewport rows|Page\.captureScreenshot|profile cleanup|browser shutdown),/.exec(metadata)?.[1];
   const restartBlocked = /\brestartBlocked=(browser-exit-unconfirmed|deadline-exhausted|profile-cleanup-failed)(?:,|$)/.exec(metadata)?.[1];
   const timings: Record<string, number | null> = {};
-  for (const match of metadata.matchAll(/\b(elapsedMs|remainingMs|browserReadyMs|navigationMs|setupMs|readyMs|browserExitCode|devToolsState|createTargetWaitMs|browserRestartMs|restartRemainingMs)"?[:=](\d+|null)\b/g)) {
+  for (const match of metadata.matchAll(/\b(elapsedMs|remainingMs|profileReadyMs|browserSpawnMs|browserSpawnEventMs|firstStderrMs|devToolsListeningMs|portFileWrittenMs|browserReadyMs|devToolsConnectedMs|navigationMs|setupMs|readyMs|browserExitCode|devToolsState|createTargetWaitMs|browserRestartMs|restartRemainingMs)"?[:=](\d+|null)\b/g)) {
     timings[match[1]!] = match[2] === 'null' ? null : Number(match[2]);
   }
   const browserSignal = /browserSignal=(null|SIGTERM|SIGKILL|SIGSEGV|SIGABRT|SIGINT|SIGILL|SIGBUS),/.exec(metadata)?.[1];
@@ -160,12 +161,23 @@ export async function captureViewer({ failureFacts, captureNetwork, ...options }
   const profileRoot = !options.profileRoot && runnerTemp && process.env['SP_CI_CAPTURE_PASS'] === 'isolated'
     ? join(runnerTemp, 'isolated-captures') : undefined;
   const monitor = profileRoot ? monitorCapture(profileRoot) : undefined;
+  const linux = process.platform === 'linux' && process.env['CI'] === 'true' && process.env['SP_CI_CAPTURE_PASS'] === 'isolated'
+    ? monitorLinuxCaptures() : undefined;
+  const earlierAttempts: object[] = [];
   const lag = monitorEventLoopDelay({ resolution: 100 });
   const freeBeforeMiB = Math.round(freemem() / 2 ** 20);
   const network = captureNetwork ? assetNetworkTrace(new URL(options.viewerUrl).origin) : undefined;
   lag.enable();
   try {
     return await capture({ ...options,
+      onBrowserRestart: failure => {
+        earlierAttempts.push({ ...captureFacts(failure.message), browserStartup: failure.browserStartup });
+        options.onBrowserRestart?.(failure);
+      },
+      ...(linux ? { onBrowserSpawn: (child: Parameters<NonNullable<CaptureOptions['onBrowserSpawn']>>[0], profile: string) => {
+        linux.observe(child, profile);
+        options.onBrowserSpawn?.(child, profile);
+      } } : {}),
       onBrowserStartupStderr: tail => {
         logCiBrowserStartupStderr(tail);
         options.onBrowserStartupStderr?.(tail);
@@ -181,13 +193,16 @@ export async function captureViewer({ failureFacts, captureNetwork, ...options }
     const reason = transportFailure(message);
     const details = { ...captureFacts(message),
       ...(error instanceof CaptureFailure && error.browserStartup !== undefined ? { browserStartup: error.browserStartup } : {}),
+      ...(earlierAttempts.length ? { earlierAttempts } : {}),
       test: failureFacts?.(), assetFailures: network?.failures(),
       freeBeforeMiB, freeAfterMiB: Math.round(freemem() / 2 ** 20), browser: monitor?.details(),
+      linuxBrowser: linux?.details(),
       maxWorkerDelayMs: lag.count ? Math.round(lag.max / 1e6) : null };
     // eslint-disable-next-line preserve-caught-error -- Vitest prints the cause, including private URLs and paths.
     throw new Error(`${reason ? 'runner stalled: ' + reason : 'Browser capture failed'}; ${JSON.stringify(details)}`);
   } finally {
     lag.disable();
+    linux?.stop();
     await monitor?.stop();
   }
 }

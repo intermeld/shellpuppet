@@ -100,6 +100,10 @@ export interface CaptureOptions {
   logger?: Logger;
   /** Test-only: receive bounded raw browser stderr for a private CI log. */
   onBrowserStartupStderr?: (tail: string) => void;
+  /** Test-only: observe the browser process independently of its DevTools connection. */
+  onBrowserSpawn?: (child: ChildProcess, profileDir: string) => void;
+  /** Test-only: retain the setup failure that led to a replacement browser. */
+  onBrowserRestart?: (failure: CaptureFailure) => void;
 }
 
 /**
@@ -288,14 +292,40 @@ export interface BrowserStartupDiagnostics {
   stderrBytes: number;
   stderrTruncated: boolean;
   stderrHints: string[];
+  stderrHintMs?: Record<string, number>;
+  setupCommands?: SetupCommandTrace[];
+}
+
+interface SetupCommandTrace {
+  method: string;
+  startedMs: number;
+  budgetMs: number;
+  outcome: 'pending' | 'answered' | 'error' | 'timeout' | 'closed';
+  durationMs?: number;
 }
 
 const STDERR_TAIL_BYTES = 8_192;
 const PROFILE_MARKERS = ['DevToolsActivePort', 'SingletonLock', 'SingletonSocket', 'SingletonCookie',
   'Local State', 'Default', 'Crashpad'] as const;
+const STDERR_HINTS: [string, RegExp][] = [
+  ['profile-lock', /singleton|profile.*(?:lock|in use)/i],
+  ['sandbox', /sandbox/i],
+  ['gpu', /gpu|angle/i],
+  ['keychain', /keychain|keyring/i],
+  ['first-run', /first.run|first run/i],
+  ['fonts', /fontconfig|font cache/i],
+  ['shared-memory', /shared.memory|\/dev\/shm/i],
+  ['dbus', /dbus|d-bus/i],
+  ['crash-reporter', /crashpad|breakpad/i],
+  ['permission', /permission denied|operation not permitted/i],
+  ['resource', /out of memory|cannot allocate memory|resource temporarily unavailable/i],
+  ['port-bind', /bind\(\).*fail|address already in use/i],
+  ['fatal', /\bfatal\b|\bcheck failed\b/i],
+];
 
 function browserStartupDiagnostics(browser: string, profileDir: string, child: ChildProcess, stopped: boolean,
-  spawnErrorCode: string | null, stderr: string, stderrBytes: number): BrowserStartupDiagnostics {
+  spawnErrorCode: string | null, stderrBytes: number, stderrHintMs: Record<string, number>,
+  setupCommands: SetupCommandTrace[]): BrowserStartupDiagnostics {
   let entries: string[] | null = null;
   try { entries = fs.readdirSync(profileDir); } catch { /* The folder itself may be unavailable. */ }
   let portFile: BrowserStartupDiagnostics['portFile'] = 'absent';
@@ -305,18 +335,6 @@ function browserStartupDiagnostics(browser: string, profileDir: string, child: C
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') portFile = 'unreadable';
   }
-  const hints: [string, RegExp][] = [
-    ['profile-lock', /singleton|profile.*(?:lock|in use)/i],
-    ['sandbox', /sandbox/i],
-    ['gpu', /gpu|angle/i],
-    ['keychain', /keychain|keyring/i],
-    ['first-run', /first.run|first run/i],
-    ['crash-reporter', /crashpad|breakpad/i],
-    ['permission', /permission denied|operation not permitted/i],
-    ['resource', /out of memory|cannot allocate memory|resource temporarily unavailable/i],
-    ['port-bind', /bind\(\).*fail|address already in use/i],
-    ['fatal', /\bfatal\b|\bcheck failed\b/i],
-  ];
   const executable = path.basename(browser).toLowerCase();
   const browserKind = executable.includes('chromium') ? 'chromium'
     : executable.includes('chrome') ? 'chrome'
@@ -334,7 +352,9 @@ function browserStartupDiagnostics(browser: string, profileDir: string, child: C
     portFile,
     stderrBytes,
     stderrTruncated: stderrBytes > STDERR_TAIL_BYTES,
-    stderrHints: hints.filter(([, pattern]) => pattern.test(stderr)).map(([name]) => name),
+    stderrHints: STDERR_HINTS.map(([name]) => name).filter(name => Object.hasOwn(stderrHintMs, name)),
+    stderrHintMs: { ...stderrHintMs },
+    setupCommands: setupCommands.map(command => ({ ...command })),
   };
 }
 
@@ -370,6 +390,7 @@ export class DevTools {
   constructor(
     private readonly ws: WebSocket,
     private deadline: number,
+    private setupTrace?: { started: number; commands: SetupCommandTrace[] },
   ) {
     ws.on('message', (data: Buffer | string) => {
       let message: { id?: number; result?: unknown; error?: { code?: number; message?: string; data?: unknown };
@@ -412,6 +433,10 @@ export class DevTools {
     return this.deadline;
   }
 
+  finishSetup(): void {
+    this.setupTrace = undefined;
+  }
+
   onEvent(sessionId: string, method: string, listener: (params: Record<string, unknown>) => void): () => void {
     const key = sessionId + ':' + method;
     this.events.on(key, listener);
@@ -422,6 +447,20 @@ export class DevTools {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const started = Date.now();
+      const budgetMs = Math.max(0, Math.min(deadline, this.deadline) - started);
+      // Capture only protocol names and timings, never command parameters or
+      // replies. Keep the first preparation and replacement in the same trace.
+      const trace = this.setupTrace;
+      const command: SetupCommandTrace | undefined = trace && trace.commands.length < 24 &&
+        /^(?:Target\.(?:setDiscoverTargets|createTarget|attachToTarget|closeTarget)|Page\.(?:enable|bringToFront|addScriptToEvaluateOnNewDocument|navigate)|Emulation\.(?:setCPUThrottlingRate|setDeviceMetricsOverride)|Network\.enable)$/.test(method)
+        ? { method, startedMs: started - trace.started, budgetMs, outcome: 'pending' } : undefined;
+      if (command && trace) trace.commands.push(command);
+      const record = (outcome: SetupCommandTrace['outcome']) => {
+        if (command) {
+          command.outcome = outcome;
+          command.durationMs = Date.now() - started;
+        }
+      };
       // Every call shares the capture's deadline: a browser that accepts the
       // connection and then never answers, as a wedged renderer does, fails
       // the capture at the deadline rather than holding the agent's tool call
@@ -429,20 +468,23 @@ export class DevTools {
       const timer = setTimeout(
         () => {
           if (this.pending.delete(id)) {
+            record('timeout');
             reject(new CaptureTimeout(`DevTools did not answer ${method} in time.`, method, Date.now() - started));
           }
         },
-        Math.max(0, Math.min(deadline, this.deadline) - started),
+        budgetMs,
       );
       this.pending.set(id, {
         method,
         started,
         resolve: (result) => {
           clearTimeout(timer);
+          record('answered');
           (resolve as (result: unknown) => void)(result);
         },
         reject: (error) => {
           clearTimeout(timer);
+          record(error instanceof DevToolsError ? 'error' : 'closed');
           reject(error);
         },
       });
@@ -478,6 +520,8 @@ async function waitForDevTools(
   profileDir: string,
   child: ChildProcess,
   deadline: number,
+  started: number,
+  timings: Record<string, number>,
 ): Promise<string> {
   const file = path.join(profileDir, 'DevToolsActivePort');
   while (Date.now() < deadline) {
@@ -487,6 +531,11 @@ async function waitForDevTools(
     try {
       const [port, target] = fs.readFileSync(file, 'utf8').split(/\r?\n/);
       if (port !== undefined && port !== '' && target !== undefined && target.startsWith('/')) {
+        // Distinguish a late file write from a late observation of the file.
+        try {
+          const writtenMs = Math.round(fs.statSync(file).mtimeMs - started);
+          if (writtenMs >= 0 && writtenMs <= Date.now() - started) timings['portFileWrittenMs'] = writtenMs;
+        } catch { /* A disappearing file has no reliable write time. */ }
         return `ws://127.0.0.1:${port}${target}`;
       }
     } catch {
@@ -670,22 +719,40 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   const timeout = options.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
   const setupTimeout = options.interact && options.setupTimeoutMs;
   let deadline = started + (setupTimeout ?? timeout);
+  const timings: Record<string, number> = {};
+  if (browserRestartMs !== undefined) timings['browserRestartMs'] = browserRestartMs;
+  const setupCommands: SetupCommandTrace[] = [];
   const profileRoot = options.profileRoot ?? os.tmpdir();
   fs.mkdirSync(profileRoot, { recursive: true });
   const profileDir = fs.mkdtempSync(path.join(profileRoot, PROFILE_PREFIX));
+  timings['profileReadyMs'] = Date.now() - started;
   const child = spawn(
     options.browser,
     captureBrowserArgs(profileDir, options.width, options.height),
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
   );
+  timings['browserSpawnMs'] = Date.now() - started;
+  child.once('spawn', () => { timings['browserSpawnEventMs'] = Date.now() - started; });
   let stopped = false;
   let spawnErrorCode: string | null = null;
   let stderrBytes = 0;
   let stderrTail = Buffer.alloc(0);
+  const stderrHintMs: Record<string, number> = {};
   child.stderr?.on('data', (chunk: Buffer | string) => {
+    const atMs = Date.now() - started;
+    timings['firstStderrMs'] ??= atMs;
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     stderrBytes += bytes.length;
+    // Remember the first sighting of each fixed hint even if later output
+    // displaces it from the bounded stderr tail.
+    const text = Buffer.concat([stderrTail.subarray(-256), bytes]).toString('utf8');
+    for (const [hint, pattern] of STDERR_HINTS) {
+      if (stderrHintMs[hint] === undefined && pattern.test(text)) stderrHintMs[hint] = atMs;
+    }
     stderrTail = Buffer.concat([stderrTail, bytes]).subarray(-STDERR_TAIL_BYTES);
+    if (timings['devToolsListeningMs'] === undefined && stderrTail.includes('DevTools listening on')) {
+      timings['devToolsListeningMs'] = atMs;
+    }
   });
   child.on('error', (error: NodeJS.ErrnoException) => {
     spawnErrorCode = typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : 'OTHER';
@@ -700,18 +767,19 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   let ws: WebSocket | null = null;
   let cdp: DevTools | null = null;
   let sessionId: string | null = null;
-  const timings: Record<string, number> = {};
-  if (browserRestartMs !== undefined) timings['browserRestartMs'] = browserRestartMs;
   let stage = 'browser start';
-  let stalled: ((restartBlocked: RestartBlock) => CaptureFailure) | undefined;
+  let stalled: ((restartBlocked?: RestartBlock) => CaptureFailure) | undefined;
   let coverProofPending = false;
   let captureFailed = false;
   try {
-    const endpoint = await waitForDevTools(profileDir, child, deadline);
+    try { options.onBrowserSpawn?.(child, profileDir); }
+    catch { /* A test observer must not affect the capture. */ }
+    const endpoint = await waitForDevTools(profileDir, child, deadline, started, timings);
     timings['browserReadyMs'] = Date.now() - started;
     stage = 'DevTools connection';
     ws = await connect(endpoint, deadline);
-    cdp = new DevTools(ws, deadline);
+    timings['devToolsConnectedMs'] = Date.now() - started;
+    cdp = new DevTools(ws, deadline, { started, commands: setupCommands });
 
     stage = 'page setup';
     const url =
@@ -723,6 +791,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       beforeNavigateScript: options.beforeNavigateScript, cpuThrottlingRate: options.cpuThrottlingRate,
       beforeNavigate: options.beforeNavigate,
     });
+    cdp.finishSetup();
     sessionId = page.sessionId;
     timings['navigationMs'] = Date.now() - started;
     stage = 'readiness probe';
@@ -874,10 +943,11 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       timings['createTargetWaitMs'] = error.durationMs;
     }
     const remaining = Math.max(0, deadline - Date.now());
-    const startup = stage === 'browser start'
-      ? browserStartupDiagnostics(options.browser, profileDir, child, stopped, spawnErrorCode, stderrTail.toString('utf8'), stderrBytes)
+    const startup = stage === 'browser start' || stage === 'DevTools connection' || stage === 'page setup' ||
+      (timings['browserReadyMs'] ?? 0) >= 5_000
+      ? browserStartupDiagnostics(options.browser, profileDir, child, stopped, spawnErrorCode, stderrBytes, stderrHintMs, setupCommands)
       : undefined;
-    if (startup !== undefined && stderrBytes > 0) {
+    if (stage === 'browser start' && stderrBytes > 0) {
       try { options.onBrowserStartupStderr?.(stderrTail.toString('utf8')); }
       catch { /* A test diagnostic must not replace the capture failure. */ }
     }
@@ -921,5 +991,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   timings['restartRemainingMs'] = Math.max(0, deadline - now);
   if (now >= deadline) throw stalled('deadline-exhausted');
   if (!stopped) throw stalled('browser-exit-unconfirmed');
+  try { options.onBrowserRestart?.(stalled()); }
+  catch { /* A test diagnostic must not affect browser recovery. */ }
   return captureInBrowser(options, started, now - started);
 }
