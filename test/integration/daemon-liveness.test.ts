@@ -13,6 +13,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_pr
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -26,7 +27,7 @@ import {
   removeDaemonStateIfNotARecord,
 } from '../../src/daemon/paths.js';
 import { AlreadyRunningError, Daemon } from '../../src/daemon/server.js';
-import { acquireHomeOwner } from '../../src/daemon/homeOwner.js';
+import { acquireHomeOwner, type HomeOwner } from '../../src/daemon/homeOwner.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import { eventually, makeTempHome, removeTempHome, repoRoot } from './helpers.js';
 
@@ -468,16 +469,78 @@ describe('a daemon starting during discovery cleanup', () => {
       address.port, randomUUID(), 'removal');
     const daemon = new Daemon({ home, logger: NULL_LOGGER });
     daemons.push(daemon);
-    let released = false;
-    const release = setTimeout(() => { owner.release(); released = true; }, 200);
+    const startedAt = performance.now();
+    const starting = daemon.start();
+    let settled = false;
+    void starting.then(() => { settled = true; }, () => { settled = true; });
     try {
-      await daemon.start();
-      expect(released).toBe(true);
+      // Startup must reach ownership contention, even if its home permission
+      // check takes longer than the old 200 ms release timer.
+      const entries = () => fs.readdirSync(home).filter(name => name.startsWith('daemon-owner'));
+      await eventually(() => settled || entries().some(name => name.startsWith('daemon-owner.')),
+        25_000, 20, 'daemon ownership contention', () => ({ entries: entries(), settled }));
+      if (settled) await starting;
+      expect(owner.held(), `cleanup marker at ${Math.round(performance.now() - startedAt)} ms`).toBe(true);
+      expect(readDaemonState(home)).toBeNull();
+      owner.release();
+      expect(owner.held()).toBe(false);
+      await starting;
       expect(readDaemonState(home)?.pid).toBe(process.pid);
     } finally {
-      clearTimeout(release);
-      if (owner.held()) owner.release();
-      await new Promise<void>(resolve => listener.close(() => resolve()));
+      try { if (owner.held()) owner.release(); }
+      finally {
+        await starting.catch(() => undefined);
+        await new Promise<void>(resolve => listener.close(() => resolve()));
+      }
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform !== 'win32')('recovers a released owner directory held open on Windows', async () => {
+    const home = tempHome();
+    const verified = { homePath: home, verifiedHome: () => home };
+    const cleanup = createServer(socket => socket.destroy());
+    const starter = createServer(socket => socket.destroy());
+    await Promise.all([cleanup, starter].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+    const address = cleanup.address();
+    const rival = starter.address();
+    if (!address || typeof address === 'string' || !rival || typeof rival === 'string') throw new Error('No owner port.');
+    const owner = await acquireHomeOwner(verified, address.port, randomUUID(), 'removal');
+    const directory = path.join(home, 'daemon-owner');
+    // A process with this directory as its cwd produces the native EBUSY
+    // from rmdir, even when the marker has already been unlinked.
+    const holder = spawn(process.execPath, ['-e', 'console.log("ready"); process.stdin.resume()'], {
+      cwd: directory, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    });
+    const exited = once(holder, 'exit');
+    let pending: Promise<HomeOwner> | undefined;
+    try {
+      const ready = await Promise.race([once(holder.stdout, 'data'), exited]);
+      expect(String(ready[0]).trim()).toBe('ready');
+      owner.release();
+      expect(owner.held()).toBe(false);
+      expect(fs.readdirSync(directory)).toEqual([]);
+      expect(() => fs.rmdirSync(directory)).toThrow(expect.objectContaining({ code: 'EBUSY' }));
+
+      // This acquisition reaches the empty-directory rmdir synchronously,
+      // while the child is still alive and holding the directory open.
+      pending = acquireHomeOwner(verified, rival.port, randomUUID());
+      void pending.catch(() => undefined);
+      expect(fs.readdirSync(directory)).toEqual([]);
+      holder.stdin.end();
+      await exited;
+      const successor = await pending;
+      expect(successor.held()).toBe(true);
+      owner.release();
+      expect(successor.held()).toBe(true);
+    } finally {
+      holder.stdin.end();
+      try {
+        await exited;
+        if (owner.held()) owner.release();
+        (await pending?.catch(() => undefined))?.release();
+      } finally {
+        await Promise.all([cleanup, starter].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+      }
     }
   }, 30_000);
 });

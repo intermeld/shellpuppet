@@ -42,10 +42,15 @@ function removeEmpty(directory: string): void {
 
 /** Remove only the observed owner's marker. A new owner's directory is
  * always published non-empty, so a late rmdir cannot retire its lease. */
-function retire(directory: string, marker: string): void {
+function retire(directory: string, marker: string, leaveBusyDirectory = false): void {
   try { unlinkSync(join(directory, marker)); }
   catch (error) { if (codeOf(error) !== 'ENOENT') throw error; }
-  removeEmpty(directory);
+  try { removeEmpty(directory); }
+  catch (error) {
+    // Ownership ended at unlink. Windows can still hold the empty directory
+    // open. A contender can remove it once that handle closes.
+    if (!leaveBusyDirectory || codeOf(error) !== 'EBUSY') throw error;
+  }
 }
 
 /** An unrelated process can inherit a dead owner's pid. Binding its old
@@ -115,11 +120,11 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
               return held;
             } catch { return false; }
           },
-          release: () => { home.verifiedHome(); retire(directory, marker); },
+          release: () => { home.verifiedHome(); retire(directory, marker, true); },
         };
       } catch (error) {
         // On Windows rename can return EPERM when the target already exists.
-        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(codeOf(error) ?? '')) throw error;
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(codeOf(error) ?? '')) throw error;
         home.verifiedHome();
         const markers: string[] = [];
         try {
@@ -131,7 +136,7 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
         } catch (readError) {
           if (codeOf(readError) === 'ENOENT' && codeOf(error) !== 'EACCES') {
             // Avoid looping if rename itself was denied, independent of a contender.
-            if (codeOf(error) === 'EPERM') throw error;
+            if (['EPERM', 'EBUSY'].includes(codeOf(error) ?? '')) throw error;
             continue;
           }
           throw readError;
@@ -139,8 +144,16 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
         home.verifiedHome();
         const incumbent = markers[0];
         if (incumbent === undefined) {
-          // Another process may have died between unlink and rmdir.
-          removeEmpty(directory);
+          // A cleaner may have left an empty directory, or Windows may still
+          // have a handle open to it. Retry within the existing cleanup budget.
+          try { removeEmpty(directory); }
+          catch (error) {
+            if (codeOf(error) !== 'EBUSY') throw error;
+            cleanupDeadline ??= performance.now() + CLEANUP_WAIT_MS;
+            const remaining = cleanupDeadline - performance.now();
+            if (remaining <= 0) throw error;
+            await new Promise(resolve => setTimeout(resolve, Math.min(20, remaining)));
+          }
           continue;
         }
         const fields = /^(\d+)\.(\d+)\.([a-f0-9-]{36})(\.removal)?$/.exec(incumbent);
@@ -156,7 +169,7 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
           await waitForCleanup(home, incumbent, pid, oldPort, cleanupDeadline, purpose === 'daemon');
           home.verifiedHome();
         }
-        retire(directory, incumbent);
+        retire(directory, incumbent, true);
       }
     }
   } finally {
