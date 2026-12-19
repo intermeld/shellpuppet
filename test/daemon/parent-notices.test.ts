@@ -446,6 +446,21 @@ it('keeps queued mail unread when the wait response is already destroyed', async
   expect(f.box.inbox(f.parent.claimId, { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
 });
 
+it('keeps queued mail unread when the request socket is destroyed before close events', async () => {
+  const f = fixture();
+  const sender = f.child();
+  const sent = f.box.send(sender.session.id, f.box.participant(f.parent.claimId)!.name, 'queued');
+  const request = { method: 'GET', aborted: false, socket: { destroyed: true },
+    headers: { 'x-shellpuppet-claim': f.parent.claimId, 'x-shellpuppet-claim-secret': f.parent.secret } };
+  const response = Object.assign(new EventEmitter(), { destroyed: false, writeHead: vi.fn(), end: vi.fn() });
+  await f.daemon['handleMessages'](request as unknown as IncomingMessage,
+    response as unknown as ServerResponse,
+    new URL('http://localhost/messages/wait?timeoutMs=1000'), ['messages', 'wait'], 'client');
+  expect(f.audit.filter(row => Array.isArray(row) && row[1] === 'msg-read')).toEqual([]);
+  expect(f.box.inbox(f.parent.claimId, { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
+  expect(response.end).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('retries each pending withdrawal on stop, with a persistent first fault %s', persistent => {
   const f = fixture(), first = f.child(), second = f.child();
   first.prompt(); second.prompt();
