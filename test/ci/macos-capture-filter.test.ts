@@ -85,6 +85,47 @@ it('classifies unified logs and drops free text, paths, arguments and unrecognis
   ]);
 });
 
+it('records Gatekeeper assessment stages, targets and explicit decisions without attributing parent paths', () => {
+  const timestamp = '2026-12-19 16:32:09.100000+0000';
+  const executable = '/private-user/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+  const entry = (eventMessage: string, process = 'syspolicyd') => JSON.stringify({
+    timestamp, processImagePath: `/private/${process}`, eventMessage, processID: 999, args: ['private-argument'],
+  });
+  const policy = (stage: string, targetExecutable: string | null = null, targetPid: number | null = null,
+    decision = 'unknown', resultCode: number | null = null, process = 'syspolicyd') => JSON.stringify({
+    timestamp, process, kind: 'policy', targetPid, targetExecutable, stage, decision, resultCode,
+  });
+  expect(filtered('os', [
+    entry(`GK process assessment: ${executable} <-- (/private/parent, /private/responsible)`),
+    entry(`GK process assessment: /private/other <-- (${executable}, /private/responsible)`),
+    entry('Gatekeeper assessment rooted at: <private>'),
+    entry('starting work for scan for code: PST: (path: private-hash), (team: private-team), (bundle_id: com.google.chrome.for.testing)'),
+    entry('looking up ticket: private-ticket, 2, 1'),
+    entry('GK scan complete: <private>, 0, 0'),
+    entry('GK evaluateScanResult: 0, PST: (path: private-hash), (id: private-id), (bundle_id: com.google.chrome.for.testing)'),
+    entry('GK eval - was allowed: 0, show prompt: 1'),
+    entry('GK eval - was allowed: 1, show prompt: 0'),
+    entry('Process was already in provenance sandbox, skipping: 19053, TA(private-hash, 2)'),
+    entry('AppleSystemPolicy evaluation result: 3, allowed, cache, private-metadata', 'kernel'),
+    entry(`AMFI: '${executable}' is adhoc signed.`, 'kernel'),
+    entry('private unrelated message'),
+  ])).toEqual([
+    policy('assessment-start', 'Google Chrome for Testing'),
+    policy('assessment-start'),
+    policy('assessment-start'),
+    policy('scan-start', 'Google Chrome for Testing'),
+    policy('ticket-lookup'),
+    policy('scan-complete'),
+    policy('evaluation', 'Google Chrome for Testing', null, 'unknown', 0),
+    policy('evaluation', null, null, 'prompt'),
+    policy('evaluation', null, null, 'allowed'),
+    policy('provenance', null, 19053),
+    policy('evaluation', null, null, 'allowed', 3, 'kernel'),
+    JSON.stringify({ timestamp, process: 'kernel', kind: 'AMFI', targetPid: null,
+      targetExecutable: 'Google Chrome for Testing', decision: 'adhoc', errorCode: null }),
+  ]);
+});
+
 it('extracts explicitly identified signing targets and decisions without publishing paths or free text', () => {
   const timestamp = '2026-12-19 13:00:42.079000+0000';
   const chrome = '/Users/private-person/private-folder/Google Chrome.app/Contents/MacOS/Google Chrome';

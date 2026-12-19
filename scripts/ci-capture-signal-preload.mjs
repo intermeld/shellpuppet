@@ -12,6 +12,7 @@ import { setImmediate } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 import { threadId } from 'node:worker_threads';
 import { macBrowserBundle } from './ci-macos-browser-signing.mjs';
+import { watchCaptureStartup } from './ci-macos-browser-hold.mjs';
 
 const log = process.env.SP_CI_CAPTURE_SIGNAL_LOG;
 const rootUrl = new URL('../', import.meta.url);
@@ -100,6 +101,17 @@ function requestSigning(executable, pid, observedAtMs, trigger) {
   } catch { /* Diagnostics must never affect capture termination. */ }
 }
 
+function requestHold(executable, pid, observedAtMs, holdMs) {
+  try {
+    record('capture hold requested', { pid, observedAtMs, holdMs });
+    const helper = spawn(process.execPath, [fileURLToPath(new URL('./ci-macos-browser-hold.mjs', import.meta.url)),
+      join(dirname(log), 'vitest-macos-capture-hold.jsonl'), executable, String(pid), String(process.pid),
+      String(observedAtMs), String(holdMs)], { env: { ...process.env, NODE_OPTIONS: '' }, detached: true, stdio: 'ignore' });
+    helper.once('error', () => record('capture hold unavailable', { pid, observedAtMs, holdMs }));
+    helper.unref();
+  } catch { record('capture hold unavailable', { pid, observedAtMs, holdMs }); }
+}
+
 if (log) {
   const parentGroup = inheritedGroup();
   record('node process', { pgid: parentGroup });
@@ -126,6 +138,11 @@ if (log) {
         record('capture spawn', { pid, pgid: options.detached ? pid : parentGroup,
           detached: Boolean(options.detached), executable: browser?.name });
         if (browser && pid === null) requestSigning(options.file, pid, Date.now(), 'spawn-failed');
+        const profile = options.args.find(arg => typeof arg === 'string' && arg.startsWith('--user-data-dir='));
+        if (browser && pid !== null && profile) {
+          watchCaptureStartup(this, profile.slice('--user-data-dir='.length),
+            (observedAtMs, holdMs) => requestHold(options.file, pid, observedAtMs, holdMs));
+        }
         this.once('exit', (code, signal) => {
           const observedAtMs = Date.now();
           record('capture exit', { pid, code, signal });
@@ -135,7 +152,6 @@ if (log) {
           // before the capture's awaited profile cleanup can remove it.
           if (signal === 'SIGKILL') requestSigning(options.file, pid, observedAtMs, 'SIGKILL');
           else {
-            const profile = options.args.find(arg => typeof arg === 'string' && arg.startsWith('--user-data-dir='));
             if (profile) void access(join(profile.slice('--user-data-dir='.length), 'DevToolsActivePort'))
               .catch(() => requestSigning(options.file, pid, observedAtMs, 'no-endpoint'));
           }

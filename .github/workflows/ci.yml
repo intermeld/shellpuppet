@@ -74,6 +74,13 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash scripts/ci-macos-capture-trace.sh finish '${{ steps.captures.outcome }}'
+      - name: Assess macOS capture browser after failure
+        if: always() && runner.os == 'macOS' && steps.captures.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CHROME_PATH: /Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+        run: node scripts/ci-macos-browser-signing.mjs assess
       - name: Report unfinished isolated tests
         if: failure() && steps.captures.outcome == 'failure'
         shell: bash

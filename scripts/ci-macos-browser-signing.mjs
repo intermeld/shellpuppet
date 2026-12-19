@@ -18,12 +18,13 @@ export function macBrowserBundle(executable) {
   return { name, bundle: executable.slice(0, -`/Contents/MacOS/${name}`.length) };
 }
 
-function runTool(command, args) {
+export function runTool(command, args, maxBuffer = 16_384) {
   return new Promise(done => {
-    execFile(command, args, { encoding: 'utf8', timeout: 7_000, killSignal: 'SIGKILL', maxBuffer: 16_384 }, (error, stdout) => {
-      // Never retain stderr, the Error message, command arguments or paths.
+    execFile(command, args, { encoding: 'utf8', timeout: 7_000, killSignal: 'SIGKILL', maxBuffer }, (error, stdout, stderr) => {
+      // The caller projects both streams through fixed allowlists in memory.
+      // Never retain the Error message, command arguments or raw tool output.
       const exitCode = error === null ? 0 : Number.isInteger(error.code) ? error.code : null;
-      done({ exitCode, state: exitCode !== null ? 'exited' : error?.killed || error?.signal ? 'interrupted' : 'unavailable', stdout });
+      done({ exitCode, state: exitCode !== null ? 'exited' : error?.killed || error?.signal ? 'interrupted' : 'unavailable', stdout, stderr });
     });
   });
 }
@@ -37,25 +38,86 @@ function numericVersion(value) {
   return typeof value === 'string' && /^\d{1,4}(?:\.\d{1,5}){1,3}$/.exec(value)?.[0] === value ? value : null;
 }
 
+const signingReasons = ['valid', 'unsigned', 'invalid-signature', 'invalid-resource', 'missing-resource',
+  'invalid-info-plist', 'invalid-bundle', 'untrusted', 'no-valid-architectures', 'requirement-failed', 'other-failure', 'unavailable'];
+const signatureTypes = ['adhoc', 'developer-id', 'certificate', 'unsigned', 'unknown'];
+const quarantineStates = ['present', 'absent', 'unknown'];
+
+function signingReason(result) {
+  if (result.exitCode === 0) return 'valid';
+  if (!Number.isInteger(result.exitCode)) return 'unavailable';
+  const message = result.stderr ?? '';
+  if (/code object is not signed at all/i.test(message)) return 'unsigned';
+  if (/a sealed resource is missing or invalid|resource fork, Finder information, or similar detritus|unsealed contents/i.test(message)) return 'invalid-resource';
+  if (/resource envelope is obsolete|no sealed resources|code has no resources but signature indicates/i.test(message)) return 'missing-resource';
+  if (/Info\.plist.*(?:invalid|not bound)|invalid.*Info\.plist/i.test(message)) return 'invalid-info-plist';
+  if (/bundle format unrecognized, invalid, or unsuitable|bundle format unrecognised, invalid, or unsuitable/i.test(message)) return 'invalid-bundle';
+  if (/CSSMERR_TP_NOT_TRUSTED|certificate.*(?:not trusted|revoked|expired)/i.test(message)) return 'untrusted';
+  if (/no suitable image|no valid architectures/i.test(message)) return 'no-valid-architectures';
+  if (/does not satisfy.*requirement/i.test(message)) return 'requirement-failed';
+  if (/invalid signature|signature.*(?:invalid|modified)|code or signature have been modified/i.test(message)) return 'invalid-signature';
+  return 'other-failure';
+}
+
+function signatureType(result) {
+  const message = result.stderr ?? '';
+  if (result.exitCode !== 0) return /code object is not signed at all/i.test(message) ? 'unsigned' : 'unknown';
+  if (/^Signature=adhoc\s*$/m.test(message) || /^CodeDirectory .*\bflags=0x[\da-f]+\([^\r\n)]*\badhoc\b/im.test(message)) return 'adhoc';
+  if (/^Authority=Developer ID Application:/m.test(message)) return 'developer-id';
+  return /^Authority=.+$/m.test(message) ? 'certificate' : 'unknown';
+}
+
+function quarantine(result) {
+  if (result.exitCode !== 0 || typeof result.stdout !== 'string') return 'unknown';
+  return result.stdout.split(/\r?\n/).includes('com.apple.quarantine') ? 'present' : 'absent';
+}
+
+function signingDetails(verify, display, attributes) {
+  return { ...verification(verify), reason: signingReason(verify), type: signatureType(display), quarantine: quarantine(attributes) };
+}
+
 export async function inspectBrowserSigning(executable, run = runTool) {
   const browser = macBrowserBundle(executable);
-  if (!browser) return { executable: null, bundleVersion: null, executableSignature: null, bundleSignature: null };
+  if (!browser) return { executable: null, bundleVersion: null, executableSignature: null, bundleSignature: null, codeOnlySignature: null, bundleTreeQuarantine: 'unknown' };
   // Read the plist instead of executing the potentially invalid browser.
   // Check the main image and the complete bundle independently and promptly.
-  const [version, image, bundle] = await Promise.all([
+  const [version, image, bundle, imageDisplay, bundleDisplay, imageAttributes, bundleAttributes, codeOnly, recursiveAttributes] = await Promise.all([
     run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', posix.join(browser.bundle, 'Contents', 'Info.plist')]),
     run('/usr/bin/codesign', ['--verify', '--strict', executable]),
     run('/usr/bin/codesign', ['--verify', '--deep', '--strict', browser.bundle]),
+    run('/usr/bin/codesign', ['--display', '--verbose=4', executable]),
+    run('/usr/bin/codesign', ['--display', '--verbose=4', browser.bundle]),
+    // List only the names of attributes, so quarantine metadata is never read.
+    run('/usr/bin/xattr', [executable]),
+    run('/usr/bin/xattr', [browser.bundle]),
+    // Linker-signed Mach-O code can be intact even without a bundle resource
+    // seal. Compare the strict result to verification of the code alone.
+    run('/usr/bin/codesign', ['--verify', '--strict', '--ignore-resources', executable]),
+    run('/usr/bin/xattr', ['-r', browser.bundle], 262_144),
   ]);
   const raw = typeof version.stdout === 'string' ? version.stdout.trim() : '';
   const bundleVersion = version.exitCode === 0 ? numericVersion(raw) : null;
-  return { executable: browser.name, bundleVersion, executableSignature: verification(image), bundleSignature: verification(bundle) };
+  return { executable: browser.name, bundleVersion, executableSignature: signingDetails(image, imageDisplay, imageAttributes),
+    bundleSignature: signingDetails(bundle, bundleDisplay, bundleAttributes),
+    codeOnlySignature: { ...verification(codeOnly), reason: signingReason(codeOnly) },
+    bundleTreeQuarantine: /(?:^|: )com\.apple\.quarantine\r?$/m.test(recursiveAttributes.stdout ?? '') ? 'present' :
+      recursiveAttributes.exitCode === 0 ? 'absent' : 'unknown' };
+}
+
+export async function assessBrowser(executable, run = runTool) {
+  const browser = macBrowserBundle(executable);
+  if (!browser) return { executable: null, assessment: null };
+  const result = await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', '--verbose=2', browser.bundle]);
+  const message = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const source = /^source=(Notarized Developer ID|Developer ID|Unnotarized Developer ID|Mac App Store|No Matching Rule)\s*$/m.exec(message)?.[1];
+  const decision = result.exitCode === 0 ? 'accepted' : result.exitCode === 3 ? 'rejected' : 'unavailable';
+  return { executable: browser.name, assessment: { ...verification(result), decision, source: source ?? null } };
 }
 
 async function recordSigning(log, executable, context) {
   const checkedAtMs = Date.now();
   const inspection = inspectBrowserSigning(executable).catch(() => ({ executable: macBrowserBundle(executable)?.name ?? null,
-    bundleVersion: null, executableSignature: null, bundleSignature: null }));
+    bundleVersion: null, executableSignature: null, bundleSignature: null, codeOnlySignature: null, bundleTreeQuarantine: 'unknown' }));
   if (context.phase === 'capture-exit') await appendFile(log, JSON.stringify({ ...context, phase: 'capture-inspection-start', checkedAtMs,
     executable: macBrowserBundle(executable)?.name ?? null }) + '\n');
   const result = await inspection;
@@ -82,9 +144,15 @@ function publicSigningRecord(record) {
   if (record.phase !== 'isolated-start') Object.assign(context, { pid: number(record.pid),
     trigger: ['SIGKILL', 'no-endpoint', 'spawn-failed'].includes(record.trigger) ? record.trigger : 'unknown' });
   if (record.phase === 'capture-inspection-start') return context;
+  const details = signature => signature ? { ...verification(signature),
+    reason: signingReasons.includes(signature.reason) ? signature.reason : 'unavailable',
+    type: signatureTypes.includes(signature.type) ? signature.type : 'unknown',
+    quarantine: quarantineStates.includes(signature.quarantine) ? signature.quarantine : 'unknown' } : null;
   return { ...context, finishedAtMs: number(record.finishedAtMs), bundleVersion: numericVersion(record.bundleVersion),
-    executableSignature: record.executableSignature ? verification(record.executableSignature) : null,
-    bundleSignature: record.bundleSignature ? verification(record.bundleSignature) : null };
+    executableSignature: details(record.executableSignature), bundleSignature: details(record.bundleSignature),
+    codeOnlySignature: record.codeOnlySignature ? { ...verification(record.codeOnlySignature),
+      reason: signingReasons.includes(record.codeOnlySignature.reason) ? record.codeOnlySignature.reason : 'unavailable' } : null,
+    bundleTreeQuarantine: quarantineStates.includes(record.bundleTreeQuarantine) ? record.bundleTreeQuarantine : 'unknown' };
 }
 
 // A failure-side inspection runs independently of the exiting test worker.
@@ -133,6 +201,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (process.argv[2] === 'report') {
       await reportSigning(join(process.env.RUNNER_TEMP, 'vitest-macos-capture-signing.jsonl'),
         join(process.env.RUNNER_TEMP, 'vitest-macos-capture-node.jsonl'));
+    } else if (process.argv[2] === 'assess') {
+      // Explicit assessment may warm a policy cache. Do it after the test
+      // pass and its unified-log query, so it cannot mask the original hold.
+      const { findBrowser } = await import('../dist/daemon/viewerLauncher.js');
+      const observedAtMs = Date.now();
+      const result = await assessBrowser(await findBrowser());
+      const line = JSON.stringify({ phase: 'post-failure-assessment', observedAtMs, finishedAtMs: Date.now(), ...result }) + '\n';
+      await appendFile(join(process.env.RUNNER_TEMP, 'vitest-macos-capture-signing.jsonl'), line);
+      process.stdout.write(line);
     } else process.exitCode = 2;
   } catch { process.exitCode = 1; } // No raw tool or filesystem error text.
 }
