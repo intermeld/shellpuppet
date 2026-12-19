@@ -1,7 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, lastMatchingRow, readingReadiness, turnIsBusy } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { emptyBox, mailBox, matchBox } from './box.js';
 import { matchesDraft } from './draft.js';
 import { reading } from './reading.js';
 
@@ -12,7 +11,7 @@ const PLACEHOLDER = 'Ask Codex to do anything';
  * Codex draws its model and context below the composer, sometimes followed
  * by a shortcuts hint. The 80-column captures show only the model line.
  */
-const MODEL_STATUS = /^ {2}GPT-\S+ (?:default|minimal|low|medium|x?high)(?: fast)?\s+·\s+Context \d+% left\s+·\s+weekly \d+% left\b/u;
+const MODEL_STATUS = /^ {2}GPT-\S+ x?high(?: fast)?\s+·\s+Context \d+% left\s+·\s+weekly \d+% left\b/u;
 const SHORTCUTS = /^\s*(?:← for agents\s+·\s+)?\? for shortcuts\s*$/u;
 const BUSY_SHORTCUTS = /^ {2}(?:← for agents · )?\? for shortcuts(?: +⚠ \d+ warnings? · f2 to view)?$/u;
 const TAB_HINT = '  tab to queue message';
@@ -31,8 +30,6 @@ export function composerBlock(rows: readonly string[]): string {
  * stays in place and typing reveals which submit key the turn will take. */
 export function idlePane(view: NudgeView, mailbox?: boolean): string | undefined {
   if (!mailbox || view.whenBusy === 'skip' || view.cursor?.x !== 2) return undefined;
-  const frame = mailBox(view);
-  if (frame && ruledTurn(view, frame.at, frame.footer) && emptyBox(view, PLACEHOLDER)) return composerBlock(view.rows);
   const at = view.cursor.y;
   const row = view.styled?.[at];
   const below = view.rows.slice(at + 3).filter(text => text.trim() !== '');
@@ -111,18 +108,6 @@ function idleTurn(view: NudgeView, composer: number): boolean {
   return history.slice(help + 1).every(row => !row.trim() || row === '• Daybreak is on for new turns.' || QUOTA_NOTICE.test(row));
 }
 
-/** A ruled input needs positive proof: a visible completed turn or the start-up art. */
-function ruledTurn(view: NudgeView, composer: number, footer: 'model' | 'clipped'): boolean {
-  const end = lastTurnRow(view, composer - 1);
-  if (completionTrailer(view, end)) return footer === 'model';
-  const history = view.rows.slice(0, composer - 1);
-  const welcome = history.findIndex(row => WELCOME.test(row));
-  if (welcome < 0 || !history.slice(0, welcome).every(row => !row.trim())) return false;
-  const folder = history[welcome + 1];
-  if (!folder || !/^ {5}(?:[A-Za-z]:\\[^\p{Cc}?]*|\/[^\p{Cc}?]*|[\p{L}\p{N}._-]+)$/u.test(folder)) return false;
-  return history.slice(welcome + 2).every(row => !row.trim() || /^[ \u2800-\u28ff]+$/u.test(row) || QUOTA_NOTICE.test(row));
-}
-
 /** Inspect the same editor immediately before submitting or erasing its owned line. */
 export function stagedDraft(view: NudgeView, line: string): 'idle' | 'queue' | 'clear' | undefined {
   const { rows, styled } = view;
@@ -143,16 +128,6 @@ export function stagedDraft(view: NudgeView, line: string): 'idle' | 'queue' | '
 export function readiness(view: NudgeView): NudgeReadiness {
   const at = lastMatchingRow(view.rows, /^› /u);
   if (at < 0) return 'unknown';
-  const frame = mailBox(view);
-  if (!view.queueDraft && frame && !turnIsBusy(view.styled!, reading, frame.at) &&
-    ruledTurn(view, frame.at, frame.footer)) {
-    if (view.expectedDraft !== undefined) {
-      const exact = matchBox(view, view.expectedDraft, null);
-      if (exact !== undefined) return exact ? 'ready' : 'draft';
-    } else if (emptyBox(view, PLACEHOLDER)) {
-      return 'ready';
-    }
-  }
   const status = view.rows.findIndex((row, i) => i > at && MODEL_STATUS.test(row));
   const hints = view.rows.slice(status + 1).filter(row => row.trim() !== '');
   const busyFooter = status > at && hints.length <= 1 &&
