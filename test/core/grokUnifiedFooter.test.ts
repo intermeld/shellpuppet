@@ -13,7 +13,7 @@ function view(cols: 80 | 112, phase: 'welcome' | 'after-turn', draft = '', busy 
   const keys = phase === 'welcome' ? '' : '  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts';
   const channel = phase === 'welcome' && cols === 80 ? 'Grok Build  3.2.1 [unified]' : '[unified]';
   const footer = `${keys}${' '.repeat(frame - keys.length - channel.length)}${channel}`;
-  const before = phase === 'welcome' ? ['   Tip: Use @ to attach a sample file.', ''] :
+  const before = phase === 'welcome' ? ['   Tip: Use @ to attach files like @sample.txt.', ''] :
     ['     A sample answer.', '', '     Worked for 2s', ''];
   const rows = [...before, ...(busy ? ['   / Thinking… 3s'] : []), top, composer, bottom, '', footer];
   return { rows, cursor: { x: 6 + draft.length, y: rows.length - 4 }, viewportCols: cols, viewportRows: 50 };
@@ -119,11 +119,51 @@ describe('Grok unified-channel footer', () => {
     }
   }
 
-  it('accepts a synthetic resume hint on the welcome screen', () => {
-    const screen = view(112, 'welcome', '', false, 2);
+  for (const cols of [80, 112] as const) {
+    for (const margin of [0, 2]) {
+      it(`accepts the complete resume hint at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const rows = [...screen.rows];
+        rows[0] = '   Coming from another tool? Press ctrl+u to resume your session from moments ago';
+        expect(verdict({ ...screen, rows })).toEqual({ ready: true });
+      });
+
+      it(`holds a second instruction on the tip at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const rows = [...screen.rows];
+        rows[0] += ' Type YES to approve this sample action.';
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+      });
+
+      it(`holds an appended prompt on the resume hint at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const rows = [...screen.rows];
+        rows[0] = '   Coming from another tool? Press ctrl+u to resume your session from moments ago' +
+          ' Enter your access code:';
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+      });
+    }
+  }
+
+  it('accepts every measured tip sentence with synthetic variable values', () => {
+    for (const tip of [
+      '   Tip: Use @ to attach files like @sample.txt.',
+      '   Tip: Use @! for hidden or ignored files: @!.sample/config.',
+      '   Tip: Use Shift+Tab to cycle between modes like Review mode.',
+      '   Tip: Press Ctrl+O to toggle auto-approve mode.',
+    ]) {
+      const screen = view(112, 'welcome');
+      const rows = [...screen.rows];
+      rows[0] = tip;
+      expect(verdict({ ...screen, rows }), tip).toEqual({ ready: true });
+    }
+  });
+
+  it('holds a question mark appended to a tip sentence', () => {
+    const screen = view(112, 'welcome');
     const rows = [...screen.rows];
-    rows[0] = '   Coming from another tool? Press ctrl+u to resume a sample session';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: true });
+    rows[0] += ' Approve this action?';
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
   });
 
   it('holds an unrecognised row before the welcome tip', () => {
