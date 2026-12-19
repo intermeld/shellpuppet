@@ -230,6 +230,14 @@ would overflow. Without an expected line, continuation text leaves the reader
 waiting. Mailbox delivery needs 1,500 ms of quiet in the empty composer during
 a running turn. A prompt, dialog or settled stall holds the message.
 
+Grok's square framed input box can have a blank status row and a release
+channel at the right of its footer. After a turn, the shortcut hints share
+that footer row; at start-up the channel can appear alone or beside the build
+version. Its model or mode label sits in the bottom frame. Mail and direct
+submit use the complete frame,
+footer and empty input box to recognise this idle layout. A running turn,
+prompt or draft keeps mail waiting.
+
 | Busy composer | Submit | Visible confirmation |
 | --- | --- | --- |
 | Codex 0.172.0 | Tab when the typed line shows `tab to queue message` | The line follows the arrow under `Queued follow-up inputs`. Enter steers the current turn. |
