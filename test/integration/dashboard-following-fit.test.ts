@@ -145,6 +145,8 @@ it('registers a reconnecting layout and retries one stale layout refusal', async
   const id = await startSession();
   const { port, token } = daemon!;
   const driver = await connectWs(port, id, token);
+  const streams = `window.__dashboardDiagnostics.streams.filter(entry =>
+    entry.url.endsWith('/sessions/${id}/stream'))`;
   const captureWire = `(() => {
     window.__fitWire = [];
     let connection = 0, injected = false;
@@ -152,12 +154,21 @@ it('registers a reconnecting layout and retries one stale layout refusal', async
       const socket = new Target(...args);
       if (new URL(args[0]).pathname !== '/sessions/${id}/stream') return socket;
       const index = ++connection, send = socket.send.bind(socket);
+      if (index === 1) socket.addEventListener('close', event => {
+        if (!window.__holdFitReconnect) return;
+        event.stopImmediatePropagation();
+        window.__resumeFitReconnect = () => {
+          delete window.__resumeFitReconnect;
+          socket.onclose(event);
+        };
+      });
       socket.send = data => {
         if (typeof data !== 'string') return send(data);
         let frame;
         try { frame = JSON.parse(data); } catch { return send(data); }
         if (frame.type === 'layout' || (frame.type === 'resize' && frame.automatic)) {
-          window.__fitWire.push({ index, at: performance.now(), ...frame });
+          const term = document.querySelector('.pane[data-session="${id}"] .pane-term');
+          window.__fitWire.push({ index, at: performance.now(), width: term?.clientWidth ?? 0, height: term?.clientHeight ?? 0, ...frame });
         }
         if (index === 2 && frame.type === 'resize' && frame.automatic && !injected) {
           injected = true;
@@ -168,6 +179,15 @@ it('registers a reconnecting layout and retries one stale layout refusal', async
       return socket;
     } });
   })()`;
+  type WireFrame = { index: number; at: number; type: string; layoutId: number; real?: boolean;
+    eligible?: boolean; takeId?: number; cols?: number; rows?: number; width: number; height: number };
+  type Geometry = { at: number; owned: boolean; control: string; cols: number; rows: number;
+    acceptedTakeId?: number; refusedTakeId?: number; staleLayoutId?: boolean };
+  type FitState = { wire: WireFrame[]; streams: { closed: boolean; geometry: Geometry[];
+    resizes: Pick<WireFrame, 'layoutId' | 'takeId' | 'cols' | 'rows'>[] }[];
+    badge: string; canReconnect: boolean };
+  let phase = 'page readiness';
+  let observed: FitState | undefined;
   try {
     await driver.waitForControl(frame => frame.control === 'yours');
     await captureDashboard({ browser, viewerUrl: await open(), width: 1600, height: 1000,
@@ -175,33 +195,93 @@ it('registers a reconnecting layout and retries one stale layout refusal', async
       // The empty profile list reveals a hint that can wrap the header. Let
       // the first socket register the resulting pane size before reconnecting.
       probe: `!!${stream(id)} && document.getElementById('watch-only')?.hidden === false`,
-      interact: async ({ evaluate, send }) => {
-        await eventually(async () => await evaluate(badge(id)) === '83×25 (following)');
-        const firstLayout = `window.__fitWire.filter(frame => frame.index === 1 &&
-          frame.type === 'layout' && frame.real === true).at(-1)?.layoutId`;
-        await eventually(async () => Number(await evaluate(firstLayout)) > 0);
-        const initialLayoutId = Number(await evaluate(firstLayout));
-        await send('Emulation.setDeviceMetricsOverride',
-          { width: 1500, height: 1000, deviceScaleFactor: 1, mobile: false });
-        await eventually(async () => Number(await evaluate(firstLayout)) > initialLayoutId);
-        expect(await evaluate(`${stream(id)}.resizes.length`)).toBe(0);
-        await evaluate(`${stream(id)}.socket.close()`);
+      failureFacts: () => ({ phase, observed }),
+      interact: async ({ evaluate }) => {
+        // The layout id alone cannot tell us which pane dimensions it registered.
+        // Finish font measurement and give the grid fixed dimensions in one
+        // page task, so a header reflow or device-metrics event cannot change
+        // its size while the pane is disconnected.
+        phase = 'font measurement';
+        await evaluate(`document.fonts.ready.then(() => new Promise(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve))))`);
+        const read = async (): Promise<FitState> => observed = await evaluate(`({
+          wire: window.__fitWire,
+          streams: ${streams}.map(entry => ({ closed: entry.closedAt !== null,
+            geometry: entry.geometry.map(({ at, owned, control, cols, rows, acceptedTakeId, refusedTakeId, staleLayoutId }) =>
+              ({ at, owned, control, cols, rows, acceptedTakeId, refusedTakeId, staleLayoutId })),
+            resizes: entry.resizes.map(({ layoutId, takeId, cols, rows }) => ({ layoutId, takeId, cols, rows })) })),
+          badge: ${badge(id)}, canReconnect: typeof window.__resumeFitReconnect === 'function'
+        })`) as FitState;
+        const wait = async (description: string, matches: (state: FitState) => boolean) => {
+          phase = description;
+          await eventually(async () => matches(await read()), 15_000, 100, description);
+        };
+        const realLayout = (state: FitState) => state.wire.filter(frame =>
+          frame.index === 1 && frame.type === 'layout' && frame.real === true).at(-1);
+        await wait('initial following layout', state => state.badge === '83×25 (following)' && !!realLayout(state));
+        const initial = realLayout(observed!)!;
+        phase = 'resize connected pane';
+        const dimensions = await evaluate(`(() => {
+          const root = document.getElementById('panes');
+          root.style.width = (root.clientWidth - 100) + 'px';
+          root.style.height = root.clientHeight + 'px';
+          root.style.flex = 'none';
+          window.dispatchEvent(new Event('resize'));
+          const term = document.querySelector('.pane[data-session="${id}"] .pane-term');
+          return { width: term.clientWidth, height: term.clientHeight };
+        })()`) as { width: number; height: number };
+        expect(dimensions.width).toBeLessThan(initial.width);
+        await wait('resized pane registered', state => {
+          const layout = realLayout(state);
+          return !!layout && layout.layoutId > initial.layoutId &&
+            layout.width === dimensions.width && layout.height === dimensions.height;
+        });
+        expect(observed!.streams[0]!.resizes).toHaveLength(0);
+        const registered = realLayout(observed!)!.layoutId;
+        phase = 'daemon received resized layout';
+        await eventually(() => [...daemon!.daemon['sessionSockets'].get(id)!.keys()].some(socket =>
+          (daemon!.daemon['dashboardLayouts'].get(socket)?.realId ?? 0) >= registered));
+
+        // Hold only delivery of the first close event to the pane. The real
+        // socket closes normally. Release the driver while the pane is absent,
+        // then let its own reconnect timer and geometry handler run.
+        await evaluate(`window.__holdFitReconnect = true; ${stream(id)}.socket.close()`);
+        await wait('first pane closed', state => state.streams[0]?.closed === true && state.canReconnect);
+        phase = 'daemon removed first pane';
+        await eventually(() => daemon!.daemon['sessionSockets'].get(id)?.size === 1);
         driver.close();
-        await eventually(async () => Number(await evaluate(`window.__dashboardDiagnostics.streams.filter(entry =>
-          entry.url.endsWith('/sessions/${id}/stream')).length`)) === 2);
-        await eventually(async () => Number(await evaluate(`window.__dashboardDiagnostics.streams.at(-1).geometry
-          .filter(frame => frame.staleLayoutId === true).length`)) === 1);
-        await eventually(async () => Number(await evaluate(`window.__dashboardDiagnostics.streams.at(-1).resizes.length`)) === 2);
-        const wire = await evaluate('window.__fitWire.filter(frame => frame.index === 2)') as
-          { type: string; layoutId: number; real?: boolean; takeId?: number }[];
+        phase = 'driver released while disconnected';
+        await eventually(() => daemon!.daemon['sessionSockets'].get(id)?.size === 0 &&
+          !daemon!.daemon['geometryController'].has(id));
+        await evaluate('window.__resumeFitReconnect()');
+        await wait('reconnected pane geometry', state => !!state.streams[1]?.geometry.length);
+        expect(observed!.streams[1]!.geometry[0]).toMatchObject({ owned: false, control: 'adopt', cols: 83, rows: 25 });
+        await wait('injected stale layout refusal', state => state.streams[1]!.geometry.some(frame => frame.staleLayoutId === true));
+        const refused = observed!.streams[1]!.geometry.find(frame => frame.staleLayoutId === true)!;
+        const acceptedRetry = (frame: Geometry) => frame.acceptedTakeId !== undefined && frame.acceptedTakeId > refused.refusedTakeId!;
+        await wait('retry accepted', state => state.streams[1]!.geometry.some(acceptedRetry));
+        const accepted = observed!.streams[1]!.geometry.find(acceptedRetry)!;
+        await wait('accepted grid displayed', state => state.badge === `${accepted.cols}×${accepted.rows}`);
+        phase = 'verify reconnect and retry wire';
+        const wire = observed!.wire.filter(frame => frame.index === 2);
+        expect(observed!.streams).toHaveLength(2);
+        expect(observed!.streams[1]!.geometry.filter(frame => frame.staleLayoutId === true)).toHaveLength(1);
         expect(wire.map(frame => frame.type)).toEqual(['layout', 'resize', 'layout', 'resize']);
-        expect(wire[0]).toMatchObject({ real: false });
-        expect(wire[2]).toMatchObject({ real: false });
+        expect(wire[0]).toMatchObject({ real: false, eligible: true, ...dimensions });
+        expect(wire[1]!.layoutId).toBe(wire[0]!.layoutId);
+        expect(wire[1]!.takeId).toBe(refused.refusedTakeId);
+        expect(wire[2]).toMatchObject({ real: false, eligible: true, ...dimensions });
         expect(wire[2]!.layoutId).toBeGreaterThan(wire[0]!.layoutId);
+        expect(wire[3]!.layoutId).toBe(wire[2]!.layoutId);
         expect(wire[3]!.takeId).toBeGreaterThan(wire[1]!.takeId!);
-        const fit = await evaluate('window.__dashboardDiagnostics.streams.at(-1).resizes.at(-1)') as
-          { cols: number; rows: number; takeId: number };
-        await eventually(async () => await evaluate(badge(id)) === `${fit.cols}×${fit.rows}`);
+        const fit = wire[3]!;
+        expect(observed!.streams[1]!.resizes).toEqual([
+          expect.objectContaining({ layoutId: wire[1]!.layoutId + 1000, takeId: wire[1]!.takeId }),
+          expect.objectContaining({ layoutId: fit.layoutId, takeId: fit.takeId }),
+        ]);
+        expect(observed!.streams[1]!.geometry.filter(frame => frame.acceptedTakeId !== undefined))
+          .toEqual([expect.objectContaining({ acceptedTakeId: fit.takeId, cols: fit.cols, rows: fit.rows })]);
+        phase = 'daemon snapshot';
         expect((await api(port, token, `/sessions/${id}/snapshot`)).body)
           .toMatchObject({ cols: fit.cols, rows: fit.rows });
       },

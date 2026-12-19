@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import WebSocket from 'ws';
 import * as auth from '../../src/daemon/auth.js';
-import { api, eventually, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, startTestDaemon, type TestDaemon } from './helpers.js';
 
 type State = { type: 'window-state'; designated: string; windows: string[]; assignments: Record<string, string[]>; move?: { before?: string } };
 const pair = (id: string, instance: string) => JSON.stringify([id, instance]);
@@ -24,6 +24,7 @@ const navigation = (port: number, route: string, site: string, cookie = ''): Pro
 
 type Peer = { ws: WebSocket; states: State[]; pair: string };
 interface Fixture {
+  daemon: TestDaemon;
   authorise: () => Promise<void>;
   openDocument: () => Promise<void>;
   socket: (route: string) => WebSocket;
@@ -89,12 +90,60 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
         'x-shellpuppet-csrf': proof!, 'content-type': 'application/json' },
       body: JSON.stringify({ profile: 'lead', window: source }),
     });
-    await check({ sessionId, socket, connect, authorise, openDocument, closedLaunch });
+    await check({ daemon, sessionId, socket, connect, authorise, openDocument, closedLaunch });
   } finally {
     for (const ws of sockets) ws.terminate();
     await daemon.stop();
   }
 }
+
+it('refuses a stale automatic take and accepts a virtual layout registered on the returning pane', () =>
+  withDashboard(async ({ daemon, sessionId, socket, connect }) => {
+    await connect('owner-window', 'i-first', true);
+    const driver = await connectWs(daemon.port, sessionId, daemon.token);
+    try {
+      const original = await driver.waitForControl(frame => frame.control === 'yours');
+      const openPane = async () => {
+        const ws = socket(`/sessions/${sessionId}/stream`);
+        const geometry: Record<string, unknown>[] = [];
+        ws.on('message', (data: Buffer, binary) => {
+          if (binary) return;
+          const frame = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+          if (frame.type === 'geometry') geometry.push(frame);
+        });
+        await eventually(() => geometry.length > 0);
+        return { ws, geometry };
+      };
+      const first = await openPane();
+      expect(first.geometry[0]).toMatchObject({ control: 'adopt', owned: true });
+      first.ws.send(JSON.stringify({ type: 'layout', layoutId: 7, eligible: true, real: true }));
+      await eventually(() => [...daemon.daemon['sessionSockets'].get(sessionId)!.keys()].some(ws =>
+        daemon.daemon['dashboardLayouts'].get(ws)?.realId === 7));
+      first.ws.close();
+      await eventually(() => daemon.daemon['sessionSockets'].get(sessionId)?.size === 1);
+      driver.close();
+      await eventually(() => daemon.daemon['sessionSockets'].get(sessionId)?.size === 0 &&
+        !daemon.daemon['geometryController'].has(sessionId));
+
+      const returning = await openPane();
+      expect(returning.geometry[0]).toMatchObject({ control: 'adopt', owned: false,
+        cols: original['cols'], rows: original['rows'] });
+      const take = { type: 'resize', cols: 130, rows: 40, automatic: true, take: true,
+        choiceRevision: returning.geometry[0]!['choiceRevision'] };
+      returning.ws.send(JSON.stringify({ type: 'layout', layoutId: 8, eligible: true, real: false }));
+      returning.ws.send(JSON.stringify({ ...take, layoutId: 1008, takeId: 1 }));
+      await eventually(() => returning.geometry.some(frame => frame['refusedTakeId'] === 1));
+      expect(returning.geometry.at(-1)).toMatchObject({ refusedTakeId: 1, staleLayoutId: true,
+        owned: false, cols: original['cols'], rows: original['rows'] });
+      returning.ws.send(JSON.stringify({ type: 'layout', layoutId: 9, eligible: true, real: false }));
+      returning.ws.send(JSON.stringify({ ...take, layoutId: 9, takeId: 2,
+        choiceRevision: returning.geometry.at(-1)!['choiceRevision'] }));
+      await eventually(() => returning.geometry.some(frame => frame['acceptedTakeId'] === 2));
+      expect(returning.geometry.at(-1)).toMatchObject({ acceptedTakeId: 2, control: 'yours', cols: 130, rows: 40 });
+      expect((await api(daemon.port, daemon.token, `/sessions/${sessionId}/snapshot`)).body)
+        .toMatchObject({ cols: 130, rows: 40 });
+    } finally { driver.close(); }
+  }), 120_000);
 
 it('transfers a disconnected window to a live survivor before its continuity reconnect', () =>
   withDashboard(async ({ connect, openDocument, sessionId }) => {
