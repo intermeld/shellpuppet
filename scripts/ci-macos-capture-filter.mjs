@@ -42,9 +42,9 @@ function eventKind(message, name) {
   if (/\bmemorystatus\b/i.test(message)) return 'memorystatus';
   if (/\bmemory pressure\b/i.test(message)) return 'memory-pressure';
   if (name === 'amfid' || /\bAMFI\b|AppleMobileFileIntegrity|\bcode sign|\bcodesigning\b|signature validation|check_signature|text page corruption|security policy would not allow process/i.test(message)) return 'AMFI';
+  if (name === 'syspolicyd' || name === 'taskgated' || /AppleSystemPolicy evaluation result:/i.test(message)) return 'policy';
   if (name === 'sandboxd' || /\bsandbox\b/i.test(message)) return 'sandbox';
   if (/\b(?:kill(?:ed|ing)?|terminat(?:e|ed|ing|ion)|exit(?:ed)?)\b/i.test(message)) return 'termination';
-  if (name === 'syspolicyd' || name === 'taskgated') return 'policy';
   return null;
 }
 
@@ -96,11 +96,59 @@ function signingDecision(message) {
   if (/\b(?:invalid page|text page corruption)\b/i.test(message)) return 'invalid-page';
   if (/\b(?:killing|killed)\b/i.test(message)) return 'killed';
   if (/\b(?:unsigned code|not signed|missing code signature)\b/i.test(message)) return 'unsigned';
+  if (/\b(?:adhoc|ad-hoc) signed\b/i.test(message)) return 'adhoc';
   if (/\b(?:security policy would not allow|denied|denying|rejected)\b/i.test(message)) return 'denied';
   if (/\b(?:code signature validation failed|validating its signature failed|broken signature|invalid code signature|signature on the file is invalid|not valid)\b/i.test(message)) return 'invalid-signature';
   if (/\b(?:load code signature error|check_signature\[|validation of code signature failed|namespace CODESIGNING)\b/i.test(message)) return 'signature-error';
   if (/\b(?:signature validation succeeded|signature is valid|validation successful)\b/i.test(message)) return 'valid';
   return 'unknown';
+}
+
+function policyTarget(message) {
+  // In a process assessment the paths after the arrow identify the parent
+  // and responsible process. Only read the target on the left of the arrow.
+  const path = /\bGK process assessment:\s*(.*?)\s+(?:<--|>--)/i.exec(message)?.[1] ??
+    /\bGatekeeper assessment rooted at:\s*(.*?)\s*$/i.exec(message)?.[1] ??
+    /\bPST:\s*\(path:\s*([^\r\n)]+)\)/i.exec(message)?.[1];
+  if (path) {
+    const candidate = path.trim();
+    const name = signingExecutables.find(name => candidate.endsWith(`/${name}.app`) || candidate.endsWith(`/Contents/MacOS/${name}`));
+    if (name) return name;
+  }
+  const bundleId = /\(bundle_id:\s*(com\.google\.chrome(?:\.for\.testing)?)\)/i.exec(message)?.[1]?.toLowerCase();
+  if (bundleId === 'com.google.chrome.for.testing') return 'Google Chrome for Testing';
+  if (bundleId === 'com.google.chrome') return 'Google Chrome';
+  return null;
+}
+
+function policyRecord(message) {
+  const target = targetPid(message) ?? pid(/\b(?:Found provenance data on process:\s*TA\([^\r\n)]*\),\s*|Process was already in provenance sandbox, skipping:\s*)(\d+)\b/i.exec(message)?.[1]);
+  const evaluation = /\bGK eval - was allowed:\s*([01]),\s*show prompt:\s*([01])/i.exec(message);
+  const kernelResult = /\bAppleSystemPolicy evaluation result:\s*(\d{1,9}),\s*(allowed|denied)\b/i.exec(message);
+  const scanResult = /\bGK evaluateScanResult:\s*(\d{1,9})\b/i.exec(message);
+  let stage = 'unknown';
+  let decision = 'unknown';
+  if (evaluation) {
+    stage = 'evaluation';
+    decision = evaluation[2] === '1' ? 'prompt' : evaluation[1] === '1' ? 'allowed' : 'denied';
+  } else if (kernelResult || scanResult) {
+    stage = 'evaluation';
+    if (kernelResult) decision = kernelResult[2].toLowerCase();
+  } else if (/\b(?:GK process assessment|Gatekeeper assessment rooted at)\b/i.test(message)) stage = 'assessment-start';
+  else if (/\b(?:queueing up scan|starting work for scan|GK performScan)\b/i.test(message)) stage = 'scan-start';
+  else if (/\b(?:GK scan complete|scan finished, waking up any waiters)\b/i.test(message)) stage = 'scan-complete';
+  else if (/\b(?:looking up ticket|cloudkit record fetch)\b/i.test(message)) stage = 'ticket-lookup';
+  else if (/\b(?:ticket not available|completing lookup)\b/i.test(message)) stage = 'ticket-result';
+  else if (/\b(?:App gets first launch prompt|showing Gatekeeper prompt)\b/i.test(message)) {
+    stage = 'evaluation';
+    decision = 'prompt';
+  } else if (/\bTerminating process due to Gatekeeper\b/i.test(message)) {
+    stage = 'evaluation';
+    decision = 'terminated';
+  } else if (target !== null && /\bprovenance\b/i.test(message)) stage = 'provenance';
+  const targetExecutable = policyTarget(message);
+  if (stage === 'unknown' && target === null && targetExecutable === null) return null;
+  return { targetPid: target, targetExecutable, stage, decision, resultCode: pid(kernelResult?.[1] ?? scanResult?.[1]) };
 }
 
 function signingErrorCode(message) {
@@ -123,6 +171,10 @@ function osRecord(entry) {
   if (kind === null) return null;
   if (kind === 'AMFI') return JSON.stringify({ timestamp, process: name, kind, targetPid: signingTargetPid(message),
     targetExecutable: signingExecutable(message), decision: signingDecision(message), errorCode: signingErrorCode(message) });
+  if (kind === 'policy') {
+    const policy = policyRecord(message);
+    return policy ? JSON.stringify({ timestamp, process: name, kind, ...policy }) : null;
+  }
   return JSON.stringify({ timestamp, process: name, kind, targetPid: targetPid(message) });
 }
 
