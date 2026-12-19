@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- Codex mail recognises its idle input box between full-width rules at 80 and 112 columns, including a clipped welcome footer and low or medium reasoning effort. Busy turns, prompts and drafts still hold mail. (Fixes #524)
+- Codex mail recognises its idle input box between full-width rules at 80 and 112 columns, including a clipped welcome footer and low or medium reasoning effort. After a turn, it requires a visible completion trailer and complete model footer. Busy turns, prompts, drafts and uncertain screens hold mail. (Fixes #524)
 - Hiding reasoning in an idle Hermes session keeps the input box, wrapped draft and clipped status bar visible. (Fixes #514)
 - A Grok permission prompt keeps one episode, and one parent notice, while the activity row above it changes its timer, spinner or token count. A different command still starts a new episode. (Fixes #515)
 - Claude Code's idle input box can hold a multiline draft after a prose question without reporting a waiting prompt or repeatedly notifying its parent. (Fixes #511, #224)

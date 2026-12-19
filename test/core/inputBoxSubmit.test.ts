@@ -104,8 +104,10 @@ async function terminal(agent: string, cols: number, initial: string, rows = 24,
 }
 
 it.each([80, 120])('sends one Enter in the ruled Codex box at %i columns', async cols => {
-  const f = await terminal('codex', cols, codex(cols, ['']));
-  f.clock(() => f.paint(codex(cols, wrapped[cols]!)));
+  const mailFooter = (frame: string) => frame.replace('  GPT-6.2-Sol default · D:\\scratch',
+    '  GPT-6.2-Sol default · Context 99% left · weekly 76% left');
+  const f = await terminal('codex', cols, mailFooter(codex(cols, [''])));
+  f.clock(() => f.paint(mailFooter(codex(cols, wrapped[cols]!))));
   const result = await f.session.writeWithResult(line, { submitMode: 'on' });
   expect(f.writes).toEqual([line, '\r']);
   expect(result.submitRetried).toBe(false);
