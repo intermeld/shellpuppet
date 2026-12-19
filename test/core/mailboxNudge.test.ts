@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
-import type { NudgeMessage } from '../../src/core/mailbox.js';
+import type { MessageState, NudgeMessage } from '../../src/core/mailbox.js';
 
 function pair(): Mailbox {
   const box = new Mailbox({ enabled: true, policy: () => true, now: () => 0 });
@@ -138,5 +138,22 @@ describe('nudge batch watch', () => {
     box.withdrawNotices('child-ended', { child: 'child' });
     expect(finished()).toBe(true);
     expect(left()).toBe(true);
+  });
+
+  it('keeps a mixed batch held when a sibling has an unexpected state', () => {
+    const box = pair();
+    box.register({ kind: 'session', id: 'child', name: 'child' });
+    const mail = box.send('s1', 'helper', 'hello').id;
+    const notice = box.send('child', 'helper', 'private', undefined, {
+      recipient: 's2', notice: { episode: 1, parentRevision: 1, kind: 'permission', phase: 'first' },
+    }).id;
+    const left = box.nudgeBatchLeftWithoutRead([mail, notice]);
+    box.withdrawNotices('child-ended', { child: 'child' });
+
+    const stored = (box as unknown as { messages: Array<{ id: string; state: MessageState }> }).messages;
+    const sibling = stored.find(message => message.id === mail);
+    expect(sibling).toBeDefined();
+    sibling!.state = 'deferred' as MessageState;
+    expect(left()).toBe(false);
   });
 });

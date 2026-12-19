@@ -1093,7 +1093,8 @@ export class Mailbox extends EventEmitter {
   private watchNudgeBatch(ids: readonly string[]) {
     const listed = this.messages.filter(m => ids.includes(m.id));
     const finished = (message: StoredMessage) => !unread(message.state);
-    const leftWithoutRead = (message: StoredMessage) => finished(message) && message.state !== 'read';
+    const leftWithoutRead = (message: StoredMessage) =>
+      message.state === 'withdrawn' || message.state === 'not-delivered';
     return {
       finished: (scope: 'any' | 'all' = 'all') =>
         scope === 'any' ? listed.some(finished) : listed.length > 0 && listed.every(finished),
