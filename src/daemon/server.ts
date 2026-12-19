@@ -3854,11 +3854,18 @@ export class Daemon {
       }
       const controller = new AbortController();
       const onClose = (): void => controller.abort();
+      const onRequestClose = (): void => {
+        if (req.aborted || req.socket?.destroyed || res.destroyed) onClose();
+      };
+      req.on?.('aborted', onClose);
+      req.on?.('close', onRequestClose);
       res.on('close', onClose);
+      if (req.aborted || res.destroyed) onClose();
       try {
         await this.mailbox.waitForMessage(caller, {
           ...(url.searchParams.has('from') ? { from: url.searchParams.get('from')! } : {}),
           timeoutMs: Math.min(requested, MAX_WAIT_TIMEOUT_MS), signal: controller.signal,
+          isClosed: () => req.aborted || res.destroyed,
           refreshClaim: caller === claimId && req.headers['x-shellpuppet-inside-session'] !== '1',
         }, entry => {
           if (entry && this.callerContext.getStore() === caller) {
@@ -3870,7 +3877,11 @@ export class Daemon {
         });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
-      } finally { res.off('close', onClose); }
+      } finally {
+        req.off?.('aborted', onClose);
+        req.off?.('close', onRequestClose);
+        res.off('close', onClose);
+      }
       return;
     }
     if (req.method === 'GET' && route === 'log') {
