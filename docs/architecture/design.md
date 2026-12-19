@@ -659,6 +659,15 @@ message whom, and a clock.
   the session with the `nudge-held` reason `unconfirmed-own-line`. The five-minute
   held-mail notice clock starts at this expiry. A matching late read releases
   the hold immediately, including a non-marking read.
+  When every message in that submitted batch has left the inbox without an
+  inbox read, and the input box shows no ShellPuppet line, the attempt ends
+  without the hold, and later mail uses the ordinary delivery checks. A read
+  of any selected message keeps the ordinary confirmation, including when
+  another message in the batch was withdrawn. During the confirmation window
+  that read delivers the batch; a read after the window releases it as an
+  inbox read. The hold remains while any selected message is still waiting
+  for an inbox read, and while the box may still contain the line: an exact
+  or partial line, a draft, or an unknown composer. No key is sent to clear it.
   Only the returned IDs are settled. Otherwise the first delivery scan after
   ten minutes records `nudge-released` and retires the submitted IDs from
   automatic nudge selection. Either release removes the session from any unread

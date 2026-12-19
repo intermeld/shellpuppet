@@ -401,6 +401,120 @@ it('leaves a submitted idle notice alone after it and two replacements are withd
   expect(s.state(later)).toBe('waiting');
 });
 
+function paintSubmitted(s: ReturnType<typeof station>, afterEnter: (body: string) => string) {
+  s.observed.write = data => {
+    if (data === '\r') s.paint(false, afterEnter(s.writes[0] ?? ''));
+    else s.paint(false, data);
+  };
+}
+
+it('types the next mail when a submitted idle notice is withdrawn and the input box is empty', async () => {
+  const s = station();
+  await s.settle(false);
+  const first = s.notice('alpha');
+  paintSubmitted(s, () => '');
+  await s.tick();
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+  expect(s.audits).toContainEqual({ action: 'nudge-pending', meta: {
+    messageIds: [first], count: 1, reason: 'pending-confirmation',
+  } });
+  expect(s.state(first)).toBe('waiting');
+
+  s.mailbox.end('alpha');
+  const later = s.send();
+  s.accepts(false);
+  await s.tick();
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-pending-stale')?.meta).toMatchObject({
+    messageIds: [first], reason: 'notice-no-longer-waiting',
+  });
+  expect(s.audits.find(a => a.action === 'nudge-expired' &&
+    (a.meta as { reason?: string }).reason === UNCONFIRMED_OWN_LINE)).toBeUndefined();
+  expect(s.session.pendingMailReason).not.toBe(UNCONFIRMED_OWN_LINE);
+  expect(s.writes.some(line => line.includes('\x15'))).toBe(false);
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r', expect.stringContaining(later), '\r']);
+  expect(s.state(later)).toBe('nudged');
+  expect(s.state(first)).toBe('withdrawn');
+});
+
+it('types the next mail after the confirmation deadline when a withdrawn idle notice left an empty box', async () => {
+  const s = station({ nudgeIntervalMs: 180_000 });
+  await s.settle(false);
+  const first = s.notice('alpha');
+  paintSubmitted(s, () => '');
+  await s.tick();
+  s.mailbox.end('alpha');
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  expect(s.session.pendingMailReason).not.toBe(UNCONFIRMED_OWN_LINE);
+  expect(s.audits.find(a => a.action === 'nudge-expired' &&
+    (a.meta as { reason?: string }).reason === UNCONFIRMED_OWN_LINE)).toBeUndefined();
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+
+  await vi.advanceTimersByTimeAsync(150_000);
+  s.accepts(false);
+  await s.tick();
+  await s.tick();
+  expect(s.writes).toEqual([expect.stringContaining(first), '\r', expect.stringContaining(later), '\r']);
+  expect(s.state(later)).toBe('nudged');
+  expect(s.writes.some(line => line.includes('\x15'))).toBe(false);
+});
+
+it.each(['exact', 'partial'] as const)(
+  'keeps the unconfirmed hold when a withdrawn idle notice leaves the %s line in the box', async shape => {
+    const s = station({ nudgeIntervalMs: 1_000 });
+    await s.settle(false);
+    const first = s.notice('alpha');
+    paintSubmitted(s, body => shape === 'partial' ? body.slice(0, 40) : body);
+    await s.tick();
+    expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+    s.mailbox.end('alpha');
+    const later = s.send();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await s.tick();
+    await s.tick();
+    expect(s.audits).toContainEqual({ action: 'nudge-expired', meta: {
+      messageIds: [first], count: 1, reason: UNCONFIRMED_OWN_LINE,
+    } });
+    expect(s.session.pendingMailReason).toBe(UNCONFIRMED_OWN_LINE);
+    expect(s.writes).toEqual([expect.stringContaining(first), '\r']);
+    expect(s.writes.some(line => line.includes('\x15'))).toBe(false);
+    expect(s.state(later)).toBe('waiting');
+    expect(s.state(first)).toBe('withdrawn');
+  });
+
+it('still needs an inbox read when a withdrawn notice shares its batch with waiting mail', async () => {
+  const s = station({ nudgeIntervalMs: 1_000 });
+  await s.settle(false);
+  const mail = s.send();
+  const notice = s.notice('alpha');
+  paintSubmitted(s, () => '');
+  await s.tick();
+  expect(s.writes[0]).toContain(mail);
+  expect(s.writes[0]).toContain(notice);
+  expect(s.writes).toEqual([expect.any(String), '\r']);
+  expect([mail, notice].map(s.state)).toEqual(['waiting', 'waiting']);
+
+  s.mailbox.end('alpha');
+  const later = s.send();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await s.tick();
+  expect(s.audits).toContainEqual({ action: 'nudge-expired', meta: {
+    messageIds: [mail, notice], count: 2, reason: UNCONFIRMED_OWN_LINE,
+  } });
+  expect(s.session.pendingMailReason).toBe(UNCONFIRMED_OWN_LINE);
+  expect(s.writes).toEqual([expect.any(String), '\r']);
+  expect(s.state(mail)).toBe('waiting');
+  expect(s.state(later)).toBe('waiting');
+
+  s.peekInbox();
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-released')?.meta).toMatchObject({ reason: 'inbox-read' });
+  expect(s.state(mail)).toBe('nudged');
+  expect(s.state(notice)).toBe('withdrawn');
+});
+
 it.each([false, true])('clears a withdrawn notice after stale cleanup times out, invisible %s', async invisible => {
   const s = station({ nudgeIntervalMs: 1_000 });
   await s.settle(false);

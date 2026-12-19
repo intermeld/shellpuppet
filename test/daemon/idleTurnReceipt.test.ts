@@ -187,6 +187,77 @@ it.each([true, false])('uses the painted editor when a read beats the next scan,
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
+function expiredReason(audits: { action: string; meta: unknown }[], reason: string) {
+  return audits.find(entry => entry.action === 'nudge-expired' &&
+    (entry.meta as { reason?: string }).reason === reason);
+}
+
+it('confirms a batch read during the confirmation window when the box is empty', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([]) : frame([], data));
+  await f.scan();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await vi.advanceTimersByTimeAsync(5_000);
+  const read = f.mail.mailbox.inbox(f.session.id);
+  expect(read.map(entry => entry.id)).toEqual([f.id]);
+  // The messages are already read. A delivery scan can see that before the receipt is noted.
+  await f.scan();
+  f.session.noteInboxRead(read.map(entry => entry.id));
+  await f.scan();
+  expect(expiredReason(f.mail.audits, 'stale-line-gone')).toBeUndefined();
+  expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
+  expect(f.waiting()).toEqual([]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('releases an empty-box read at the end of the confirmation window as inbox-read', async () => {
+  const f = await station();
+  f.observed.write = data => f.bytes(data === '\r' ? frame([]) : frame([], data));
+  await f.scan();
+  await vi.advanceTimersByTimeAsync(31_000);
+  const read = f.mail.mailbox.inbox(f.session.id);
+  f.session.noteInboxRead(read.map(entry => entry.id));
+  expect(f.session.hasPendingMailOperation).toBe(false);
+  await f.scan();
+  expect(f.mail.audits).toContainEqual({ action: 'nudge-released',
+    meta: { messageIds: [f.id], count: 1, reason: 'inbox-read' } });
+  expect(expiredReason(f.mail.audits, 'stale-line-gone')).toBeUndefined();
+  expect(f.mail.deliveryOutcomes).toEqual([]);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('releases a mixed read and withdrawn batch as an inbox read', async () => {
+  const f = await station(240);
+  f.mail.mailbox.register({ kind: 'session', id: 'alpha', name: 'alpha' });
+  const notice = f.mail.mailbox.send('alpha', 'recipient', 'private body', undefined, {
+    recipient: f.session.id, notice: { episode: 1, parentRevision: 1, kind: 'permission', phase: 'first' },
+  }).id;
+  f.observed.write = data => f.bytes(data === '\r' ? f.frame([]) : f.frame([], data));
+  await f.scan();
+  expect(f.writes[0]).toContain(f.id);
+  expect(f.writes[0]).toContain(notice);
+  expect(f.writes).toEqual([expect.any(String), '\r']);
+  f.mail.mailbox.end('alpha');
+  await vi.advanceTimersByTimeAsync(31_000);
+  const read = f.mail.mailbox.inbox(f.session.id);
+  expect(read.map(entry => entry.id)).toEqual([f.id]);
+  f.session.noteInboxRead(read.map(entry => entry.id));
+  await f.scan();
+  // One read is enough to keep the ordinary confirmation. The withdrawn sibling does not make this a no-hold withdrawal.
+  expect(f.mail.audits).toContainEqual({ action: 'nudge-released',
+    meta: { messageIds: [f.id, notice], count: 2, reason: 'inbox-read' } });
+  expect(expiredReason(f.mail.audits, 'stale-line-gone')).toBeUndefined();
+  expect(f.writes.some(line => line.includes('\x15'))).toBe(false);
+  const later = f.mail.send();
+  f.observed.write = data => {
+    if (data === '\r') f.mail.peekInbox();
+    else f.bytes(f.frame([], data));
+  };
+  await f.scan();
+  expect(f.writes.some(line => line.includes(later))).toBe(true);
+  expect(f.mail.mailbox.log().find(entry => entry.id === later)?.state).toBe('nudged');
+});
+
 it('applies the hard limit even when a read beats the next delivery scan', async () => {
   const f = await station();
   f.observed.write = data => f.bytes(data === '\r' ? frame([], '', true) : frame([], data));

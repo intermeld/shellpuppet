@@ -3509,6 +3509,7 @@ export class Daemon {
     const batch = confirmOnly ? null : {
       ...selected,
       finished: this.mailbox.nudgeBatchFinished(selected.ids),
+      leftWithoutRead: this.mailbox.nudgeBatchLeftWithoutRead(selected.ids),
       report: (action: string, queued: boolean, reason?: string) => {
         if (action === 'nudge-typed') {
           this.mailbox.assignNudge(selected.ids, 'typed');
