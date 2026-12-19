@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On Windows, a daemon stops and a new one starts normally when something briefly holds the empty daemon ownership folder open.
 - A message read by a session wait is consumed once and cannot trigger a later channel or typed nudge. (Fixes #516)
 - Codex mail recognises its idle input box between full-width rules at 80 and 112 columns, including a clipped welcome footer and low or medium reasoning effort. After a turn, it requires a visible completion trailer and complete model footer. Busy turns, prompts, drafts and uncertain screens hold mail. (Fixes #524)
 - Hiding reasoning in an idle Hermes session keeps the input box, wrapped draft and clipped status bar visible. (Fixes #514)
