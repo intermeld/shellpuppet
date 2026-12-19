@@ -34,13 +34,15 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const isWindows = process.platform === 'win32';
 const given = process.argv[2];
 
-// README.md lists the terminal tools. “Session messages” in docs/reference/mcp.md
-// lists the messaging tools, which stay discoverable even with messaging off.
+// README.md lists the terminal and dashboard layout tools. “Session messages”
+// in docs/reference/mcp.md lists the messaging tools, which stay discoverable
+// even with messaging off.
 const expectedTools = [
   'terminal_start', 'terminal_snapshot', 'terminal_type', 'terminal_key',
   'terminal_wait', 'terminal_find', 'terminal_result', 'terminal_list',
   'terminal_resize', 'terminal_screenshot', 'terminal_viewer_url', 'terminal_kill',
   'terminal_adopt', 'terminal_reassign',
+  'dashboard_layout', 'dashboard_change',
   'session_send', 'session_inbox', 'session_outbox', 'session_directory',
   'session_wait_message', 'session_claim', 'session_release',
 ];
