@@ -44,7 +44,7 @@ const ids = (evaluate: Page['evaluate']): Promise<unknown> =>
   evaluate(`[...document.querySelectorAll('#panes .pane')].map(p => p.dataset.session)`);
 
 async function exercise(count: number, action: (primary: Primary, openChild: (useButton?: boolean, tabForFocus?: boolean) => Promise<Child>,
-  start: () => Promise<string>, daemon: TestDaemon) => Promise<unknown>, open: LaunchOpen = 'grid'): Promise<unknown> {
+  start: () => Promise<string>, daemon: TestDaemon, setPhase: (phase: string) => void) => Promise<unknown>, open: LaunchOpen = 'grid'): Promise<unknown> {
   const started = Date.now();
   let phase = 'daemon start';
   let primaryFacts: WindowFacts | null = null;
@@ -130,7 +130,7 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
           return connectedChild(target.targetId, sessionId, windowCount);
         };
         phase = 'action';
-        return action(primary, openChild, start, daemon);
+        return action(primary, openChild, start, daemon, value => { phase = value; });
       },
     });
     return result.probe;
@@ -404,55 +404,92 @@ it('retains the last real focus of a survivor across its background reconnect', 
 
 it.for(['offline', 'online'])('elects the survivor whose focus came last, %s', { timeout: 240_000 }, async (last, context) => {
   if (!browser) { context.skip(); return; }
-  await exercise(0, async (primary, openChild, start, { daemon }) => {
+  await exercise(0, async (primary, openChild, start, { daemon }, setPhase) => {
+    // These are deliberately tabs: only the foreground tab should have focus.
     const b = await openChild(false, true), c = await openChild(false, true);
     const [aReg, oldB, cReg] = daemon['dashboardWindows']();
-    const focus = async (page: Page, pair: string) => {
-      const current = () => daemon['dashboardWindows']().find(w => w.pair === pair)!.focused;
-      const before = current();
+    const pages = [primary, b, c];
+    const bringToForeground = async (page: Page) => {
       await page.send('Page.bringToFront');
-      await eventually(() => current() > before);
+      await eventually(async () => {
+        const states = await Promise.all(pages.map(p => p.evaluate(p === page
+          ? 'document.hasFocus() && !document.hidden' : '!document.hasFocus() && document.hidden')));
+        return states.every(value => value === true);
+      },
+      15_000, 50, 'the foreground tab to gain focus and the other two to become hidden and lose focus');
     };
-    await primary.send('Page.bringToFront');
+    const waitForClocksAfter = async (page: Page, timestamp: number) => {
+      // Focus times come from different documents and are capped by the daemon's clock.
+      await eventually(async () => performance.timeOrigin + performance.now() > timestamp &&
+        Number(await page.evaluate('performance.timeOrigin + performance.now()')) > timestamp,
+      15_000, 50, 'both clocks to have passed the previous focus timestamp');
+    };
+    const latestReportedFocus = () => Math.max(...daemon['dashboardWindows']().map(w => w.focused));
+    const focus = async (page: Page, pair: string) => {
+      const before = latestReportedFocus();
+      await waitForClocksAfter(page, before);
+      await bringToForeground(page);
+      await eventually(() => (daemon['dashboardWindows']().find(w => w.pair === pair)?.focused ?? 0) > before,
+        15_000, 50, 'daemon acknowledged real tab focus after the previous focus');
+    };
+    setPhase('bring primary tab forward after opening B and C');
+    await bringToForeground(primary);
+    setPhase('initial focus of B');
     await focus(b, oldB!.pair);
+    setPhase('initial focus of C');
     await focus(c, cReg!.pair);
+    setPhase('initial focus of primary');
     await focus(primary, aReg!.pair);
     // Hold the retry until the foreground transitions are complete.
+    setPhase('hold B reconnect');
     await b.evaluate(`(() => {
-      const schedule = window.setTimeout;
-      window.setTimeout = (callback, delay, ...args) => {
-        if (delay !== 2000) return schedule(callback, delay, ...args);
-        window.setTimeout = schedule;
-        window.resumeFeed = callback;
+      const socket = ${feedEntry}.socket;
+      const close = socket.onclose;
+      socket.onclose = event => {
+        const schedule = window.setTimeout;
+        window.setTimeout = (callback, delay, ...args) => {
+          if (delay !== 2000) return schedule(callback, delay, ...args);
+          window.resumeFeed = callback;
+        };
+        try { close.call(socket, event); } finally { window.setTimeout = schedule; }
       };
     })()`);
     oldB!.socket.close();
-    await eventually(async () => await b.evaluate("typeof window.resumeFeed === 'function'") === true);
+    await eventually(async () => !daemon['dashboardWindows']().some(w => w.pair === oldB!.pair) &&
+      await b.evaluate("typeof window.resumeFeed === 'function' && document.getElementById('connection').textContent === 'Reconnecting'") === true);
     // B has no socket while it is offline. Observe the same trusted event its
-    // document will report when it registers again.
+    // document will report when it registers again. Keep the latest event, as
+    // the page does, until it has actually lost focus again.
+    setPhase('focus offline B');
     await b.evaluate(`window.addEventListener('focus', event => {
       if (event.isTrusted) window.offlineFocusAt = performance.timeOrigin + event.timeStamp;
-    }, { once: true })`);
-    await b.send('Page.bringToFront');
-    const offlineFocus = await until(async () => await b.evaluate('window.offlineFocusAt ?? null') as number | null);
-    // The daemon caps a future timestamp at receipt. Give the two events a
-    // definite order in the clocks used to report and accept them.
-    await eventually(async () => performance.timeOrigin + performance.now() > offlineFocus &&
-      (last === 'offline' || Number(await c.evaluate('performance.timeOrigin + performance.now()')) > offlineFocus),
-      15_000, 50, 'the offline focus timestamp to precede the next transition');
+    })`);
     const cFocus = () => daemon['dashboardWindows']().find(w => w.pair === cReg!.pair)?.focused;
+    await waitForClocksAfter(b, latestReportedFocus());
+    await bringToForeground(b);
+    const readOfflineFocus = () => until(async () => await b.evaluate('window.offlineFocusAt ?? null') as number | null);
+    const firstOfflineFocus = await readOfflineFocus();
     if (last === 'online') {
-      await c.send('Page.bringToFront');
-      await expect.poll(cFocus, { timeout: 15_000 }).toBeGreaterThan(offlineFocus);
+      setPhase('focus connected C after offline B');
+      await waitForClocksAfter(c, firstOfflineFocus);
+      await focus(c, cReg!.pair);
+      await expect.poll(cFocus, { timeout: 15_000 }).toBeGreaterThan(firstOfflineFocus);
     }
+    setPhase('return focus to primary before reconnect');
     await focus(primary, aReg!.pair);
-    expect(await b.evaluate('document.hasFocus()')).toBe(false);
+    const lastOfflineFocus = await readOfflineFocus();
+    // Ensure the receipt-time cap cannot change the timestamp under test.
+    await waitForClocksAfter(b, lastOfflineFocus);
+    setPhase('register B with its last offline focus');
     await b.evaluate('window.resumeFeed()');
     const registeredB = await until(() => daemon['dashboardWindows']().find(w =>
       w.socket.protocol === oldB!.socket.protocol && w.pair !== oldB!.pair) ?? null);
-    expect(registeredB.focused, 'B registered its offline focus').toBe(offlineFocus);
-    if (last === 'offline') expect(cFocus()).toBeLessThan(offlineFocus);
+    setPhase(`check focus order (B event ${lastOfflineFocus}, B registered ${registeredB.focused}, C ${cFocus()})`);
+    expect(registeredB.focused, 'B registered its offline focus').toBe(lastOfflineFocus);
+    if (last === 'offline') expect(cFocus()).toBeLessThan(lastOfflineFocus);
+    else expect(cFocus()).toBeGreaterThan(lastOfflineFocus);
     const winnerPair = last === 'offline' ? registeredB.pair : cReg!.pair;
+    setPhase('primary disconnect and survivor election');
     aReg!.socket.close();
     await eventually(() => daemon['dashboardDesignated'] === winnerPair, 15_000, 50,
       'the daemon to designate the last focused survivor', () => daemon['dashboardDesignated']);
@@ -460,6 +497,9 @@ it.for(['offline', 'online'])('elects the survivor whose focus came last, %s', {
     await eventually(async () => await winner.evaluate("document.getElementById('designated-window').getAttribute('aria-pressed')") === 'true',
       5000, 50, 'last focused survivor received designation');
     const id = await start();
+    setPhase('render new pane in the elected survivor');
+    expect(daemon['dashboardAssignments'].get(winnerPair)).toContain(id);
+    await bringToForeground(winner);
     await eventually(async () => (await ids(winner.evaluate) as string[]).includes(id));
   });
 });

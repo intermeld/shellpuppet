@@ -27,7 +27,7 @@ interface Fixture {
   authorise: () => Promise<void>;
   openDocument: () => Promise<void>;
   socket: (route: string) => WebSocket;
-  connect: (id: string, instance: string, continuity?: boolean) => Promise<Peer>;
+  connect: (id: string, instance: string, continuity?: boolean, focusedAt?: number) => Promise<Peer>;
   closedLaunch: (source: string) => Promise<Response>;
   sessionId: string;
 }
@@ -69,7 +69,7 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
       sockets.push(ws);
       return ws;
     };
-    const connect = async (id: string, instance: string, continuity = false) => {
+    const connect = async (id: string, instance: string, continuity = false, focusedAt?: number) => {
       const ws = socket('/dashboard/events');
       const states: State[] = [];
       ws.on('message', (raw) => {
@@ -78,7 +78,7 @@ async function withDashboard(check: (fixture: Fixture) => Promise<void>) {
         if (frame.type === 'window-state') states.push(frame);
       });
       await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-      ws.send(JSON.stringify({ type: 'window-register', id, instance, continuity }));
+      ws.send(JSON.stringify({ type: 'window-register', id, instance, continuity, focusedAt }));
       await eventually(() => states.length > 0, 10_000);
       return { ws, states, pair: pair(id, instance) };
     };
@@ -263,6 +263,35 @@ it('prefers the focused survivor to a later background registration', () =>
     await eventually(() => focused.states.at(-1)?.windows.includes(designated.pair) === false);
     expect(focused.states.at(-1)?.designated).toBe(focused.pair);
   }), 120_000);
+
+it.for(['offline', 'online'])('elects the last focused survivor when its focus was %s', { timeout: 120_000 }, (last) =>
+  withDashboard(async ({ connect, openDocument, sessionId }) => {
+    // All reported times are in the past, so the receipt-time cap cannot reorder them.
+    const base = Date.now() - 1000;
+    const primary = await connect('primary-window', 'i-primary', true, base + 50);
+    await openDocument();
+    const online = await connect('online-window', 'i-online', true, base + 20);
+    await openDocument();
+    const offline = await connect('offline-window', 'i-offline', true, base + 10);
+    await eventually(() => online.states.at(-1)?.windows.includes(offline.pair) === true);
+    offline.ws.close();
+    await eventually(() => online.states.at(-1)?.windows.includes(offline.pair) === false);
+    if (last === 'online') {
+      const before = online.states.length;
+      online.ws.send(JSON.stringify({ type: 'window-focus', focusedAt: base + 40 }));
+      await eventually(() => online.states.length > before);
+    }
+    // Reuse B's document proof but give its new feed a fresh registration.
+    const reconnected = await connect('offline-window', 'i-reconnected', true, base + 30);
+    expect(reconnected.states.at(-1)?.designated).toBe(primary.pair);
+    primary.ws.close();
+    const winner = last === 'offline' ? reconnected : online;
+    const other = last === 'offline' ? online : reconnected;
+    await eventually(() => winner.states.at(-1)?.windows.length === 2 &&
+      winner.states.at(-1)?.windows.includes(reconnected.pair) === true);
+    expect(winner.states.at(-1)).toMatchObject({ designated: winner.pair,
+      assignments: { [winner.pair]: [sessionId], [other.pair]: [] } });
+  }));
 
 it('acknowledges an append when the requested anchor is absent', () =>
   withDashboard(async ({ connect, sessionId }) => {
