@@ -7,6 +7,12 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.22] - 2026-12-19
+
+Release 0.5.22.
+
+Agents, scripts and people can read and change the dashboard layout, and `daemon restart --reopen-dashboards` reopens the saved windows and returns relaunched sessions to their former places. A message read by a session wait is delivered once, an idle nudge whose notice was withdrawn no longer holds later mail, and Grok mail and submit work with its newer footer. Claude Code drafts after a prose question, Hermes with hidden reasoning and Grok permission prompts with a ticking activity row are handled correctly, and on Windows a daemon starts normally when its ownership folder is briefly held open.
+
 ### Added
 
 - Agents and scripts can read and change dashboard windows, session order and the new-sessions window using MCP, the CLI or the daemon API. Clean shutdown records the layout, and `daemon restart --reopen-dashboards` reopens the saved dashboards and places relaunched sessions in their former order. Display and position are recorded where available. (#509)
