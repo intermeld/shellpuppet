@@ -14,6 +14,7 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - A message read by a session wait is consumed once and cannot trigger a later channel or typed nudge. (Fixes #516)
+- Grok mail and direct submit recognise an idle framed input box when the status row is blank and shortcut hints share the footer with the release channel. Running turns, prompts and drafts still hold. (Fixes #523)
 - Hiding reasoning in an idle Hermes session keeps the input box, wrapped draft and clipped status bar visible. (Fixes #514)
 - A Grok permission prompt keeps one episode, and one parent notice, while the activity row above it changes its timer, spinner or token count. A different command still starts a new episode. (Fixes #515)
 - Claude Code's idle input box can hold a multiline draft after a prose question without reporting a waiting prompt or repeatedly notifying its parent. (Fixes #511, #224)
