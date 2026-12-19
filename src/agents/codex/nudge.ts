@@ -1,6 +1,7 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, readingReadiness, turnIsBusy } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
+import { boxVisible, emptyBox, matchBox } from './box.js';
 import { matchesDraft } from './draft.js';
 import { reading } from './reading.js';
 
@@ -11,7 +12,7 @@ const PLACEHOLDER = 'Ask Codex to do anything';
  * Codex draws its model and context below the composer, sometimes followed
  * by a shortcuts hint. The 80-column captures show only the model line.
  */
-const MODEL_STATUS = /^ {2}GPT-\S+ x?high(?: fast)?\s+·\s+Context \d+% left\s+·\s+weekly \d+% left\b/u;
+const MODEL_STATUS = /^ {2}GPT-\S+ (?:default|minimal|low|medium|x?high)(?: fast)?\s+·\s+Context \d+% left\s+·\s+weekly \d+% left\b/u;
 const SHORTCUTS = /^\s*(?:← for agents\s+·\s+)?\? for shortcuts\s*$/u;
 const BUSY_SHORTCUTS = /^ {2}(?:← for agents · )?\? for shortcuts(?: +⚠ \d+ warnings? · f2 to view)?$/u;
 const TAB_HINT = '  tab to queue message';
@@ -30,6 +31,7 @@ export function composerBlock(rows: readonly string[]): string {
  * stays in place and typing reveals which submit key the turn will take. */
 export function idlePane(view: NudgeView, mailbox?: boolean): string | undefined {
   if (!mailbox || view.whenBusy === 'skip' || view.cursor?.x !== 2) return undefined;
+  if (emptyBox(view, PLACEHOLDER)) return composerBlock(view.rows);
   const at = view.cursor.y;
   const row = view.styled?.[at];
   const below = view.rows.slice(at + 3).filter(text => text.trim() !== '');
@@ -128,6 +130,14 @@ export function stagedDraft(view: NudgeView, line: string): 'idle' | 'queue' | '
 export function readiness(view: NudgeView): NudgeReadiness {
   const at = lastMatchingRow(view.rows, /^› /u);
   if (at < 0) return 'unknown';
+  if (!view.queueDraft && boxVisible(view) && !turnIsBusy(view.styled!, reading, at)) {
+    if (view.expectedDraft !== undefined) {
+      const exact = matchBox(view, view.expectedDraft, null);
+      if (exact !== undefined) return exact ? 'ready' : 'draft';
+    } else if (emptyBox(view, PLACEHOLDER)) {
+      return 'ready';
+    }
+  }
   const status = view.rows.findIndex((row, i) => i > at && MODEL_STATUS.test(row));
   const hints = view.rows.slice(status + 1).filter(row => row.trim() !== '');
   const busyFooter = status > at && hints.length <= 1 &&

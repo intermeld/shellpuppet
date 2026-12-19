@@ -34,6 +34,24 @@ export function boxVisible(view: NudgeView): boolean {
   return box(view)?.focused === true;
 }
 
+/** The focused ruled editor is empty only with Codex's exact dim placeholder. */
+export function emptyBox(view: NudgeView, placeholder: string): boolean {
+  const frame = box(view);
+  const lines = view.styled;
+  if (!frame?.focused || !lines || frame.end !== frame.at + 1 ||
+    view.cursor?.y !== frame.at || view.cursor.x !== 2 || view.cursorHidden === true ||
+    view.rows.length !== lines.length || lines.some((line, i) => line.text !== view.rows[i])) return false;
+  const footer = lines.slice(frame.end + 1).filter(line => line.text.trim());
+  if (footer.length === 0 ? frame.end !== lines.length - 1 :
+    lines[frame.end + 1] !== footer[0] || !model.test(footer[0]!.text)) return false;
+  const editor = lines[frame.at]!;
+  const above = lines[frame.at - 2];
+  const ink = bodyStyles(editor);
+  return editor.text === '› ' + placeholder && ink.length > 0 && ink.every(style => style.dim) &&
+    !(above?.text.startsWith('› /') && above.spans.some(span => span.inverse)) &&
+    !turnIsBusy(lines, reading, frame.at);
+}
+
 /** Match all the rows between the two rules, including the insertion point on the last row. */
 export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | undefined {
   if (isSlashDraft(body)) return undefined;
