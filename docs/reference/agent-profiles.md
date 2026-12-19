@@ -209,14 +209,8 @@ Code mail delivery, except that a status line row that copies one of Claude
 Code's own footer rows exactly may hold mail until the session reads its inbox.
 Claude Code, Qoder CLI and Muse Code read a draft that continues on later rows
 and stop at the frame. Codex 0.174.0
-draws full-width grey rules above and below its input box. Mail recognises the
-idle box from both rules, its focused, dim placeholder and the model footer
-when visible. The footer can be below the viewport on the welcome screen.
-After a turn, mail also requires the visible dim completion trailer and the
-complete model footer. If the trailer has scrolled off, mail waits for an inbox
-read or another screen that proves completion.
-For plain text, typing with submit checks the entire box and the cursor on
-its last row.
+draws full-width grey rules above and below its input box. For plain text,
+typing with submit checks the entire box and the cursor on its last row.
 Drafts whose first non-whitespace character is `/` use the ordinary composer
 checks in both Codex layouts. A long plain-text paste can appear as
 a single coloured placeholder giving its character count. ShellPuppet waits

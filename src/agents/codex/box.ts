@@ -7,7 +7,6 @@ import { reading } from './reading.js';
 
 export const pastePlaceholder = /^› (\[Pasted Content (?<chars>\d+(?:,\d{3})*) chars\])\s*$/u;
 const model = /^ {2}GPT-\S+ (?:default|minimal|low|medium|x?high)(?: fast)? +· +\S/iu;
-const mailModel = /^ {2}GPT-\S+ (?:default|minimal|low|medium|x?high)(?: fast)? +· +Context \d+% left +· +weekly \d+% left(?: +· +Daybreak (?:on|off))?$/iu;
 const shortcuts = /^ {2}(?:← for agents · )?\? for shortcuts(?: +⚠ \d+ warnings? · f2 to view)?$/u;
 
 function rule(row: StyledLine | undefined, cols: number | undefined): boolean {
@@ -33,34 +32,6 @@ function box(view: NudgeView) {
 
 export function boxVisible(view: NudgeView): boolean {
   return box(view)?.focused === true;
-}
-
-/** Mail needs the complete footer; a clipped footer is usable only with start-up proof. */
-export function mailBox(view: NudgeView): { at: number; footer: 'model' | 'clipped' } | undefined {
-  const frame = box(view);
-  const lines = view.styled;
-  if (!frame?.focused || !lines || view.cursorHidden === true ||
-    view.rows.length !== lines.length || lines.some((line, i) => line.text !== view.rows[i])) return undefined;
-  const physical = lines.slice(frame.end + 1);
-  const footer = physical.filter(line => line.text.trim());
-  if (footer.length === 0) return frame.end === lines.length - 1 ? { at: frame.at, footer: 'clipped' } : undefined;
-  if (footer.length > 2 || physical[0] !== footer[0] || !mailModel.test(footer[0]!.text) ||
-    (footer.length === 2 && (physical[1] !== footer[1] || !shortcuts.test(footer[1]!.text)))) return undefined;
-  return { at: frame.at, footer: 'model' };
-}
-
-/** The focused ruled editor is empty only with Codex's exact dim placeholder. */
-export function emptyBox(view: NudgeView, placeholder: string): boolean {
-  const frame = mailBox(view);
-  const lines = view.styled;
-  if (!frame || !lines || view.cursor?.y !== frame.at || view.cursor.x !== 2 ||
-    !rule(lines[frame.at + 1], view.viewportCols)) return false;
-  const editor = lines[frame.at]!;
-  const above = lines[frame.at - 2];
-  const ink = bodyStyles(editor);
-  return editor.text === '› ' + placeholder && ink.length > 0 && ink.every(style => style.dim) &&
-    !(above?.text.startsWith('› /') && above.spans.some(span => span.inverse)) &&
-    !turnIsBusy(lines, reading, frame.at);
 }
 
 /** Match all the rows between the two rules, including the insertion point on the last row. */
