@@ -56,10 +56,25 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const welcomeTip = view.rows.slice(Math.max(0, at - 5), at - 1).some((row) => /^ {3}\S/u.test(row));
   const stable = /^ {10,}\[stable\]$/u;
   const welcome = status === '' && stable.test(hints) && welcomeTip;
-  // In the unified-channel layout the model or mode stays in the bottom
-  // frame. The blank status row and right-aligned channel identify its footer.
-  const unified = status === '' && stringWidth(hints) === right + 1 && /\b(?:Grok|Auto)\b/u.test(bottom) &&
-    ((welcomeTip && UNIFIED_WELCOME.test(hints)) || UNIFIED_IDLE_HINTS.test(hints) || UNIFIED_TYPED_HINTS.test(hints));
+  // The unified-channel layout has no status row. Its last visible transcript
+  // row must close the turn, or the welcome tip must have no transcript.
+  const beforeFrame = view.rows.slice(0, at - 1);
+  const lastContent = beforeFrame.filter(row => row.trim() !== '').at(-1) ?? '';
+  const completedTurn = /^ {5}Worked for \d+(?:\.\d+)?(?:ms|s|m|h)(?: \d+(?:\.\d+)?s)?$/u.test(lastContent);
+  const welcomeScreen = welcomeTip && !beforeFrame.some(row => /^ {5}\S/u.test(row));
+  const lines = view.styled ?? view.rows.map(text => ({ text, spans: [] }));
+  const busy = turnIsBusy(lines, reading, at);
+  // Grok may leave two columns after its frame. The earlier synthetic full-width
+  // frame is also valid, but a frame from a narrower viewport is not.
+  const unifiedFrame = /^ {2}┌─+┐$/u.test(top) && /^ {2}└─+ (?:Grok|Auto)\b.+ ─┘$/u.test(bottom) &&
+    (view.viewportCols === right + 1 || view.viewportCols === right + 3) &&
+    stringWidth(top) === right + 1 && stringWidth(bottom) === right + 1 &&
+    view.cursorHidden !== true && view.cursor !== undefined &&
+    view.cursor.y >= at && view.cursor.y < edge && view.cursor.x >= 6 && view.cursor.x < right;
+  const unified = status === '' && stringWidth(hints) === right + 1 && unifiedFrame &&
+    ((welcomeScreen && UNIFIED_WELCOME.test(hints)) || ((completedTurn || busy) && UNIFIED_IDLE_HINTS.test(hints)) ||
+      (view.expectedDraft !== undefined && view.expectedDraft !== '' && (completedTurn || welcomeScreen) &&
+        UNIFIED_TYPED_HINTS.test(hints)));
   // Before the first turn, typing replaces the welcome build channel with
   // send keys. The status row is still blank and padded to the full width.
   const welcomeTyped = view.expectedDraft !== undefined && status === '' && IDLE_HINTS.test(hints) &&
@@ -78,8 +93,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
     pieces.push(y === edge - 1 ? cursorTail(body, column) : body);
   }
   const occupied = pieces.length !== 1 || pieces[0] !== '';
-  const lines = view.styled ?? view.rows.map(text => ({ text, spans: [] }));
-  const busy = turnIsBusy(lines, reading, at);
   if (busy && occupied && view.whenBusy && view.expectedDraft === undefined) return 'draft';
   if (busy && (view.whenBusy === 'skip' || !(busyEmpty || busyTyped))) return 'busy';
   if (view.expectedDraft !== undefined) {

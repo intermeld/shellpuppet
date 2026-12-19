@@ -228,9 +228,10 @@ Grok's square framed input box can have a blank status row and a release
 channel at the right of its footer. After a turn, the shortcut hints share
 that footer row; at start-up the channel can appear alone or beside the build
 version. Its model or mode label sits in the bottom frame. Mail and direct
-submit use the complete frame,
-footer and empty input box to recognise this idle layout. A running turn,
-prompt or draft keeps mail waiting.
+submit require the complete frame and a cursor inside the input box. After a
+turn they also require its visible completion row; at start-up they require
+the welcome form without a turn transcript. A running turn, prompt or draft
+keeps mail waiting.
 
 | Busy composer | Submit | Visible confirmation |
 | --- | --- | --- |
