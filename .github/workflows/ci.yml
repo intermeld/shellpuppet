@@ -43,6 +43,12 @@ jobs:
       # The remaining pass is estimated at up to 15 min. Its 19-minute cap
       # leaves at least three minutes in each job for setup, diagnostics and
       # artifact upload when both test steps reach their limits.
+      - name: Trace macOS capture signals
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: bash scripts/ci-macos-capture-trace.sh start
       - name: Run isolated capture tests
         id: captures
         timeout-minutes: ${{ matrix.os == 'windows-latest' && 33 || matrix.os == 'macos-latest' && 23 || 16 }}
@@ -51,6 +57,14 @@ jobs:
           --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs
         env:
           SP_CI_CAPTURE_PASS: isolated
+          NODE_OPTIONS: ${{ runner.os == 'macOS' && format('--import="{0}/scripts/ci-capture-signal-preload.mjs"', github.workspace) || '' }}
+          SP_CI_CAPTURE_SIGNAL_LOG: ${{ runner.os == 'macOS' && format('{0}/vitest-macos-capture-node.jsonl', runner.temp) || '' }}
+      - name: Report macOS capture signals
+        if: always() && runner.os == 'macOS' && steps.captures.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci-macos-capture-trace.sh finish '${{ steps.captures.outcome }}'
       - name: Report unfinished isolated tests
         if: failure() && steps.captures.outcome == 'failure'
         shell: bash
