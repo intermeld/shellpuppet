@@ -144,14 +144,15 @@ describe('identity and shutdown', () => {
 });
 
 describe('waiting and copies', () => {
-  it('resolves absent readers immediately and wakes every matching waiter', async () => {
+  it('resolves absent readers immediately and gives each matching waiter a distinct message', async () => {
     const mailbox = box();
     expect(await mailbox.waitForMessage('absent')).toBeUndefined();
     const first = mailbox.waitForMessage('reader');
     const second = mailbox.waitForMessage('reader');
     mailbox.send('sender', 'reader', 'hello');
     expect((await first)?.id).toBe('m1');
-    expect((await second)?.id).toBe('m1');
+    mailbox.send('sender', 'reader', 'next');
+    expect((await second)?.id).toBe('m2');
   });
 
   it('checks unread messages again when a wait times out', async () => {

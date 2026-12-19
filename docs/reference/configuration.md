@@ -698,8 +698,8 @@ full history is fetched only when Messages is open.
 
 Messaging is off until you switch it on: no `messaging` section, or
 `"enabled": false`, means no participant can message another. The daemon
-keeps each message in a mailbox the receiving session reads with an inbox
-read; the text is never typed into a terminal. Messages live in memory only,
+keeps each message in a mailbox the receiving session reads with an inbox or
+wait; the text is never typed into a terminal. Messages live in memory only,
 so a daemon restart clears every mailbox.
 
 ```json

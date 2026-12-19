@@ -1815,7 +1815,8 @@ export class Session implements WaitTarget {
   }
 
   /** Record the authenticated read and settle late IDs while their attempt remains held. */
-  noteInboxRead(ids: readonly string[], settleLateRead?: (ids: readonly string[]) => void): void {
+  noteInboxRead(ids: readonly string[], settleLateRead?: (ids: readonly string[]) => void,
+    source: 'inbox' | 'wait' = 'inbox'): void {
     const attempt = this.unconfirmedNudge ?? this.idleMailHold?.attempt ?? this.busyMailHold?.attempt ?? this.expiredMail ?? this.lastMail;
     if (!attempt || !ids.length) return;
     const returned = attempt.ids.filter(id => ids.includes(id));
@@ -1826,6 +1827,9 @@ export class Session implements WaitTarget {
       for (const id of returned) read.add(id);
       return;
     }
+    // A wait consumes its message, but only an inbox request confirms an idle
+    // typed submission. Keep observing the remaining IDs without another key.
+    if (source === 'wait' && attempt.lastKey?.idleTurn) return;
     const turn = attempt.lastKey?.idleTurn;
     const observing = turn && (!attempt.cancelled || firstIdleTurn(attempt));
     if (observing && !this.idleMailHold && attempt === this.unconfirmedNudge && firstIdleTurn(attempt) &&

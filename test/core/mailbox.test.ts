@@ -327,8 +327,8 @@ describe('waitForMessage', () => {
     box.send('s1', 'helper', 'one', 10);
     const entry: MailboxEntry | undefined = await box.waitForMessage('s2');
     expect(entry?.id).toBe('m1');
-    // Waiting did not mark it read.
-    expect(box.inbox('s2')).toHaveLength(1);
+    expect(entry?.state).toBe('read');
+    expect(box.inbox('s2')).toHaveLength(0);
   });
 
   it('resolves the moment a message arrives, with no timer to advance', async () => {

@@ -16,8 +16,8 @@ it('selects peers before older notices for limited reads and waits', async () =>
   const peer = box.send('peer', 'parent', 'ruling').id;
   expect((await box.waitForMessage('parent'))?.id).toBe(peer);
   expect((await box.waitForMessage('parent', { from: 'child' }))?.id).toBe(first);
-  expect(box.inbox('parent', { limit: 1 }).map(m => m.id)).toEqual([peer]);
-  expect(box.inbox('parent').map(m => m.id)).toEqual([first]);
+  expect(box.inbox('parent', { limit: 1 })).toEqual([]);
+  expect(box.inbox('parent')).toEqual([]);
 });
 
 it('replaces a nudged notice even when every inbox slot is occupied', () => {

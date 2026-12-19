@@ -55,6 +55,24 @@ it('sends one idle Enter when the clear and inbox receipt arrive late', async ()
   expect(f.mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [f.id], count: 1 } }]);
 });
 
+it('does not count a wait read as the inbox receipt for an idle batch with mail still waiting', async () => {
+  const f = await station(240);
+  const sibling = f.mail.send();
+  const original = buildNudgeBatch(f.mail.mailbox.waitingNudges(f.session.id, 'typed')).line;
+  f.observed.write = data => f.bytes(f.frame([], data === '\r' ? original : data));
+  await f.scan();
+  expect(f.writes).toEqual([original, '\r']);
+
+  const read = await f.mail.mailbox.waitForMessage(f.session.id);
+  expect(read).toMatchObject({ id: f.id, state: 'read' });
+  f.session.noteInboxRead([f.id], undefined, 'wait');
+  expect(f.session['inboxReceipt']).toBeUndefined();
+  expect(f.waiting()).toEqual([sibling]);
+  await f.scan();
+  expect(f.writes).toEqual([original, '\r']);
+  expect(f.mail.deliveryOutcomes.filter(outcome => outcome.action === 'nudge')).toEqual([]);
+});
+
 it.each([true, false])('offers the unread sibling after an inbox read during the paste (markRead %s)', async markRead => {
   const f = await station(240);
   const sibling = f.mail.send();
