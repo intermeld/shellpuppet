@@ -13,7 +13,7 @@ function view(cols: 80 | 112, phase: 'welcome' | 'after-turn', draft = '', busy 
   const keys = phase === 'welcome' ? '' : '  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts';
   const channel = phase === 'welcome' && cols === 80 ? 'Grok Build  3.2.1 [unified]' : '[unified]';
   const footer = `${keys}${' '.repeat(frame - keys.length - channel.length)}${channel}`;
-  const before = phase === 'welcome' ? ['   Tip: Try a sample command', ''] :
+  const before = phase === 'welcome' ? ['   Tip: Use @ to attach a sample file.', ''] :
     ['     A sample answer.', '', '     Worked for 2s', ''];
   const rows = [...before, ...(busy ? ['   / Thinking… 3s'] : []), top, composer, bottom, '', footer];
   return { rows, cursor: { x: 6 + draft.length, y: rows.length - 4 }, viewportCols: cols, viewportRows: 50 };
@@ -38,7 +38,7 @@ describe('Grok unified-channel footer', () => {
 
       it(`holds a running turn and a person's draft at ${cols} columns after ${phase}`, () => {
         const busy = view(cols, phase, '', true);
-        expect(verdict(busy)).toEqual({ ready: false, reason: 'busy' });
+        expect(verdict(busy)).toEqual({ ready: false, reason: phase === 'welcome' ? 'unknown' : 'busy' });
         const draft = view(cols, phase, 'a draft the person owns');
         expect(verdict(draft)).toEqual({ ready: false, reason: 'draft' });
       });
@@ -100,4 +100,67 @@ describe('Grok unified-channel footer', () => {
     const screen = view(80, 'after-turn');
     expect(verdict({ ...screen, viewportCols: 112 })).toEqual({ ready: false, reason: 'unknown' });
   });
+
+  for (const cols of [80, 112] as const) {
+    for (const margin of [0, 2]) {
+      it(`holds a question after the welcome tip at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const rows = [...screen.rows];
+        rows[1] = '   Enter your sample access code:';
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+      });
+
+      it(`holds activity after the welcome tip at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const rows = [...screen.rows];
+        rows[1] = '   / Still working on a sample task';
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+      });
+    }
+  }
+
+  it('accepts a synthetic resume hint on the welcome screen', () => {
+    const screen = view(112, 'welcome', '', false, 2);
+    const rows = [...screen.rows];
+    rows[0] = '   Coming from another tool? Press ctrl+u to resume a sample session';
+    expect(verdict({ ...screen, rows })).toEqual({ ready: true });
+  });
+
+  it('holds an unrecognised row before the welcome tip', () => {
+    const screen = view(112, 'welcome');
+    const rows = ['   An unrelated notice', ...screen.rows];
+    expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
+      .toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds an unrelated URL before the welcome tip', () => {
+    const screen = view(80, 'welcome');
+    const rows = ['               https://unrelated.example/help', ...screen.rows];
+    expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
+      .toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  for (const cols of [80, 112] as const) {
+    for (const margin of [0, 2]) {
+      it(`accepts a synthetic full welcome screen at ${cols} columns with margin ${margin}`, () => {
+        const screen = view(cols, 'welcome', '', false, margin);
+        const frame = cols - margin;
+        const title = 'Grok Build  3.2.1';
+        const welcome = 'Welcome to a sample Grok Build!';
+        const panel = cols === 112 ? [
+          `   ╭${'─'.repeat(frame - 5)}╮`,
+          `   │  ${title}`.padEnd(frame - 1) + '│',
+          `   │  ${welcome}`.padEnd(frame - 1) + '│',
+          `   │  Check out sample features in /changelog or https://example.invalid/help`
+            .padEnd(frame - 1) + '│',
+          `   ╰${'─'.repeat(frame - 5)}╯`,
+        ] : [`               ${title}`, `               ${welcome}`,
+          '               Check out sample features in /changelog or',
+          '               https://example.invalid/help'];
+        const above = ['  C:\\sample\\project', '', ...panel, ''];
+        expect(verdict({ ...screen, rows: [...above, ...screen.rows],
+          cursor: { x: 6, y: screen.cursor!.y + above.length } })).toEqual({ ready: true });
+      });
+    }
+  }
 });
