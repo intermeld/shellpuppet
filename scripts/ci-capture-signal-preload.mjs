@@ -3,12 +3,15 @@
  * subprocesses. Never write to a daemon or CLI's stdout/stderr. In particular,
  * do not record spawn arguments, environment, profile paths or raw stacks.
  */
-import { ChildProcess, spawnSync } from 'node:child_process';
-import { appendFile } from 'node:fs/promises';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { access, appendFile } from 'node:fs/promises';
 import { constants } from 'node:os';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { setImmediate } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 import { threadId } from 'node:worker_threads';
+import { macBrowserBundle } from './ci-macos-browser-signing.mjs';
 
 const log = process.env.SP_CI_CAPTURE_SIGNAL_LOG;
 const rootUrl = new URL('../', import.meta.url);
@@ -76,6 +79,27 @@ function inheritedGroup() {
   } catch { return null; }
 }
 
+function requestSigning(executable, pid, observedAtMs, trigger) {
+  try {
+    const browser = macBrowserBundle(executable);
+    if (process.platform !== 'darwin' || !browser) return;
+    record('capture signing requested', { pid, observedAtMs, executable: browser.name, trigger });
+    // Let the capture's own exit listeners run before creating a diagnostic
+    // process. Its own bounded lifetime lets it finish if the worker exits.
+    setImmediate(() => {
+      try {
+        const helper = spawn(process.execPath, [fileURLToPath(new URL('./ci-macos-browser-signing.mjs', import.meta.url)),
+          'failure', join(dirname(log), 'vitest-macos-capture-signing.jsonl'), executable, String(pid ?? 0),
+          String(observedAtMs), trigger], {
+          env: { ...process.env, NODE_OPTIONS: '' }, detached: true, stdio: 'ignore',
+        });
+        helper.once('error', () => record('capture signing unavailable', { pid, observedAtMs }));
+        helper.unref();
+      } catch { record('capture signing unavailable', { pid, observedAtMs }); }
+    });
+  } catch { /* Diagnostics must never affect capture termination. */ }
+}
+
 if (log) {
   const parentGroup = inheritedGroup();
   record('node process', { pgid: parentGroup });
@@ -98,8 +122,24 @@ if (log) {
         options.args.includes('--remote-debugging-port=0');
       if (capture) {
         const pid = this.pid ?? null;
-        record('capture spawn', { pid, pgid: options.detached ? pid : parentGroup, detached: Boolean(options.detached) });
-        this.once('exit', (code, signal) => record('capture exit', { pid, code, signal }));
+        const browser = process.platform === 'darwin' ? macBrowserBundle(options.file) : null;
+        record('capture spawn', { pid, pgid: options.detached ? pid : parentGroup,
+          detached: Boolean(options.detached), executable: browser?.name });
+        if (browser && pid === null) requestSigning(options.file, pid, Date.now(), 'spawn-failed');
+        this.once('exit', (code, signal) => {
+          const observedAtMs = Date.now();
+          record('capture exit', { pid, code, signal });
+          if (!browser) return;
+          // Start the signing check immediately on a SIGKILL. Other startup
+          // failures lack the endpoint file when our exit listener runs,
+          // before the capture's awaited profile cleanup can remove it.
+          if (signal === 'SIGKILL') requestSigning(options.file, pid, observedAtMs, 'SIGKILL');
+          else {
+            const profile = options.args.find(arg => typeof arg === 'string' && arg.startsWith('--user-data-dir='));
+            if (profile) void access(join(profile.slice('--user-data-dir='.length), 'DevToolsActivePort'))
+              .catch(() => requestSigning(options.file, pid, observedAtMs, 'no-endpoint'));
+          }
+        });
       }
     } catch { /* Diagnostics must not change a successful spawn. */ }
     return result;
