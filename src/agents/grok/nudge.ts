@@ -15,8 +15,8 @@ const IDLE_HINTS = new RegExp(String.raw`^ {2}(?:Enter:send {2}│ {2}${NEWLINE}
 const UNIFIED_IDLE_HINTS = /^ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+;:queue)? {2}│ {2}Ctrl\+x:shortcuts {2,}\[unified\]$/u;
 const UNIFIED_TYPED_HINTS = new RegExp(String.raw`^ {2}Enter:send {2}│ {2}${NEWLINE} {2}│ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+x:shortcuts)? {2,}\[unified\]$`, 'u');
 const UNIFIED_WELCOME = /^ {10,}(?:Grok Build +\d+(?:\.\d+){2} +)?\[unified\]$/u;
-const WELCOME_TIP = /^ {3}Tip: (?:Use @ to attach\b|Use @! for hidden\b|Use Shift\+Tab to cycle\b|Press Ctrl\+O to toggle\b)[^?]*\.$/u;
-const WELCOME_RESUME = /^ {3}Coming from another tool\? Press [Cc]trl\+[Uu] to resume\b[^?]*$/u;
+const WELCOME_TIP = /^ {3}Tip: (?:Use @ to attach files like @[A-Za-z0-9._/-]+|Use @! for hidden or ignored files: @![A-Za-z0-9._/-]+|Use Shift\+Tab to cycle between modes like [A-Za-z]+(?: [A-Za-z]+)* mode|Press Ctrl\+O to toggle auto-approve mode)\.$/u;
+const WELCOME_RESUME = /^ {3}Coming from another tool\? Press ctrl\+u to resume your session from moments ago$/u;
 const WELCOME_INTRO = [
   /^Grok Build +\d+(?:\.\d+){2}$/u,
   /^Welcome\b.*\bGrok Build!?$/u,

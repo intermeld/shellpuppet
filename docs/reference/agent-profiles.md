@@ -236,7 +236,8 @@ that footer row; at start-up the channel can appear alone or beside the build
 version. Its model or mode label sits in the bottom frame. Mail and direct
 submit require the complete frame and a cursor inside the input box. After a
 turn they also require its visible completion row; at start-up they require
-recognised welcome content and a tip or resume hint, with no other text above
+recognised welcome content and one complete tip sentence or the complete
+resume sentence, with no added instruction on that line or other text above
 the frame. A running turn, prompt or draft keeps mail waiting.
 
 | Busy composer | Submit | Visible confirmation |
