@@ -4,18 +4,19 @@ import type { NudgeView } from '../../src/agents/types.js';
 import { NUDGE_QUIET_MS, nudgeVerdict } from '../../src/core/nudge.js';
 
 /** Synthetic square composer with the channel sharing the last footer row. */
-function view(cols: 80 | 112, phase: 'welcome' | 'after-turn', draft = '', busy = false): NudgeView {
+function view(cols: 80 | 112, phase: 'welcome' | 'after-turn', draft = '', busy = false, margin = 0): NudgeView {
   const label = ' Grok sample · review ─┘';
-  const top = `  ┌${'─'.repeat(cols - 4)}┐`;
-  const composer = `  │ > ${draft}`.padEnd(cols - 1) + '│';
-  const bottom = `  └${'─'.repeat(cols - 3 - label.length)}${label}`;
+  const frame = cols - margin;
+  const top = `  ┌${'─'.repeat(frame - 4)}┐`;
+  const composer = `  │ > ${draft}`.padEnd(frame - 1) + '│';
+  const bottom = `  └${'─'.repeat(frame - 3 - label.length)}${label}`;
   const keys = phase === 'welcome' ? '' : '  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts';
   const channel = phase === 'welcome' && cols === 80 ? 'Grok Build  3.2.1 [unified]' : '[unified]';
-  const footer = `${keys}${' '.repeat(cols - keys.length - channel.length)}${channel}`;
+  const footer = `${keys}${' '.repeat(frame - keys.length - channel.length)}${channel}`;
   const before = phase === 'welcome' ? ['   Tip: Try a sample command', ''] :
     ['     A sample answer.', '', '     Worked for 2s', ''];
-  return { rows: [...before, ...(busy ? ['   / Thinking… 3s'] : []), top, composer, bottom, '', footer],
-    viewportCols: cols, viewportRows: 50 };
+  const rows = [...before, ...(busy ? ['   / Thinking… 3s'] : []), top, composer, bottom, '', footer];
+  return { rows, cursor: { x: 6 + draft.length, y: rows.length - 4 }, viewportCols: cols, viewportRows: 50 };
 }
 
 function verdict(screen: NudgeView) {
@@ -25,6 +26,10 @@ function verdict(screen: NudgeView) {
 describe('Grok unified-channel footer', () => {
   for (const cols of [80, 112] as const) {
     for (const phase of ['welcome', 'after-turn'] as const) {
+      it(`accepts the measured two-column frame margin after ${phase} at ${cols} columns`, () => {
+        expect(verdict(view(cols, phase, '', false, 2))).toEqual({ ready: true });
+      });
+
       it(`accepts an empty ${phase} composer at ${cols} columns`, () => {
         const screen = view(cols, phase);
         expect(grok.nudge!.readiness(screen)).toBe('ready');
@@ -55,5 +60,44 @@ describe('Grok unified-channel footer', () => {
     const unknown = { ...screen, rows: [...screen.rows.slice(0, -1),
       '  Unrecognised choice'.padEnd(71) + '[unified]'] };
     expect(verdict(unknown)).toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds an unfinished answer even when its spinner is no longer visible', () => {
+    const screen = view(112, 'after-turn');
+    const rows = [...screen.rows];
+    rows[2] = '     Another sentence is still arriving.';
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds a copied footer when the cursor belongs to the surrounding programme', () => {
+    const screen = view(112, 'after-turn');
+    expect(verdict({ ...screen, cursor: { x: 0, y: 0 } })).toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds a welcome footer when a turn transcript is visible', () => {
+    const screen = view(112, 'welcome');
+    const rows = ['     > An earlier request', ...screen.rows];
+    expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
+      .toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds typed send hints over an empty composer', () => {
+    const screen = view(112, 'after-turn');
+    const keys = '  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts';
+    const rows = [...screen.rows];
+    rows[rows.length - 1] = keys.padEnd(112 - '[unified]'.length) + '[unified]';
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds a clipped bottom border', () => {
+    const screen = view(112, 'after-turn');
+    const rows = [...screen.rows];
+    rows[rows.length - 3] = '  └──── Grok';
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+  });
+
+  it('holds a narrower complete frame inside a wider viewport', () => {
+    const screen = view(80, 'after-turn');
+    expect(verdict({ ...screen, viewportCols: 112 })).toEqual({ ready: false, reason: 'unknown' });
   });
 });
