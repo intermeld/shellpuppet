@@ -1025,10 +1025,12 @@ times and outcomes. The schedule text stays out of both the list and audit.
 
 ## 3. MCP tool surface
 
-Fourteen tools. Small and semantic on purpose: a surface of a hundred methods is hard for
-an agent to use.
+Twenty-three tools, comprising fourteen terminal tools, seven messaging tools and
+two dashboard layout tools (`dashboard_layout` and `dashboard_change`). The surface
+is deliberately small and semantic. The [MCP reference](../reference/mcp.md)
+describes all three groups. See §5.1 for the dashboard protocol.
 
-Names are prefixed `terminal_*`. Most clients namespace by server
+Terminal tool names are prefixed `terminal_*`. Most clients namespace by server
 (`mcp__shellpuppet__terminal_snapshot`), but bare verbs like `type` and `wait` are
 ambiguous in clients that do not, so the prefix stays.
 
