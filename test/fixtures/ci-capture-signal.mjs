@@ -4,6 +4,9 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import process from 'node:process';
 
+const throwingStack = process.argv[2] === '--throwing-stack';
+if (throwingStack) Error.prepareStackTrace = () => { throw new Error('stack failed'); };
+const outcomes = [];
 for (const api of ['child', 'process']) {
   const detached = api === 'process' && process.platform !== 'win32';
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--',
@@ -13,4 +16,15 @@ for (const api of ['child', 'process']) {
   const result = api === 'child' ? child.kill('SIGTERM') : process.kill(detached ? -child.pid : child.pid, 'SIGKILL');
   if (!result) throw new Error('Could not signal the fixture child.');
   await exited;
+  outcomes.push(result);
+}
+
+if (throwingStack) {
+  // This is outside the PID range on POSIX and cannot be a Windows PID.
+  let failure;
+  try { process.kill(99_999_999, 'SIGTERM'); }
+  catch (error) {
+    failure = { name: error.name, message: error.message, code: error.code, errno: error.errno, syscall: error.syscall };
+  }
+  console.log(JSON.stringify({ outcomes, failure }));
 }
