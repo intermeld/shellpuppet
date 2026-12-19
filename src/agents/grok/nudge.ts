@@ -11,6 +11,10 @@ const STATUS = /^ {2}Grok .+ [█░]{4,} \d+%$/u;
 const NEWLINE = String.raw`(?:Shift\+Enter\/)?Alt\+Enter:newline`;
 /** Key hints under an idle composer after a turn; a typed line adds Enter and newline hints. */
 const IDLE_HINTS = new RegExp(String.raw`^ {2}(?:Enter:send {2}│ {2}${NEWLINE} {2}│ {2})?Shift\+Tab:mode {2}│ {2}Ctrl\+x:shortcuts$`, 'u');
+/** The newer footer places the release channel after the idle shortcut hints. */
+const UNIFIED_IDLE_HINTS = /^ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+;:queue)? {2}│ {2}Ctrl\+x:shortcuts {2,}\[unified\]$/u;
+const UNIFIED_TYPED_HINTS = new RegExp(String.raw`^ {2}Enter:send {2}│ {2}${NEWLINE} {2}│ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+x:shortcuts)? {2,}\[unified\]$`, 'u');
+const UNIFIED_WELCOME = /^ {10,}(?:Grok Build +\d+(?:\.\d+){2} +)?\[unified\]$/u;
 /**
  * Key hints under an empty composer while a turn runs. With a line already
  * queued, Enter on the empty composer would send the queue at once, so the
@@ -52,11 +56,15 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const welcomeTip = view.rows.slice(Math.max(0, at - 5), at - 1).some((row) => /^ {3}\S/u.test(row));
   const stable = /^ {10,}\[stable\]$/u;
   const welcome = status === '' && stable.test(hints) && welcomeTip;
+  // In the unified-channel layout the model or mode stays in the bottom
+  // frame. The blank status row and right-aligned channel identify its footer.
+  const unified = status === '' && stringWidth(hints) === right + 1 && /\b(?:Grok|Auto)\b/u.test(bottom) &&
+    ((welcomeTip && UNIFIED_WELCOME.test(hints)) || UNIFIED_IDLE_HINTS.test(hints) || UNIFIED_TYPED_HINTS.test(hints));
   // Before the first turn, typing replaces the welcome build channel with
   // send keys. The status row is still blank and padded to the full width.
   const welcomeTyped = view.expectedDraft !== undefined && status === '' && IDLE_HINTS.test(hints) &&
     /\bGrok\b/u.test(bottom) && view.cursor?.y === edge - 1 && view.cursor.x >= 6 && view.cursor.x <= right;
-  if ((!afterTurn && !welcome && !welcomeTyped && !busyEmpty && !(busyTyped && view.expectedDraft !== undefined)) ||
+  if ((!afterTurn && !welcome && !unified && !welcomeTyped && !busyEmpty && !(busyTyped && view.expectedDraft !== undefined)) ||
     !onlyBlankRowsAfter(view.rows, edge + 2)) return 'unknown';
   // The typed welcome composer's right bar can sit one cell inside the top corner.
   const topRight = stringWidth(top.trimEnd()) - 1;
