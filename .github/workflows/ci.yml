@@ -44,6 +44,7 @@ jobs:
       # leaves at least three minutes in each job for setup, diagnostics and
       # artifact upload when both test steps reach their limits.
       - name: Trace macOS capture signals
+        id: capture_trace
         if: runner.os == 'macOS'
         continue-on-error: true
         timeout-minutes: 1
@@ -60,7 +61,7 @@ jobs:
           NODE_OPTIONS: ${{ runner.os == 'macOS' && format('--import="{0}/scripts/ci-capture-signal-preload.mjs"', github.workspace) || '' }}
           SP_CI_CAPTURE_SIGNAL_LOG: ${{ runner.os == 'macOS' && format('{0}/vitest-macos-capture-node.jsonl', runner.temp) || '' }}
       - name: Report macOS capture signals
-        if: always() && runner.os == 'macOS' && steps.captures.outcome != 'skipped'
+        if: always() && runner.os == 'macOS' && steps.capture_trace.outcome != 'skipped'
         continue-on-error: true
         timeout-minutes: 2
         shell: bash

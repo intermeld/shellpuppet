@@ -5,7 +5,7 @@
 set -u
 
 base="$RUNNER_TEMP/vitest-macos-capture"
-pid_file="$base-tracer.pid"
+state="$base-tracer"
 status="$base-trace-status.log"
 dtrace_signals="$base-dtrace-signals.log"
 es_signals="$base-es-signals.log"
@@ -35,36 +35,70 @@ find_tracer() {
 }
 
 remember_tracer() {
-  local sudo_pid=$1 name=$2 tracer_pid
+  local sudo_pid name tracer_pid
   for _ in 1 2 3 4 5; do
-    tracer_pid=$(find_tracer "$sudo_pid" "$name")
-    if [[ "$tracer_pid" =~ ^[1-9][0-9]*$ ]] &&
-      printf '%s %s %s\n' "$sudo_pid" "$tracer_pid" "$name" 2>/dev/null > "$pid_file"; then
-      return 0
+    if [[ -f "$state/done" ]]; then break; fi
+    if [[ -f "$state/invocation" ]]; then
+      read -r sudo_pid name < "$state/invocation"
+      if [[ "$sudo_pid" =~ ^[1-9][0-9]*$ && ( "$name" == dtrace || "$name" == eslogger ) ]]; then
+        tracer_pid=$(find_tracer "$sudo_pid" "$name")
+        if [[ "$tracer_pid" =~ ^[1-9][0-9]*$ ]] &&
+          printf '%s\n' "$tracer_pid" 2>/dev/null > "$state/target"; then
+          return 0
+        fi
+      fi
     fi
     sleep 1
   done
-  echo "Could not identify the $name process." | tee -a "$status"
+  echo "Could not identify the $1 process." | tee -a "$status"
   return 1
 }
 
 stop_trace() {
-  if [[ -f "$pid_file" ]]; then
+  if [[ -d "$state" ]]; then
+    # The owner can stop its direct sudo child even if the process walk
+    # failed. Keep the state until it confirms that sudo and the filter closed.
+    : > "$state/stop"
     local sudo_pid tracer_pid name
-    read -r sudo_pid tracer_pid name < "$pid_file"
-    if [[ "$sudo_pid" =~ ^[1-9][0-9]*$ && "$tracer_pid" =~ ^[1-9][0-9]*$ &&
-          ( "$name" == dtrace || "$name" == eslogger ) ]]; then
-      if [[ "$(find_tracer "$sudo_pid" "$name")" == "$tracer_pid" ]]; then
-        echo "Stopping $name (pid=$tracer_pid)." | tee -a "$status"
-        if ! sudo -n /bin/kill -INT "$tracer_pid" 2>/dev/null; then
-          echo "Could not stop $name (pid=$tracer_pid)." | tee -a "$status"
+    if [[ -f "$state/invocation" && ! -f "$state/done" ]]; then
+      read -r sudo_pid name < "$state/invocation"
+      if [[ "$sudo_pid" =~ ^[1-9][0-9]*$ && ( "$name" == dtrace || "$name" == eslogger ) ]]; then
+        if [[ -f "$state/target" ]]; then
+          read -r tracer_pid < "$state/target"
+        else
+          # Discovery may have failed transiently during preparation.
+          tracer_pid=$(find_tracer "$sudo_pid" "$name")
         fi
-      else
-        echo "System tracer was no longer running (pid=$tracer_pid)." | tee -a "$status"
+        if [[ "$tracer_pid" =~ ^[1-9][0-9]*$ ]]; then
+          if [[ "$(find_tracer "$sudo_pid" "$name")" == "$tracer_pid" ]]; then
+            echo "Stopping $name (pid=$tracer_pid)." | tee -a "$status"
+            if ! sudo -n /bin/kill -INT "$tracer_pid" 2>/dev/null; then
+              echo "Could not signal $name (pid=$tracer_pid) with sudo." | tee -a "$status"
+            fi
+          else
+            echo "Could not revalidate the $name ancestry (pid=$tracer_pid)." | tee -a "$status"
+          fi
+        fi
       fi
     fi
-    rm -f "$pid_file"
+    for _ in 1 2 3 4 5 6; do
+      if [[ -f "$state/done" ]]; then
+        rm -f "$state/invocation" "$state/invocation.tmp" "$state/target" "$state/stop" "$state/done" 2>/dev/null
+        rmdir "$state" 2>/dev/null
+        echo 'System tracer and filter have exited.' | tee -a "$status"
+        return 0
+      fi
+      sleep 1
+    done
+    echo 'Tracer exit unconfirmed; retaining its handle and independent deadline.' | tee -a "$status"
+    return 1
   fi
+}
+
+launch_trace() {
+  mkdir "$state" || return 1
+  node scripts/ci-macos-capture-monitor.mjs "$state" "$1" "$signals" > /dev/null 2>&1 < /dev/null &
+  remember_tracer "$1"
 }
 
 calibrate() {
@@ -87,45 +121,39 @@ calibrate() {
   return 1
 }
 
+main() {
 case "$1" in
   start)
     : > "$status"
+    # A timeout or unexpected preparation failure must also request cleanup.
+    trap 'stop_trace || true' EXIT
+    trap 'exit 1' TERM INT
+    stop_trace || exit 1
     signals="$dtrace_signals"
     : > "$signals"
     : > "$node_signals"
-    # The proc provider reports the actual recipient even for a group signal.
-    # Filter the five fields before logging and discard all tool stderr.
-    # Process substitution keeps $! the PID of the direct sudo invocation.
-    sudo -n /usr/sbin/dtrace -q -n '
-      dtrace:::BEGIN { printf("ready\n"); }
-      proc:::signal-send /args[2] == 9 || args[2] == 15/ {
-        printf("%d\t%s\t%d\t%d\t%s\n", pid, execname, args[1]->pr_pid, args[2],
-          stringof(args[1]->pr_fname));
-      }' 2>/dev/null > >(node "$filter" dtrace 2>/dev/null > "$signals") < /dev/null &
-    if remember_tracer "$!" dtrace; then
+    if launch_trace dtrace; then
       for _ in 1 2 3 4 5; do
         grep -q '^ready$' "$signals" && break
         sleep 1
       done
-      if calibrate DTrace; then exit 0; fi
+      if calibrate DTrace; then trap - EXIT; exit 0; fi
     fi
-    stop_trace
+    stop_trace || exit 1
     # eslogger is shipped with macOS, and may work where DTrace cannot.
     signals="$es_signals"
     : > "$signals"
-    sudo -n /usr/bin/eslogger signal 2>/dev/null > >(node "$filter" eslogger 2>/dev/null > "$signals") < /dev/null &
-    if remember_tracer "$!" eslogger; then
+    if launch_trace eslogger; then
       sleep 1
-      if calibrate Endpoint-Security; then exit 0; fi
+      if calibrate Endpoint-Security; then trap - EXIT; exit 0; fi
     fi
-    stop_trace
+    stop_trace || exit 1
     echo 'System signal trace unavailable; Node signal calls and OS logs will still be collected.' | tee -a "$status"
     ;;
   finish)
-    stop_trace
-    # Give a buffered system trace time to flush before reading the file.
-    sleep 1
-    if [[ "$2" == success ]]; then exit 0; fi
+    local cleanup=0
+    stop_trace || cleanup=1
+    if [[ "$2" == success || "$2" == skipped ]]; then return "$cleanup"; fi
     for file in "$status" "$node_signals" "$dtrace_signals" "$es_signals"; do
       if [[ -f "$file" ]]; then
         echo "::group::$(basename "$file")"
@@ -144,6 +172,10 @@ case "$1" in
     if [[ "${query_status[0]}" != 0 || "${query_status[1]}" != 0 || "${query_status[2]}" != 0 ]]; then
       echo 'macOS log query or filtering failed.' | tee -a "$status"
     fi
+    return "$cleanup"
     ;;
   *) echo 'Expected start or finish.' >&2; exit 2 ;;
 esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
