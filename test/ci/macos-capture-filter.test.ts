@@ -77,10 +77,50 @@ it('classifies unified logs and drops free text, paths, arguments and unrecognis
     JSON.stringify({ timestamp, process: 'kernel', kind: 'memorystatus', targetPid: 456 }),
     JSON.stringify({ timestamp, process: 'kernel', kind: 'jetsam', targetPid: 457 }),
     JSON.stringify({ timestamp, process: 'kernel', kind: 'memory-pressure', targetPid: null }),
-    JSON.stringify({ timestamp, process: 'amfid', kind: 'AMFI', targetPid: 458 }),
+    JSON.stringify({ timestamp, process: 'amfid', kind: 'AMFI', targetPid: 458,
+      targetExecutable: null, decision: 'invalid-signature', errorCode: null }),
     JSON.stringify({ timestamp, process: 'sandboxd', kind: 'sandbox', targetPid: 459 }),
     JSON.stringify({ timestamp, process: 'runningboardd', kind: 'termination', targetPid: 460 }),
     JSON.stringify({ timestamp, process: 'ReportCrash', kind: 'termination', targetPid: null }),
+  ]);
+});
+
+it('extracts explicitly identified signing targets and decisions without publishing paths or free text', () => {
+  const timestamp = '2026-12-19 13:00:42.079000+0000';
+  const chrome = '/Users/private-person/private-folder/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const testing = '/private-fixture/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+  const entry = (name: string, eventMessage: string) => JSON.stringify({
+    timestamp, processImagePath: `/private/System/${name}`, processID: 999, eventMessage,
+    args: ['private-argument'], environment: ['TOKEN=private-secret'],
+  });
+  const amfi = (name: string, targetPid: number | null, targetExecutable: string | null, decision: string, errorCode: number | null) =>
+    JSON.stringify({ timestamp, process: name, kind: 'AMFI', targetPid, targetExecutable, decision, errorCode });
+  expect(filtered('os', [
+    entry('kernel', 'proc 22729: load code signature error 4 for file "Google Chrome"'),
+    entry('kernel', 'check_signature[pid: 22729]: error = 1'),
+    entry('kernel', 'AMFI: hook..execve() killing node (pid 22729): Attempt to execute completely unsigned code'),
+    entry('kernel', `mac_vnode_check_signature: ${chrome}: code signature validation failed fatally`),
+    entry('kernel', `ASP: Security policy would not allow process: 22729, ${chrome}`),
+    entry('amfid', `${testing} not valid: Error Domain=AppleMobileFileIntegrityError Code=-420 "private-message"`),
+    entry('kernel', 'Text page corruption detected for pid 22729'),
+    entry('amfid', 'AMFI: code signature validation succeeded for a private process'),
+    entry('kernel', 'proc 31: load code signature error 1 for file "private-token"'),
+    entry('amfid', 'AMFI: [pid: 32] private-path private-error=private-secret'),
+    entry('ReportCrash', 'target pid=22729 termination namespace CODESIGNING, code 2'),
+    entry('amfid', `AMFI: comparing "${testing}" and "${chrome}"`),
+  ])).toEqual([
+    amfi('kernel', 22729, 'Google Chrome', 'signature-error', 4),
+    amfi('kernel', 22729, null, 'signature-error', 1),
+    amfi('kernel', 22729, null, 'killed', null),
+    amfi('kernel', null, 'Google Chrome', 'invalid-signature', null),
+    amfi('kernel', 22729, 'Google Chrome', 'denied', null),
+    amfi('amfid', null, 'Google Chrome for Testing', 'invalid-signature', -420),
+    amfi('kernel', 22729, null, 'invalid-page', null),
+    amfi('amfid', null, null, 'valid', null),
+    amfi('kernel', 31, null, 'signature-error', 1),
+    amfi('amfid', 32, null, 'unknown', null),
+    amfi('ReportCrash', 22729, null, 'signature-error', 2),
+    amfi('amfid', null, null, 'unknown', null),
   ]);
 });
 

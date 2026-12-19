@@ -43,6 +43,13 @@ jobs:
       # The remaining pass is estimated at up to 15 min. Its 19-minute cap
       # leaves at least three minutes in each job for setup, diagnostics and
       # artifact upload when both test steps reach their limits.
+      - name: Inspect macOS capture browser signing
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CHROME_PATH: /Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+        run: node scripts/ci-macos-browser-signing.mjs start
       - name: Trace macOS capture signals
         id: capture_trace
         if: runner.os == 'macOS'
@@ -58,6 +65,7 @@ jobs:
           --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs
         env:
           SP_CI_CAPTURE_PASS: isolated
+          CHROME_PATH: ${{ runner.os == 'macOS' && '/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' || '' }}
           NODE_OPTIONS: ${{ runner.os == 'macOS' && format('--import="{0}/scripts/ci-capture-signal-preload.mjs"', github.workspace) || '' }}
           SP_CI_CAPTURE_SIGNAL_LOG: ${{ runner.os == 'macOS' && format('{0}/vitest-macos-capture-node.jsonl', runner.temp) || '' }}
       - name: Report macOS capture signals

@@ -154,6 +154,9 @@ case "$1" in
     local cleanup=0
     stop_trace || cleanup=1
     if [[ "$2" == success || "$2" == skipped ]]; then return "$cleanup"; fi
+    echo '::group::macOS capture browser signing'
+    node scripts/ci-macos-browser-signing.mjs report 2>/dev/null || echo 'Browser signing report unavailable.'
+    echo '::endgroup::'
     for file in "$status" "$node_signals" "$dtrace_signals" "$es_signals"; do
       if [[ -f "$file" ]]; then
         echo "::group::$(basename "$file")"
@@ -165,8 +168,9 @@ case "$1" in
     # pass for jetsam, memory pressure, AMFI and sandbox/runner decisions.
     # This runs after the tests so it cannot change browser start timing.
     sudo -n /usr/bin/log show --style ndjson --info --last 30m --predicate '
-      (process == "kernel" AND (eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memory pressure" OR eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "Chromium")) OR
-      ((process == "amfid" OR process == "syspolicyd" OR process == "sandboxd" OR process == "runningboardd" OR process == "taskgated" OR process == "launchd" OR process == "ReportCrash") AND (eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "Chromium"))' \
+      (process == "kernel" AND (eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memory pressure" OR eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "Chromium" OR eventMessage CONTAINS[c] "AMFI" OR eventMessage CONTAINS[c] "AppleMobileFileIntegrity" OR eventMessage CONTAINS[c] "code sign" OR eventMessage CONTAINS[c] "CODESIGNING" OR eventMessage CONTAINS[c] "check_signature" OR eventMessage CONTAINS[c] "Text page corruption" OR eventMessage CONTAINS[c] "Security policy would not allow process")) OR
+      process == "amfid" OR
+      ((process == "securityd" OR process == "syspolicyd" OR process == "sandboxd" OR process == "runningboardd" OR process == "taskgated" OR process == "launchd" OR process == "ReportCrash") AND (eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "Chromium" OR eventMessage CONTAINS[c] "code sign" OR eventMessage CONTAINS[c] "CODESIGNING" OR eventMessage CONTAINS[c] "AMFI" OR eventMessage CONTAINS[c] "AppleMobileFileIntegrity"))' \
       2>/dev/null | node "$filter" os 2>/dev/null | tee "$base-os.log" 2>/dev/null
     query_status=("${PIPESTATUS[@]}")
     if [[ "${query_status[0]}" != 0 || "${query_status[1]}" != 0 || "${query_status[2]}" != 0 ]]; then
