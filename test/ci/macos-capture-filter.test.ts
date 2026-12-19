@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
@@ -79,4 +82,91 @@ it('classifies unified logs and drops free text, paths, arguments and unrecognis
     JSON.stringify({ timestamp, process: 'runningboardd', kind: 'termination', targetPid: 460 }),
     JSON.stringify({ timestamp, process: 'ReportCrash', kind: 'termination', targetPid: null }),
   ]);
+});
+
+it.each(['walk', 'revalidation'])('stops both owned processes after a failed %s without a privileged signal', failure => {
+  const directory = mkdtempSync(join(tmpdir(), 'capture-monitor-test-'));
+  try {
+    const program = `
+      source scripts/ci-macos-capture-trace.sh
+      sleep() { command sleep 0.3; }
+      sudo() { echo 'unexpected privileged kill' >> "$status"; return 1; }
+      mkdir "$state"
+      node test/fixtures/ci-macos-capture-monitor.mjs "$state" "$dtrace_signals" &
+      owner=$!
+      trap 'if [[ -d "$state" ]]; then : > "$state/stop"; fi; wait "$owner" || true' EXIT
+      for _ in {1..30}; do
+        [[ -f "$state/invocation" && -f "$dtrace_signals" ]] && grep -q '^ready$' "$dtrace_signals" && break
+        sleep 1
+      done
+      grep -q '^ready$' "$dtrace_signals" || exit 2
+      if [[ "$1" == walk ]]; then
+        find_tracer() { return 1; }
+        if remember_tracer dtrace; then exit 3; fi
+      else
+        find_tracer() { printf '%s\\n' "$1"; }
+        remember_tracer dtrace || exit 4
+        find_tracer() { return 1; }
+      fi
+      [[ ! -f "$state/done" && -f "$state/invocation" ]] || exit 5
+      stop_trace || exit 6
+      [[ ! -d "$state" ]] || exit 7
+      wait "$owner" || exit 8
+      trap - EXIT
+    `;
+    const result = spawnSync('bash', ['-c', program, 'capture-monitor-test', failure], {
+      env: { ...process.env, RUNNER_TEMP: directory.replaceAll('\\', '/') }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const status = readFileSync(join(directory, 'vitest-macos-capture-trace-status.log'), 'utf8');
+    expect(status).toContain(failure === 'walk' ? 'Could not identify the dtrace process' : 'Could not revalidate the dtrace ancestry');
+    expect(status).toContain('System tracer and filter have exited');
+    expect(status).not.toContain('unexpected privileged kill');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('the owner deadline stops and reaps the synthetic tracer and filter without a stop request', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'capture-monitor-deadline-'));
+  try {
+    const state = join(directory, 'state');
+    mkdirSync(state);
+    const fixture = fileURLToPath(new URL('../fixtures/ci-macos-capture-monitor.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [fixture, state, join(directory, 'signals.log'), '200'], {
+      encoding: 'utf8', timeout: 5_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(state, 'stop'))).toBe(false);
+    expect(readFileSync(join(state, 'done'), 'utf8')).toBe('complete\n');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('retains the invocation handle until exit is confirmed', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'capture-monitor-unconfirmed-'));
+  try {
+    const program = `
+      source scripts/ci-macos-capture-trace.sh
+      sleep() { :; }
+      find_tracer() { return 1; }
+      sudo() { exit 2; }
+      mkdir "$state"
+      printf '123 dtrace\\n' > "$state/invocation"
+      printf '456\\n' > "$state/target"
+      if stop_trace; then exit 3; fi
+      [[ -f "$state/invocation" && -f "$state/target" && -f "$state/stop" && ! -f "$state/done" ]]
+    `;
+    const result = spawnSync('bash', ['-c', program], {
+      env: { ...process.env, RUNNER_TEMP: directory.replaceAll('\\', '/') }, encoding: 'utf8', timeout: 5_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain('Tracer exit unconfirmed; retaining its handle');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
