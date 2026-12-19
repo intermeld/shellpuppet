@@ -60,10 +60,12 @@ async function get(route) {
 }
 
 async function readDuringPaste() {
-  // The wait-only case leaves the mailbox as the wait returned it. The
-  // consuming case also marks the entry read on daemons where a wait peeks.
+  // An inbox read after the wait must not see the same message live again.
   const wait = await get('wait?timeoutMs=0');
-  if (mode === 'acceptance-wait') await get('inbox');
+  if (mode === 'acceptance-wait') {
+    const inbox = await get('inbox');
+    if (inbox.messages?.length) throw new Error('Wait returned a message still live in the inbox.');
+  }
   publish(inputFile + '.wait', { wait, submits });
 }
 

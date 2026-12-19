@@ -585,7 +585,7 @@ it('waits the full recipient interval after withdrawal and retries an ongoing el
   expect(f.decisions(second).map(d => d?.outcome)).toEqual(['skipped', 'accepted']);
 });
 
-it('shares a fallback recipient with a parent notice and honours admission for every added child', async () => {
+it('consumes a shared fallback notice by wait and honours admission for every added child', async () => {
   const f = fixture(), recipient = f.session('recipient'), own = f.session('own', recipient);
   const fallback = f.session('fallback'), denied = f.session('denied', recipient);
   for (const id of [own, fallback, denied]) { f.send(recipient, id); await f.scan(id, 0, 'busy'); }
@@ -593,14 +593,15 @@ it('shares a fallback recipient with a parent notice and honours admission for e
   const guard = f.box.noticeNudgeGuard(recipient);
   const waiting = f.box.waitForMessage(recipient, { from: fallback });
   await f.scan(fallback, fiveMinutes, 'busy');
-  expect((await waiting)?.text).toContain(own);
+  const notice = (await waiting)!;
+  expect(notice.state).toBe('read');
+  expect(notice.text).toContain(own);
+  expect(notice.text).toContain(fallback);
+  expect(buildNudge([notice])).toContain('2 sessions have held mail');
   expect(guard()).toBe(false);
   f.box.configure(true, from => from.id !== denied, new Set());
   await f.scan(denied, fiveMinutes, 'busy');
-  const notice = f.notices(recipient)[0]!;
-  expect(notice.text).toContain(fallback);
-  expect(notice.text).not.toContain(denied);
-  expect(buildNudge([notice])).toContain('2 sessions have held mail');
+  expect(f.notices(recipient)).toEqual([]);
   expect(f.decisions(denied)).toMatchObject([{ outcome: 'skipped', reason: 'not-allowed' }]);
 });
 

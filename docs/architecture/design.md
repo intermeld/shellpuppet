@@ -489,6 +489,8 @@ message whom, and a clock.
 - **States.** A message is `waiting` until read, `nudged` after the daemon has
   nudged the session, `read` once the recipient has read it, or
   `not-delivered` when the recipient ended before reading it.
+  Both an inbox read and a wait consume the returned message before responding;
+  later inbox reads and waits select only messages still unread.
   An unread parent notice becomes `withdrawn` when its episode or link ends,
   or another notice replaces it. Its history entry records the reason.
 - **Names.** A participant (a daemon session, or an outside client proving a

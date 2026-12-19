@@ -152,15 +152,16 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   }, 30000);
   expect((await waitForMail()).body.message).toMatchObject({ from: { id: child }, notice: { phase: 'first' } });
   const first = await api(td.port, td.token, '/messages/inbox', { headers });
-  expect(first.body.messages).toMatchObject([{ from: { id: child }, notice: { phase: 'first' } }]);
+  expect(first.body.messages).toEqual([]);
   const live = td.daemon['manager'].get(child)!;
   const serial = td.daemon['waitingReports'].get(child)!.serial;
   await live.resize(101, 25);
   await td.daemon['scanForPromptStalls']();
   expect(td.daemon['waitingReports'].get(child)?.serial).toBe(serial);
   clockOffsetMs += 900000; td.daemon['notices']?.tick();
-  const waited = await waitForMail();
-  expect(waited.body.message).toMatchObject({ notice: { phase: 'reminder' } });
+  const reminder = await api(td.port, td.token, '/messages/inbox?markRead=false', { headers });
+  expect(reminder.body.messages).toMatchObject([{ notice: { phase: 'reminder' } }]);
+  const reminderId = (reminder.body.messages as { id: string }[])[0]!.id;
   const recovery = () => api(td.port, td.token, '/messages/claims', { body: { name, replace: true } });
   const fault = vi.spyOn(td.daemon['audit'], 'recordRequired').mockImplementation(() => { throw Error('generated audit fault'); });
   try {
@@ -174,7 +175,7 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   td.daemon['notices']?.tick();
   expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages).toEqual([]);
   expect(td.daemon['mailbox'].outbox(child)).toContainEqual(expect.objectContaining({
-    id: (waited.body.message as { id: string }).id, state: 'withdrawn', withdrawalReason: 'parent-ended',
+    id: reminderId, state: 'withdrawn', withdrawalReason: 'parent-ended',
   }));
   clockOffsetMs += 900000; td.daemon['notices']?.tick();
   expect((await api(td.port, td.token, '/messages/inbox', { headers: next })).body.messages).toEqual([]);
@@ -361,7 +362,7 @@ it('reconciles live permission and interval edits and reports the effective inte
   const inbox = () => td.daemon['mailbox'].inbox(parent, { markRead: true }).filter(m => m.from.id === id);
   const readNotice = async () => {
     const next = await td.daemon['mailbox'].waitForMessage(parent, { from: id, timeoutMs: 30_000 });
-    return inbox().find(m => m.id === next?.id)?.notice;
+    return next?.notice;
   };
   const screen = vi.spyOn(session, 'getScreen').mockReturnValue('Generated choice? [y/n]');
   const pending = vi.spyOn(session, 'noticeObservationPending', 'get');

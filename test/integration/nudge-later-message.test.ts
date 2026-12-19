@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { api, eventually } from './helpers.js';
 import { echoBeforeSubmit, mailFixture } from './nudge-fixture.js';
 
-it('finishes the nudge when a wait returns its message and the inbox consumes it during typing', async () => {
+it('finishes the nudge when a wait consumes its message during typing', async () => {
   const f = await mailFixture();
   echoBeforeSubmit(f.session);
   const first = await f.send();
@@ -19,9 +19,9 @@ it('finishes the nudge when a wait returns its message and the inbox consumes it
   try {
     await eventually(() => f.input() === first.line, 5000, 10);
     const wait = await api(f.td.port, f.td.token, '/messages/wait?timeoutMs=0', { headers: f.recipient });
-    expect(wait.body['message']).toMatchObject({ id: first.id, text: 'private body' });
+    expect(wait.body['message']).toMatchObject({ id: first.id, text: 'private body', state: 'read' });
     const read = await api(f.td.port, f.td.token, '/messages/inbox', { headers: f.recipient });
-    expect(read.body['messages']).toMatchObject([{ id: first.id, state: 'read' }]);
+    expect(read.body['messages']).toEqual([]);
     later = await f.send('later');
   } finally { release(); drain.mockRestore(); await delivering; }
   expect(f.input()).toBe(first.line + '\r');

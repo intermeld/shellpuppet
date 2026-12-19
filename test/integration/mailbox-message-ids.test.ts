@@ -427,9 +427,9 @@ it('wraps around retained history and pending parent audits while reads and nudg
     expect(box.observeNudgeHold(reader, 'draft')).toEqual([notice, ...peers]);
     expect(box.markNudged(peers)).toEqual(peers);
     expect((await box.waitForMessage(reader))?.id).toBe('m6');
-    expect(box.inbox(reader, { limit: 2 }).map(entry => entry.id)).toEqual(['m6', 'm1']);
+    expect(box.inbox(reader, { limit: 2 }).map(entry => entry.id)).toEqual(['m1', 'm4']);
     box.withdrawNotices('pause-ended', { episode: 2 });
-    expect(box.inbox(reader).map(entry => entry.id)).toEqual(['m4']);
+    expect(box.inbox(reader).map(entry => entry.id)).toEqual([]);
     expect(box.log().map(entry => [entry.id, entry.state])).toEqual([
       ['m3', 'not-delivered'], ['m5', 'withdrawn'], ['m6', 'read'], ['m1', 'read'], ['m4', 'read'],
     ]);
@@ -493,7 +493,7 @@ it('reserves a held-mail notice in both copies before publication and skips it w
   } finally { await td.stop(); }
 }, 120_000);
 
-it('holds a peer id until a woken waiter has returned its message', async () => {
+it('holds a peer id until a woken waiter observes the competing inbox read', async () => {
   const td = await startTestDaemon({ messageIdLimit: 1,
     messaging: { enabled: true, allow: [{ group: 'team', members: ['sender', 'first', 'second'] }] } });
   try {
@@ -507,7 +507,7 @@ it('holds a peer id until a woken waiter has returned its message', async () => 
     box.end(first);
     expect(box.log()).toEqual([]);
     expect(() => box.send(sender, 'second', 'too soon')).toThrow(/all message ids are held/i);
-    expect(await waiting).toMatchObject({ id: 'm1', text: 'before wrap' });
+    expect(await waiting).toBeUndefined();
     expect(box.send(sender, 'second', 'after wrap').id).toBe('m1');
   } finally { await td.stop(); }
 });

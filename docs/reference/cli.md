@@ -103,10 +103,11 @@ message metadata and `notices` summarises parent notice delivery for this daemon
 due and its insertion into the mailbox.
 
 `shellpuppet msg send <to> <text|->` sends a message; `-` reads the text from
-standard input. `shellpuppet msg inbox` reads and marks unread messages,
-while `msg outbox`, `msg directory`, and `msg wait [--from <id|name>]
-[--timeout <ms>]` inspect sent messages, permitted live names and the next
-unread message. `--from` takes a participant id or the name it holds now;
+standard input. `shellpuppet msg inbox` reads and marks unread messages.
+`msg wait [--from <id|name>] [--timeout <ms>]` waits for the next unread
+message and marks it read. `msg outbox` and `msg directory` inspect sent
+messages and permitted live names. `--from` takes a participant id or the
+name it holds now;
 a live id wins when a name equals one. `shellpuppet inbox` is an alias for
 `msg inbox`.
 `msg log [--participant <id>] [--limit <n>]` gives the caller's own retained

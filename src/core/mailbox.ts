@@ -16,7 +16,7 @@
  *
  * The message TEXT never leaves through events. The wiring forwards events to
  * the session feed and the dashboard; the text is read only through `inbox`,
- * `outbox` and `log`, which exist for the participants and the local owner.
+ * `waitForMessage`, `outbox` and `log`, which exist for the participants and the local owner.
  *
  * This module knows nothing about sessions or the daemon: it never imports
  * them. Everything it needs arrives as constructor dependencies, so the wiring
@@ -925,7 +925,7 @@ export class Mailbox extends EventEmitter {
     });
   }
 
-  /** Wake every matching waiter; waiting does not mark the message read. */
+  /** Wake every matching waiter; each selects and reads the next live entry. */
   private wake(message: StoredMessage): void {
     if (message.notice && !unread(message.state)) return;
     for (const waiter of this.waiters) {
@@ -1127,21 +1127,22 @@ export class Mailbox extends EventEmitter {
     const reader = this.participants.get(readerId);
     const unread = reader ? this.refreshedUnreadFor(reader) : [];
     const chosen = limit === undefined ? unread : unread.slice(0, Math.max(0, limit));
+    return markRead ? this.readChosen(readerId, chosen) : chosen.map(message => Mailbox.entry(message));
+  }
+
+  /** Consume a selected batch before publishing its entries to a reader. */
+  private readChosen(readerId: string, chosen: StoredMessage[]): MailboxEntry[] {
     return this.publish(chosen, () => {
-      if (markRead) {
-        const group = reader?.heldMail;
-        if (group?.open && chosen.includes(group.open)) {
-          group.readThrough = this.holdOrder;
-          group.open.bytes = Buffer.byteLength(group.open.text);
-          delete group.open;
-        }
-        for (const message of chosen) message.state = 'read';
-        this.clearSettledHold(readerId);
-        for (const message of chosen) {
-          this.emit('state', { id: message.id, state: 'read' });
-        }
+      const group = this.participants.get(readerId)?.heldMail;
+      if (group?.open && chosen.includes(group.open)) {
+        group.readThrough = this.holdOrder;
+        group.open.bytes = Buffer.byteLength(group.open.text);
+        delete group.open;
       }
-      return chosen.map((message) => Mailbox.entry(message));
+      for (const message of chosen) message.state = 'read';
+      this.clearSettledHold(readerId);
+      for (const message of chosen) this.emit('state', { id: message.id, state: 'read' });
+      return chosen.map(message => Mailbox.entry(message));
     });
   }
 
@@ -1196,7 +1197,7 @@ export class Mailbox extends EventEmitter {
   // ------------------------------------------------------------------ waiting
 
   /**
-   * Resolve with the next unread message for a reader, through events rather
+   * Read and resolve with the next unread message for a reader, through events rather
    * than polling. Resolves at once when one is already waiting. Resolves with
    * `undefined` on timeout or when the reader ends; rejects with an
    * `AbortError` when the signal fires. `from` waits for one sender only,
@@ -1218,8 +1219,13 @@ export class Mailbox extends EventEmitter {
     };
     const reader = this.participants.get(readerId);
     if (!reader) return result();
-    const waiting = this.refreshedUnreadFor(reader, from)[0];
-    if (waiting) return result(Mailbox.entry(waiting));
+    const take = () => {
+      if (this.participants.get(readerId) !== reader) return undefined;
+      const next = this.refreshedUnreadFor(reader, from)[0];
+      return next && this.readChosen(readerId, [next])[0];
+    };
+    const waiting = take();
+    if (waiting) return result(waiting);
     const abortError = () => new DOMException('The wait for a message was aborted.', 'AbortError');
     if (signal?.aborted) throw abortError();
 
@@ -1248,14 +1254,13 @@ export class Mailbox extends EventEmitter {
           };
         });
         if (received === 'aborted') throw abortError();
-        if (received !== 'notice') return result(received);
-        // A child can end after waking this reader. Keep the same claim, sender
-        // and deadline while looking for a replacement.
+        // Another waiter may already have consumed this entry. A child can also
+        // end after waking a reader. Recheck the same claim, sender and deadline.
         if (signal?.aborted) throw abortError();
         if (this.participants.get(readerId) !== reader) return result();
-        const live = this.refreshedUnreadFor(reader, from)[0];
-        if (live) return result(Mailbox.entry(live));
-        if (timedOut) return result();
+        const live = take();
+        if (live) return result(live);
+        if (timedOut || received === undefined) return result();
       }
     } finally {
       clearTimeout(timer);

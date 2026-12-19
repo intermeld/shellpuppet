@@ -70,7 +70,7 @@ use `session_send(to, text)` and read its own
 `session_inbox(markRead?, limit?)` or `session_outbox(limit?)`.
 `session_directory()` lists only live names that policy permits it to address.
 `session_wait_message(from?, timeoutMs?)` waits for the next unread message
-without marking it read. The timeout is capped at five minutes.
+and marks it read before returning it. The timeout is capped at five minutes.
 `from` is a participant id or the name that participant holds now.
 A send returns a message id such as `m1`. Ids keep counting across daemon
 restarts in the same ShellPuppet home. At the limit the count starts again
@@ -104,8 +104,9 @@ A client token alone also receives none.
 
 Claude Code can receive a mailbox nudge while idle, during a turn or with an
 unsent draft. The notification contains the same fixed line as a typed nudge.
-Read the body with `session_inbox`. The daemon marks the listed IDs nudged
-after the adapter writes the notification. Reading the inbox marks them read.
+Read the body with `session_inbox` or `session_wait_message`. The daemon marks
+the listed IDs nudged after the adapter writes the notification. Either read
+marks the returned messages read.
 An open channel can receive another notification on the next scan. The
 per-recipient interval applies to typed nudges. Both delivery methods share
 the daemon's rolling per-minute limit. A channel dispatch reserves one

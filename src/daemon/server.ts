@@ -3861,7 +3861,10 @@ export class Daemon {
           timeoutMs: Math.min(requested, MAX_WAIT_TIMEOUT_MS), signal: controller.signal,
           refreshClaim: caller === claimId && req.headers['x-shellpuppet-inside-session'] !== '1',
         }, entry => {
-          const liveNotices = this.mailbox.liveNoticeCount(caller);
+          if (entry && this.callerContext.getStore() === caller) {
+            this.manager.get(caller)?.noteInboxRead([entry.id], late => { this.mailbox.markNudged(late); }, 'wait');
+          }
+          const liveNotices = this.mailbox.liveNoticeCount(caller) + Number(!!entry?.notice);
           if (!res.destroyed) json(res, 200, { message: entry ?? null, ...(liveNotices && { liveNotices }) });
           if (entry) this.audit.record(actor, 'msg-read', caller, { count: 1, source: 'wait' });
         });

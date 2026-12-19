@@ -277,8 +277,8 @@ it('delivers first, 15 and 30 minute notices through a claimed inbox even after 
   expect(first[0]?.text).toContain('waiting 0 min');
   const waiting = f.box.waitForMessage(f.parent.claimId, { timeoutMs: 1000 });
   f.time(905000); f.tick();
-  expect((await waiting)?.id).toBe(f.inbox()[0]?.id);
-  expect(f.inbox(true)[0]?.text).toContain('waiting 15 min');
+  expect((await waiting)?.text).toContain('waiting 15 min');
+  expect(f.inbox(true)).toEqual([]);
   f.time(1805000); f.tick(); f.tick();
   expect(f.inbox()).toHaveLength(1);
   expect(f.inbox()[0]?.text).toContain('waiting 30 min');
@@ -370,7 +370,7 @@ it('retries denied and disabled mail on config changes and coalesces full-inbox 
   expect(f.daemon['notices'].counts).toMatchObject({ deferred: 1, refused: 2 });
 });
 
-it('wakes a waiting reader before audit recovery and retries only its metadata after the pause ends', async () => {
+it('wakes a waiting reader before audit recovery and retries its acceptance metadata after the pause ends', async () => {
   const f = fixture();
   const c = f.child();
   const waiting = f.box.waitForMessage(f.parent.claimId, { timeoutMs: 1000 });
@@ -381,13 +381,12 @@ it('wakes a waiting reader before audit recovery and retries only its metadata a
   expect((await waiting)?.id).toBe('m1');
   c.exit();
   f.time(10000); f.tick();
-  expect(f.daemon['notices'].counts.pendingAudits).toBe(2);
+  expect(f.daemon['notices'].counts.pendingAudits).toBe(1);
   f.daemon['appendNoticeAudit'] = append;
   f.time(15000); f.tick(); f.tick();
   expect(f.daemon['notices'].counts.pendingAudits).toBe(0);
   expect(f.audit.filter(a => Array.isArray(a) && a[1] === 'parent-notice')).toMatchObject([
     ['daemon', 'parent-notice', c.session.id, { messageId: 'm1', outcome: 'accepted' }],
-    ['daemon', 'parent-notice', c.session.id, { messageId: 'm1', outcome: 'withdrawn', reason: 'child-ended' }],
   ]);
   expect(f.inbox()).toEqual([]);
   expect(JSON.stringify(f.audit)).not.toContain(f.privateText);
@@ -399,8 +398,8 @@ it.each([false, true])('writes a live wait result when the child exits an extra 
     'x-shellpuppet-claim-secret': f.parent.secret } } as unknown as IncomingMessage;
   const response = Object.assign(new EventEmitter(), { writeHead: vi.fn(), end: vi.fn((body: string) => {
     const { message } = JSON.parse(body) as { message: { id: string; text: string } };
-    const live = f.box.inbox(f.parent.claimId, { markRead: false });
-    expect(message.id).toBe(live[0]?.id);
+    expect(f.box.log({ participantId: f.parent.claimId }).find(entry => entry.id === message.id)?.state).toBe('read');
+    expect(f.box.inbox(f.parent.claimId, { markRead: false }).find(entry => entry.id === message.id)).toBeUndefined();
     if (!later) expect(message.text).toBe('peer ruling');
   }) });
   const wait = f.daemon['handleMessages'](request, response as unknown as ServerResponse,
@@ -526,7 +525,7 @@ it('keeps both links when two reminders settle an authenticated wait at the expi
   f.time(65000); f.tick();
   expect((await wait)?.notice?.phase).toBe('reminder');
   expect(children.map(c => c.session.parent)).toEqual([f.parent.claimId, f.parent.claimId]);
-  expect(f.box.inbox(f.parent.claimId).map(m => m.notice?.phase)).toEqual(['reminder', 'reminder']);
+  expect(f.box.inbox(f.parent.claimId).map(m => m.notice?.phase)).toEqual(['reminder']);
   f.time(125000); f.tick();
   expect(f.box.participant(f.parent.claimId)).toBeUndefined();
 });
