@@ -417,6 +417,34 @@ describe('waitForMessage', () => {
       .rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('does not consume queued mail when the signal was already aborted', async () => {
+    const box = pair();
+    const sent = box.send('s1', 'helper', 'queued');
+    const controller = new AbortController();
+    controller.abort();
+    await expect(box.waitForMessage('s2', { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(box.inbox('s2', { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
+    expect(await box.waitForMessage('s2')).toMatchObject({ id: sent.id, state: 'read' });
+  });
+
+  it('does not consume a send when cancellation lands during selection', async () => {
+    const box = pair();
+    const controller = new AbortController();
+    const wait = box.waitForMessage('s2', { signal: controller.signal });
+    const internal = box as unknown as { refreshedUnreadFor: (...args: unknown[]) => unknown[] };
+    const select = internal.refreshedUnreadFor.bind(box);
+    vi.spyOn(internal, 'refreshedUnreadFor').mockImplementation((...args) => {
+      const entries = select(...args);
+      controller.abort();
+      return entries;
+    });
+    const sent = box.send('s1', 'helper', 'arrived');
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+    expect(box.inbox('s2', { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
+    expect(await box.waitForMessage('s2')).toMatchObject({ id: sent.id, state: 'read' });
+  });
+
   it('resolves with undefined when the reader ends while it waits', async () => {
     const box = pair();
     const wait = box.waitForMessage('s2');

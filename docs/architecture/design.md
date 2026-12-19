@@ -522,6 +522,8 @@ message whom, and a clock.
   `not-delivered` when the recipient ended before reading it.
   Both an inbox read and a wait consume the returned message before responding;
   later inbox reads and waits select only messages still unread.
+  A cancelled wait or a connection closed before its reply leaves the message unread.
+  A disconnect after reply bytes begin can still leave a message read without the client receiving it, as with an inbox read.
   An unread parent notice becomes `withdrawn` when its episode or link ends,
   or another notice replaces it. Its history entry records the reason.
 - **Names.** A participant (a daemon session, or an outside client proving a

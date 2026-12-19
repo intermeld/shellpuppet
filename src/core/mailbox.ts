@@ -1206,10 +1206,15 @@ export class Mailbox extends EventEmitter {
    */
   async waitForMessage(
     readerId: string,
-    opts: { from?: string; timeoutMs?: number; signal?: AbortSignal; refreshClaim?: boolean } = {},
+    opts: { from?: string; timeoutMs?: number; signal?: AbortSignal; refreshClaim?: boolean; isClosed?: () => boolean } = {},
     onResult?: (entry: MailboxEntry | undefined) => void,
   ): Promise<MailboxEntry | undefined> {
     const { timeoutMs, signal } = opts;
+    const abortError = () => new DOMException('The wait for a message was aborted.', 'AbortError');
+    const checkAbort = () => {
+      if (signal?.aborted || opts.isClosed?.()) throw abortError();
+    };
+    checkAbort();
     const from = opts.from === undefined || this.participants.has(opts.from)
       ? opts.from
       : this.byName.get(opts.from) ?? opts.from;
@@ -1220,14 +1225,15 @@ export class Mailbox extends EventEmitter {
     const reader = this.participants.get(readerId);
     if (!reader) return result();
     const take = () => {
+      checkAbort();
       if (this.participants.get(readerId) !== reader) return undefined;
       const next = this.refreshedUnreadFor(reader, from)[0];
+      checkAbort();
       return next && this.readChosen(readerId, [next])[0];
     };
     const waiting = take();
     if (waiting) return result(waiting);
-    const abortError = () => new DOMException('The wait for a message was aborted.', 'AbortError');
-    if (signal?.aborted) throw abortError();
+    checkAbort();
 
     type Wake = MailboxEntry | undefined | 'notice' | 'aborted';
     let wake: ((value: Wake) => void) | undefined;
@@ -1256,7 +1262,7 @@ export class Mailbox extends EventEmitter {
         if (received === 'aborted') throw abortError();
         // Another waiter may already have consumed this entry. A child can also
         // end after waking a reader. Recheck the same claim, sender and deadline.
-        if (signal?.aborted) throw abortError();
+        checkAbort();
         if (this.participants.get(readerId) !== reader) return result();
         const live = take();
         if (live) return result(live);

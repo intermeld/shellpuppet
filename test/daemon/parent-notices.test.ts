@@ -414,6 +414,38 @@ it.each([false, true])('writes a live wait result when the child exits an extra 
   expect(response.end).toHaveBeenCalledTimes(1);
 });
 
+it('keeps mail unread when the HTTP wait client disconnects before a send', async () => {
+  const f = fixture();
+  const sender = f.child();
+  const request = Object.assign(new EventEmitter(), { method: 'GET', aborted: false,
+    headers: { 'x-shellpuppet-claim': f.parent.claimId, 'x-shellpuppet-claim-secret': f.parent.secret } });
+  const response = Object.assign(new EventEmitter(), { destroyed: false, writeHead: vi.fn(), end: vi.fn() });
+  const wait = f.daemon['handleMessages'](request as unknown as IncomingMessage,
+    response as unknown as ServerResponse,
+    new URL('http://localhost/messages/wait?timeoutMs=1000'), ['messages', 'wait'], 'client');
+  request.aborted = true;
+  response.destroyed = true;
+  request.emit('close');
+  const sent = f.box.send(sender.session.id, f.box.participant(f.parent.claimId)!.name, 'after disconnect');
+  await wait;
+  expect(response.end).not.toHaveBeenCalled();
+  expect(f.box.inbox(f.parent.claimId, { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
+  expect(await f.box.waitForMessage(f.parent.claimId)).toMatchObject({ id: sent.id, state: 'read' });
+});
+
+it('keeps queued mail unread when the wait response is already destroyed', async () => {
+  const f = fixture();
+  const sender = f.child();
+  const sent = f.box.send(sender.session.id, f.box.participant(f.parent.claimId)!.name, 'queued');
+  const request = { method: 'GET', headers: { 'x-shellpuppet-claim': f.parent.claimId,
+    'x-shellpuppet-claim-secret': f.parent.secret } } as unknown as IncomingMessage;
+  const response = Object.assign(new EventEmitter(), { destroyed: true, writeHead: vi.fn(), end: vi.fn() });
+  await f.daemon['handleMessages'](request, response as unknown as ServerResponse,
+    new URL('http://localhost/messages/wait?timeoutMs=1000'), ['messages', 'wait'], 'client');
+  expect(response.end).not.toHaveBeenCalled();
+  expect(f.box.inbox(f.parent.claimId, { markRead: false })).toMatchObject([{ id: sent.id, state: 'waiting' }]);
+});
+
 it.each([false, true])('retries each pending withdrawal on stop, with a persistent first fault %s', persistent => {
   const f = fixture(), first = f.child(), second = f.child();
   first.prompt(); second.prompt();
