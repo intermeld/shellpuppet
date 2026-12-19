@@ -496,6 +496,8 @@ it.for(['release first', 'recipient first'])('takes an equal-sized grid with %s'
     const primaryAfterOpen = await windowFacts(primary.evaluate);
     expect(primaryAfterOpen.visibility, JSON.stringify(primaryAfterOpen.visibilityChanges)).toBe('visible');
     const [id] = await ids(primary.evaluate) as [string];
+    expect(await ids(child.evaluate)).toEqual([]);
+    const protocol = 'sp-csrf.' + String(await child.evaluate("document.querySelector('meta[name=sp-csrf]').content"));
     for (const page of [primary, child]) await page.send('Emulation.setDeviceMetricsOverride',
       { width: 600, height: 210, deviceScaleFactor: 1, mobile: false });
     const badge = "document.querySelector('.pane-size')?.textContent";
@@ -503,13 +505,27 @@ it.for(['release first', 'recipient first'])('takes an equal-sized grid with %s'
     await eventually(async () => await primary.evaluate(badge) === '80×24', 15_000, 50, 'source controls the floor grid',
       () => primary.evaluate(badge));
     if (order === 'release first') {
-      // Let the source process the move while the destination cannot handle its assignment yet.
-      await child.send('Debugger.enable');
-      await child.send('Debugger.pause');
-      try {
-        await sendMove(primary, id);
-        await eventually(() => daemon['dashboardTransferable'].has(id));
-      } finally { await child.send('Debugger.resume'); }
+      // Queue the real feed events. Debugger.pause only requests a pause at the
+      // next statement, so the source can release the grid before it takes effect.
+      expect(await child.evaluate(`(() => {
+        const feed = ${feedEntry}.socket;
+        const receive = feed.onmessage, held = [];
+        feed.onmessage = event => held.push(event);
+        window.deliverAssignment = () => {
+          feed.onmessage = receive;
+          for (const event of held) receive.call(feed, event);
+        };
+        return true;
+      })()`)).toBe(true);
+      await sendMove(primary, id);
+      await eventually(() => daemon['dashboardTransferable'].get(id) === protocol, 15_000, 50,
+        'the source to offer the grid to the recipient');
+      await eventually(async () => await child.evaluate(`(() => {
+        const state = ${feedEntry}.windowState;
+        return state.assignments[state.windows[1]]?.includes(${JSON.stringify(id)}) === true;
+      })()`) === true, 15_000, 50, 'the recipient to receive the queued assignment');
+      expect(await ids(child.evaluate)).toEqual([]);
+      await child.evaluate('window.deliverAssignment()');
     } else {
       // Keep the genuine release and close queued until the recipient has seen the existing controller.
       await primary.evaluate(`(() => {
@@ -525,7 +541,6 @@ it.for(['release first', 'recipient first'])('takes an equal-sized grid with %s'
       await eventually(async () => await child.evaluate(badge) === '80×24 (following)');
       await primary.evaluate('window.__releaseGrid()');
     }
-    const protocol = 'sp-csrf.' + String(await child.evaluate("document.querySelector('meta[name=sp-csrf]').content"));
     await eventually(() => daemon['geometryController'].get(id)?.protocol === protocol, 15_000, 50,
       'recipient acknowledged ownership at equal dimensions', () => child.evaluate(badge));
     await eventually(async () => await child.evaluate(badge) === '80×24');
