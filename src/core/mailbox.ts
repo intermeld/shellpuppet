@@ -1079,9 +1079,26 @@ export class Mailbox extends EventEmitter {
 
   /** Keep the selected entries across eviction. An idle retry must still be valid for every listed ID. */
   nudgeBatchFinished(ids: readonly string[]): (scope?: 'any' | 'all') => boolean {
+    return this.watchNudgeBatch(ids).finished;
+  }
+
+  /**
+   * True only when every selected message has left the inbox and none of them
+   * was read. A marking read finishes the batch too; that is not a withdrawal.
+   */
+  nudgeBatchLeftWithoutRead(ids: readonly string[]): () => boolean {
+    return this.watchNudgeBatch(ids).leftWithoutRead;
+  }
+
+  private watchNudgeBatch(ids: readonly string[]) {
     const listed = this.messages.filter(m => ids.includes(m.id));
     const finished = (message: StoredMessage) => !unread(message.state);
-    return (scope = 'all') => scope === 'any' ? listed.some(finished) : listed.length > 0 && listed.every(finished);
+    const leftWithoutRead = (message: StoredMessage) => finished(message) && message.state !== 'read';
+    return {
+      finished: (scope: 'any' | 'all' = 'all') =>
+        scope === 'any' ? listed.some(finished) : listed.length > 0 && listed.every(finished),
+      leftWithoutRead: () => listed.length > 0 && listed.every(leftWithoutRead),
+    };
   }
 
   private static entry(message: StoredMessage, senderView = false): MailboxEntry {

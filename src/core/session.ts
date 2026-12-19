@@ -87,6 +87,8 @@ interface MailNudge {
   /** Recheck the selected parent notices before typing or submitting this line. */
   current?: (() => boolean) & { ids?: readonly string[] };
   finished?: (scope?: 'any' | 'all') => boolean;
+  /** Every selected message left the inbox, and none of them was read. */
+  leftWithoutRead?: () => boolean;
   report?: (event: MailEvent, queued: boolean, reason?: string) => void;
   line: string;
   ids: string[];
@@ -1985,6 +1987,14 @@ export class Session implements WaitTarget {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
     if (attempt && firstIdleTurn(attempt) && (reason === 'confirmation-timeout' || reason === 'renderer-timeout')) {
+      // A withdrawn batch with a known empty box has nothing left to confirm.
+      // A read is not a withdrawal. Ending a withdrawn batch sends no key and does not hold later mail.
+      if (this.withdrawnIdleClear(attempt)) {
+        this.markStaleMail(attempt, false);
+        if (attempt.lastKey?.idleTurn) attempt.lastKey.idleTurn.receiptUntil = 0;
+        attempt.report?.('nudge-expired', attempt.queued, 'stale-line-gone');
+        return;
+      }
       this.confirmedMailVersion++; // Invalidate batches already selected for the writer.
       this.idleMailHold = { attempt, since: performance.now() };
       this.occupiedMailReason(attempt);
@@ -2476,9 +2486,27 @@ export class Session implements WaitTarget {
     }
   }
 
+  /**
+   * An idle batch can end without a hold only when every selected message
+   * left the inbox without an inbox read, and a known input box shows none
+   * of our line. `finished()` is not enough: a marking read also leaves the
+   * inbox, and that batch keeps the ordinary confirmation. Waiting mail is
+   * confirmed only by an inbox read. An exact or partial line, a draft, or
+   * an unknown composer keeps the attempt. This check sends no key.
+   */
+  private withdrawnIdleClear(attempt: MailAttempt, composer?: ReturnType<Session['mailComposer']>): boolean {
+    if (attempt.leftWithoutRead?.() !== true || this.renderer.hasPendingWrites) return false;
+    const frame = composer ?? this.mailComposer(attempt);
+    return frame.safe && frame.empty && !frame.exact && !frame.ownDraft;
+  }
+
   private cancelStaleMail(attempt: MailAttempt, composer: ReturnType<Session['mailComposer']>): boolean {
     this.markStaleMail(attempt, false);
-    if (firstIdleTurn(attempt)) return false;
+    if (firstIdleTurn(attempt)) {
+      if (!this.withdrawnIdleClear(attempt, composer)) return false;
+      this.expireMail('stale-line-gone');
+      return true;
+    }
     const cancelled = attempt.cancelled;
     if (!cancelled) return false;
     const output = this.outputVersion;

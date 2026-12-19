@@ -102,3 +102,41 @@ describe('buildNudge', () => {
     expect(line).not.toContain('secret');
   });
 });
+
+describe('nudge batch watch', () => {
+  it('keeps a later read distinct from a withdrawal', () => {
+    const box = pair();
+    box.register({ kind: 'session', id: 'child', name: 'child' });
+    const mail = box.send('s1', 'helper', 'hello').id;
+    const notice = box.send('child', 'helper', 'private', undefined, {
+      recipient: 's2', notice: { episode: 1, parentRevision: 1, kind: 'permission', phase: 'first' },
+    }).id;
+    const finished = box.nudgeBatchFinished([mail, notice]);
+    const left = box.nudgeBatchLeftWithoutRead([mail, notice]);
+    expect(finished()).toBe(false);
+    expect(left()).toBe(false);
+
+    box.withdrawNotices('pause-ended', { child: 'child' });
+    expect(finished()).toBe(false);
+    expect(left()).toBe(false);
+
+    box.inbox('s2');
+    expect(box.log().find(entry => entry.id === mail)?.state).toBe('read');
+    expect(box.log().find(entry => entry.id === notice)?.state).toBe('withdrawn');
+    expect(finished()).toBe(true);
+    expect(left()).toBe(false);
+  });
+
+  it('treats a batch that was only withdrawn as left without a read', () => {
+    const box = pair();
+    box.register({ kind: 'session', id: 'child', name: 'child' });
+    const notice = box.send('child', 'helper', 'private', undefined, {
+      recipient: 's2', notice: { episode: 1, parentRevision: 1, kind: 'permission', phase: 'first' },
+    }).id;
+    const finished = box.nudgeBatchFinished([notice]);
+    const left = box.nudgeBatchLeftWithoutRead([notice]);
+    box.withdrawNotices('child-ended', { child: 'child' });
+    expect(finished()).toBe(true);
+    expect(left()).toBe(true);
+  });
+});
