@@ -15,6 +15,64 @@ const IDLE_HINTS = new RegExp(String.raw`^ {2}(?:Enter:send {2}│ {2}${NEWLINE}
 const UNIFIED_IDLE_HINTS = /^ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+;:queue)? {2}│ {2}Ctrl\+x:shortcuts {2,}\[unified\]$/u;
 const UNIFIED_TYPED_HINTS = new RegExp(String.raw`^ {2}Enter:send {2}│ {2}${NEWLINE} {2}│ {2}Shift\+Tab:mode(?: {2}│ {2}Ctrl\+x:shortcuts)? {2,}\[unified\]$`, 'u');
 const UNIFIED_WELCOME = /^ {10,}(?:Grok Build +\d+(?:\.\d+){2} +)?\[unified\]$/u;
+const WELCOME_TIP = /^ {3}Tip: (?:Use @ to attach\b|Use @! for hidden\b|Use Shift\+Tab to cycle\b|Press Ctrl\+O to toggle\b)[^?]*\.$/u;
+const WELCOME_RESUME = /^ {3}Coming from another tool\? Press [Cc]trl\+[Uu] to resume\b[^?]*$/u;
+const WELCOME_INTRO = [
+  /^Grok Build +\d+(?:\.\d+){2}$/u,
+  /^Welcome\b.*\bGrok Build!?$/u,
+  /^Check out\b.*\/changelog(?:\s+or(?:\s+https:\/\/\S+)?)?$/u,
+  /^Resume session\s+ctrl\+r$/u,
+  /^New worktree\s+ctrl\+w$/u,
+  /^Changelog$/u,
+  /^Quit\s+ctrl\+q$/u,
+];
+
+/** The welcome screen owns every nonblank row above its tip. */
+function unifiedWelcomeRows(rows: readonly string[], composerAt: number): boolean {
+  if (composerAt < 3 || (rows[composerAt - 2] ?? '').trim() !== '') return false;
+  const hint = rows[composerAt - 3] ?? '';
+  if (!WELCOME_TIP.test(hint) && !WELCOME_RESUME.test(hint)) return false;
+  let panelWidth = 0;
+  let inPanel = false;
+  let closedPanel = false;
+  let pathSeen = false;
+  let introSeen = false;
+  let urlExpected = false;
+  for (const row of rows.slice(0, composerAt - 3)) {
+    if (row.trim() === '') {
+      if (urlExpected) return false;
+      continue;
+    }
+    if (/^ {2}(?:[A-Za-z]:\\|\/)\S/u.test(row) && !pathSeen && !introSeen && !inPanel && !closedPanel) {
+      pathSeen = true;
+      continue;
+    }
+    if (/^ {3}╭─+╮$/u.test(row) && !introSeen && !inPanel && !closedPanel) {
+      panelWidth = stringWidth(row);
+      inPanel = true;
+      continue;
+    }
+    if (/^ {3}╰─+╯$/u.test(row) && inPanel && stringWidth(row) === panelWidth) {
+      inPanel = false;
+      closedPanel = true;
+      continue;
+    }
+    const panelRow = inPanel && stringWidth(row) === panelWidth ? /^ {3}│(.*)│$/u.exec(row) : null;
+    const content = panelRow ? panelRow[1]!.trim() :
+      !inPanel && !closedPanel && /^ {15}\S/u.test(row) ? row.trim() : null;
+    if (content === null) return false;
+    if (/^https:\/\/\S+$/u.test(content)) {
+      if (!urlExpected) return false;
+      urlExpected = false;
+      introSeen = true;
+      continue;
+    }
+    if (urlExpected || (content !== '' && !WELCOME_INTRO.some(pattern => pattern.test(content)))) return false;
+    urlExpected = /^Check out\b.*\/changelog\s+or$/u.test(content);
+    if (content !== '') introSeen = true;
+  }
+  return !inPanel && !urlExpected && (!closedPanel || introSeen);
+}
 /**
  * Key hints under an empty composer while a turn runs. With a line already
  * queued, Enter on the empty composer would send the queue at once, so the
@@ -61,7 +119,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const beforeFrame = view.rows.slice(0, at - 1);
   const lastContent = beforeFrame.filter(row => row.trim() !== '').at(-1) ?? '';
   const completedTurn = /^ {5}Worked for \d+(?:\.\d+)?(?:ms|s|m|h)(?: \d+(?:\.\d+)?s)?$/u.test(lastContent);
-  const welcomeScreen = welcomeTip && !beforeFrame.some(row => /^ {5}\S/u.test(row));
+  const welcomeScreen = unifiedWelcomeRows(view.rows, at);
   const lines = view.styled ?? view.rows.map(text => ({ text, spans: [] }));
   const busy = turnIsBusy(lines, reading, at);
   // Grok may leave two columns after its frame. The earlier synthetic full-width
