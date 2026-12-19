@@ -25,6 +25,22 @@ it('keeps safe browser startup state when the capture wrapper sanitises a failur
   expect(error).not.toContain('private-capture-marker');
 });
 
+it('preserves the first attempt when its replacement also fails', async () => {
+  const secret = 'private-capture-marker';
+  vi.mocked(capture).mockImplementationOnce(options => {
+    options.onBrowserRestart?.(new CaptureFailure('page setup', 'Target.createTarget', null,
+      32_000, 28_000, { browserReadyMs: 26_000, createTargetWaitMs: 5_000 }, secret));
+    return Promise.reject(new CaptureFailure('browser start', undefined, null, 60_000, 0, {}, secret));
+  });
+  const result = await captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 10, height: 10 })
+    .catch((failure: unknown) => String(failure));
+  if (typeof result !== 'string') throw new Error('Expected a capture failure.');
+  expect(result).not.toContain(secret);
+  expect(JSON.parse(result.slice(result.indexOf('{')))).toMatchObject({
+    stage: 'browser start', earlierAttempts: [{ stage: 'page setup', browserReadyMs: 26_000, createTargetWaitMs: 5_000 }],
+  });
+});
+
 it('keeps capture timing and page counts without exposing exception text, URLs or nested causes', async () => {
   const secret = 'private-capture-marker';
   const page = { paneCount: 3, streamCount: 3, openPaneStreams: ['ws://localhost/stream?grant=' + secret],
@@ -34,13 +50,14 @@ it('keeps capture timing and page counts without exposing exception text, URLs o
     ], promptReplayCount: 2, visibleHeadingCount: 1, errors: [secret], step: secret, pageMs: 1200 };
   vi.mocked(capture).mockRejectedValueOnce(new Error(
     `ENOENT /home/${secret}; capture stage=readiness probe, elapsedMs=1201, remainingMs=0, ` +
-    `timings={"browserReadyMs":150}; dashboard diagnostics: ${JSON.stringify(page)}`, { cause: new Error(secret) }));
+    `timings={"browserReadyMs":150,"browserSpawnMs":4,"portFileWrittenMs":120,"devToolsConnectedMs":160}; dashboard diagnostics: ${JSON.stringify(page)}`, { cause: new Error(secret) }));
   const error: unknown = await captureViewer({ browser: 'test', viewerUrl: 'about:blank', width: 10, height: 10 })
     .catch((failure: unknown) => failure);
   if (!(error instanceof Error)) throw new Error('Expected a capture failure.');
   expect(error.cause === undefined && !error.message.includes(secret)).toBe(true);
   expect(JSON.parse(error.message.slice(error.message.indexOf('{')))).toMatchObject({
     browserReadyMs: 150,
+    browserSpawnMs: 4, portFileWrittenMs: 120, devToolsConnectedMs: 160,
     page: { paneCount: 3, openPaneStreams: 1, connected: true, rowCount: 24, markerVisible: false, fonts: 'loaded', promptReplayCount: 2, visibleHeadingCount: 1, panes: [
       { id: 's1', size: '100×30 (following)', textarea: true },
       { id: 's2', size: '', textarea: false }, { id: null, size: null, textarea: false },
@@ -145,6 +162,11 @@ it('samples only the new profile and keeps the last matching browser reply', asy
     expect(monitor.details()).toMatchObject({ profilesBefore: 1, status: 'browser answered', lastReplyMs: 10_000 });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(monitor.details()).toMatchObject({ status: 'probe failed', lastReplyMs: 10_000 });
+    expect(monitor.details()).toMatchObject({ firstPortMs: 10_000, probes: [
+      { atMs: 5_000, status: 'no port file' },
+      { atMs: 10_000, status: 'browser answered' },
+      { atMs: 15_000, status: 'probe failed' },
+    ] });
   } finally {
     await monitor.stop();
     vi.unstubAllGlobals();

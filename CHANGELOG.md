@@ -21,6 +21,7 @@ version may change behaviour, and every such change is listed here.
 - Claude Code's idle input box can hold a multiline draft after a prose question without reporting a waiting prompt or repeatedly notifying its parent. (Fixes #511, #224)
 - An idle nudge whose submitted notice has been withdrawn, with no ShellPuppet line left in the input box, no longer holds later mail for ten minutes. An inbox read of that batch still confirms it, including when another message in the batch was withdrawn. Mail that is still waiting is still confirmed only by an inbox read, and a line that may still be in the box keeps the hold. (Fixes #512)
 - A screenshot fails promptly when its browser is killed before it is ready, instead of waiting for the whole capture time limit. When the browser does not start, the error details say whether it was still running or had exited and what it reported, without paths or other private data.
+- A failed capture after a slow browser start now reports the separate startup and DevTools setup timings, including which commands answered and how much time remained.
 
 ## [0.5.21] - 2026-12-18
 

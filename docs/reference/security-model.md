@@ -733,6 +733,12 @@ record the command line.
   removal can finish in the background while the final capture outcome is
   preserved. A replacement browser starts only after profile removal completes
   (design §5).
+  Failure diagnostics can include elapsed times for profile creation, browser
+  spawn, the DevTools endpoint and connection, and the pre-navigation commands.
+  Browser state, known profile markers and the times of recognised stderr
+  hints are reported using fixed classifications and counts. Command
+  parameters, replies, browser output and profile paths stay out of the
+  structured diagnostics.
 - The version-mismatch warning (two clones sharing one daemon) is loud but
   advisory; `shellpuppet daemon restart` is the remedy.
 - **Viewer browsing context.** The dashboard opens by default in

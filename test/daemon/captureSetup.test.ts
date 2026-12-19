@@ -24,15 +24,28 @@ let replyOverride: ((method: string, expression?: string) => Record<string, unkn
 let raceReload = false;
 let noDevTools = false;
 let signalOnStart = false;
+let portDelayMs = 0;
+let connectDelayMs = 0;
 
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   spawn: (_command: string, args: string[]) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir='))!.slice('--user-data-dir='.length);
-    if (!noDevTools) writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/test');
     const child = new EventEmitter();
     const stderr = new PassThrough();
+    if (!noDevTools) {
+      const publish = () => {
+        const portFile = join(profile, 'DevToolsActivePort');
+        writeFileSync(portFile, '1\n/devtools/browser/test');
+        if (portDelayMs) {
+          fs.utimesSync(portFile, new Date(Date.now()), new Date(Date.now()));
+          stderr.write('DevTools listening on ws://127.0.0.1/private-endpoint\nFontconfig error: /private/font\n');
+        }
+      };
+      if (portDelayMs) setTimeout(publish, portDelayMs);
+      else publish();
+    }
     if (noDevTools) {
       fs.mkdirSync(join(profile, 'Default'));
       writeFileSync(join(profile, 'SingletonLock'), '');
@@ -53,6 +66,7 @@ vi.mock('node:child_process', async original => ({
       return true;
     } });
     if (signalOnStart) queueMicrotask(() => { process.signalCode = 'SIGKILL'; process.emit('exit'); });
+    if (portDelayMs) queueMicrotask(() => child.emit('spawn'));
     return process;
   },
 }));
@@ -62,7 +76,11 @@ vi.mock('node:child_process', async original => ({
 vi.mock('ws', () => ({ default: class extends EventEmitter {
   private replacementLoaded = false;
 
-  constructor() { super(); queueMicrotask(() => this.emit('open')); }
+  constructor() {
+    super();
+    if (connectDelayMs) setTimeout(() => this.emit('open'), connectDelayMs);
+    else queueMicrotask(() => this.emit('open'));
+  }
   close() { this.emit('close'); }
   send(data: string) {
     const { id, method, params, sessionId } = JSON.parse(data) as {
@@ -135,6 +153,8 @@ beforeEach(() => {
   raceReload = false;
   noDevTools = false;
   signalOnStart = false;
+  portDelayMs = 0;
+  connectDelayMs = 0;
   vi.useFakeTimers({ now: 0 });
   // Keep profile removal on the fake clock. A real asynchronous file-system
   // operation can lose to the one-second fake timer while time jumps forward.
@@ -172,6 +192,39 @@ it('reports a browser killed by a signal before waiting out the capture budget',
   expect(error).toBeInstanceOf(CaptureFailure);
   expect((error as CaptureFailure).elapsedMs).toBeLessThan(1_000);
   expect((error as CaptureFailure).browserStartup).toMatchObject({ process: 'exited', signal: 'SIGKILL' });
+});
+
+it('retains startup and command timings when a late endpoint leaves no time for a replacement browser', async () => {
+  portDelayMs = 26_450;
+  connectDelayMs = 6_500;
+  exitDelayMs = 800;
+  stallCommand = method => method === 'Page.enable' || method === 'Target.createTarget';
+  const raw = vi.fn();
+  const spawned = vi.fn();
+  const outcome = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=private-grant',
+    width: 800, height: 600, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 35_000,
+    onBrowserStartupStderr: raw, onBrowserSpawn: spawned }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(36_000);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(CaptureFailure);
+  expect(error).toMatchObject({ stage: 'page setup', method: 'Target.createTarget', timings: {
+    profileReadyMs: 0, browserSpawnMs: 0, browserSpawnEventMs: 0, portFileWrittenMs: 26_450,
+    browserReadyMs: 26_500, firstStderrMs: 26_450, devToolsListeningMs: 26_450,
+    devToolsConnectedMs: 33_000, restartRemainingMs: 0,
+  }, browserStartup: {
+    process: 'running', portFile: 'valid', stderrHints: ['fonts'],
+    stderrHintMs: { fonts: 26_450 },
+  } });
+  const trace = (error as CaptureFailure).browserStartup?.setupCommands;
+  expect(trace?.find(command => command.method === 'Page.enable')).toMatchObject({ outcome: 'timeout' });
+  expect(trace?.find(command => command.method === 'Target.createTarget'))
+    .toMatchObject({ outcome: 'timeout', budgetMs: 500, durationMs: 500 });
+  expect(String(error)).toContain('restartBlocked=deadline-exhausted');
+  expect(String(error)).not.toMatch(/private-(?:grant|endpoint)|\/private\/font/);
+  expect(raw).not.toHaveBeenCalled();
+  expect(spawned).toHaveBeenCalledOnce();
+  expect(browsers).toEqual(['start', 'stop']);
+  expect(commands).not.toContain('Page.navigate');
 });
 
 it('loses the evaluation context when the Focus reload commits before its script replies', async () => {
@@ -236,11 +289,16 @@ it('uses the registered page even when discovery omits the command reply', async
 it.each([true, false])('keeps the original deadline when a stalled browser is replaced (second browser answers: %s)', async answers => {
   stallCommand = method => (!answers || browsers.length === 1) &&
     (method === 'Page.enable' || method === 'Target.createTarget');
+  const restarted = vi.fn<(failure: CaptureFailure) => void>();
   const capture = captureViewer({ browser: 'test', viewerUrl: 'http://localhost/viewer?grant=once',
-    width: 100, height: 800, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000 })
+    width: 100, height: 800, drive: true, probeOnly: true, probe: 'ready', timeoutMs: 60_000,
+    onBrowserRestart: restarted })
     .then(result => result.probe, (error: unknown) => String(error));
   await vi.advanceTimersByTimeAsync(45_000);
   expect(browsers.slice(0, 3)).toEqual(['start', 'stop', 'start']);
+  expect(restarted).toHaveBeenCalledOnce();
+  expect(restarted.mock.calls[0]?.[0]).toMatchObject({ stage: 'page setup', method: 'Target.createTarget',
+    browserStartup: { portFile: 'valid' } });
   await vi.advanceTimersByTimeAsync(60_000 - Date.now());
   const result = await capture;
   if (answers) {

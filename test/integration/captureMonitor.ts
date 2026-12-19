@@ -12,6 +12,8 @@ export function monitorCapture(root: string) {
   const before = profiles();
   const started = Date.now();
   let lastReplyMs: number | null = null;
+  let firstPortMs: number | null = null;
+  const probes: { atMs: number; durationMs: number; status: string }[] = [];
   let status = 'awaiting first sample';
   let active: Promise<void> | undefined;
   const sample = async () => {
@@ -24,6 +26,7 @@ export function monitorCapture(root: string) {
       status = 'incomplete port file';
       return;
     }
+    firstPortMs ??= Date.now() - started;
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000),
       redirect: 'error' });
     const version = await response.json() as { webSocketDebuggerUrl?: string };
@@ -33,9 +36,15 @@ export function monitorCapture(root: string) {
     } else status = 'different browser endpoint';
   };
   const timer = setInterval(() => {
-    active ??= sample().catch((error: NodeJS.ErrnoException) => {
+    if (active) return;
+    const atMs = Date.now() - started;
+    active = sample().catch((error: NodeJS.ErrnoException) => {
       status = error.code === 'ENOENT' ? 'no port file' : error.name === 'TimeoutError' ? 'probe timed out' : 'probe failed';
-    }).finally(() => { active = undefined; });
+    }).finally(() => {
+      if (probes.length === 40) probes.shift();
+      probes.push({ atMs, durationMs: Date.now() - started - atMs, status });
+      active = undefined;
+    });
   }, 5_000);
   timer.unref();
   return {
@@ -47,7 +56,7 @@ export function monitorCapture(root: string) {
         lockedProfiles = leftovers?.filter(name => ['SingletonLock', 'lockfile'].some(file =>
           lstatSync(join(root, name, file), { throwIfNoEntry: false }) !== undefined)).length;
       } catch { /* A lock that could not be inspected has no count. */ }
-      return { profilesBefore: before?.length, profilesAfterCleanup: leftovers?.length, lockedProfiles, lastReplyMs, status };
+      return { profilesBefore: before?.length, profilesAfterCleanup: leftovers?.length, lockedProfiles, firstPortMs, lastReplyMs, status, probes: [...probes] };
     },
   };
 }
