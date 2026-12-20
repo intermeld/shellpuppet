@@ -49,9 +49,26 @@ export function paintedCaret(view: NudgeView, first: number, bottom: number) {
 }
 
 /** Only a drawn input or dialog, or a new transcript turn, can supersede a frame. */
-export function laterWidget(rows: readonly string[], after: number, bareTurn = true): InputProof['competing'] {
+export function laterWidget(rows: readonly string[], after: number, bareTurn = true,
+  styled?: readonly StyledLine[], cursor?: { x: number; y: number }): InputProof['competing'] {
   for (let row = after + 1; row < rows.length; row++) {
     const text = rows[row]!.trimEnd();
+    const opening = /(^|\s)([╭┌])[─━═\s\S]*[╮┐]$/u.exec(text);
+    if (opening) {
+      const left = opening.index + opening[1]!.length;
+      const right = text.length - 1;
+      for (let end = row + 2; end < Math.min(rows.length, row + 30); end++) {
+        if (rows.slice(row + 1, end).some(line => line[left] !== '│' || line[right] !== '│')) break;
+        if ((rows[end]?.[left] === '╰' || rows[end]?.[left] === '└') &&
+          (rows[end]?.[right] === '╯' || rows[end]?.[right] === '┘')) {
+          return { row: cursor && cursor.y >= row && cursor.y <= end ? cursor.y : row, kind: 'dialog' };
+        }
+      }
+    }
+    if (/^\s*(?:[>❯⟩›])\s+\S/u.test(text) ||
+      (text.trim() && styled?.[row]?.spans.some(span => span.inverse || span.bg !== null))) {
+      return { row, kind: 'dialog' };
+    }
     if (/^[●◆] \S/u.test(text) || (bareTurn && /^❯[ \u00a0]\S/u.test(text))) return { row, kind: 'turn' };
     if ((bareTurn && /^❯(?:[ \u00a0]|$)/u.test(text)) || /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(text)) {
       return { row, kind: 'input' };
@@ -109,6 +126,8 @@ export function readFramedInput(view: NudgeView, layout: FramedInputLayout): Inp
   const olderTurn = rows.slice(0, candidate).map(row => /^❯[ \u00a0]\S/u.test(row)).lastIndexOf(true);
   if (olderTurn >= 0) busy = rows.slice(olderTurn + 1).some(layout.busy);
   if (styled && (!layout.ink(styled[candidate - 1]!) || !layout.ink(styled[bottom]!))) return failed('ink');
+  const competing = laterWidget(rows, bottom, false, styled, view.cursor);
+  if (competing) return { reason: 'competing-widget', busy, competing };
   if (layout.repaint?.(rows, bottom)) return failed('repaint');
   for (let row = candidate + 1; row < bottom; row++) {
     const line = styled?.[row] ?? { text: rows[row]!, spans: [] };
@@ -126,8 +145,6 @@ export function readFramedInput(view: NudgeView, layout: FramedInputLayout): Inp
   if (physical && (physical.text.trimEnd() !== rows[caret.y] || caret.x > stringWidth(physical.text))) {
     return failed('viewport');
   }
-  const competing = laterWidget(rows, bottom, false);
-  if (competing) return { reason: 'competing-widget', busy, competing };
   return { busy, span: {
     frame: { top: candidate - 1, bottom }, marker: { row: candidate, column: markerColumn },
     editable: Array.from({ length: bottom - candidate }, (_, offset) => ({
