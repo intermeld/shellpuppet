@@ -706,6 +706,7 @@ export function hideReasoning(
   signature: CompiledSignature,
   firstVisible = 0,
 ): FilteredLines | null {
+  lines = moduleFor(signature.name)?.readingRules?.contentRegion?.(lines) ?? lines;
   // Outside the signature's budget, so the two never nest. A signature with
   // no reasoning rules can hide nothing, so the detector is not run. Dialog
   // signatures are the only patterns the detector times (`dialogs.ts`); its

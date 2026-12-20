@@ -3818,10 +3818,10 @@ export class Daemon {
     const snapshot = await session.snapshot();
     if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended', bodyAcceptance: 'zero' };
     const state = session.nudgeState(this.now(), whenBusy);
-    if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
     if (!state.ready) return { outcome: 'skipped',
       reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found',
       bodyAcceptance: 'zero' };
+    if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
     const queued = state.queued;
@@ -3835,6 +3835,10 @@ export class Daemon {
       }
       if (session.exited) { failedCheck = 'session-ended'; return false; }
       if (session.getStalled()) { failedCheck = 'stalled'; return false; }
+      if (session.planPanelOpen() && (phase !== 'submit' ||
+        !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion))) {
+        failedCheck = 'plan-panel-open'; return false;
+      }
       const current = phase === 'before' ? session.nudgeState(this.now(), whenBusy) : undefined;
       if (session.nudgeScreenRevision() !== screenRevision ||
         (phase === 'before' && (queued || state.paneQuiet ? current?.regionKey !== state.regionKey
@@ -3847,7 +3851,7 @@ export class Daemon {
         session.nudgeInputVersion() !== inputVersion + (phase === 'submit' ? 1 : 0)) {
         failedCheck = 'other-input-arrived'; return false;
       }
-      if (session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
+      if (!session.planPanelOpen() && session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
       if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
       if (phase === 'before' ? !current?.ready || current.queued !== queued || current.suggestion !== state.suggestion :
         !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {
@@ -5938,14 +5942,16 @@ export class Daemon {
     const previousAtWidth = old?.decisionsByWidth.get(cols);
     const sameDecision = old?.decision && decision && (previousAtWidth !== undefined
       ? previousAtWidth === decision.exact
-      : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision));
+      : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision)) ||
+      (kind === 'permission' && prompt.signature.startsWith('claude-plan-panel:') &&
+        old?.signature === prompt.signature && old?.decision === undefined && decision === undefined);
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
       old.resize = resize;
       old.input = input;
       // Comparisons at new widths use the evidence from the most recent repaint.
       old.decision = decision;
-      old.decisionsByWidth.set(cols, decision.exact);
+      if (decision) old.decisionsByWidth.set(cols, decision.exact);
       old.signature = prompt.signature;
       old.preview = preview;
       old.missing = false;

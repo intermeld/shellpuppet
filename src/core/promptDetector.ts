@@ -41,6 +41,7 @@ import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
+import { claudePanel, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
@@ -204,6 +205,17 @@ function isYesNo(text: string): boolean {
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null {
   const original = screen.split('\n');
+  if (agent === 'claude') {
+    const panel = claudePanel(original);
+    if (panel?.plan) return { question: 'Plan awaiting approval',
+      options: ['Approve plan (Enter)', 'Comment (→)', 'Close (Esc)'],
+      notice: { kind: 'permission' }, signature: 'claude-plan-panel',
+      rows: [panel.start, panel.end], basis: 'frame' };
+    if (panel) {
+      const masked = withoutClaudePanel((styled ?? original.map(text => ({ text, spans: [] }))));
+      return detectPrompt(masked.map(line => line.text).join('\n'), agent, viewportRows, masked, observe, undefined, cols);
+    }
+  }
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   let captured: readonly PromptCellRow[] | undefined;
   const cellsForPrompt = () => captured ??= readCells?.();
@@ -230,6 +242,14 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
 /** A marked chooser above a running composer can still own the next input. */
 export function hasNudgePrompt(rows: readonly string[], module: AgentModule, viewportRows: number,
   styled?: readonly StyledLine[]): boolean {
+  if (module.name === 'claude') {
+    const panel = claudePanel(rows);
+    if (panel?.plan) return true;
+    if (panel) {
+      styled = withoutClaudePanel(styled ?? rows.map(text => ({ text, spans: [] })));
+      rows = styled.map(line => line.text);
+    }
+  }
   return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined) !== null;
 }
 
