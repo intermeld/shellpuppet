@@ -35,9 +35,6 @@ export function readMuseInput(view: NudgeView) {
       /^└ [◇◈◆].*\brunning\b/iu.test(text),
     continuation: line => (/^ {2,}\S/u.test(line.text) || line.wrapped === true) &&
       (line.spans.length === 0 || bodyStyles(line).every(style => style.fg === TYPED_INK)),
-    repaint: (rows, bottom) => rows.slice(bottom + 1).some(row =>
-      /\bWould you like to allow this tool action\?/u.test(row) ||
-      /^└ [◇◈◆] (?:Allow|Cancel|Deny|Approve)\b/iu.test(row)),
     caret: (current, first, bottom) => current.cursorHidden === true
       ? paintedCaret(current, first, bottom) : current.cursor,
   });
