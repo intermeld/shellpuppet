@@ -81,6 +81,28 @@ describe('synthetic Claude Code plan panel', () => {
       answer: ['● The answer is ready.', '  Answer continues.'] });
   });
 
+  it('holds a synthetic Preview panel with only the shared comment control without WAITING', () => {
+    const fixture = claudePanel(120, 'preview', 'idle', 'Person draft', true, false, 6, false);
+    expect(readClaudePanel(fixture.rows)).toMatchObject({ plan: false });
+    expect(detectPrompt(fixture.screen, 'claude')).toBeNull();
+    expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
+      .toEqual({ ready: false, reason: 'side-panel-open' });
+  });
+
+  it('recognises and masks a synthetic upper plan over a valid titled Claude editor', () => {
+    const fixture = claudePanel(90, 'plan', 'idle', 'Person draft', true, false, 6, false, true);
+    expect(claude.nudge!.inputProof!(fixture.view).span?.marker.row).toBe(fixture.markerRow);
+    expect(readClaudePanel(fixture.rows)).toMatchObject({ plan: true, left: 0 });
+    expect(detectPrompt(fixture.screen, 'claude')).toMatchObject({
+      question: 'Plan awaiting approval', signature: 'claude-plan-panel', notice: { kind: 'permission' },
+    });
+    expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
+      .toEqual({ ready: false, reason: 'plan-panel-open' });
+    expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
+      answer: ['● The answer is ready.', '  Answer continues.'] });
+    expect(hideReasoning(fixture.styled, signature)?.lines.join(' ')).not.toMatch(/Plan awaiting|comment|proceed/u);
+  });
+
   it('keeps the synthetic side panel visible while the editor lower rule repaints', () => {
     const fixture = claudePanel(120, 'unknown');
     const rows = [...fixture.rows];

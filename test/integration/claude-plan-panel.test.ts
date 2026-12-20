@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { IPty } from 'node-pty';
 import { expect, it, vi } from 'vitest';
-import { recordedSession, batch } from './recorded-nudge.js';
+import { recordedSession, recordedMailbox, batch } from './recorded-nudge.js';
 import { claudePanel, claudePlain } from '../fixtures/claudePlanPanel.js';
 import { api, claimFixtureParent, eventually, repoRoot, startTestDaemon } from './helpers.js';
 import type { SessionDeps } from '../../src/core/session.js';
@@ -59,6 +59,37 @@ it.each([120, 90] as const)('holds every automatic Enter path under synthetic pa
       .toMatchObject({ submitRetried: false, message: reason });
     expect(f.writes).toEqual([]);
   }
+});
+
+it('holds every automatic Enter path under a synthetic plan with a titled editor', async () => {
+  const f = recordedSession('claude', { cols: 90, rows: 24 });
+  f.bytes(claudePanel(90, 'plan', 'idle', 'Person draft', true, false, 6, false, true).ansi);
+  await f.session.snapshot();
+  expect(f.session.answerablePrompt(f.session.getScreen())?.signature).toBe('claude-plan-panel');
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).reason).toBe('plan-panel-open');
+  expect(await f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000))
+    .toMatchObject({ outcome: 'wait', reason: 'plan-panel-open' });
+  expect(await f.session.writeNudgeWithReason('scheduled reminder\r', () => true))
+    .toMatchObject({ outcome: 'aborted', reason: 'plan-panel-open' });
+  expect((await f.session.writeWithResult('\r')).message).toBe('plan-panel-open');
+  expect((await f.session.writeWithResult('', { submitMode: 'on' })).message).toBe('plan-panel-open');
+  expect(f.session['writeMailSubmitKey']({ line: batch.line } as never, false)).toBeNull();
+  expect(await f.session['checkTypedSubmission']('owned body', '\r', 0, true, '', false, null))
+    .toMatchObject({ submitRetried: false, message: 'plan-panel-open' });
+  expect(f.writes).toEqual([]);
+});
+
+it.each([
+  ['Claude /model chooser', ['Choose a model', '  Opus', '❯ Sonnet']],
+  ['Claude permission dialog', ['Do you want to proceed?', '❯ 1. Yes', '  2. No']],
+] as const)('mail and scheduled delivery do not write into a live-shaped %s', async (_name, rows) => {
+  const f = recordedSession('claude', { cols: 90, rows: 24 });
+  f.bytes('\x1b[?25l\x1b[2J\x1b[H' + rows.join('\r\n'));
+  await f.session.snapshot();
+  expect(f.session['agentModule']!.nudge!.inputProof!(f.session['nudgeView']()).span).toBeUndefined();
+  expect((await f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000)).outcome).toBe('wait');
+  expect(await recordedMailbox(f.session).due()).toMatchObject({ outcome: 'skipped' });
+  expect(f.writes).toEqual([]);
 });
 
 it('refuses raw automatic Enter while a synthetic side panel survives an incomplete editor repaint', async () => {
@@ -182,11 +213,13 @@ it.each(['plan', 'diff', 'file'] as const)('allows only an owned scheduled draft
   }
 });
 
-it('raises one parent notice for a synthetic plan episode and clears WAITING on close', async () => {
+it.each([[120, false], [90, true]] as const)(
+  'raises one parent notice for a synthetic plan episode at %i columns (titled editor: %s)', async (cols, titled) => {
   let output: (data: string) => void = () => {};
   let time = 1000;
-  const pty = { pid: 99_999_999, cols: 120, rows: 24, process: 'synthetic', handleFlowControl: false,
-    onData(fn: (data: string) => void) { output = fn; queueMicrotask(() => output(claudePanel(120).ansi));
+  const pty = { pid: 99_999_999, cols, rows: 24, process: 'synthetic', handleFlowControl: false,
+    onData(fn: (data: string) => void) { output = fn; queueMicrotask(() => output(claudePanel(cols,
+      'plan', 'idle', 'Person draft', true, false, 6, false, titled).ansi));
       return { dispose() {} }; },
     onExit() { return { dispose() {} }; },
     resize(cols: number, rows: number) { Object.assign(this, { cols, rows }); },
@@ -202,7 +235,7 @@ it('raises one parent notice for a synthetic plan episode and clears WAITING on 
     const headers = await claimFixtureParent(td.port, td.token);
     const child = await api(td.port, td.token, '/sessions', { headers, body: { agent: 'claude', shell: false,
       command: process.execPath, args: [path.join(repoRoot, 'test', 'fixtures', 'episode-prompt.mjs'), 'claude'],
-      cols: 120, rows: 24, cwd: td.home } });
+      cols, rows: 24, cwd: td.home } });
     expect(child.status).toBe(200);
     const id = String(child.body.id);
     await eventually(() => td.daemon['manager'].get(id)?.getScreen().includes('Plan awaiting approval') === true);
@@ -218,7 +251,7 @@ it('raises one parent notice for a synthetic plan episode and clears WAITING on 
     time += 5000;
     await td.daemon['scanForPromptStalls']();
     expect(history()).toHaveLength(1);
-    output(claudePanel(120, 'diff').ansi);
+    output(claudePanel(cols, 'diff').ansi);
     await td.daemon['manager'].get(id)!.snapshot();
     time += 5000;
     await td.daemon['scanForPromptStalls']();
@@ -226,7 +259,7 @@ it('raises one parent notice for a synthetic plan episode and clears WAITING on 
     await td.daemon['scanForPromptStalls']();
     const cleared = await api(td.port, td.token, '/sessions?waitingOnly=true');
     expect((cleared.body.sessions as { id: string }[]).some(row => row.id === id)).toBe(false);
-    output(claudePanel(120, 'file').ansi);
+    output(claudePanel(cols, 'file').ansi);
     await td.daemon['manager'].get(id)!.snapshot();
     expect(td.daemon['manager'].get(id)!.answerablePrompt(td.daemon['manager'].get(id)!.getScreen())).toBeNull();
     time += 5000;

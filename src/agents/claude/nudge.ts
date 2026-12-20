@@ -11,6 +11,11 @@ const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
 
+/** A Claude editor may start with a plain rule or a grey rule carrying its title. */
+export function claudeEditorTopRule(text: string): boolean {
+  return PLAIN_RULE.test(text) || TITLED_RULE.test(text);
+}
+
 function ruleInk(line: StyledLine): boolean {
   // The title can have its own ink. The rule on both sides still has to
   // match, so a full-width titled row can identify the editor below it.
@@ -31,7 +36,7 @@ export function composerVisible(view: NudgeView): boolean {
 /** The same owned frame is used for readiness, mail and input visibility. */
 export function readClaudeInput(view: NudgeView) {
   const proof = readFramedInput(view, {
-    top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text), bottom: text => PLAIN_RULE.test(text),
+    top: claudeEditorTopRule, bottom: text => PLAIN_RULE.test(text),
     marker: PROMPT, markerWidth: 2, ink: ruleInk,
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
@@ -57,7 +62,7 @@ function composerRow(view: NudgeView): number {
   if (!styled) return fallback();
   for (let first = styled.length - 1; first >= 1; first--) {
     if (!PROMPT.test(styled[first]!.text) || !ruleInk(styled[first - 1]!)) continue;
-    if (!(PLAIN_RULE.test(styled[first - 1]!.text) || TITLED_RULE.test(styled[first - 1]!.text))) continue;
+    if (!claudeEditorTopRule(styled[first - 1]!.text)) continue;
     const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
     const caret = view.cursorHidden === true ? paintedEditorCaret(view, first, bottom) : cursor;
     if (bottom > first && (view.mailKeySent || (!cursor && !view.cursorHidden) ||
@@ -69,7 +74,7 @@ function composerRow(view: NudgeView): number {
 /** Input rows in Claude's bottom editor, whose cursor can be left on the footer after a paste. */
 export function composerSpan(raw: readonly string[], cols?: number): [number, number] | undefined {
   const rows = raw.map(row => row.trimEnd());
-  const geometry = readFrameGeometry(rows, { top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text),
+  const geometry = readFrameGeometry(rows, { top: claudeEditorTopRule,
     bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, cols);
   if ('reason' in geometry) return;
   const { first, bottom } = geometry.frame;

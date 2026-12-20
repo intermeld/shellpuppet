@@ -1,4 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { claudeEditorTopRule } from './nudge.js';
 
 export interface ClaudePanel {
   start: number;
@@ -21,14 +22,14 @@ export function claudePanel(rows: readonly string[]): ClaudePanel | null {
       const row = rows[end] ?? '';
       if (row[left] === '└' || row[left] === '╰') {
         if (row[right] !== '┘' && row[right] !== '╯') break;
-        const editorBelow = rows.some((line, index) => index > end && /^─{10,}$/u.test(line) &&
+        const editorBelow = rows.some((line, index) => index > end && claudeEditorTopRule(line) &&
           /^❯(?:[ \u00a0]|$)/u.test(rows[index + 1] ?? ''));
         if (right !== width - 1 || (left === 0 && !editorBelow)) break;
         const heading = inner[0]?.trim() ?? '';
         const controls = inner.slice(-2).map(line => line.trim());
         const viewer = /^(?:Diff viewer|File viewer|\/diff)(?:\b|$)/iu.test(heading);
         const plan = !viewer && (/^Plan(?: awaiting approval)?$/iu.test(heading) ||
-          controls.some(line => /^→ to comment · esc to close$/iu.test(line) ||
+          controls.some(line => /^→ to comment on plan · esc to close$/iu.test(line) ||
             /^❯\s*1[.)]\s*\S.*\b2[.)]\s*\S/iu.test(line)));
         return { start, end, left, right, plan };
       }

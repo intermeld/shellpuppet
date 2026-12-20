@@ -15,6 +15,7 @@ version may change behaviour, and every such change is listed here.
 
 - Scheduled prompts and held mail distinguish an unpainted screen, a missing reader, a screen that cannot be read and a missing input box. A parent receives a notice when a session remains unreadable; an unparented session is recorded in the audit.
 - A submitted mail nudge stays unconfirmed after its receipt times out, even if a prompt hides the input box. It is not typed again without evidence that the original line was lost. (Fixes #547)
+- Claude Code recognises a titled editor below an upper panel, holding automatic Enter and keeping panel text out of answers. A shared comment control alone no longer marks a Preview panel as a plan awaiting approval.
 - Claude Code holds automatic Enter while any framed side or upper panel is open, including file and diff viewers, but only a plan raises a waiting approval. Held mail behind a non-plan panel names that reason after fifteen minutes.
 - Tall Claude Code plan panels remain visible as approval prompts, while file and diff content mentioning a plan does not create a false prompt. Muse Code background tasks no longer make an idle Voice input look busy, and scheduled delivery reports a visible prompt even after recent input.
 - Claude Code plan panels show as waiting for approval, keep panel text out of answers, and hold automatic Enter while its input is empty. The diff and file panels no longer enter transcript results.
