@@ -3735,6 +3735,9 @@ export class Daemon {
     const id = this.mailbox.sessionIdByName(schedule.session);
     const session = id === undefined ? undefined : this.manager.get(id);
     if (!session || session.exited) return { outcome: 'skipped', reason: 'no-session' };
+    const routeChanged = () => (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed';
+    const reroute = (): Promise<ScheduleOutcome> => hops < 4 ? this.deliverScheduled(schedule, current, hops + 1) :
+      Promise.resolve({ sessionId: id, outcome: 'pending', route: 'channel', reason: 'route-changed' });
     const pendingId = this.pendingSchedules.get(schedule.name);
     if (pendingId !== undefined) {
       const previous = this.manager.get(pendingId);
@@ -3772,9 +3775,17 @@ export class Daemon {
       return { sessionId: id, route: 'channel', ...(written === 'confirmed' ? { outcome: 'sent' as const } :
         { outcome: 'unconfirmed' as const, reason: 'channel-unconfirmed' }) };
     }
-    if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail) await this.deliverNudge(session.id, undefined, true);
-    if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail ||
-      (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
+    if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail) {
+      await this.deliverNudge(session.id, undefined, true);
+      if (routeChanged()) return reroute();
+    }
+    const mailPending = session.hasUnconfirmedMail || session.hasOwnedExpiredMail;
+    let bodyPending = false;
+    if (!mailPending && session.nudgePendingLine() !== null) {
+      bodyPending = !await this.clearScheduledBody(session);
+      if (routeChanged()) return reroute();
+    }
+    if (mailPending || bodyPending) {
       const episode = this.unreadableEpisodes?.get(session.id);
       if (episode) episode.scheduleRuns = 0;
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
@@ -3782,10 +3793,7 @@ export class Daemon {
     try {
       const result = await this.deliverLine(session, schedule.message, schedule.whenBusy,
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
-      if (result.reason === 'route-changed') {
-        if (hops < 4) return this.deliverScheduled(schedule, current, hops + 1);
-        return { sessionId: id, outcome: 'pending', route: 'channel', reason: 'route-changed' };
-      }
+      if (result.reason === 'route-changed') return reroute();
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
       this.observeUnreadable(session, result.reason ?? 'ready', 'schedule');
@@ -3801,8 +3809,11 @@ export class Daemon {
     const inputVersion = session.nudgeInputVersion();
     const queuedInputVersion = session.nudgeQueuedInputVersion();
     const snapshot = await session.snapshot();
-    const state = session.nudgeState(this.now(), whenBusy);
     if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended' };
+    if (schedule !== undefined && (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
+      return { outcome: 'skipped', reason: 'route-changed' };
+    }
+    const state = session.nudgeState(this.now(), whenBusy);
     if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt' };
     if (!state.ready) return { outcome: 'skipped',
       reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found' };
@@ -3844,6 +3855,10 @@ export class Daemon {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
         failedReason, schedule, queued, state.suggestion);
       if (result === 'wait') {
+        if (schedule !== undefined && session.nudgePendingLine() === null &&
+            (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
+          return { outcome: 'skipped', reason: 'route-changed' };
+        }
         const reason = failedReason() === 'route-changed' ? 'route-changed' :
           session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedReason();
         return { outcome: 'skipped', reason, ...(reason === 'other-input-arrived' && { acceptedChars: 0 }) };
