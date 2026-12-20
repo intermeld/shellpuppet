@@ -55,6 +55,37 @@ it('never reroutes after the typed body has reached the PTY', async () => {
 }, 10_000);
 
 it.each([
+  ['connected channel', true],
+  ['no channel', false],
+] as const)('keeps schedule B when schedule A owns a pending draft and there is %s', async (_case, connect) => {
+  const f = recordedSession();
+  await f.prepare();
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: f.session.id, name: 'worker', kind: 'session' });
+  const a = { name: 'check-a', session: 'worker', whenBusy: 'queue', enabled: true,
+    message: 'Run check A.', cron: '* * * * *' } as const;
+  const b = { ...a, name: 'check-b', message: 'Run check B.' };
+  let mode: 'typed' | 'channel' = 'typed';
+  const channelWrite = vi.fn(() => Promise.resolve('confirmed' as const));
+  f.observed.write = data => { if (connect && data === a.message) mode = 'channel'; };
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write: channelWrite },
+    pendingSchedules: new Map(), manager: { get: () => f.session }, now: () => f.session.lastChangeAt() + 2000 });
+  const first = daemon['deliverScheduled'](a, () => true);
+  const second = daemon['deliverScheduled'](b, () => true);
+  const [aResult, bResult] = await Promise.all([first, second]);
+  expect(aResult).toMatchObject({ outcome: 'aborted', route: 'typed' });
+  expect(bResult).toMatchObject(connect ? { outcome: 'sent', route: 'channel' } :
+    { outcome: 'pending', route: 'typed', reason: 'pending' });
+  expect(f.session.pendingSchedule()).toBe(a.name);
+  expect(f.session.nudgePendingLine()).toBe(a.message);
+  expect(f.writes).toEqual([a.message]);
+  if (connect) expect(channelWrite).toHaveBeenCalledExactlyOnceWith(f.session.id, b.message,
+    expect.any(Function), []);
+  else expect(channelWrite).not.toHaveBeenCalled();
+}, 10_000);
+
+it.each([
   ['skipped', 'input-box-not-found'],
   ['skipped', 'pending'],
   ['skipped', 'not-painted'],
@@ -317,7 +348,8 @@ it.each([
     pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000 });
   const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
     enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => current);
-  expect(result).toMatchObject({ outcome: 'skipped', reason, ...(!ended && { route: 'channel' }) });
+  expect(result).toEqual(ended ? { outcome: 'skipped', reason: 'no-session' } :
+    { outcome: 'skipped', route: 'channel', reason, sessionId: 's1' });
   expect(write).not.toHaveBeenCalled();
 });
 

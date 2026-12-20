@@ -3737,6 +3737,8 @@ export class Daemon {
     const session = id === undefined ? undefined : this.manager.get(id);
     if (!session || session.exited) return { outcome: 'skipped', reason: 'no-session' };
     const routeChanged = () => (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed';
+    const otherScheduleDraft = () => session.nudgePendingLine() !== null &&
+      session.pendingSchedule() !== undefined && session.pendingSchedule() !== schedule.name;
     const reroute = (): Promise<ScheduleOutcome> => hops < 4 ? this.deliverScheduled(schedule, current, hops + 1) :
       Promise.resolve({ sessionId: id, outcome: 'pending', route: 'channel', reason: 'route-changed' });
     const pendingId = this.pendingSchedules.get(schedule.name);
@@ -3789,14 +3791,16 @@ export class Daemon {
     if (mailPending || bodyPending) {
       const episode = this.unreadableEpisodes?.get(session.id);
       if (episode) episode.scheduleRuns = 0;
-      return { sessionId: id, outcome: 'skipped', reason: 'pending' };
+      return { sessionId: id, outcome: bodyPending && otherScheduleDraft() ? 'pending' : 'skipped', reason: 'pending' };
     }
     try {
       const { bodyAcceptance, ...result } = await this.deliverLine(session, schedule.message, schedule.whenBusy,
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
       if (bodyAcceptance === 'zero' && result.outcome !== 'sent' && result.outcome !== 'queued' &&
           result.outcome !== 'unconfirmed' && (result.acceptedChars ?? 0) === 0 &&
-          session.nudgePendingLine() === null && routeChanged()) return reroute();
+          routeChanged()) return reroute();
+      if (bodyAcceptance === 'zero' && result.outcome === 'skipped' && result.reason === 'pending' &&
+          otherScheduleDraft()) result.outcome = 'pending';
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
       this.observeUnreadable(session, result.reason ?? 'ready', 'schedule');
