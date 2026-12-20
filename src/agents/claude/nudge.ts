@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { bodyStyles, cursorTail, promptDraft, readingReadiness } from '../nudgeReading.js';
-import { readFrameGeometry, readFramedInput } from '../structuralInput.js';
+import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -41,8 +41,18 @@ export function readClaudeInput(view: NudgeView) {
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
     caret: (current, first, bottom) => current.cursorHidden === true
-      ? paintedEditorCaret(current, first, bottom) : current.cursor,
+      ? paintedEditorCaret(current, first, bottom) ?? postKeyEmptyCaret(current, first, bottom) : current.cursor,
   });
+  if (proof.span) {
+    const below = view.rows.slice(proof.span.frame.bottom + 1);
+    // Claude's incomplete PR marker is still being painted. The remaining
+    // status rows are opaque, but this exact built-in prefix is not complete.
+    if (below.some(row => /^ {2}⏵⏵ auto mode on · PR #$/u.test(row))) {
+      return { reason: 'frame' as const, busy: proof.busy };
+    }
+    const newer = laterWidget(view.rows, proof.span.frame.bottom);
+    if (newer?.kind === 'turn') return { reason: 'competing-widget' as const, busy: proof.busy, competing: newer };
+  }
   if (proof.span && TITLED_RULE.test(view.rows[proof.span.frame.top]!) &&
       view.untrimmedRow?.(proof.span.marker.row) === undefined) {
     return { reason: 'viewport' as const, busy: proof.busy };
@@ -190,6 +200,16 @@ function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {
   return caret;
 }
 
+/** An accepted mail key may clear the editor before Claude repaints its caret. */
+function postKeyEmptyCaret(view: NudgeView, first: number, bottom: number) {
+  if (!view.mailKeySent || view.rows[first]?.replace(/\u00a0/gu, ' ').trimEnd() !== '❯' ||
+      view.rows.slice(first + 1, bottom).some(row => row.trim())) return;
+  for (let row = first; row < bottom; row++) {
+    if (view.untrimmedRow?.(row, true)?.spans.some(span => span.inverse)) return;
+  }
+  return { x: 2, y: first };
+}
+
 /** Backspace joins the final newline. Ctrl+U then kills one proved visual row per scan. */
 export function retainedDraft(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined {
   const { styled } = view;
@@ -264,7 +284,8 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
   if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
     view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
-  const result = readingReadiness(view, reading, {
+  const readingView = view.cursorHidden === true ? { ...view, cursor: proof.span.cursor } : view;
+  const result = readingReadiness(readingView, reading, {
     placeholder: PLACEHOLDER,
     placeholderInk: line => line.text === QUEUED_HINT ? confirmingQueue : placeholderInk(line),
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.

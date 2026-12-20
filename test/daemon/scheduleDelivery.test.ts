@@ -9,12 +9,49 @@ import { ScreenRenderer } from '../../src/core/renderer.js';
 import { Session } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
+import { claudePanel } from '../fixtures/claudePlanPanel.js';
 
 // Object.create skips Session's field initialisers. Start at its first input
 // revision so the real hasUnconfirmedMail getter can distinguish an empty mailbox.
 function scheduleSession(): Session {
   return Object.assign(Object.create(Session.prototype) as Session, { promptInputRevision: 0 });
 }
+
+it.each(['plan', 'file'] as const)('holds typed fallback under a Claude %s panel after channel non-delivery', async kind => {
+  const f = recordedSession('claude', { cols: 120, rows: 24 });
+  f.bytes(claudePanel(120, kind).ansi);
+  await f.session.snapshot();
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: f.session.id, name: 'worker', kind: 'session' });
+  let mode: 'channel' | 'typed' = 'channel';
+  const write = vi.fn(() => { mode = 'typed'; return Promise.resolve('not-sent' as const); });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write },
+    pendingSchedules: new Map(), manager: { get: () => f.session }, now: () => f.session.lastChangeAt() + 2000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toEqual({ sessionId: f.session.id, outcome: 'skipped', route: 'typed',
+    reason: kind === 'plan' ? 'plan-panel-open' : 'side-panel-open' });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(f.writes).toEqual([]);
+});
+
+it('sends a scheduled message through a connected channel while a Claude panel is open, without PTY keys', async () => {
+  const f = recordedSession('claude', { cols: 120, rows: 24 });
+  f.bytes(claudePanel(120, 'plan').ansi);
+  await f.session.snapshot();
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: f.session.id, name: 'worker', kind: 'session' });
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => 'channel', write },
+    pendingSchedules: new Map(), manager: { get: () => f.session }, now: () => f.session.lastChangeAt() + 2000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toEqual({ sessionId: f.session.id, outcome: 'sent', route: 'channel' });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(f.writes).toEqual([]);
+});
 
 it('delivers once by channel when the prewrite renderer wait times out after channel connection', async () => {
   const f = recordedSession();
