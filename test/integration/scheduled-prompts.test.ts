@@ -137,6 +137,9 @@ it('sends once per due minute to the current holder of the name and records a te
     await eventually(() => fs.existsSync(input) && fs.readFileSync(input, 'utf8') === schedule.message + '\r');
     const list = (await api(td.port, td.token, '/schedules')).body;
     expect(list['schedules']).toMatchObject([{ name: schedule.name, lastOutcome: { outcome: 'sent' } }]);
+    const plain = await promisify(execFile)(process.execPath, [path.join(repoRoot, 'dist/cli/index.js'),
+      'schedule', 'list'], { env: { ...process.env, SHELLPUPPET_HOME: home } });
+    expect(plain.stdout).toMatch(/daily-check[^\n]*sent typed/);
     const draft = 'My unfinished reply.';
     await session.write(draft, { humanInput: true });
     await eventually(() => fs.readFileSync(input, 'utf8') === schedule.message + '\r' + draft &&

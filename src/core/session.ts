@@ -170,7 +170,7 @@ export class MailNudgeWriteError extends Error {
 }
 
 export type NudgeAbortReason = 'line-not-seen' | 'other-input-arrived' | 'screen-changed' |
-  'prompt-showing' | 'stalled' | 'schedule-changed' | 'session-ended';
+  'prompt-showing' | 'stalled' | 'schedule-changed' | 'session-ended' | 'route-changed';
 type NudgeAbort = { reason: NudgeAbortReason; acceptedChars?: number };
 import type {
   Logger,
@@ -2914,7 +2914,7 @@ export class Session implements WaitTarget {
    * running turn. Each call also measures how long the composer block (the
    * last rows on screen) has stayed the same, which a queued nudge waits on.
    */
-  nudgeState(now: number, whenBusy?: 'skip' | 'queue', mailbox = false):
+  nudgeState(now: number, whenBusy?: 'skip' | 'queue', mailbox = false, ignoreRecentInput = false):
     { ready: boolean; reason?: NudgeBlock; queued: boolean; suggestion?: string; paneQuiet: boolean; regionKey: string } {
     const view = this.nudgeView();
     const nudge = this.agentModule?.nudge;
@@ -2927,7 +2927,7 @@ export class Session implements WaitTarget {
     // Only a clear or submit of an occupied composer can release mail early.
     // A subsequent editing write may still be buffered behind the empty repaint.
     const afterClear = this.outputBeforeClear !== undefined && this.outputVersion !== this.outputBeforeClear;
-    if (this.recentInput && (!mailbox || !afterClear)) {
+    if (!ignoreRecentInput && this.recentInput && (!mailbox || !afterClear)) {
       return { ready: false, reason: 'recent-input', queued: false, paneQuiet: pane !== undefined, regionKey: key };
     }
     const verdict = nudgeVerdict(this.agentModule, {

@@ -136,14 +136,18 @@ Messaging can be off. For example, this runs on weekdays at 09:00 UTC.
 | `session` | The current messaging name, from 1 to 40 ASCII letters, digits, dots, underscores or hyphens. |
 | `cron` | Five numeric fields in UTC for minute (0 to 59), hour (0 to 23), day of month (1 to 31), month (1 to 12) and weekday (0 to 7, Sunday is 0 or 7). |
 | `message` | One line of plain text, from 1 to 2,000 characters, without control characters. |
-| `whenBusy` | Required. `skip` misses the run. `queue` submits during a turn only when the agent can take a line and its composer is visibly empty. |
+| `whenBusy` | Required. `skip` misses a run when the agent is busy. `queue` can deliver through a connected channel during a turn. Typed delivery during a turn requires agent support and a visibly empty composer. |
 | `enabled` | Optional boolean, defaults to `true`. Set to `false` to pause the schedule. |
 
 Cron accepts numbers, `*`, inclusive ranges, comma-separated lists and
 positive steps (such as `*/15` or `9-17/2`). A step on a single number
 continues to the field maximum. When both day fields start with a number,
 either day can match. When either starts with `*`, both must match.
-Checks start at the next UTC minute. Missed minutes are discarded.
+Checks start at the next UTC minute. Missed minutes are discarded. A run due while
+the session is waiting for its channel remains pending through the channel grace
+period. It uses the channel if it connects, or the guarded typed route after
+grace expires. If another scheduled minute arrives meanwhile, that occurrence
+coalesces with the pending run, so the message is delivered only once.
 
 Typing into a session starts a 10-second wait for scheduled prompts. Each further typed input restarts the wait. Complete SGR
 mouse and focus in/out reports from a viewer, or sent as one API input, are
@@ -161,8 +165,10 @@ submission ends the wait early. During the wait a scheduled run skips with reaso
 Remove `schedules` in a valid save to clear the list. A malformed entry or a
 duplicate schedule name rejects the entire edit. An unchanged schedule keeps
 its last outcome and any delivery already in progress. Use `shellpuppet schedule list`
-to see the next run and the last outcome. The audit records the schedule name,
-target and outcome, including a reason for a skipped or aborted run.
+to see the next run, last route and last outcome. The audit records the schedule name,
+target, route and outcome, including a reason for a skipped or aborted run.
+A channel write with an uncertain receipt is `unconfirmed` and is never typed
+again as a fallback. A definite channel non-delivery can use typed fallback.
 
 ## Full configuration example
 

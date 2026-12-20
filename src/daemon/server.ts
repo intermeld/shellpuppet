@@ -694,7 +694,7 @@ async function readBootConfig(requestedHome: string) {
   }
 }
 
-type UnreadableReason = 'no-reader' | 'input-box-not-found';
+type UnreadableReason = 'no-reader' | 'input-box-not-found' | 'no-viewport';
 interface UnreadableEpisode {
   reason: UnreadableReason;
   scheduleRuns: number;
@@ -999,6 +999,10 @@ export class Daemon {
         if (!child || child.exited || child.isKilled || child.programEnded) return 'child-ended';
         if (!recipient || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
           throw new MailboxError('unknown-name', 'The parent link ended.');
+        }
+        if (e.kind === 'unreadable' && meta.phase === 'reminder') {
+          this.refreshUnreadable(child);
+          if (this.unreadableEpisodes?.get(child.id)?.serial !== e.serial) return false;
         }
         if (e.kind !== 'unreadable' && (child.noticeObservationPending ||
             ((e.kind === 'prompt' || e.kind === 'permission') && this.promptObservationDeferred(child)))) return 'screen-pending';
@@ -3554,9 +3558,15 @@ export class Daemon {
     this.unreadableEpisodes!.delete(id);
   }
 
-  private observeUnreadable(session: Session, reason: string | undefined, source: 'schedule' | 'mail'): void {
+  private refreshUnreadable(session: Session): void {
+    if (!this.unreadableEpisodes?.has(session.id) || typeof session.nudgeState !== 'function') return;
+    const state = session.nudgeState(this.now(), undefined, false, true);
+    this.observeUnreadable(session, state.reason ?? 'ready', 'observation');
+  }
+
+  private observeUnreadable(session: Session, reason: string | undefined, source: 'schedule' | 'mail' | 'observation'): void {
     const episodes = this.unreadableEpisodes ??= new Map<string, UnreadableEpisode>();
-    if (reason !== 'no-reader' && reason !== 'input-box-not-found') {
+    if (reason !== 'no-reader' && reason !== 'input-box-not-found' && reason !== 'no-viewport') {
       if (source === 'schedule') {
         const old = episodes.get(session.id);
         if (old) old.scheduleRuns = 0;
@@ -3567,6 +3577,7 @@ export class Daemon {
       episodes.delete(session.id);
       return;
     }
+    if (source === 'observation' && !episodes.has(session.id)) return;
     let episode = episodes.get(session.id);
     if (!episode) {
       episode = { reason, scheduleRuns: 0 };
@@ -3579,7 +3590,7 @@ export class Daemon {
     const now = this.options?.monotonicNow?.() ?? performance.now();
     if (!episode.reported) episode.reason = reason;
     if (source === 'schedule') episode.scheduleRuns++;
-    else episode.mailSince ??= now;
+    else if (source === 'mail') episode.mailSince ??= now;
     if (episode.reported || (episode.scheduleRuns < 2 &&
       (episode.mailSince === undefined || now - episode.mailSince < 15 * 60_000)) || !this.notices) return;
     episode.reported = true;
@@ -3720,7 +3731,7 @@ export class Daemon {
     return true;
   }
 
-  private async deliverScheduled(schedule: Schedule, current: () => boolean): Promise<ScheduleOutcome> {
+  private async deliverScheduled(schedule: Schedule, current: () => boolean, hops = 0): Promise<ScheduleOutcome> {
     const id = this.mailbox.sessionIdByName(schedule.session);
     const session = id === undefined ? undefined : this.manager.get(id);
     if (!session || session.exited) return { outcome: 'skipped', reason: 'no-session' };
@@ -3746,14 +3757,20 @@ export class Daemon {
       if (schedule.whenBusy === 'skip' && session.nudgeState(this.now(), 'skip').reason === 'busy') {
         return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'busy' };
       }
-      if (mode === 'channel-wait') return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'channel-wait' };
+      if (mode === 'channel-wait') return { sessionId: id, outcome: 'pending', route: 'channel', reason: 'channel-wait' };
       if (!current() || this.mailbox.sessionIdByName(schedule.session) !== id) {
         return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'schedule-changed' };
       }
       const written = await this.mailboxFeeds.write(session.id, schedule.message, () => {}, []);
+      if (written === 'not-sent') {
+        const next = this.mailboxFeeds.deliveryMode(session.id);
+        if (!current()) return { sessionId: id, outcome: 'pending', route: 'channel', reason: 'channel-unavailable' };
+        if (next === 'typed' && hops < 4) return this.deliverScheduled(schedule, current, hops + 1);
+        return { sessionId: id, outcome: 'pending', route: 'channel', reason: next === 'channel-wait' ?
+          'channel-wait' : 'channel-unavailable' };
+      }
       return { sessionId: id, route: 'channel', ...(written === 'confirmed' ? { outcome: 'sent' as const } :
-        written === 'unknown' ? { outcome: 'unconfirmed' as const, reason: 'channel-unconfirmed' } :
-          { outcome: 'skipped' as const, reason: 'channel-unavailable' }) };
+        { outcome: 'unconfirmed' as const, reason: 'channel-unconfirmed' }) };
     }
     if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail) await this.deliverNudge(session.id, undefined, true);
     if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail ||
@@ -3765,6 +3782,10 @@ export class Daemon {
     try {
       const result = await this.deliverLine(session, schedule.message, schedule.whenBusy,
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
+      if (result.reason === 'route-changed') {
+        if (hops < 4) return this.deliverScheduled(schedule, current, hops + 1);
+        return { sessionId: id, outcome: 'pending', route: 'channel', reason: 'route-changed' };
+      }
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
       this.observeUnreadable(session, result.reason ?? 'ready', 'schedule');
@@ -3792,6 +3813,10 @@ export class Daemon {
     const screenRevision = session.nudgeScreenRevision();
     let failedCheck: NudgeAbortReason = 'line-not-seen';
     const ready = (screen: string, phase: 'before' | 'submit'): boolean => {
+      if (phase === 'before' && schedule !== undefined &&
+          (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
+        failedCheck = 'route-changed'; return false;
+      }
       if (session.exited) { failedCheck = 'session-ended'; return false; }
       if (session.getStalled()) { failedCheck = 'stalled'; return false; }
       const current = phase === 'before' ? session.nudgeState(this.now(), whenBusy) : undefined;
@@ -3819,7 +3844,8 @@ export class Daemon {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
         failedReason, schedule, queued, state.suggestion);
       if (result === 'wait') {
-        const reason = session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedReason();
+        const reason = failedReason() === 'route-changed' ? 'route-changed' :
+          session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedReason();
         return { outcome: 'skipped', reason, ...(reason === 'other-input-arrived' && { acceptedChars: 0 }) };
       }
       if (result !== 'sent') {
@@ -5808,6 +5834,7 @@ export class Daemon {
       let snapshot = await session.snapshot(true);
       if (session.exited || session.isKilled || this.manager.get(session.id) !== session || this.promptScanDeferred(session)) return;
       if (scheduled) session.nudgeState(this.now());
+      this.refreshUnreadable(session);
       if (this.waitingReports.get(session.id) !== report ||
           (snapshot.promptFrame?.resizeRevision ?? resize) !== session.reportResizeRevision) {
         // A resize or a reminder's newer observation can overtake the capture.

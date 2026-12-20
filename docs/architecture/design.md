@@ -1010,22 +1010,30 @@ their pending deliveries. The authenticated `/environment?include=config` respon
 `daemon status` identify changed fields that need a daemon restart.
 
 A timer aligns to UTC minute boundaries. Each tick considers the current
-minute once and resolves the target's current session name. A missed turn
-expires. An idle, empty composer receives the owner's line through the
-normal input queue. For `whenBusy: "queue"`, the same agent-specific proof
-as a mailbox nudge permits delivery during a turn. During the 10-second wait
-after ordinary input, the schedule skips with reason `recent-input`. A draft,
-a prompt, a stall, an unknown screen or a pending body blocks delivery. The
-wait covers input a program has received but not yet painted; a program that
-keeps typed text invisible for longer than that is outside what the check can
-see, and message nudges share the same limit.
+minute once and resolves the target's current session name. Missed minutes
+expire. A connected channel receives the scheduled message without using the
+composer. A run due during the channel grace period stays pending until the
+channel connects or grace ends. A later due minute coalesces with that pending
+run, so it is delivered once. After grace, a definite channel non-delivery can
+use the guarded typed route. An uncertain channel write is `unconfirmed` and
+never triggers typed fallback.
 
-The daemon checks the input generation, screen, current name and schedule
-before typing and before the separate submit key. An unconfirmed body stays
+Typed delivery uses the normal input queue. For `whenBusy: "queue"`, the same
+agent-specific proof as a mailbox nudge permits delivery during a turn when
+the composer is visibly empty. During the 10-second wait after ordinary input,
+the schedule skips with reason `recent-input`. A draft, a prompt, a stall, an
+unreadable screen or a pending body blocks typing. The wait covers input a
+program has received but not yet painted; a program that keeps typed text
+invisible for longer than that is outside what the check can see, and message
+nudges share the same limit.
+
+The daemon checks the input generation, screen, current name, schedule and
+channel route before typing, then checks the input and screen again before the
+separate submit key. An unconfirmed typed body stays
 pending under the nudge rules for proving consumption. A later run skips
 while it is pending. The audit records the daemon as actor, `schedule` as
-source, the name, session, outcome and any reason. The read-only CLI lists
-times and outcomes. The schedule text stays out of both the list and audit.
+source, the name, session, route, outcome and any reason. The read-only CLI lists
+times, routes and outcomes. The schedule text stays out of both the list and audit.
 
 ## 3. MCP tool surface
 

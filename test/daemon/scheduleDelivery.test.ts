@@ -76,7 +76,6 @@ it.each([
 it.each([
   ['queue', 'confirmed', 'sent', undefined, false],
   ['queue', 'unknown', 'unconfirmed', 'channel-unconfirmed', false],
-  ['queue', 'not-sent', 'skipped', 'channel-unavailable', false],
   ['skip', 'confirmed', 'skipped', 'busy', false],
   ['queue', 'confirmed', 'skipped', 'recent-input', true],
 ] as const)('routes a busy %s schedule through its channel with a %s write', async (whenBusy, channelResult, outcome, reason, recentInput) => {
@@ -95,6 +94,101 @@ it.each([
   expect(write).toHaveBeenCalledTimes(whenBusy === 'skip' || recentInput ? 0 : 1);
   expect(type).not.toHaveBeenCalled();
   if (whenBusy === 'queue' && !recentInput) expect(write).toHaveBeenCalledWith('s1', 'Run my check.', expect.any(Function), []);
+});
+
+it('holds a scheduled occurrence during channel grace', async () => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0,
+    nudgeState: () => ({ ready: false, reason: 'busy' }) });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => 'channel-wait', write: vi.fn() },
+    pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000 });
+  expect(await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true)).toMatchObject({
+    outcome: 'pending', reason: 'channel-wait' });
+});
+
+it('types after a definite channel non-delivery when fallback is available', async () => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let mode: 'channel' | 'typed' = 'channel';
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0,
+    nudgePendingLine: () => null, pendingSchedule: () => undefined });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  const typed = vi.fn(() => Promise.resolve({ outcome: 'sent' as const }));
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode,
+    write: () => { mode = 'typed'; return Promise.resolve('not-sent'); } },
+    pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000,
+    deliverLine: typed });
+  expect(await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true)).toMatchObject({
+    outcome: 'sent', route: 'typed' });
+  expect(typed).toHaveBeenCalledTimes(1);
+});
+
+it('retains a definite non-delivery if its due minute expired during the channel write', async () => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let current = true;
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0 });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => current ? 'channel' : 'typed',
+    write: () => { current = false; return Promise.resolve('not-sent'); } },
+    pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000 });
+  expect(await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => current)).toMatchObject({
+    outcome: 'pending', reason: 'channel-unavailable' });
+});
+
+it('uses a newly connected channel at the typed write boundary', async () => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let mode: 'channel' | 'typed' = 'typed';
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0,
+    nudgePendingLine: () => null, pendingSchedule: () => undefined,
+    hasPainted: () => true, nudgeInputVersion: () => 0, nudgeQueuedInputVersion: () => 0,
+    snapshot: () => { mode = 'channel'; return Promise.resolve({ exited: false, screen: 'ready' }); },
+    nudgeState: () => ({ ready: true, queued: false, paneQuiet: false, regionKey: 'ready' }),
+    answerablePrompt: () => null, lastChangeAt: () => 0, nudgeScreenRevision: () => 0,
+    getStalled: () => undefined, nudgeSubmit: () => '\r',
+    writeNudgeWithReason: vi.fn((_line: string, ready: (screen: string, phase: 'before') => boolean) =>
+      Promise.resolve(ready('ready', 'before') ? 'sent' : 'wait')) });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write },
+    pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toMatchObject({ outcome: 'sent', route: 'channel' });
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it('counts no-viewport as unreadable without resetting its episode', () => {
+  const session = Object.assign(scheduleSession(), { id: 's1', parent: 'parent', parentRevision: 1 });
+  const notices = { open: vi.fn(), close: vi.fn(), auditDisposition: vi.fn() };
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox: { inbox: () => [] }, notices, serial: 0, now: () => 10_000,
+    monotonic: () => 10_000 });
+  daemon['observeUnreadable'](session, 'no-reader', 'schedule');
+  daemon['observeUnreadable'](session, 'no-viewport', 'schedule');
+  expect(notices.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unreadable' }));
+  expect(notices.close).not.toHaveBeenCalled();
+});
+
+it('counts held mail with no-viewport towards the fifteen-minute notice', () => {
+  let time = 0;
+  const session = Object.assign(scheduleSession(), { id: 's1', parent: 'parent', parentRevision: 1 });
+  const notices = { open: vi.fn(), close: vi.fn(), auditDisposition: vi.fn() };
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox: { inbox: () => [{ state: 'waiting' }] }, notices, serial: 0,
+    now: () => time, options: { monotonicNow: () => time } });
+  daemon['observeUnreadable'](session, 'no-viewport', 'mail');
+  expect(notices.open).not.toHaveBeenCalled();
+  time = 15 * 60_000;
+  daemon['observeUnreadable'](session, 'no-viewport', 'mail');
+  expect(notices.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unreadable',
+    unreadableReason: 'no-viewport' }));
 });
 
 it('reports an unreadable session to its parent after two scheduled runs and resets on a readable run', async () => {

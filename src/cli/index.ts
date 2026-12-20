@@ -486,7 +486,7 @@ async function main(): Promise<void> {
           for (const row of schedules) {
             const last = row.lastOutcome;
             console.log([row.name, row.session, row.cron, row.whenBusy, row.enabled, row.nextRunUtc ?? '-',
-              last ? [last.outcome, last.reason, last.at].filter(Boolean).join(' ') : '-'].join('\t'));
+              last ? [last.outcome, last.route, last.reason, last.at].filter(Boolean).join(' ') : '-'].join('\t'));
           }
         }
       }
