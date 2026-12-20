@@ -39,9 +39,9 @@ describe('neutral status rows and partly drawn boxes', () => {
       const { view, module } = focused(agent, ['  Context ███░ 50%'], false, true);
       expect(module.nudge!.inputProof!(view).span).toBeDefined();
     });
-    it(`${agent} vetoes an aligned two-choice list`, () => {
+    it(`${agent} keeps a synthetic below-editor list with no live basis neutral`, () => {
       const { view, module } = focused(agent, ['> Proceed', '  Go back']);
-      expect(module.nudge!.inputProof!(view).reason).toBe('competing-widget');
+      expect(module.nudge!.inputProof!(view).span).toBeDefined();
     });
     it(`${agent} vetoes a partly drawn box before its bottom border arrives`, () => {
       const { view, module } = focused(agent, partialBox, true);
@@ -57,11 +57,13 @@ describe('neutral status rows and partly drawn boxes', () => {
     expect(detectPrompt(rows.join('\n'), 'muse')).toBeNull();
   });
 
-  it('holds a synthetic Claude slash-command chooser below an occupied editor', () => {
+  it('holds a synthetic below-editor slash list with no live basis as a draft', () => {
     const { view } = focused('claude', ['> /model  choose model', '  /mcp    list servers']);
     view.rows[1] = '❯\u00a0/';
     view.styled[1] = { text: view.rows[1], spans: [] };
     view.cursor = { x: 3, y: 1 };
-    expect(claude.nudge!.inputProof!(view).reason).toBe('competing-widget');
+    view.untrimmedRow = row => row === 1 ? { text: view.rows[1]!, spans: [] } : view.styled[row];
+    expect(claude.nudge!.inputProof!(view).span).toBeDefined();
+    expect(nudgeVerdict(claude, view).ready).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { bodyStyles, cursorTail, promptDraft, readingReadiness } from '../nudgeReading.js';
-import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
+import { readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -10,46 +10,6 @@ const RULE_INK = '#888888';
 const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
-
-/** A strict prefix of Claude's own footer is evidence of a repaint in progress. */
-function partialClaudeFooter(row: string): boolean {
-  if (!row.startsWith('  ')) return false;
-  const text = row.slice(2);
-  if (!text.trim()) return false;
-  const bases = [
-    '⏵⏵ auto mode on', '⏵⏵ accept edits on', '⏵⏵ bypass permissions on', "⏵⏵ don't ask on",
-    '⏸ plan mode on', '⏸ manual mode on', '-- INSERT -- ⏵⏵ auto mode on',
-    '? for shortcuts', '← for agents', '↓ to manage', 'esc to interrupt', 'PR #1',
-  ];
-  const countForms = (part: string) => /^\d+ (?:shell|background task|agent|teammate|worktree)s?$/u.test(part);
-  const complete = (part: string) => bases.includes(part) || countForms(part) || /^PR #[1-9]\d*$/u.test(part) ||
-    bases.some(base => part === `${base} (shift+tab to cycle)`);
-  const prefix = (part: string) => {
-    const digits = /^\d+/u.exec(part)?.[0] ?? '1';
-    const pr = /^PR #(\d*)/u.exec(part)?.[1] ?? '1';
-    const forms = [...bases, ...bases.map(base => `${base} (shift+tab to cycle)`),
-      `PR #${pr || '1'}`, ...['shell', 'shells', 'background task', 'background tasks',
-        'agent', 'agents', 'teammate', 'teammates', 'worktree', 'worktrees'].map(noun => `${digits} ${noun}`)];
-    return !complete(part) && forms.some(form => form.startsWith(part) && form !== part);
-  };
-  const parts = text.split(' · ');
-  if (parts.length > 1 && !parts.slice(0, -1).every(complete)) return false;
-  if (text.endsWith(' ·') && text.slice(0, -2).split(' · ').every(complete)) return true;
-  if (text.endsWith(' · ') && parts.slice(0, -1).every(complete)) return true;
-  return prefix(parts.at(-1) ?? '');
-}
-
-/** A second complete built-in footer below the frame is a redraw in flight. */
-function ownFooter(row: string): boolean {
-  return /^ {2}(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask) on|⏸ (?:plan|manual) mode on|-- INSERT -- ⏵⏵ auto mode on|\? for shortcuts|← for agents|\d+ background tasks?)(?:\b|$)/u.test(row);
-}
-
-/** Known control rows are not ordinary status output while an older frame remains. */
-function laterControl(row: string): boolean {
-  return /^ {2}(?:-- VISUAL --|Application requests access\b|Allow access\b|Cancel\b|Approve Access\b|[1-9]\d*\. (?:Allow|Deny)\b|(?:⏵⏵|⏸) (?:Allow|Cancel)\b)/iu.test(row) ||
-    /\bPR #[1-9]\d+ Allow access\b/iu.test(row) ||
-    /(?:^ {2}| · )(?:Choose (?:a branch|an option|a template)\b|Select a task\b|Allow (?:access|workspace access)\b|[1-9]\d*\. Continue\b|[1-9]\d* options\b|ctrl\+y to approve access\b)/iu.test(row);
-}
 
 function ruleInk(line: StyledLine): boolean {
   // The title can have its own ink. The rule on both sides still has to
@@ -75,13 +35,6 @@ export function readClaudeInput(view: NudgeView) {
     marker: PROMPT, markerWidth: 2, ink: ruleInk,
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
-    repaint: (rows, bottom) => {
-      const footer = rows.findIndex((row, index) => index > bottom && ownFooter(row));
-      return rows.slice(bottom + 1).some(partialClaudeFooter) ||
-        rows.slice(bottom + 1).some(laterControl) ||
-        rows.slice(bottom + 1).filter(ownFooter).length > 1 ||
-        (footer >= 0 && rows.slice(footer + 1).some(row => row.trim() !== ''));
-    },
     caret: (current, first, bottom) => current.cursorHidden === true
       ? paintedEditorCaret(current, first, bottom) : current.cursor,
   });
@@ -188,19 +141,7 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
 
 function editorBounds(view: NudgeView) {
   const span = readClaudeInput(view).span;
-  return span ? { first: span.marker.row, bottom: span.frame.bottom } : postKeyEmptyBounds(view);
-}
-
-/** A submitted key can erase the caret before the queued turn is acknowledged. */
-function postKeyEmptyBounds(view: NudgeView) {
-  if (!view.mailKeySent || readClaudeInput(view).reason !== 'cursor') return;
-  const geometry = readFrameGeometry(view.rows, { top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text),
-    bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, view.viewportCols);
-  if ('reason' in geometry || laterWidget(view.rows, geometry.frame.bottom, false)) return;
-  const { first, bottom } = geometry.frame;
-  if (view.rows.slice(first, bottom).some((row, offset) =>
-    (offset === 0 ? row.replace(PROMPT, '') : row).trim())) return;
-  return { first, bottom };
+  return span ? { first: span.marker.row, bottom: span.frame.bottom } : undefined;
 }
 
 /** An owned body can still occupy the editor when its caret is hidden or moved. */
@@ -315,9 +256,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
 
 function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness {
   const proof = readClaudeInput(view);
-  if (!proof.span && view.expectedDraft === undefined && postKeyEmptyBounds(view)) {
-    return proof.busy ? 'queue' : 'ready';
-  }
   if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
     view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';

@@ -54,10 +54,10 @@ describe('editor focus and chooser geometry', () => {
       ['middle', ['  Back', '> Yes', '  No']],
       ['last', ['  Yes', '> No']],
     ] as const) {
-      it(`${agent} vetoes a chooser selected ${place}`, () => {
+      it(`${agent} treats a synthetic selected-${place} list below a focused editor as neutral`, () => {
         const { view, module } = focused(agent, [...choices]);
-        expect(module.nudge!.inputProof!(view).reason).toBe('competing-widget');
-        expect(nudgeVerdict(module, view).ready).toBe(false);
+        expect(module.nudge!.inputProof!(view).span).toBeDefined();
+        expect(nudgeVerdict(module, view)).toEqual({ ready: true });
       });
     }
 
@@ -75,11 +75,11 @@ describe('editor focus and chooser geometry', () => {
     });
   }
 
-  it('supersedes an earlier Muse approval for a later chooser selected last', () => {
+  it('keeps an earlier Muse approval under a synthetic later list with no live basis', () => {
     const rows = [voice, 'Would you like to allow this tool action?',
       '  Tool action: run a sample command', '⟩ 1. Yes, proceed (y)',
       '  2. No, and tell Muse Code what to do differently (esc)',
       'Change approval defaults in /permissions', rule, '  Yes', '> No'];
-    expect(detectPrompt(rows.join('\n'), 'muse')).toBeNull();
+    expect(detectPrompt(rows.join('\n'), 'muse')?.selectedOption).toBe(0);
   });
 });

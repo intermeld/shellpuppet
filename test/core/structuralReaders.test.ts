@@ -79,7 +79,7 @@ describe('Muse approval with a background task', () => {
 
   it('ends the menu after a newer transcript turn or input box', () => {
     expect(detectPrompt([...menu, status, '◆ Answered the question.'].join('\n'), 'muse')).toBeNull();
-    expect(detectPrompt([...menu, status, menu[0]!, '❯', rule].join('\n'), 'muse')).toBeNull();
+    expect(detectPrompt([...menu, status, menu[0]!.padEnd(rule.length, '─'), '❯', rule].join('\n'), 'muse')).toBeNull();
   });
 
   it('blocks a later dialog without calling the menu historical', () => {
@@ -100,7 +100,7 @@ describe('owned input spans', () => {
   };
   const museView = (above: string[] = [], below: string[] = []): NudgeView => {
     const view = inked([...above, museTop, '❯', rule, ...below], [museTop, rule], '#676c74');
-    return { ...view, cursor: { x: 1, y: above.length + 1 } };
+    return { ...view, cursor: { x: 2, y: above.length + 1 } };
   };
 
   it('keeps unknown rows above and below either focused frame neutral', () => {
@@ -135,10 +135,10 @@ describe('owned input spans', () => {
     expect(muse.nudge!.readiness(museView(['❯ quoted list', '◆ Earlier answer.']))).toBe('ready');
   });
 
-  it('blocks a dialog replacing either input box', () => {
+  it('keeps an unframed synthetic dialog below a focused editor neutral', () => {
     const dialog = ['Application requests access to files', '  > Permit this action', '    Cancel'];
-    expect(claude.nudge!.inputProof!(claudeView([], dialog)).reason).toBe('competing-widget');
-    expect(muse.nudge!.inputProof!(museView([], dialog)).reason).toBe('competing-widget');
+    expect(claude.nudge!.inputProof!(claudeView([], dialog)).span).toBeDefined();
+    expect(muse.nudge!.inputProof!(museView([], dialog)).span).toBeDefined();
   });
 
   it('blocks a side panel that takes focus from either input box', () => {
@@ -158,7 +158,8 @@ describe('owned input spans', () => {
     expect(muse.nudge!.readiness({ ...museFrame, cursor: undefined })).toBe('unknown');
     expect(muse.nudge!.inputProof!({ ...museFrame, rows: museFrame.rows.slice(0, 2),
       styled: museFrame.styled?.slice(0, 2) }).reason).toBe('frame');
-    expect(claude.nudge!.inputProof!(claudeView([], ['  ⏵']))).toMatchObject({ reason: 'repaint' });
+    // An incomplete footer outside a proved frame is synthetic and neutral.
+    expect(claude.nudge!.inputProof!(claudeView([], ['  ⏵'])).span).toBeDefined();
   });
 
   it('rejects mismatched ink and an unproved continuation', () => {

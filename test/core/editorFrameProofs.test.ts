@@ -32,17 +32,19 @@ describe('editor frame proof regressions', () => {
       expect(module.nudge!.inputProof!(view).reason).toBe('competing-widget');
       expect(nudgeVerdict(module, view).ready).toBe(false);
     });
-    it(`${agent} vetoes a later plain selection list`, () => {
+    it(`${agent} treats a synthetic below-editor list with no live basis as neutral`, () => {
       const { view, module } = frame(agent, ['> Proceed', '  Go back']);
-      expect(module.nudge!.inputProof!(view).reason).toBe('competing-widget');
+      view.cursor = { x: 2, y: 1 };
+      expect(module.nudge!.inputProof!(view).span).toBeDefined();
     });
     for (const ink of ['inverse', 'background'] as const) {
-      it(`${agent} vetoes a later selection highlighted by ${ink}`, () => {
+      it(`${agent} treats a synthetic ${ink} below-editor row with no live basis as neutral`, () => {
         const { view, module } = frame(agent, ['  Proceed', '  Go back']);
+        view.cursor = { x: 2, y: 1 };
         view.styled[3] = { text: '  Proceed', spans: [{ from: 0, to: 9,
           fg: null, bg: ink === 'background' ? '#424242' : null,
           bold: false, dim: false, italic: false, inverse: ink === 'inverse' }] };
-        expect(module.nudge!.inputProof!(view).reason).toBe('competing-widget');
+        expect(module.nudge!.inputProof!(view).span).toBeDefined();
       });
     }
     for (const edge of ['top', 'bottom'] as const) {

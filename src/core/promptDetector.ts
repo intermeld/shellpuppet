@@ -42,7 +42,6 @@ import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../a
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import { claudePanel, withoutClaudePanel } from '../agents/claude/panel.js';
-import { laterWidget } from '../agents/structuralInput.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
@@ -206,11 +205,6 @@ function isYesNo(text: string): boolean {
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null {
   const original = screen.split('\n');
-  if (agent === 'muse') {
-    const oldOption = original.reduce((last, row, index) =>
-      /^(?:⟩ | {2})[1-4]\. \S/u.test(row) ? index : last, -1);
-    if (oldOption >= 0 && laterWidget(original, oldOption)?.kind === 'dialog') return null;
-  }
   if (agent === 'claude') {
     const panel = claudePanel(original);
     if (panel?.plan) return { question: 'Plan awaiting approval',
