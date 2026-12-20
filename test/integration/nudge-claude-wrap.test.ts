@@ -43,7 +43,9 @@ const model = '  Haiku 4.5 ░░░░░░░░░░ 0%';
 function frame(cols: number, pieces: string[], busy = false, transcript: string[] = [], footer = [model, '  ? for shortcuts']) {
   const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   const editor = pieces.map((piece, i) => ((i ? '  ' : '❯\u00a0') + piece).padEnd(cols));
-  const cursor = `\x1b[${transcript.length + 1 + Number(busy) + pieces.length};${3 + pieces.at(-1)!.length}H`;
+  // The live empty editor shows the terminal cursor on its ❯ row at x = 2.
+  const idleCursor = pieces.length === 1 && pieces[0] === '' ? '\x1b[?25h' : '';
+  const cursor = `\x1b[${transcript.length + 1 + Number(busy) + pieces.length};${3 + pieces.at(-1)!.length}H` + idleCursor;
   return '\x1b[2J\x1b[H' + transcript.map(row => row + '\r\n').join('') + (busy ? '✻ Thinking… (3s)\r\n' : '') + rule + editor.join('') + rule +
     '\r\n' + footer.join('\r\n') + cursor;
 }
@@ -353,6 +355,34 @@ it('waits for the queued body to paint before writing Enter to Claude Code', asy
   expect(result).toMatchObject({ outcome: 'sent', queued: true });
   expect(f.writes).toEqual([reviewed.line, '\r']);
 });
+
+it.each([false, true])('keeps a swallowed Enter pending when an empty Claude editor has no caret or acknowledgement (expired: %s)',
+  async expired => {
+    const cols = 112;
+    const f = recordedSession('claude', { cols, rows: 26 });
+    f.bytes(frame(cols, [''], true));
+    await advance(f.settle());
+    const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+    f.observed.write = data => {
+      if (data === reviewed.line) f.bytes(frame(cols, wordRows(data, cols), true));
+      // The PTY accepted the write, but Claude swallowed Enter. A later output
+      // repaint clears the editor without a visible cursor, caret or receipt.
+      if (data === '\r') f.bytes(frame(cols, [''], true) + '\x1b[?25l\x1b[1;1H');
+    };
+    expect((await scan()).outcome).not.toBe('sent');
+    expect(f.session.hasUnconfirmedMail).toBe(true);
+    expect(f.writes).toEqual([reviewed.line, '\r']);
+    expect((await scan()).outcome).not.toBe('sent');
+    if (expired) {
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect((await scan()).outcome).not.toBe('sent');
+      expect((await scan()).outcome).not.toBe('sent');
+    } else {
+      f.readInbox(reviewed.ids);
+      expect(await scan()).toMatchObject({ outcome: 'sent', ids: reviewed.ids });
+    }
+    expect(f.writes).toEqual([reviewed.line, '\r']);
+  });
 
 it('holds a later exact busy draft when a queue marker appeared since Enter', async () => {
   const cols = 80;

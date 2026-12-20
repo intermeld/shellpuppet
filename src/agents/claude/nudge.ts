@@ -41,7 +41,7 @@ export function readClaudeInput(view: NudgeView) {
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
     caret: (current, first, bottom) => current.cursorHidden === true
-      ? paintedEditorCaret(current, first, bottom) ?? postKeyEmptyCaret(current, first, bottom) : current.cursor,
+      ? paintedEditorCaret(current, first, bottom) : current.cursor,
   });
   if (proof.span) {
     const below = view.rows.slice(proof.span.frame.bottom + 1);
@@ -75,7 +75,7 @@ function composerRow(view: NudgeView): number {
     if (!claudeEditorTopRule(styled[first - 1]!.text)) continue;
     const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
     const caret = view.cursorHidden === true ? paintedEditorCaret(view, first, bottom) : cursor;
-    if (bottom > first && (view.mailKeySent || (!cursor && !view.cursorHidden) ||
+    if (bottom > first && ((!cursor && !view.cursorHidden) ||
       (caret && caret.y >= first && caret.y < bottom))) return first;
   }
   return fallback();
@@ -198,16 +198,6 @@ function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {
     }
   }
   return caret;
-}
-
-/** An accepted mail key may clear the editor before Claude repaints its caret. */
-function postKeyEmptyCaret(view: NudgeView, first: number, bottom: number) {
-  if (!view.mailKeySent || view.rows[first]?.replace(/\u00a0/gu, ' ').trimEnd() !== '❯' ||
-      view.rows.slice(first + 1, bottom).some(row => row.trim())) return;
-  for (let row = first; row < bottom; row++) {
-    if (view.untrimmedRow?.(row, true)?.spans.some(span => span.inverse)) return;
-  }
-  return { x: 2, y: first };
 }
 
 /** Backspace joins the final newline. Ctrl+U then kills one proved visual row per scan. */

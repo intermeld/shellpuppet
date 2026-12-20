@@ -109,7 +109,7 @@ it.each([80, 112, 181])('blocks a framed lookalike when the caret belongs to a p
   f.bytes(screen(cols, '', ['  Select an option', '  1. Allow', '  2. Deny'], false) + '\x1b[5;4H');
   await advance(f.session.snapshot());
   expect(readiness(f.session['nudgeView']())).not.toBe('ready');
-  expect(readiness({ ...f.session['nudgeView'](), mailKeySent: true })).not.toBe('ready');
+  expect(readiness(f.session['nudgeView']())).not.toBe('queue');
 });
 
 it.each([80, 112, 181])('queues under synthetic choice text below a focused editor at %i columns', async cols => {
