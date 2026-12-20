@@ -8,8 +8,9 @@ export interface ClaudePanel {
   plan: boolean;
 }
 
-/** Recognise a framed panel from its geometry, heading and own controls. */
+/** Locate a side or upper panel from its complete, right-aligned border. */
 export function claudePanel(rows: readonly string[]): ClaudePanel | null {
+  const width = rows.reduce((longest, row) => Math.max(longest, row.length), 0);
   for (let start = 0; start < rows.length - 3; start++) {
     const top = /([┌╭])[─━]{8,}([┐╮])\s*$/u.exec(rows[start] ?? '');
     if (!top) continue;
@@ -20,12 +21,15 @@ export function claudePanel(rows: readonly string[]): ClaudePanel | null {
       const row = rows[end] ?? '';
       if (row[left] === '└' || row[left] === '╰') {
         if (row[right] !== '┘' && row[right] !== '╯') break;
+        const editorBelow = rows.some((line, index) => index > end && /^─{10,}$/u.test(line) &&
+          /^❯(?:[ \u00a0]|$)/u.test(rows[index + 1] ?? ''));
+        if (right !== width - 1 || (left === 0 && !editorBelow)) break;
         const heading = inner[0]?.trim() ?? '';
         const controls = inner.slice(-2).map(line => line.trim());
-        const plan = /^Plan(?: awaiting approval)?$/iu.test(heading) &&
-          controls.some(line => /^❯\s*1[.)]\s*(?:Allow|Approve|Proceed)\b.*\b2[.)]\s*(?:Deny|Reject|No)\b/iu.test(line));
         const viewer = /^(?:Diff viewer|File viewer|\/diff)(?:\b|$)/iu.test(heading);
-        if (!plan && !viewer) break;
+        const plan = !viewer && (/^Plan(?: awaiting approval)?$/iu.test(heading) ||
+          controls.some(line => /^→ to comment · esc to close$/iu.test(line) ||
+            /^❯\s*1[.)]\s*\S.*\b2[.)]\s*\S/iu.test(line)));
         return { start, end, left, right, plan };
       }
       if (row[left] !== '│' || row[right] !== '│') break;

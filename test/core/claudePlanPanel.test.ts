@@ -5,6 +5,7 @@ import { detectPrompt } from '../../src/core/promptDetector.js';
 import { compileSignatures, hideReasoning, latestResult } from '../../src/core/reasoning.js';
 import { BUILT_IN_SIGNATURES } from '../../src/agents/index.js';
 import { claudePanel } from '../fixtures/claudePlanPanel.js';
+import { claudePanel as readClaudePanel } from '../../src/agents/claude/panel.js';
 
 const signature = compileSignatures(BUILT_IN_SIGNATURES, 'built-in').signatures.find(s => s.name === 'claude')!;
 
@@ -42,14 +43,14 @@ describe('synthetic Claude Code plan panel', () => {
       const result = latestResult(fixture.styled, signature);
       expect(result).toMatchObject({ found: true, answer: ['● The answer is ready.', '  Answer continues.'] });
       expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24,
-        unchangedMs: NUDGE_QUIET_MS + 1 })).toEqual({ ready: true });
+        unchangedMs: NUDGE_QUIET_MS + 1 })).toEqual({ ready: false, reason: 'side-panel-open' });
     });
 
     it(`masks a synthetic file viewer at ${cols} columns`, () => {
       const fixture = claudePanel(cols, 'file');
       expect(detectPrompt(fixture.screen, 'claude')).toBeNull();
       expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
-        .toEqual({ ready: true });
+        .toEqual({ ready: false, reason: 'side-panel-open' });
       expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
         answer: ['● The answer is ready.', '  Answer continues.'] });
     });
@@ -59,6 +60,41 @@ describe('synthetic Claude Code plan panel', () => {
       expect(detectPrompt(fixture.screen, 'claude')?.question).toBe('Plan awaiting approval');
     });
   }
+
+  it.each([
+    { kind: 'plan', hint: false, choices: false },
+    { kind: 'hint-plan', hint: true, choices: false },
+    { kind: 'choice-plan', hint: false, choices: true },
+  ] as const)('recognises synthetic $kind evidence without requiring all plan signals', ({ kind, hint, choices }) => {
+      const fixture = claudePanel(120, kind, 'idle', 'Person draft', hint, false, 6, choices);
+      expect(detectPrompt(fixture.screen, 'claude')?.question).toBe('Plan awaiting approval');
+      expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
+        .toEqual({ ready: false, reason: 'plan-panel-open' });
+    });
+
+  it('holds a synthetic unknown side panel without reporting WAITING', () => {
+    const fixture = claudePanel(120, 'unknown');
+    expect(detectPrompt(fixture.screen, 'claude')).toBeNull();
+    expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
+      .toEqual({ ready: false, reason: 'side-panel-open' });
+    expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
+      answer: ['● The answer is ready.', '  Answer continues.'] });
+  });
+
+  it('keeps the synthetic side panel visible while the editor lower rule repaints', () => {
+    const fixture = claudePanel(120, 'unknown');
+    const rows = [...fixture.rows];
+    rows[fixture.markerRow + 1] = '';
+    expect(nudgeVerdict(claude, { ...fixture.view, rows, styled: undefined, viewportRows: 24,
+      unchangedMs: NUDGE_QUIET_MS + 1 })).toEqual({ ready: false, reason: 'side-panel-open' });
+  });
+
+  it('does not mask a synthetic full-width dialog that replaced the editor', () => {
+    const rule = '─'.repeat(88);
+    const rows = [`┌${rule}┐`, `│ ${'Do you want to proceed?'.padEnd(86)} │`,
+      `│ ${'❯ 1. Yes    2. No'.padEnd(86)} │`, `└${rule}┘`];
+    expect(readClaudePanel(rows)).toBeNull();
+  });
 
   for (const cols of [120, 90] as const) {
     it(`detects a synthetic 33-row plan panel in a ${cols} x 37 viewport`, () => {
@@ -75,6 +111,6 @@ describe('synthetic Claude Code plan panel', () => {
     expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
       answer: ['● The answer is ready.', '  Answer continues.'] });
     expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24,
-      unchangedMs: NUDGE_QUIET_MS + 1 })).toEqual({ ready: true });
+      unchangedMs: NUDGE_QUIET_MS + 1 })).toEqual({ ready: false, reason: 'side-panel-open' });
   });
 });

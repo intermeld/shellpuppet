@@ -16,7 +16,7 @@ export const OCCUPIED_OWN_LINE = 'occupied-own-line';
 export const INPUT_OCCUPIED = 'input-occupied';
 
 export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'no-reader' | 'no-viewport' | 'input-box-not-found' |
-  'prompt' | 'plan-panel-open' | 'stalled' | 'quiet' | 'recent-input' |
+  'prompt' | 'plan-panel-open' | 'side-panel-open' | 'stalled' | 'quiet' | 'recent-input' |
   typeof OCCUPIED_OWN_LINE | typeof INPUT_OCCUPIED;
 
 export type NudgeVerdict = { ready: true; queued?: true; suggestion?: string } | { ready: false; reason: NudgeBlock };
@@ -60,7 +60,8 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (module?.nudge === undefined) return { ready: false, reason: 'no-reader' };
   const screen = viewport(observation);
   if (screen === null) return { ready: false, reason: 'no-viewport' };
-  if (module.name === 'claude' && claudePanel(screen.rows)?.plan) return { ready: false, reason: 'plan-panel-open' };
+  const panel = module.name === 'claude' ? claudePanel(screen.rows) : null;
+  if (panel) return { ready: false, reason: panel.plan ? 'plan-panel-open' : 'side-panel-open' };
   if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
   if (module.nudge.blocked?.({ ...observation, rows: screen.rows, styled: screen.styled })) {
     return { ready: false, reason: 'stalled' };

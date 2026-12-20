@@ -50,6 +50,7 @@ export const MAX_OUTBOX_TOMBSTONES = 200;
 const CLAIM_ID_PATTERN = /^claim_[a-f0-9]{32}$/;
 const DUMMY_CLAIM_DIGEST = '0'.repeat(64);
 const NUDGE_HOLD_REPEAT_MS = 5 * 60_000;
+const SIDE_PANEL_HOLD_MS = 15 * 60_000;
 
 // ---------------------------------------------------------------------- types
 
@@ -89,7 +90,8 @@ function inputHold(reason: string) {
     case 'no-reader': case 'no-viewport': case 'input-box-not-found': return reason;
     case 'unknown-composer': return 'input-box-not-found';
     case OCCUPIED_OWN_LINE: case UNCONFIRMED_OWN_LINE: return reason;
-    case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input': return reason;
+    case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input':
+    case 'side-panel-open': return reason;
     default: return undefined;
   }
 }
@@ -993,7 +995,7 @@ export class Mailbox extends EventEmitter {
     route: 'typed' | 'typed-owned', now: number, holdAgeMs?: number): void {
     const reason = inputHold(rawReason);
     if (reason === undefined) {
-      // An intervening delivery check cannot establish five continuous minutes
+      // An intervening delivery check cannot establish a continuous hold
       // of blocked input, or re-arm a notice already sent for that same hold.
       if (!recipient.inputHold?.reported) delete recipient.inputHold;
       return;
@@ -1011,7 +1013,7 @@ export class Mailbox extends EventEmitter {
     }
     const ageMs = observedAt - hold.since;
     if (hold.reported && (hold.retryAt === undefined || observedAt < hold.retryAt)) return;
-    if (ageMs < NUDGE_HOLD_REPEAT_MS) return;
+    if (ageMs < (reason === 'side-panel-open' ? SIDE_PANEL_HOLD_MS : NUDGE_HOLD_REPEAT_MS)) return;
     if (hold.retryAt !== undefined) {
       delete hold.retryAt;
       this.removeHeldMember(recipient.id, hold.recipient, 'hold-cleared');

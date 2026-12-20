@@ -3839,9 +3839,10 @@ export class Daemon {
       }
       if (session.exited) { failedCheck = 'session-ended'; return false; }
       if (session.getStalled()) { failedCheck = 'stalled'; return false; }
-      if (session.planPanelOpen() && (phase !== 'submit' ||
+      const panelHold = session.panelHoldReason();
+      if (panelHold && (phase !== 'submit' ||
         !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion))) {
-        failedCheck = 'plan-panel-open'; return false;
+        failedCheck = panelHold; return false;
       }
       const current = phase === 'before' ? session.nudgeState(this.now(), whenBusy) : undefined;
       if (session.nudgeScreenRevision() !== screenRevision ||
@@ -3855,7 +3856,7 @@ export class Daemon {
         session.nudgeInputVersion() !== inputVersion + (phase === 'submit' ? 1 : 0)) {
         failedCheck = 'other-input-arrived'; return false;
       }
-      if (!session.planPanelOpen() && session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
+      if (!session.panelOpen() && session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
       if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
       if (phase === 'before' ? !current?.ready || current.queued !== queued || current.suggestion !== state.suggestion :
         !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {

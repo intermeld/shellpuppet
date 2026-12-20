@@ -49,6 +49,7 @@ const holdReasons: Record<HeldMail['reason'], string> = {
   stalled: 'the agent is stalled',
   quiet: 'the input box has not settled',
   'recent-input': 'someone is using the input box',
+  'side-panel-open': 'a side panel is open',
 };
 
 const checkHeldMail = 'Check the session manually and submit the nudge if needed. Press Enter on a ShellPuppet nudge line or ask the session to read its inbox.';
