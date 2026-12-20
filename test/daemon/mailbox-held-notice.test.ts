@@ -9,11 +9,12 @@ import { makeTempHome, removeTempHome } from '../integration/helpers.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
 
 const fiveMinutes = 300_000;
+const fifteenMinutes = 900_000;
 
 function fixture() {
   const home = makeTempHome();
   let time = 0;
-  let block = 'unknown-composer';
+  let block = 'draft';
   const audit = vi.fn<Auditor['record']>();
   const daemon = new Daemon({ home, logger: NULL_LOGGER, now: () => time, monotonicNow: () => time,
     audit: { captureContent: false, record: audit, recordRequired: audit } });
@@ -23,14 +24,14 @@ function fixture() {
   const session = (id: string, parent?: string) => {
     const label = 'name-' + id;
     const s = { id, label, cwd: home, agent: 'generic', parent, parentRevision: 1,
-      pendingSchedule: () => undefined, collectMailIds() {}, deliverMailNudge: () => Promise.resolve(block === 'unknown-composer' ?
+      pendingSchedule: () => undefined, collectMailIds() {}, deliverMailNudge: () => Promise.resolve(block === 'input-box-not-found' ?
         { outcome: 'unknown' } : { outcome: 'wait', reason: block }) };
     daemon['manager']['sessions'].set(id, s as unknown as Session);
     box.register({ kind: 'session', id, name: label });
     return id;
   };
   const send = (from: string, to: string) => box.send(from, 'name-' + to, 'private peer text').id;
-  const scan = async (id: string, at: number, reason = 'unknown-composer') => {
+  const scan = async (id: string, at: number, reason = 'draft') => {
     time = at;
     block = reason;
     await daemon['deliverNudge'](id);
@@ -42,6 +43,28 @@ function fixture() {
   const tickNudges = (at: number) => { time = at; return daemon['nudges'].tick(); };
   return { daemon, box, session, send, scan, notices, decisions, audit, tickNudges, tickNotices: () => daemon['notices'].tick() };
 }
+
+it('reports a mail recipient with no reader after fifteen minutes and resets the episode when it reads again', async () => {
+  const f = fixture(), parent = f.session('s1'), child = f.session('s2', parent), sender = f.session('s3');
+  f.send(sender, child);
+  await f.scan(child, 0, 'no-reader');
+  await f.scan(child, fifteenMinutes - 1, 'no-reader');
+  expect(f.notices(parent).filter(m => m.notice?.kind === 'unreadable')).toEqual([]);
+  await f.scan(child, fifteenMinutes, 'no-reader');
+  const unreadable = f.notices(parent).filter(m => m.notice?.kind === 'unreadable');
+  expect(unreadable).toHaveLength(1);
+  expect(unreadable[0]!.text).toContain('no reader for its agent');
+  await f.scan(child, fifteenMinutes + 1, 'no-reader');
+  expect(f.notices(parent).filter(m => m.notice?.kind === 'unreadable')).toHaveLength(1);
+  f.box.inbox(child);
+  f.send(sender, child);
+  await f.scan(child, fifteenMinutes + 2, 'no-reader');
+  expect(f.notices(parent).filter(m => m.notice?.kind === 'unreadable')).toEqual([]);
+  await f.scan(child, 2 * fifteenMinutes + 2, 'no-reader');
+  expect(f.notices(parent).filter(m => m.notice?.kind === 'unreadable')).toHaveLength(1);
+  await f.scan(child, 2 * fifteenMinutes + 3, 'busy');
+  expect(f.notices(parent).filter(m => m.notice?.kind === 'unreadable' && m.state !== 'withdrawn')).toEqual([]);
+});
 
 it('sends one actionable parent notice at five minutes, even as waiting messages change', async () => {
   const f = fixture(), parent = f.session('s1'), child = f.session('s2', parent), sender = f.session('s3');
@@ -58,7 +81,7 @@ it('sends one actionable parent notice at five minutes, even as waiting messages
   expect(entry!.text).toContain(child);
   expect(entry!.text).toMatch(/5 min/);
   expect(entry!.text).toContain('2 messages waiting');
-  expect(entry!.text).toContain('input box could not be recognised');
+  expect(entry!.text).toContain('input box contains a draft');
   expect(entry!.text).toMatch(/check the session manually/i);
   expect(entry!.text).toMatch(/submit the nudge if needed/i);
   expect(entry!.text).not.toContain('private peer text');
@@ -305,16 +328,20 @@ it('uses the oldest waiting peer sender when the recorded parent has ended', asy
   expect(f.decisions(child)).toMatchObject([{ recipient: oldest, outcome: 'accepted', reason: 'oldest-sender' }]);
 });
 
-it('prefers a live outside parent and treats an unpainted or unrecognised box as one condition', async () => {
+it('prefers a live outside parent and keeps unpainted and missing input boxes distinct', async () => {
   const f = fixture(), parent = f.box.claim('outside').claimId, child = f.session('s1', parent);
   const sender = f.session('s2');
   f.send(sender, child);
-  await f.scan(child, 0, 'unpainted');
-  await f.scan(child, fiveMinutes, 'unknown-composer');
+  await f.scan(child, 0, 'not-painted');
+  await f.scan(child, fiveMinutes, 'not-painted');
   expect(f.notices(parent)).toHaveLength(1);
-  await f.scan(child, fiveMinutes + 1, 'unpainted');
-  await f.scan(child, fiveMinutes * 2 + 1);
-  expect(f.decisions(child)).toHaveLength(1);
+  expect(f.notices(parent)[0]!.text).toContain('screen has not painted');
+  await f.scan(child, fiveMinutes + 1, 'input-box-not-found');
+  expect(f.notices(parent)).toEqual([]);
+  await f.scan(child, fiveMinutes * 2 + 1, 'input-box-not-found');
+  expect(f.notices(parent)).toHaveLength(1);
+  expect(f.notices(parent)[0]!.text).toContain('input box could not be found');
+  expect(f.decisions(child)).toHaveLength(2);
   expect(f.notices(sender)).toEqual([]);
 });
 

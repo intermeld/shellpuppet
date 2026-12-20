@@ -81,7 +81,8 @@ for (const [name, module] of Object.entries(modules)) {
       it(`${capture} is ${expected}`, () => {
         const screen = load(`${name}-${capture}`);
         expect(judgement(module, screen)).toBe(expected);
-        expect(nudgeVerdict(module, screen)).toEqual(expected === 'ready' ? { ready: true } : { ready: false, reason: expected });
+        expect(nudgeVerdict(module, screen)).toEqual(expected === 'ready' ? { ready: true } :
+          { ready: false, reason: expected === 'unknown' ? 'input-box-not-found' : expected });
       });
     }
 
@@ -218,7 +219,7 @@ describe('live composer position', () => {
       const styled = [...screen.styled!, ...later.slice(screen.rows.length).map((text) => ({ text, spans: [] }))];
       expect(judgement(module, { rows: later, styled })).toBe('unknown');
       expect(nudgeVerdict(module, { rows: later, styled, viewportRows: later.length, unchangedMs: NUDGE_QUIET_MS }))
-        .toEqual({ ready: false, reason: 'unknown' });
+        .toEqual({ ready: false, reason: 'input-box-not-found' });
     });
 
     it(`${name} accepts blank rows after the completed footer`, () => {

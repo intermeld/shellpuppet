@@ -51,6 +51,16 @@ function fromRows(rows: readonly string[]): NudgeObservation {
 
 const INK = { bold: false, dim: false, italic: false, inverse: false, fg: null, bg: null };
 
+it('distinguishes a missing reader, an inconsistent viewport and an unfound input box', () => {
+  const observation = plain('ordinary output');
+  expect(nudgeVerdict(undefined, observation)).toEqual({ ready: false, reason: 'no-reader' });
+  expect(nudgeVerdict(claude, { ...observation, styled: [] }, 'unknown')).toEqual({
+    ready: false, reason: 'input-box-not-found',
+  });
+  const mismatched = { ...observation, styled: [{ text: 'different', spans: [] }] as StyledLine[] };
+  expect(nudgeVerdict(claude, mismatched)).toEqual({ ready: false, reason: 'no-viewport' });
+});
+
 /** Replace the last composer row and paint the whole row in one ink. */
 function replaceComposer(
   lines: readonly StyledLine[],
@@ -348,7 +358,7 @@ describe('nudge readiness', () => {
       expect(readinessOf(codex, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
-    it('synthetic: a blank composer row with text on the following rows is unknown', () => {
+    it('synthetic: a blank composer row with text on the following rows has no recognised input box', () => {
       const screen = fromRows([
         '› ',
         '  the draft starts here',
@@ -358,7 +368,7 @@ describe('nudge readiness', () => {
         '  ? for shortcuts',
       ]);
       expect(readinessOf(codex, screen)).toBe('unknown');
-      expect(nudgeVerdict(codex, screen)).toEqual({ ready: false, reason: 'unknown' });
+      expect(nudgeVerdict(codex, screen)).toEqual({ ready: false, reason: 'input-box-not-found' });
     });
 
     it('synthetic: draft text shaped like the status row, above the real footer, is not the footer', () => {
@@ -726,13 +736,13 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, { ...plain(CLAUDE_CODE_TRUST_PROMPT), stall: STALL })).toEqual({ ready: false, reason: 'prompt' });
     });
 
-    it('leaves a module that cannot judge the composer unknown, even with a prompt, a stall and a long quiet period', () => {
+    it('reports a missing reader even with a prompt, a stall and a long quiet period', () => {
       const screen = { ...plain(CLAUDE_CODE_TRUST_PROMPT), stall: STALL, unchangedMs: 60_000 };
       for (const module of [generic]) {
         expect(module.nudge).toBeUndefined();
-        expect(nudgeVerdict(module, screen)).toEqual({ ready: false, reason: 'unknown' });
+        expect(nudgeVerdict(module, screen)).toEqual({ ready: false, reason: 'no-reader' });
       }
-      expect(nudgeVerdict(undefined, screen)).toEqual({ ready: false, reason: 'unknown' });
+      expect(nudgeVerdict(undefined, screen)).toEqual({ ready: false, reason: 'no-reader' });
     });
 
     it('synthetic negative control: arbitrary composer text is not ready', () => {
@@ -768,7 +778,7 @@ describe('nudge readiness', () => {
       const rows = screen.rows.map((row, index) => (index === screen.rows.length - 1 ? `${row}x` : row));
       const mismatched = { ...screen, rows };
       expect(readinessOf(claude, mismatched)).toBe('unknown');
-      expect(nudgeVerdict(claude, mismatched)).toEqual({ ready: false, reason: 'unknown' });
+      expect(nudgeVerdict(claude, mismatched)).toEqual({ ready: false, reason: 'no-viewport' });
     });
   });
 });

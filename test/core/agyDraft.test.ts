@@ -39,7 +39,7 @@ describe('scheduled task rows', () => {
       expect(styled[3]).toMatchObject({ text: '> occupied', wrapped: true });
       expect(renderer.cursor).toEqual({ x: 10, y: 3 });
       expect(nudgeVerdict(agy, { rows: styled.map(line => line.text), styled, cursor: renderer.cursor,
-        viewportRows: 12, unchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: false, reason: 'unknown' });
+        viewportRows: 12, unchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: false, reason: 'input-box-not-found' });
     } finally {
       await renderer.dispose();
     }

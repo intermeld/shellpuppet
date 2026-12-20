@@ -2005,7 +2005,8 @@ export class Session implements WaitTarget {
       attempt.report?.('nudge-expired', attempt.queued, UNCONFIRMED_OWN_LINE);
       return;
     }
-    if (attempt && submittedBusyMail(attempt)) {
+    if (attempt?.lastKey && (submittedBusyMail(attempt) ||
+      ((reason === 'confirmation-timeout' || reason === 'renderer-timeout') && !this.isIdleRepaintMail(attempt)))) {
       // Existing stale-line cleanup can still serve a read or withdrawn batch.
       // Keep any remaining IDs from the uncertain submit out of fresh pastes.
       this.markStaleMail(attempt, true);
@@ -2059,7 +2060,8 @@ export class Session implements WaitTarget {
     if (this.idleMailHold) return UNCONFIRMED_OWN_LINE;
     const attempt = this.unconfirmedNudge;
     if (attempt && !this.inboxReceipt && performance.now() >= attempt.expiresAt) {
-      if (submittedBusyMail(attempt) || (this.isIdleRepaintMail(attempt) &&
+      if (submittedBusyMail(attempt) || (attempt.lastKey && !attempt.lastKey.idleTurn) ||
+        (this.isIdleRepaintMail(attempt) &&
         (this.renderer.hasPendingWrites || !this.mailDraftCleared(attempt, this.mailComposer(attempt))))) {
         this.expireMail('confirmation-timeout');
       }
@@ -2077,13 +2079,13 @@ export class Session implements WaitTarget {
     // The selected batch can still include IDs retired by the release.
     if (this.releaseMailIfDue()) return Promise.resolve({ outcome: 'wait', reason: this.occupiedMailReason() });
     if (this.idleMailHold) return Promise.resolve({ outcome: 'wait', reason: UNCONFIRMED_OWN_LINE });
-    if (!this.painted) return Promise.resolve({ outcome: 'wait', reason: 'unpainted' });
+    if (!this.painted) return Promise.resolve({ outcome: 'wait', reason: 'not-painted' });
     if (!this.agentModule?.nudge || !this.agentModule.input?.submit) {
-      return Promise.resolve({ outcome: 'unknown' });
+      return Promise.resolve({ outcome: 'unknown', reason: 'no-reader' });
     }
     if (batch && !this.hasUnconfirmedMail && !this.hasStaleMail && !this.expiredMail && !this.busyMailHold) {
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason });
+      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'input-box-not-found' ? 'unknown' : 'wait', reason: state.reason });
     }
     if (this.mailSlotTimedOut) return Promise.resolve({ outcome: 'wait', reason: 'input-queue' });
     // The input queue and a resumed attempt can outlive the inbox entries.
@@ -2145,7 +2147,8 @@ export class Session implements WaitTarget {
     if (this.idleMailHold) return { outcome: 'wait', reason: UNCONFIRMED_OWN_LINE };
     const submit = this.agentModule?.input?.submit;
     if (this.scheduleDraft !== null) return { outcome: 'wait', reason: 'pending-schedule' };
-    if (!submit || !this.agentModule?.nudge || !this.painted) return { outcome: 'unknown' };
+    if (!this.painted) return { outcome: 'wait', reason: 'not-painted' };
+    if (!submit || !this.agentModule?.nudge) return { outcome: 'unknown', reason: 'no-reader' };
     const settleMs = submit.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     let deadline = performance.now() + settleMs;
     const selectedAt = this.confirmedMailVersion;
@@ -2384,7 +2387,7 @@ export class Session implements WaitTarget {
       if (batch.current?.() === false) return { outcome: 'wait', reason: 'notice-changed' };
       // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return { outcome: state.reason === 'unknown' ? 'unknown' : 'wait', reason: state.reason };
+      if (!state.ready) return { outcome: state.reason === 'input-box-not-found' ? 'unknown' : 'wait', reason: state.reason };
       this.expireMail('empty-composer');
       if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines, promptRows } = this.renderer.snapshot();
@@ -2964,7 +2967,7 @@ export class Session implements WaitTarget {
    */
   shellPromptBeforeAgent(): boolean {
     const verdict = this.pendingComposerVerdict();
-    if (verdict.ready || verdict.reason !== 'unknown') return false;
+    if (verdict.ready || !['no-reader', 'no-viewport', 'input-box-not-found'].includes(verdict.reason)) return false;
     const view = this.nudgeView();
     // A wrapped continuation belongs to whatever row above it began, such as an agent draft.
     if (view.styled[view.cursor.y]?.wrapped === true) return false;

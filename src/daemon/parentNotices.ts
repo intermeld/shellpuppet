@@ -1,6 +1,6 @@
 import { MailboxError, MailboxByteLimitError, type HeldMail, type HeldMailRow, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
 
-type Kind = PauseKind | 'transfer';
+type Kind = PauseKind | 'transfer' | 'unreadable';
 export interface NoticeFields {
   id: string;
   label: string | null;
@@ -9,6 +9,7 @@ export interface NoticeFields {
   kind: Kind;
   ageMs: number;
   options?: readonly string[];
+  unreadableReason?: 'no-reader' | 'input-box-not-found';
 }
 
 function field(value: string | null): string {
@@ -37,7 +38,10 @@ function noticeFields(fields: Pick<NoticeFields, 'id' | 'label' | 'cwd' | 'agent
 const holdReasons: Record<HeldMail['reason'], string> = {
   'unconfirmed-own-line': 'the ShellPuppet nudge is still unconfirmed',
   'occupied-own-line': 'a ShellPuppet nudge still occupies the input box',
-  'unknown-composer': 'the input box could not be recognised',
+  'no-reader': 'there is no reader for this agent',
+  'no-viewport': 'the screen could not be read',
+  'input-box-not-found': 'the input box could not be found',
+  'not-painted': 'the screen has not painted',
   busy: 'the agent is busy',
   draft: 'the input box contains a draft',
   prompt: 'a prompt or dialog is showing',
@@ -77,6 +81,8 @@ export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, rec
   const parts = [title, ...noticeFields(fields)];
   if (meta.phase === 'handover') parts.push('former parent ' + field(meta.former ?? null), 'parent ' + field(recipient));
   if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
+  if (fields.kind === 'unreadable') parts.push(fields.unreadableReason === 'no-reader'
+    ? 'the session has no reader for its agent' : 'the session input box could not be found');
   if (fields.options?.length) {
     const labels = JSON.stringify(fields.options.map(field));
     if (Buffer.byteLength(labels) <= 2048) parts.push('options ' + labels);
@@ -91,6 +97,7 @@ interface Episode {
   serial: number;
   kind: Kind;
   options?: readonly string[];
+  unreadableReason?: 'no-reader' | 'input-box-not-found';
   since: number;
   originalTime: number;
   openedAt: number;
@@ -126,7 +133,8 @@ export class ParentNotices {
   open(episode: Omit<Episode, 'suspended' | 'retry' | 'openedAt'>): void {
     if (this.episodes.has(episode.serial)) return;
     for (const old of this.episodes.values()) {
-      if (old.child === episode.child && !old.transfer) this.close(old.serial, 'episode-replaced');
+      if (old.child === episode.child && !old.transfer &&
+        (old.kind === 'unreadable') === (episode.kind === 'unreadable')) this.close(old.serial, 'episode-replaced');
     }
     const added: Episode = { ...episode, openedAt: this.hooks.now(), suspended: false, retry: 0 };
     this.episodes.set(episode.serial, added);

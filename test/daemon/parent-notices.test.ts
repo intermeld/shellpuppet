@@ -76,6 +76,36 @@ function fixture() {
     } };
 }
 
+it('sends one unreadable episode with the existing reminder cadence and withdraws it after a readable observation', () => {
+  const f = fixture(), c = f.child();
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  expect(f.inbox()).toEqual([]);
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()[0]!.text).toContain('no reader for its agent');
+  f.time(5_000 + 15 * 60_000 - 1);
+  f.tick();
+  expect(f.inbox()).toHaveLength(1);
+  f.time(5_000 + 15 * 60_000);
+  f.tick();
+  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()[0]!.notice).toMatchObject({ kind: 'unreadable', phase: 'reminder' });
+  expect(f.box.log().filter(message => message.notice?.kind === 'unreadable')).toHaveLength(2);
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'ready', 'schedule');
+  expect(f.inbox()).toEqual([]);
+});
+
+it('audits an unreadable unparented session once without sending mail', () => {
+  const f = fixture(), c = f.child();
+  Object.assign(c.session, { parent: undefined });
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-not-found', 'schedule');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-not-found', 'schedule');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-not-found', 'schedule');
+  expect(f.inbox()).toEqual([]);
+  expect(f.audit.filter(entry => Array.isArray(entry) && entry[1] === 'parent-notice' &&
+    (entry[3] as { kind?: string }).kind === 'unreadable')).toHaveLength(1);
+});
+
 it('withdraws the unread episode when an answer and an identical new prompt fit between scans', () => {
   const f = fixture(), c = f.child();
   c.prompt();

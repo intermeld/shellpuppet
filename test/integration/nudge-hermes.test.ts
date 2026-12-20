@@ -65,7 +65,7 @@ it('audits each waiting ID once after an unknown composer persists', async () =>
   now++;
   await mail.tick();
   const held = (id: string) => ({ action: 'nudge-held', meta: {
-    reason: 'unknown-composer', messageIds: [id], count: 1,
+    reason: 'input-box-not-found', messageIds: [id], count: 1,
   } });
   expect(mail.audits).toEqual(ids.map(held));
   ids.push(mail.send());

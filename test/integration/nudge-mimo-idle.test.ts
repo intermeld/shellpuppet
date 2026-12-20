@@ -153,7 +153,7 @@ it('repeats the audit five minutes after each waiting message was last reported'
   let now = f.session.lastChangeAt();
   const mail = recordedMailbox(f.session, () => now);
   const first = mail.send();
-  const held = (id: string, reason = 'unknown-composer') => ({ action: 'nudge-held', meta: { reason, messageIds: [id], count: 1 } });
+  const held = (id: string, reason = 'input-box-not-found') => ({ action: 'nudge-held', meta: { reason, messageIds: [id], count: 1 } });
   await mail.tick();
   now += NUDGE_QUIET_MS - 1;
   await mail.tick();

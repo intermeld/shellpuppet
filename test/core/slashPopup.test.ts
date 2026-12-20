@@ -88,7 +88,7 @@ it('keeps a wrapped marker row outside the composer', () => {
   lines[8] = { ...styled('› hello'), wrapped: true };
   expect(nudgeVerdict(codex, { rows: lines.map(line => line.text), styled: lines,
     viewportCols: 80, viewportRows: 10, cursor: { x: 7, y: 8 },
-    expectedDraft: 'hello', unchangedMs: 5000 })).toEqual({ ready: false, reason: 'unknown' });
+    expectedDraft: 'hello', unchangedMs: 5000 })).toEqual({ ready: false, reason: 'input-box-not-found' });
 });
 
 const sessions: Session[] = [];

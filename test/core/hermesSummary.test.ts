@@ -57,7 +57,7 @@ async function idle({ summary = legacy, times = clocks, before = reply('Syntheti
     cols, height, (draft.length + 2) % cols, draft || undefined);
 }
 
-const unknown = { ready: false, reason: 'unknown' };
+const unknown = { ready: false, reason: 'input-box-not-found' };
 const ready = { ready: true };
 
 it.each([80, 112].flatMap(cols => [

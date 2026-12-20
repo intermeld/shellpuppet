@@ -66,12 +66,12 @@ it('recognises the idle suggestion only inside the painted composer', async () =
   const readyScreen = moduleFor('hermes')?.readiness?.readyScreen;
   expect(readyScreen?.(lines.map(l => l.text).join('\n'))).toBe(true);
   expect(readyScreen?.('❯ Set a reminder or schedule a recurring task')).toBe(false);
-  expect(verdict(lines.slice(0, -1))).toEqual({ ready: false, reason: 'unknown' });
-  expect(verdict(lines.map(line => ({ ...line, spans: [] })))).toEqual({ ready: false, reason: 'unknown' });
+  expect(verdict(lines.slice(0, -1))).toEqual({ ready: false, reason: 'input-box-not-found' });
+  expect(verdict(lines.map(line => ({ ...line, spans: [] })))).toEqual({ ready: false, reason: 'input-box-not-found' });
   const unstyledTail = lines.map((line, i) => i === 34 ? { ...line, text: line.text + ' more' } : line);
-  expect(verdict(unstyledTail)).toEqual({ ready: false, reason: 'unknown' });
+  expect(verdict(unstyledTail)).toEqual({ ready: false, reason: 'input-box-not-found' });
   const unfinished = lines.map((line, i) => i === 32 ? { ...line, text: 'Waiting for output' } : line);
-  expect(verdict(unfinished)).toEqual({ ready: false, reason: 'unknown' });
+  expect(verdict(unfinished)).toEqual({ ready: false, reason: 'input-box-not-found' });
   expect(latestResult(unfinished, signature()).found).toBe(false);
   expect(possibleStall(['Connection lost…', 'Request failed'], signature())).toBe(false);
 });

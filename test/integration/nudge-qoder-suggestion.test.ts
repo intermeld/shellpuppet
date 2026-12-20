@@ -357,11 +357,11 @@ it.each([
   if (_name === 'numbered menu') {
     expect(state.reason).toBe('prompt');
   } else if (!ready) {
-    expect(state.reason).toBe('unknown');
+    expect(state.reason).toBe('input-box-not-found');
     now += NUDGE_QUIET_MS;
     await mail.tick();
     await mail.tick();
-    expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'unknown-composer', messageIds: [id], count: 1 } }]);
+    expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'input-box-not-found', messageIds: [id], count: 1 } }]);
   }
 });
 
@@ -392,5 +392,5 @@ it.each([
   now += NUDGE_QUIET_MS;
   await mail.tick();
   expect(f.writes).toEqual([]);
-  expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'unknown-composer', messageIds: [id], count: 1 } }]);
+  expect(mail.audits).toEqual([{ action: 'nudge-held', meta: { reason: 'input-box-not-found', messageIds: [id], count: 1 } }]);
 });

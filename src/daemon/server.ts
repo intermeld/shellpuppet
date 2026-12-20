@@ -694,6 +694,15 @@ async function readBootConfig(requestedHome: string) {
   }
 }
 
+type UnreadableReason = 'no-reader' | 'input-box-not-found';
+interface UnreadableEpisode {
+  reason: UnreadableReason;
+  scheduleRuns: number;
+  mailSince?: number;
+  serial?: number;
+  reported?: boolean;
+}
+
 export class Daemon {
   private readonly options: DaemonOptions;
   private readonly logger: Logger;
@@ -726,6 +735,7 @@ export class Daemon {
   private reload?: ConfigReload;
   private get schedules(): ScheduleStore { return this.reload!.state.schedules; }
   private readonly pendingSchedules = new Map<string, string>();
+  private unreadableEpisodes?: Map<string, UnreadableEpisode>;
   private readonly promptScheduler: PromptScheduler;
   private configWatcher?: ConfigWatcher;
   private configPermissions?: ConfigPermissions;
@@ -990,20 +1000,21 @@ export class Daemon {
         if (!recipient || child.parent !== recipient.id || child.parentRevision !== e.parentRevision) {
           throw new MailboxError('unknown-name', 'The parent link ended.');
         }
-        if (child.noticeObservationPending ||
-            ((e.kind === 'prompt' || e.kind === 'permission') && this.promptObservationDeferred(child))) return 'screen-pending';
+        if (e.kind !== 'unreadable' && (child.noticeObservationPending ||
+            ((e.kind === 'prompt' || e.kind === 'permission') && this.promptObservationDeferred(child)))) return 'screen-pending';
         if (meta.phase !== 'handover' && e.kind === 'stalled') {
           if (this.stallReports.get(child.id)?.serial !== e.serial || child.getStalled()?.since !== this.stallReports.get(child.id)?.since) {
             this.notices.close(e.serial);
             return false;
           }
-        } else if (meta.phase !== 'handover' && (e.lastSent !== undefined || e.outcome !== undefined)) {
+        } else if (e.kind !== 'unreadable' && meta.phase !== 'handover' && (e.lastSent !== undefined || e.outcome !== undefined)) {
           this.refreshWaitingReport(child);
           const report = this.waitingReports.get(child.id);
           if (report?.serial !== e.serial || report.missing) return false;
         }
         const body = noticeBody(meta, { id: child.id, label: child.label || null, cwd: child.cwd,
-          agent: child.agent, kind: e.kind, ageMs: age, options: e.options }, recipient.id);
+          agent: child.agent, kind: e.kind, ageMs: age, options: e.options,
+          unreadableReason: e.unreadableReason }, recipient.id);
         if (this.messageIds && !this.messageIds.ready) {
           // Parent notices send synchronously and retry on their existing timer.
           void this.messageIds.recover().catch((error: unknown) => {
@@ -1070,8 +1081,8 @@ export class Daemon {
     });
     this.promptScheduler = new PromptScheduler(() => this.schedules, () => this.now(),
       (schedule, current) => this.deliverScheduled(schedule, current),
-      (schedule, { sessionId, outcome, reason, acceptedChars }) => this.audit.record('daemon', 'input', sessionId, {
-        source: 'schedule', name: schedule.name, session: schedule.session, outcome, reason,
+      (schedule, { sessionId, outcome, route, reason, acceptedChars }) => this.audit.record('daemon', 'input', sessionId, {
+        source: 'schedule', name: schedule.name, session: schedule.session, outcome, route, reason,
         ...(acceptedChars !== undefined && { acceptedChars }),
       }, undefined, 'daemon'));
     this.mailbox.on('message', (event) => {
@@ -1092,6 +1103,10 @@ export class Daemon {
         });
       }
       const entry = this.mailbox.log().find((item) => item.id === event.id);
+      if (released && entry && !entry.notice && this.mailbox.participant(entry.to.id)?.kind === 'session' &&
+        !this.mailbox.inbox(entry.to.id, { markRead: false }).some(message => message.state === 'waiting')) {
+        this.clearUnreadableMail(entry.to.id);
+      }
       if (released && entry && this.mailbox.participant(entry.to.id)?.kind === 'session' &&
         this.manager.get(entry.to.id)?.hasStaleMail) this.nudges.queue(entry.to.id);
       this.emitMessageEvent({ type: 'message-state', ...event }, entry);
@@ -3410,6 +3425,7 @@ export class Daemon {
 
   private endMailboxParticipant(id: string): void {
     for (const [name, pendingId] of this.pendingSchedules) if (pendingId === id) this.pendingSchedules.delete(name);
+    this.unreadableEpisodes?.delete(id);
     this.nudges.remove(id);
     // Audit before end can trim old tombstones from retained history.
     for (const entry of this.mailbox.log({ participantId: id })) {
@@ -3515,6 +3531,7 @@ export class Daemon {
   private recordNudgeHold(id: string, reason: string, attempt?: { ids: readonly string[]; acceptedChars: number },
     route?: 'typed' | 'typed-owned'): 'wait' {
     const session = this.manager.get(id);
+    if (session) this.observeUnreadable(session, reason, 'mail');
     const timing = session?.mailHoldTiming;
     const ownHold = timing?.reason === reason || timing?.reason === UNCONFIRMED_OWN_LINE ? timing : undefined;
     for (const messageId of this.mailbox.observeNudgeHold(id, reason, route, session?.awaitingInboxIds, ownHold)) {
@@ -3526,6 +3543,56 @@ export class Daemon {
 
   private recordNudgeAudit(action: string, id: string, meta: Record<string, unknown>): void {
     this.audit.record('daemon', action, id, meta, undefined, 'daemon');
+  }
+
+  private clearUnreadableMail(id: string): void {
+    const episode = this.unreadableEpisodes?.get(id);
+    if (!episode) return;
+    delete episode.mailSince;
+    if (episode.scheduleRuns >= 2) return;
+    if (episode.serial !== undefined) this.notices.close(episode.serial);
+    this.unreadableEpisodes!.delete(id);
+  }
+
+  private observeUnreadable(session: Session, reason: string | undefined, source: 'schedule' | 'mail'): void {
+    const episodes = this.unreadableEpisodes ??= new Map<string, UnreadableEpisode>();
+    if (reason !== 'no-reader' && reason !== 'input-box-not-found') {
+      if (source === 'schedule') {
+        const old = episodes.get(session.id);
+        if (old) old.scheduleRuns = 0;
+      }
+      if (!['busy', 'draft', 'prompt', 'stalled', 'quiet', 'recent-input', 'batch-limit', 'ready'].includes(reason ?? 'ready')) return;
+      const old = episodes.get(session.id);
+      if (old?.serial !== undefined) this.notices.close(old.serial);
+      episodes.delete(session.id);
+      return;
+    }
+    let episode = episodes.get(session.id);
+    if (!episode) {
+      episode = { reason, scheduleRuns: 0 };
+      episodes.set(session.id, episode);
+    }
+    if (source === 'mail' && !this.mailbox.inbox(session.id, { markRead: false }).some(message => message.state === 'waiting')) {
+      this.clearUnreadableMail(session.id);
+      return;
+    }
+    const now = this.options?.monotonicNow?.() ?? performance.now();
+    if (!episode.reported) episode.reason = reason;
+    if (source === 'schedule') episode.scheduleRuns++;
+    else episode.mailSince ??= now;
+    if (episode.reported || (episode.scheduleRuns < 2 &&
+      (episode.mailSince === undefined || now - episode.mailSince < 15 * 60_000)) || !this.notices) return;
+    episode.reported = true;
+    const serial = ++this.serial;
+    if (!session.parent) {
+      this.notices.auditDisposition(session.id, { instance: this.instanceId, episode: serial, kind: 'unreadable',
+        phase: 'first', recipient: null, parentRevision: session.parentRevision, originalTime: this.now(),
+        ageMs: 0, reason: 'no-live-parent', unreadableReason: episode.reason });
+      return;
+    }
+    episode.serial = serial;
+    this.notices.open({ child: session.id, recipient: session.parent, parentRevision: session.parentRevision,
+      kind: 'unreadable', serial, since: now, originalTime: this.now(), unreadableReason: episode.reason });
   }
 
   private hasTypedNudge(id: string): boolean {
@@ -3633,7 +3700,7 @@ export class Daemon {
       record('nudge-unconfirmed', result.ids, result.queued);
       return hold('pending-confirmation');
     }
-    if (result.outcome === 'unknown') return hold('unknown-composer');
+    if (result.outcome === 'unknown') return hold(result.reason ?? 'input-box-not-found');
     if (result.outcome === 'wait') {
       const reason = result.reason ?? session.pendingMailReason ?? 'delivery-deferred';
       if (batch && result.acceptedChars !== undefined) {
@@ -3657,18 +3724,42 @@ export class Daemon {
     const id = this.mailbox.sessionIdByName(schedule.session);
     const session = id === undefined ? undefined : this.manager.get(id);
     if (!session || session.exited) return { outcome: 'skipped', reason: 'no-session' };
-    if (session.recentInput) return { sessionId: id, outcome: 'skipped', reason: 'recent-input' };
     const pendingId = this.pendingSchedules.get(schedule.name);
     if (pendingId !== undefined) {
       const previous = this.manager.get(pendingId);
       if (previous?.pendingSchedule() === schedule.name && !await this.clearScheduledBody(previous)) {
+        const episode = this.unreadableEpisodes?.get(session.id);
+        if (episode) episode.scheduleRuns = 0;
         return { sessionId: id, outcome: 'skipped', reason: 'pending' };
       }
       this.pendingSchedules.delete(schedule.name);
     }
+    const mode = this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed';
+    if (session.recentInput) {
+      const episode = this.unreadableEpisodes?.get(session.id);
+      if (episode) episode.scheduleRuns = 0;
+      return { sessionId: id, outcome: 'skipped', route: mode === 'typed' ? 'typed' : 'channel', reason: 'recent-input' };
+    }
+    if (mode !== 'typed') {
+      const episode = this.unreadableEpisodes?.get(session.id);
+      if (episode) episode.scheduleRuns = 0;
+      if (schedule.whenBusy === 'skip' && session.nudgeState(this.now(), 'skip').reason === 'busy') {
+        return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'busy' };
+      }
+      if (mode === 'channel-wait') return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'channel-wait' };
+      if (!current() || this.mailbox.sessionIdByName(schedule.session) !== id) {
+        return { sessionId: id, outcome: 'skipped', route: 'channel', reason: 'schedule-changed' };
+      }
+      const written = await this.mailboxFeeds.write(session.id, schedule.message, () => {}, []);
+      return { sessionId: id, route: 'channel', ...(written === 'confirmed' ? { outcome: 'sent' as const } :
+        written === 'unknown' ? { outcome: 'unconfirmed' as const, reason: 'channel-unconfirmed' } :
+          { outcome: 'skipped' as const, reason: 'channel-unavailable' }) };
+    }
     if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail) await this.deliverNudge(session.id, undefined, true);
     if (session.hasUnconfirmedMail || session.hasOwnedExpiredMail ||
       (session.nudgePendingLine() !== null && !await this.clearScheduledBody(session))) {
+      const episode = this.unreadableEpisodes?.get(session.id);
+      if (episode) episode.scheduleRuns = 0;
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
     }
     try {
@@ -3676,7 +3767,8 @@ export class Daemon {
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
-      return { ...result, sessionId: id };
+      this.observeUnreadable(session, result.reason ?? 'ready', 'schedule');
+      return { ...result, route: 'typed', sessionId: id };
     } finally {
       if (!session.exited && session.pendingSchedule() === schedule.name) this.pendingSchedules.set(schedule.name, session.id);
     }
@@ -3684,7 +3776,7 @@ export class Daemon {
 
   private async deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
     currentDelivery: () => boolean, schedule?: string): Promise<ScheduleOutcome> {
-    if (!session.hasPainted()) return { outcome: 'skipped', reason: 'unknown' };
+    if (!session.hasPainted()) return { outcome: 'skipped', reason: 'not-painted' };
     const inputVersion = session.nudgeInputVersion();
     const queuedInputVersion = session.nudgeQueuedInputVersion();
     const snapshot = await session.snapshot();
@@ -3692,7 +3784,7 @@ export class Daemon {
     if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended' };
     if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt' };
     if (!state.ready) return { outcome: 'skipped',
-      reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'unknown' };
+      reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found' };
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
     const queued = state.queued;

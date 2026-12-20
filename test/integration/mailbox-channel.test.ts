@@ -54,6 +54,26 @@ async function openFeed(td: TestDaemon, mode: 'hold' | 'channel', headers?: Reco
   return { socket, ticket: ready.ticket };
 }
 
+it('delivers a schedule through its connected channel without typing after an uncertain write', async () => {
+  const f = await mailFixture();
+  const { socket } = await openFeed(f.td, 'channel', f.recipient);
+  const schedule = { name: 'daily-check', session: 'recipient', message: 'Check the pear harvest.',
+    cron: '* * * * *', whenBusy: 'queue', enabled: true } as const;
+  const firstFrame = nextFrame(socket, nudgeFrame);
+  const first = f.td.daemon['deliverScheduled'](schedule, () => true);
+  const offered = await firstFrame;
+  expect(offered.content).toBe(schedule.message);
+  socket.send(offered.delivery);
+  expect(await first).toMatchObject({ outcome: 'sent', route: 'channel' });
+  expect(f.input()).toBe('');
+
+  const secondFrame = nextFrame(socket, nudgeFrame);
+  const second = f.td.daemon['deliverScheduled'](schedule, () => true);
+  expect((await secondFrame).content).toBe(schedule.message);
+  expect(await second).toMatchObject({ outcome: 'unconfirmed', route: 'channel', reason: 'channel-unconfirmed' });
+  expect(f.input()).toBe('');
+});
+
 it.each(['channel', 'typed'] as const)('holds an evicted id while a %s nudge still refers to it', async route => {
   const f = await mailFixture(route === 'channel' ? 'ready' : 'withhold', { messageIdLimit: 2 });
   const advance = mailReceiptClock();

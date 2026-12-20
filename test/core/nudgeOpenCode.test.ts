@@ -142,7 +142,7 @@ it('recognises a healthy MCP count beside the welcome version', async () => {
   const screen = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /mcps');
   expect(nudgeVerdict(opencode, screen)).toEqual({ ready: true });
   const unknown = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /menu');
-  expect(nudgeVerdict(opencode, unknown)).toEqual({ ready: false, reason: 'unknown' });
+  expect(nudgeVerdict(opencode, unknown)).toEqual({ ready: false, reason: 'input-box-not-found' });
 });
 
 it('keeps the welcome input occupied when spaces hide its hint and the cursor returns Home', async () => {
@@ -202,7 +202,7 @@ it('requires the aligned gutter, folder footer and clear space below the welcome
     const rows = [...screen.rows];
     rows[index] = replacement;
     const styled = rows.map((text, i) => ({ ...screen.styled[i], text, spans: screen.styled[i]?.spans ?? [] }));
-    expect(nudgeVerdict(opencode, { ...screen, rows, styled })).toEqual({ ready: false, reason: 'unknown' });
+    expect(nudgeVerdict(opencode, { ...screen, rows, styled })).toEqual({ ready: false, reason: 'input-box-not-found' });
   }
 });
 

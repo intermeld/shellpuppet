@@ -58,7 +58,7 @@ it('requires a single plain review between the completed summary and the compose
   ] as const) {
     const styled = view.styled.map((line, i) => i === index ? { ...line, ...change } : line);
     expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }))
-      .toEqual({ ready: false, reason: 'unknown' });
+      .toEqual({ ready: false, reason: 'input-box-not-found' });
   }
   expect(nudgeVerdict(hermes, { ...view, cursor: { x: 3, y: 23 } }).ready).toBe(false);
 });
@@ -78,7 +78,7 @@ it('opens on the welcome banner with an empty suggestion and the cursor at the p
   expect(nudgeVerdict(hermes, { ...view, queueDraft: true }).ready).toBe(false);
   const bare = view.styled.map((row, i) => i === 34 ? { ...row, text: '❯' } : row);
   expect(nudgeVerdict(hermes, { ...view, styled: bare, rows: bare.map(row => row.text) }))
-    .toEqual({ ready: false, reason: 'unknown' });
+    .toEqual({ ready: false, reason: 'input-box-not-found' });
   expect(hermes?.input?.submit?.matches?.('  \r')).toBe(true);
   expect(hermes?.input?.submit?.matches?.('\r')).toBe(false);
 });
@@ -92,7 +92,7 @@ it.each([['initial-top-112', 2], ['initial-transcript-112', 10]] as const)(
       nudgeVerdict(hermes, { ...view, cursor, styled, rows: styled.map(row => row.text) });
     expect(hermes?.readiness?.readyScreen?.(padded.map(row => row.text).join('\n'))).toBe(true);
     expect(verdict(padded)).toEqual({ ready: true });
-    const unknown = { ready: false, reason: 'unknown' };
+    const unknown = { ready: false, reason: 'input-box-not-found' };
     expect(verdict(padded, { x: 3, y: inputRow })).toEqual(unknown);
     // Each part of the labelled rule, input, plain rule and initial footer needs its ink.
     for (const i of [inputRow - 1, inputRow, inputRow + 1, inputRow + 2]) {
@@ -112,7 +112,7 @@ it.each(['welcome-long-129', 'welcome-seconds-129'])('recognises the synthetic %
   const changed = view.styled.map((line, i) => i === 24 ?
     { ...line, text: line.text.replace('/ commands', '/ other') } : line);
   expect(nudgeVerdict(hermes, { ...view, styled: changed, rows: changed.map(line => line.text) }))
-    .toEqual({ ready: false, reason: 'unknown' });
+    .toEqual({ ready: false, reason: 'input-box-not-found' });
 });
 
 it('confirms the exact wrapped draft under the synthetic long-clock welcome footer', async () => {
@@ -141,16 +141,16 @@ it('keeps the completed-frame guards and other Hermes states', async () => {
   });
   const changedSummary = (text: string) => view.styled.map((line, i) => i === 30 ? { ...line, text } : line);
   expect(verdict(changedSummary(view.rows[30]!.replace('+3 more', '+more'))))
-    .toEqual({ ready: false, reason: 'unknown' });
+    .toEqual({ ready: false, reason: 'input-box-not-found' });
   expect(verdict(changedSummary(view.rows[30]!.replace('+3 more', '+3 more · +2 more'))))
-    .toEqual({ ready: false, reason: 'unknown' });
+    .toEqual({ ready: false, reason: 'input-box-not-found' });
   const plainSummary = view.styled.map((line, i) => i === 30 ?
     { ...line, spans: line.spans.map(span => ({ ...span, dim: false })) } : line);
-  expect(verdict(plainSummary)).toEqual({ ready: false, reason: 'unknown' });
+  expect(verdict(plainSummary)).toEqual({ ready: false, reason: 'input-box-not-found' });
   const otherFooterInk = view.styled.map((line, i) => i === 34 ?
     { ...line, spans: line.spans.map(span => ({ ...span, fg: '#8a7a4a' })) } : line);
-  expect(verdict(otherFooterInk)).toEqual({ ready: false, reason: 'unknown' });
-  expect(verdict(view.styled, { x: 2, y: 31 })).toEqual({ ready: false, reason: 'unknown' });
+  expect(verdict(otherFooterInk)).toEqual({ ready: false, reason: 'input-box-not-found' });
+  expect(verdict(view.styled, { x: 2, y: 31 })).toEqual({ ready: false, reason: 'input-box-not-found' });
   const promptInk = view.styled[32]!.spans[0]!;
   const typed = view.styled.map((line, i) => i === 32 ? { text: '❯ hello', spans: [
     { ...promptInk, from: 0, to: 2 },

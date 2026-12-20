@@ -100,7 +100,7 @@ it('rejects the reviewer’s quoted titled panel even when it includes the Claud
   const view = { rows, styled, cursor: { y: 0, x: 0 }, cursorHidden: false, viewportCols: branchWidth,
     viewportRows: 24, mailbox: true, unchangedMs: 2000, composerUnchangedMs: 2000 };
   expect(readiness(view)).toBe('unknown');
-  expect(nudgeVerdict(claude, view)).toEqual({ ready: false, reason: 'unknown' });
+  expect(nudgeVerdict(claude, view)).toEqual({ ready: false, reason: 'input-box-not-found' });
   expect(composerVisible({ ...view, cursor: { y: 2, x: 2 } })).toBe(false);
   const body = '[ShellPuppet] Message m1 is waiting.';
   const copied = rows.map((row, i) => i === 2 ? '❯\u00a0' + body : row);

@@ -29,7 +29,7 @@ it('omits acceptedChars from the schedule list and audit when a pending delivery
     await td.daemon['promptScheduler'].tick();
     expect(await write.mock.results[0]!.value).toBe('wait');
     expect(f.writes).toEqual([]);
-    const skipped = { outcome: 'skipped', reason: 'pending' };
+    const skipped = { outcome: 'skipped', route: 'typed', reason: 'pending' };
     const list = (await api(td.port, td.token, '/schedules')).body;
     expect.soft(list['schedules']).toEqual([expect.objectContaining({ lastOutcome: { ...skipped, at: new Date(now).toISOString() } })]);
     const records = fs.readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
@@ -57,7 +57,7 @@ it('reports the accepted prefix of an interrupted scheduled prompt in the list a
     await td.daemon['promptScheduler'].tick();
     await viewer;
     expect(f.writes).toEqual([prefix, 'v']);
-    const interrupted = { outcome: 'aborted', reason: 'other-input-arrived', acceptedChars: prefix.length };
+    const interrupted = { outcome: 'aborted', route: 'typed', reason: 'other-input-arrived', acceptedChars: prefix.length };
     const list = (await api(td.port, td.token, '/schedules')).body;
     expect.soft(list['schedules']).toMatchObject([{ name: schedule.name, lastOutcome: interrupted }]);
     const records = fs.readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);

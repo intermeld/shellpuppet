@@ -42,6 +42,31 @@ function frame(agent: Agent, draft = '', queued = '', dialog = false, overlay: s
     `\x1b[${overlay.length + editor + 1};${origin + draft.length + 1}H`;
 }
 
+it.each(['agy', 'codex'] as const)('%s does not retype a submitted batch after a prompt hides its receipt', async agent => {
+  const f = recordedSession(agent, size);
+  const mail = recordedMailbox(f.session);
+  const id = mail.send();
+  const key = agent === 'codex' ? '\t' : '\r';
+  f.bytes(frame(agent));
+  await f.session.snapshot();
+  f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+  f.observed.write = data => f.bytes(data === key ? frame(agent, '', 'an earlier message') : frame(agent, data));
+  {
+    await mail.tick();
+    expect(f.writes).toEqual([expect.stringContaining(id), key]);
+    expect(f.session['unconfirmedNudge']?.lastKey).toBeDefined();
+    f.bytes(frame(agent, '', '', true));
+    await f.session.snapshot();
+    f.session['expireMail']('confirmation-timeout');
+    f.bytes(frame(agent));
+    await f.session.snapshot();
+    for (let i = 0; i < 3; i++) {
+      await mail.tick();
+    }
+    expect(f.writes).toEqual([expect.stringContaining(id), key]);
+  }
+});
+
 it.each(agents)('%s submits once and marks only the line seen in the queue', async agent => {
   const f = recordedSession(agent, size);
   const mail = recordedMailbox(f.session);
