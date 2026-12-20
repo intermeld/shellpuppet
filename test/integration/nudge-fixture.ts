@@ -73,6 +73,11 @@ export async function startNudgeDaemon(options: Partial<DaemonOptions> & { home:
   }));
   const { launcher, problems } = parseLauncher({ profiles }, new Set(['claude', 'codex']));
   if (problems.length) throw new Error(problems.join('\n'));
+  // Keep the file watched by the daemon in step with this fixture's live options.
+  // A recovered config read otherwise restores messaging's off default.
+  const configFile = join(options.home, 'config.json');
+  const config = JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown>;
+  writeFileSync(configFile, JSON.stringify({ ...config, messaging: options.messaging, launcher: { profiles } }));
   const td: TestDaemon = await startTestDaemon({ ...options, launchProfiles: launcher,
     dashboardSessionFactory: session => td.daemon['manager'].create({ ...session, cols: 120, rows: 34 }),
   });

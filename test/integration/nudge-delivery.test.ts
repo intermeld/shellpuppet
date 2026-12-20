@@ -95,14 +95,15 @@ describe('fixed message nudges through a real terminal', () => {
   }, 45_000);
 
   it('types once only to an idle covered session and records a text-free audit', async () => {
-    const home = makeTempHome('nudge-delivery-');
+    const messaging = { enabled: true, allow: [{ group: 'peers',
+      members: ['sender', 'outside'], roles: ['chair' as const] }], nudgeIntervalMs: 1_000 };
+    const home = makeTempHome('nudge-delivery-', { audit: { captureContent: true } });
     const logFile = path.join(home, 'daemon.log');
     let elapsed = 0;
     const td = await startNudgeDaemon({ home, logger: createFileLogger(logFile),
       now: () => Date.now() + elapsed,
       audit: createAuditor(home, { captureContent: true }), promptScanIntervalMs: 250,
-      messaging: { enabled: true, allow: [{ group: 'peers',
-        members: ['sender', 'outside'], roles: ['chair'] }], nudgeIntervalMs: 1_000 } }, { ready: 'ready', draft: 'draft', shell: 'shell' });
+      messaging }, { ready: 'ready', draft: 'draft', shell: 'shell' });
 
     try {
       const files = (name: string) => ({ input: path.join(home, `${name}.input`),
@@ -120,6 +121,16 @@ describe('fixed message nudges through a real terminal', () => {
       const outside = await api(td.port, td.token, '/messages/claims', { body: { name: 'outside' } });
       expect(outside.status).toBe(201);
       const sent = new Map<string, string>();
+      const sendStatuses: { send: string; status: number; body: Record<string, unknown> }[] = [];
+      const expectSend = (send: string, response: Awaited<ReturnType<typeof api>>) => {
+        sendStatuses.push({ send, status: response.status,
+          body: response.status === 201 ? { id: response.body['id'] } : response.body });
+        expect(response.status, JSON.stringify({ sendStatuses, claim: {
+          present: td.daemon['mailbox'].participant(String(claim.body['claimId'])) !== undefined,
+          expired: td.daemon['mailbox'].claimExpired(String(claim.body['claimId'])),
+        }, messagingEnabled: td.daemon['reload']?.state.messaging.enabled,
+        reload: td.daemon['reload']?.status, elapsed })).toBe(201);
+      };
       const ready = td.daemon['manager'].get(started.get('ready')!)!;
       echoBeforeSubmit(ready);
       const readyPty = ready['pty'];
@@ -132,12 +143,12 @@ describe('fixed message nudges through a real terminal', () => {
       const marker = 'private-message-body-91b4';
       for (const name of started.keys()) {
         const response = await api(td.port, td.token, '/messages', { body: { to: name, text: marker }, headers });
-        expect(response.status).toBe(201);
+        expectSend(name, response);
         sent.set(name, String(response.body['id']));
       }
       const outsideMessage = await api(td.port, td.token, '/messages', {
         body: { to: 'outside', text: marker }, headers });
-      expect(outsideMessage.status).toBe(201);
+      expectSend('outside', outsideMessage);
       const outbox = async () => (await api(td.port, td.token, '/messages/outbox', { headers }))
         .body['messages'] as { id: string; state: string }[];
       await eventually(async () => (await outbox()).find((entry) => entry.id === sent.get('ready'))?.state === 'nudged',
@@ -154,7 +165,7 @@ describe('fixed message nudges through a real terminal', () => {
       expect((await outbox()).find((entry) => entry.id === outsideMessage.body['id'])?.state).toBe('waiting');
       const second = await api(td.port, td.token, '/messages', {
         body: { to: 'ready', text: marker }, headers });
-      expect(second.status).toBe(201);
+      expectSend('ready again', second);
       const secondLine = buildNudge([
         { id: String(second.body['id']), from: { id: String(claim.body['claimId']), name: 'sender' } },
       ]);
@@ -173,9 +184,12 @@ describe('fixed message nudges through a real terminal', () => {
       // The fixture writes its result after the read marks the messages read.
       await eventually(() => fs.existsSync(`${files('ready').signal}.result`));
       expect(fs.readFileSync(`${files('ready').signal}.result`, 'utf8')).toContain(marker);
+      // A transient failed config read must not turn off this test's file-backed messaging.
+      td.daemon['reload']!.reject('Simulated configuration read failure.');
+      await td.daemon['configWatcher']!.request();
       const third = await api(td.port, td.token, '/messages', {
         body: { to: 'ready', text: marker }, headers });
-      expect(third.status).toBe(201);
+      expectSend('ready after read', third);
       await eventually(async () => (await outbox()).find((entry) => entry.id === third.body['id'])?.state === 'nudged');
       const next = buildNudge([{ id: String(third.body['id']), from: {
         id: String(claim.body['claimId']), name: 'sender' } }]);
