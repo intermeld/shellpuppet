@@ -11,9 +11,13 @@ const folder = 'sample-folder';
 const line = 'sample line';
 const clear = '\x1b[2J\x1b[H';
 const rule = '──────────────────────────────────────────';
+const museRule = '─'.repeat(119);
+const voice = '── Voice input (Alt+V to start) ';
 const title = (s: string) => `\x1b]2;${s}\x07`;
 const frame = (body: string, offset = 0) => clear + '\r\n'.repeat(offset) +
-  '── Voice input (Alt+V to start) ──────────\r\n❯ ' + body + '\r\n' + rule;
+  styledMuseRule(voice + '─'.repeat(museRule.length - voice.length)) + '\r\n❯ ' + body + '\r\n' +
+  styledMuseRule(museRule) +
+  `\x1b[${String(offset + 2)};3H`;
 const hint = '\x1b[38;2;103;108;116mSample tip\x1b[0m';
 const running = title('⠋ ' + folder);
 const focus = '\x1b[I';
@@ -56,9 +60,9 @@ async function museTurn(options: { submit?: boolean }, afterEnter: string, after
 
 const styledMuseRule = (text: string) => '\x1b[2;38;2;103;108;116m' + text + '\x1b[0m';
 const styledMuseFrame = (body: string, task: number) => clear +
-  styledMuseRule('── Voice input (Alt+V to start) ──────────') + '\r\n' +
+  styledMuseRule(voice + '─'.repeat(museRule.length - voice.length)) + '\r\n' +
   '\x1b[38;2;204;211;219m❯ ' + body + '\x1b[0m\r\n' +
-  styledMuseRule(rule) + '\r\nbackground task ' + String(task);
+  styledMuseRule(museRule) + '\r\nbackground task ' + String(task) + '\x1b[2;3H';
 
 async function tickingStyledMuse(marked: boolean) {
   let typed = false;

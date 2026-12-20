@@ -1,6 +1,7 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import type { PromptLine as Line, PromptShape } from '../types.js';
 import { normalise, reportRegion } from '../../core/promptText.js';
+import { laterWidget, menuIsHistorical } from '../structuralInput.js';
 
 import type { StyledLine } from '../../core/renderer.js';
 
@@ -70,15 +71,10 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
   // whose answer marker has scrolled away does not.
   if (plainDecline && (border < 0 || border !== question.index - 1)) return null;
   const stage = approval ? raw.slice(question.index, first).find((line) => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : undefined;
-  // Only this menu's hint and footer, blank rows and Muse's status footer
-  // belong below its options. Other output means the menu is historical.
-  if (raw.slice(optionRows[optionRows.length - 1]! + 1).some((line) => {
-    const text = line.trimEnd();
-    return text.trim() !== '' && !/^Change approval defaults in \/permissions$/.test(text) &&
-      (approval || !/^Use Up\/Down or 1\/2, then Enter\. Esc quits\.$/.test(text)) &&
-      !/^\s*[─━═]{2,}$/.test(text) &&
-      !/^ {2}\S[^·]* · [^·]+ · [^·]+ · Launch overrides$/u.test(text);
-  })) return null;
+  const lastOption = optionRows[optionRows.length - 1]!;
+  const resumedWork = raw.slice(lastOption + 1).some(line =>
+    /^[◇◈◆] .*esc to interrupt\)/u.test(line) || /^└ (?:Hooks running|last event|Meta Model )/u.test(line));
+  if (menuIsHistorical(raw, lastOption) || laterWidget(raw, lastOption)?.kind === 'dialog' || resumedWork) return null;
   reportRegion(options, question.index, optionRows[optionRows.length - 1]!, 'muse');
   return {
     question: question.text,

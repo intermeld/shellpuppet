@@ -54,6 +54,11 @@ export function frame(agent: Module, cols: number, paint: Paint, body: string, s
     above = ['\x1b[38;2;136;136;136m' + rule + reset];
     below = [...above];
     if (submitted) above.unshift(claudeTurn(submitted), '');
+  } else if (agent === 'muse') {
+    const voice = '── Voice input (Alt+V to start) ';
+    const ink = '\x1b[2;38;2;103;108;116m';
+    above = [ink + voice + '─'.repeat(cols - stringWidth(voice)) + reset];
+    below = [ink + rule + reset];
   } else if (agent === 'grok') {
     above = ['  ┌' + '─'.repeat(cols - 4) + '┐'];
     below = ['  └' + '─'.repeat(cols - 4) + '┘', '  Grok example █░░░ 2%', '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
@@ -82,6 +87,7 @@ export function frame(agent: Module, cols: number, paint: Paint, body: string, s
     if (agent === 'hermes' || agent === 'grok') return row;
     return row + ' '.repeat(cols - stringWidth(plain[i]!));
   }).join('');
-  return '\x1b[2J\x1b[H' + [...above, editor, ...below].join('\r\n') +
+  const paintedEditor = agent === 'muse' ? '\x1b[38;2;204;211;219m' + editor + reset : editor;
+  return '\x1b[2J\x1b[H' + [...above, paintedEditor, ...below].join('\r\n') +
     `\x1b[${above.length + input.length};${Math.min(cols, x + 1)}H`;
 }

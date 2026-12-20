@@ -4,6 +4,7 @@ import type { DetectedPrompt } from '../core/promptDetector.js';
 import type { PermissionPreview, PromptCellRow, ReadPromptRows } from '../core/promptText.js';
 import type { CursorPosition } from '../core/types.js';
 import type { CellStyle, StyledLine } from '../core/renderer.js';
+import type { InputProof } from './structuralInput.js';
 
 export type ProgramMatch = string;
 export type AgentSource = 'explicit' | 'program' | 'fallback';
@@ -217,6 +218,8 @@ export interface AgentModule {
    */
   nudge?: {
     readiness(view: NudgeView): NudgeReadiness;
+    /** Structural evidence for a later core reason split; this does not change public reason strings. */
+    inputProof?(view: NudgeView): InputProof;
     /** A transient status below an otherwise readable editor that forbids delivery. */
     blocked?(view: NudgeView): boolean;
     /** Keep the full recent-input hold even if the composer repaints after a clear or submit key. */
