@@ -26,7 +26,7 @@ it.each([
   ['input-before-write', 'queue', 'skipped', 'recent-input'],
   ['muse-approval', 'queue', 'skipped', 'prompt'],
   ['stalled', 'skip', 'skipped', 'stalled'],
-  ['unknown', 'skip', 'skipped', 'unknown'],
+  ['unknown', 'skip', 'skipped', 'no-reader'],
   ['pending', 'queue', 'skipped', 'pending'],
   ['absent', 'queue', 'skipped', 'no-session'],
 ] as const)('%s with %s gives %s %s', async (fixture, whenBusy, outcome, reason) => {
@@ -71,6 +71,56 @@ it.each([
     expect(write).toHaveBeenCalledTimes(!reason || fixture === 'input-before-write' ? 1 : 0);
     if (!reason) expect(write.mock.calls[0]?.[0]).toBe(schedule.message + '\r');
   } finally { await renderer.dispose(); }
+});
+
+it.each([
+  ['queue', 'confirmed', 'sent', undefined, false],
+  ['queue', 'unknown', 'unconfirmed', 'channel-unconfirmed', false],
+  ['queue', 'not-sent', 'skipped', 'channel-unavailable', false],
+  ['skip', 'confirmed', 'skipped', 'busy', false],
+  ['queue', 'confirmed', 'skipped', 'recent-input', true],
+] as const)('routes a busy %s schedule through its channel with a %s write', async (whenBusy, channelResult, outcome, reason, recentInput) => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  const write = vi.fn(() => Promise.resolve(channelResult));
+  const type = vi.fn();
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: recentInput ? Date.now() + 10_000 : 0,
+    nudgeState: () => ({ ready: false, reason: 'busy' }), writeNudgeWithReason: type });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => 'channel', write }, pendingSchedules: new Map(),
+    manager: { get: () => session }, now: () => 10_000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy, enabled: true,
+    message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toMatchObject({ outcome, route: 'channel', ...(reason && { reason }) });
+  expect(write).toHaveBeenCalledTimes(whenBusy === 'skip' || recentInput ? 0 : 1);
+  expect(type).not.toHaveBeenCalled();
+  if (whenBusy === 'queue' && !recentInput) expect(write).toHaveBeenCalledWith('s1', 'Run my check.', expect.any(Function), []);
+});
+
+it('reports an unreadable session to its parent after two scheduled runs and resets on a readable run', async () => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let reason = 'no-reader';
+  const session = Object.assign(scheduleSession(), { id: 's1', parent: 'parent', parentRevision: 1,
+    hasPainted: () => true, snapshot: () => Promise.resolve({ exited: false, screen: '' }),
+    answerablePrompt: () => null, nudgeState: () => ({ ready: false, reason }),
+    nudgeInputVersion: () => 0, nudgeQueuedInputVersion: () => 0,
+    nudgePendingLine: () => null, pendingSchedule: () => undefined, clearConsumedNudge: () => Promise.resolve(false) });
+  const notices = { open: vi.fn(), close: vi.fn(), auditDisposition: vi.fn() };
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => 'typed' }, pendingSchedules: new Map(),
+    manager: { get: () => session }, now: () => 10_000, monotonic: () => 10_000,
+    notices, serial: 0 });
+  const schedule = { name: 'check', session: 'worker', whenBusy: 'skip', enabled: true,
+    message: 'Run my check.', cron: '* * * * *' } as const;
+  await daemon['deliverScheduled'](schedule, () => true);
+  expect(notices.open).not.toHaveBeenCalled();
+  await daemon['deliverScheduled'](schedule, () => true);
+  expect(notices.open).toHaveBeenCalledTimes(1);
+  expect(notices.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unreadable', unreadableReason: 'no-reader' }));
+  reason = 'busy';
+  await daemon['deliverScheduled'](schedule, () => true);
+  expect(notices.close).toHaveBeenCalledTimes(1);
 });
 
 it('keeps an aborted body pending across a target change and an unrelated mailbox nudge', async () => {

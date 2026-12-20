@@ -172,7 +172,7 @@ it('waits for a recognisable composer in a 30-column pane and delivers the full 
   await settle(f.session.snapshot());
   for (let i = 0; i < 3; i++) await settle(mail.tick());
   expect(f.writes).toEqual([]);
-  const held = ids.map(id => ({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'unknown-composer' } }));
+  const held = ids.map(id => ({ action: 'nudge-held', meta: { messageIds: [id], count: 1, reason: 'input-box-not-found' } }));
   expect(mail.audits).toEqual(held);
 
   const full = buildNudge(mail.mailbox.inbox(f.session.id, { markRead: false }));

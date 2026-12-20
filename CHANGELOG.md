@@ -7,6 +7,15 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- Scheduled prompts use a connected session channel. When no channel is connected, typed delivery follows the existing channel grace period. Schedule results and audit entries identify the route and unconfirmed channel deliveries.
+
+### Fixed
+
+- Scheduled prompts and held mail distinguish an unpainted screen, a missing reader, a screen that cannot be read and a missing input box. A parent receives a notice when a session remains unreadable; an unparented session is recorded in the audit.
+- A submitted mail nudge stays unconfirmed after its receipt times out, even if a prompt hides the input box. It is not typed again without evidence that the original line was lost. (Fixes #547)
+
 ## [0.5.22] - 2026-12-19
 
 Release 0.5.22.

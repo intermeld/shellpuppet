@@ -38,7 +38,7 @@ describe('Grok unified-channel footer', () => {
 
       it(`holds a running turn and a person's draft at ${cols} columns after ${phase}`, () => {
         const busy = view(cols, phase, '', true);
-        expect(verdict(busy)).toEqual({ ready: false, reason: phase === 'welcome' ? 'unknown' : 'busy' });
+        expect(verdict(busy)).toEqual({ ready: false, reason: phase === 'welcome' ? 'input-box-not-found' : 'busy' });
         const draft = view(cols, phase, 'a draft the person owns');
         expect(verdict(draft)).toEqual({ ready: false, reason: 'draft' });
       });
@@ -59,26 +59,26 @@ describe('Grok unified-channel footer', () => {
     expect(verdict(prompt)).toEqual({ ready: false, reason: 'prompt' });
     const unknown = { ...screen, rows: [...screen.rows.slice(0, -1),
       '  Unrecognised choice'.padEnd(71) + '[unified]'] };
-    expect(verdict(unknown)).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict(unknown)).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds an unfinished answer even when its spinner is no longer visible', () => {
     const screen = view(112, 'after-turn');
     const rows = [...screen.rows];
     rows[2] = '     Another sentence is still arriving.';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds a copied footer when the cursor belongs to the surrounding programme', () => {
     const screen = view(112, 'after-turn');
-    expect(verdict({ ...screen, cursor: { x: 0, y: 0 } })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, cursor: { x: 0, y: 0 } })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds a welcome footer when a turn transcript is visible', () => {
     const screen = view(112, 'welcome');
     const rows = ['     > An earlier request', ...screen.rows];
     expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
-      .toEqual({ ready: false, reason: 'unknown' });
+      .toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds typed send hints over an empty composer', () => {
@@ -86,19 +86,19 @@ describe('Grok unified-channel footer', () => {
     const keys = '  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts';
     const rows = [...screen.rows];
     rows[rows.length - 1] = keys.padEnd(112 - '[unified]'.length) + '[unified]';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds a clipped bottom border', () => {
     const screen = view(112, 'after-turn');
     const rows = [...screen.rows];
     rows[rows.length - 3] = '  └──── Grok';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds a narrower complete frame inside a wider viewport', () => {
     const screen = view(80, 'after-turn');
-    expect(verdict({ ...screen, viewportCols: 112 })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, viewportCols: 112 })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   for (const cols of [80, 112] as const) {
@@ -107,14 +107,14 @@ describe('Grok unified-channel footer', () => {
         const screen = view(cols, 'welcome', '', false, margin);
         const rows = [...screen.rows];
         rows[1] = '   Enter your sample access code:';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
 
       it(`holds activity after the welcome tip at ${cols} columns with margin ${margin}`, () => {
         const screen = view(cols, 'welcome', '', false, margin);
         const rows = [...screen.rows];
         rows[1] = '   / Still working on a sample task';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
     }
   }
@@ -132,7 +132,7 @@ describe('Grok unified-channel footer', () => {
         const screen = view(cols, 'welcome', '', false, margin);
         const rows = [...screen.rows];
         rows[0] += ' Type YES to approve this sample action.';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
 
       it(`holds an appended prompt on the resume hint at ${cols} columns with margin ${margin}`, () => {
@@ -140,7 +140,7 @@ describe('Grok unified-channel footer', () => {
         const rows = [...screen.rows];
         rows[0] = '   Coming from another tool? Press ctrl+u to resume your session from moments ago' +
           ' Enter your access code:';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
     }
   }
@@ -163,21 +163,21 @@ describe('Grok unified-channel footer', () => {
     const screen = view(112, 'welcome');
     const rows = [...screen.rows];
     rows[0] += ' Approve this action?';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'unknown' });
+    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds an unrecognised row before the welcome tip', () => {
     const screen = view(112, 'welcome');
     const rows = ['   An unrelated notice', ...screen.rows];
     expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
-      .toEqual({ ready: false, reason: 'unknown' });
+      .toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('holds an unrelated URL before the welcome tip', () => {
     const screen = view(80, 'welcome');
     const rows = ['               https://unrelated.example/help', ...screen.rows];
     expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
-      .toEqual({ ready: false, reason: 'unknown' });
+      .toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   for (const cols of [80, 112] as const) {

@@ -14,7 +14,8 @@ export const UNCONFIRMED_OWN_LINE = 'unconfirmed-own-line';
 export const OCCUPIED_OWN_LINE = 'occupied-own-line';
 export const INPUT_OCCUPIED = 'input-occupied';
 
-export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'prompt' | 'stalled' | 'quiet' | 'recent-input' |
+export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'no-reader' | 'no-viewport' | 'input-box-not-found' |
+  'prompt' | 'stalled' | 'quiet' | 'recent-input' |
   typeof OCCUPIED_OWN_LINE | typeof INPUT_OCCUPIED;
 
 export type NudgeVerdict = { ready: true; queued?: true; suggestion?: string } | { ready: false; reason: NudgeBlock };
@@ -55,9 +56,9 @@ function viewport(observation: NudgeObservation): { rows: readonly string[]; sty
  */
 export function nudgeVerdict(module: AgentModule | undefined, observation: NudgeObservation,
   boxReading?: NudgeReadiness): NudgeVerdict {
-  if (module?.nudge === undefined) return { ready: false, reason: 'unknown' };
+  if (module?.nudge === undefined) return { ready: false, reason: 'no-reader' };
   const screen = viewport(observation);
-  if (screen === null) return { ready: false, reason: 'unknown' };
+  if (screen === null) return { ready: false, reason: 'no-viewport' };
   if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
   if (module.nudge.blocked?.({ ...observation, rows: screen.rows, styled: screen.styled })) {
     return { ready: false, reason: 'stalled' };
@@ -75,7 +76,9 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     if (quiet === undefined || !Number.isFinite(quiet) || quiet < NUDGE_QUIET_MS) return { ready: false, reason: 'quiet' };
     return { ready: true, queued: true };
   }
-  if (reading !== 'ready' && typeof reading !== 'object') return { ready: false, reason: reading };
+  if (reading !== 'ready' && typeof reading !== 'object') {
+    return { ready: false, reason: reading === 'unknown' ? 'input-box-not-found' : reading };
+  }
   if (observation.expectedDraft !== undefined) return { ready: true };
   if (!Number.isFinite(observation.unchangedMs) || observation.unchangedMs < NUDGE_QUIET_MS) {
     return { ready: false, reason: 'quiet' };

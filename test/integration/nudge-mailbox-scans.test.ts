@@ -76,7 +76,7 @@ it.each(['generic', 'unpainted', 'draft'] as const)('continues the scan past a %
     const scan = scheduler.tick();
     try { await expect.poll(() => visited, { timeout: 150, interval: 5 }).toBe(true); }
     finally { release(); await scan; }
-    if (kind !== 'generic') expect(held).toEqual([kind]);
+    if (kind !== 'generic') expect(held).toEqual([kind === 'unpainted' ? 'not-painted' : kind]);
   } finally { release(); await session.kill(); }
 });
 

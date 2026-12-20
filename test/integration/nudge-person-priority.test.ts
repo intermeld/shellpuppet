@@ -134,7 +134,7 @@ it('finishes a scheduled prompt when viewer input follows its accepted Enter', a
   };
   const delivery = mail.due();
   await vi.advanceTimersByTimeAsync(3000);
-  expect(await delivery).toEqual({ sessionId: f.session.id, outcome: 'sent' });
+  expect(await delivery).toEqual({ sessionId: f.session.id, outcome: 'sent', route: 'typed' });
   await viewer;
   expect(f.writes).toEqual(['scheduled reminder', '\r', 'v']);
 });

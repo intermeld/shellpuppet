@@ -85,7 +85,9 @@ export type PauseKind = 'permission' | 'prompt' | 'stalled';
 // An input condition or an expired submission can warrant a manual check.
 function inputHold(reason: string) {
   switch (reason) {
-    case 'unpainted': case 'unknown-composer': return 'unknown-composer';
+    case 'unpainted': case 'not-painted': return 'not-painted';
+    case 'no-reader': case 'no-viewport': case 'input-box-not-found': return reason;
+    case 'unknown-composer': return 'input-box-not-found';
     case OCCUPIED_OWN_LINE: case UNCONFIRMED_OWN_LINE: return reason;
     case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input': return reason;
     default: return undefined;
@@ -119,7 +121,7 @@ interface HeldMailAdmission {
 
 export interface ParentNoticeMetadata {
   episode?: number;
-  kind?: PauseKind | 'mail-held';
+  kind?: PauseKind | 'mail-held' | 'unreadable';
   heldCount?: number;
   phase: 'first' | 'reminder' | 'handover';
   former?: string | null;
@@ -977,7 +979,7 @@ export class Mailbox extends EventEmitter {
     if (recipient.kind === 'session' && this.deps.onHeldMail) {
       this.observeInputHold(recipient, ownHold?.reason ?? reason, waiting, route, now, ownHold?.ageMs);
     }
-    if (reason === 'unknown-composer') {
+    if (reason === 'input-box-not-found' || reason === 'no-reader' || reason === 'no-viewport') {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;

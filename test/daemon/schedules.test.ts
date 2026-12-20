@@ -88,3 +88,23 @@ it('rechecks ownership of an in-flight run when its entry is edited or its minut
     await second;
   } finally { scheduler.stop(); }
 });
+
+it('lists the route and unconfirmed result of a channel schedule', async () => {
+  const { ScheduleStore, PromptScheduler } = await import('../../src/daemon/schedules.js');
+  const store = new ScheduleStore();
+  store.replace([entry]);
+  let now = Date.parse('2026-11-21T12:34:00Z');
+  const audit = vi.fn();
+  const scheduler = new PromptScheduler(store, () => now, () => Promise.resolve({
+    outcome: 'unconfirmed', route: 'channel', reason: 'channel-unconfirmed',
+  }), audit);
+  scheduler.start();
+  try {
+    now += 60_000;
+    await scheduler.tick();
+    expect(scheduler.list()[0]?.lastOutcome).toMatchObject({
+      outcome: 'unconfirmed', route: 'channel', reason: 'channel-unconfirmed',
+    });
+    expect(audit).toHaveBeenCalledWith(entry, expect.objectContaining({ route: 'channel' }));
+  } finally { scheduler.stop(); }
+});
