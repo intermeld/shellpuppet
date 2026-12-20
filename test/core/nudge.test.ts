@@ -12,6 +12,7 @@ import { claude } from '../../src/agents/claude/index.js';
 import { codex } from '../../src/agents/codex/index.js';
 import { generic } from '../../src/agents/generic/index.js';
 import { muse } from '../../src/agents/muse/index.js';
+import { readMuseInput } from '../../src/agents/muse/nudge.js';
 import { qoder } from '../../src/agents/qoder/index.js';
 import type { AgentModule, NudgeReadiness } from '../../src/agents/types.js';
 import { NUDGE_QUIET_MS, nudgeVerdict } from '../../src/core/nudge.js';
@@ -36,8 +37,15 @@ async function load(name: string): Promise<NudgeObservation> {
   const renderer = new ScreenRenderer({ cols: meta.cols, rows: meta.rows });
   await renderer.write(fs.readFileSync(path.join(FIXTURES, `${name}.ansi`), 'utf8'));
   const styled = renderer.styledLines({ last: 2000 }).lines;
+  // The ANSI capture records the final footer write but omits the input
+  // caret position. The visible framed marker supplies its recorded row.
+  const marker = styled.map((line, i) => line.text.startsWith('❯') &&
+    (name.startsWith('claude') ? /^─{10,}$/u : /^── Voice input /u).test(styled[i - 1]?.text ?? '')).lastIndexOf(true);
+  const cursor = marker >= 0 ? { y: marker, x: Math.max(name.startsWith('claude') ? 2 : 1,
+    styled[marker]!.text.length) } : renderer.cursor;
   await renderer.dispose();
-  return { rows: styled.map((line) => line.text), styled, viewportRows: meta.rows, unchangedMs: NUDGE_QUIET_MS };
+  return { rows: styled.map((line) => line.text), styled, cursor, viewportRows: meta.rows,
+    viewportCols: meta.cols, unchangedMs: NUDGE_QUIET_MS };
 }
 
 function plain(screen: string): NudgeObservation {
@@ -574,16 +582,20 @@ describe('nudge readiness', () => {
   describe('Muse Code', () => {
     it('accepts only the exact daemon line already held in a delayed composer', () => {
       const line = '[ShellPuppet] Message m1 is waiting.';
-      const screen = fromRows(['❯ ' + line, '────────────────────────────────────────────────────────────────────────────────']);
+      const voice = '── Voice input (Alt+V to start) ';
+      const top = voice + '─'.repeat(80 - voice.length);
+      const screen = { ...fromRows([top, '❯ ' + line, '─'.repeat(80)]), cursor: { y: 1, x: line.length + 2 } };
       expect(nudgeVerdict(muse, { ...screen, unchangedMs: 0, expectedDraft: line })).toEqual({ ready: true });
       expect(nudgeVerdict(muse, { ...screen, unchangedMs: 0, expectedDraft: line + ' extra' }))
         .toEqual({ ready: false, reason: 'draft' });
-      const wrapped = fromRows(['❯ [ShellPuppet] Message m1', '  is waiting.',
-        '────────────────────────────────────────────────────────────────────────────────']);
-      expect(nudgeVerdict(muse, { ...wrapped, unchangedMs: 0, expectedDraft: line }).ready).toBe(false);
-      const cols = wrapped.rows[0]!.length;
-      expect(nudgeVerdict(muse, { ...wrapped, rows: [...wrapped.rows.slice(0, 2), '─'.repeat(cols)],
-        viewportCols: cols, unchangedMs: 0, expectedDraft: line })).toEqual({ ready: true });
+      const longLine = '[ShellPuppet] Message m1 from chair is waiting.';
+      const cols = 33;
+      const wrapped = { ...fromRows([voice + '─'.repeat(cols - voice.length),
+        '❯ [ShellPuppet] Message m1 from', '  chair is waiting.', '─'.repeat(80)]),
+      cursor: { y: 2, x: '  chair is waiting.'.length }, viewportCols: cols };
+      expect(nudgeVerdict(muse, { ...wrapped, unchangedMs: 0, expectedDraft: longLine }).ready).toBe(false);
+      expect(nudgeVerdict(muse, { ...wrapped, rows: [...wrapped.rows.slice(0, 3), '─'.repeat(cols)],
+        unchangedMs: 0, expectedDraft: longLine })).toEqual({ ready: true });
     });
     it('before Enter, accepts a captured daemon line wrapped above a frame row marked as a wrap', async () => {
       const line = '[ShellPuppet] Message m1 from chair-mute is waiting. Read it with the session_inbox tool, ' +
@@ -792,18 +804,23 @@ describe('composer under a full-width rule', () => {
     const stream = '  Muse Code 1.4.14\r\n\r\n' +
       '\u001b[2;38;2;103;108;116m' + rule('── Voice input (Alt+V to start) ') + '\u001b[0m' +
       composer + '\r\n' +
-      rule('') +
+      '\u001b[2;38;2;103;108;116m' + rule('') + '\u001b[0m' +
       '  muse-wonder-full-1.0 · high · C:\\work\\project · Launch overrides';
     const renderer = new ScreenRenderer({ cols, rows: 12 });
     await renderer.write(stream);
     const styled = renderer.styledLines({ last: 2000 }).lines;
+    const marker = styled.map((line, i) => line.text.startsWith('❯') &&
+      /^── Voice input /u.test(styled[i - 1]?.text ?? '')).lastIndexOf(true);
+    const cursor = marker >= 0 ? { y: marker, x: Math.max(1, styled[marker]!.text.length) } : renderer.cursor;
     await renderer.dispose();
-    return { rows: styled.map((line) => line.text), styled, viewportRows: 12, unchangedMs: NUDGE_QUIET_MS };
+    return { rows: styled.map((line) => line.text), styled, cursor, viewportRows: 12,
+      viewportCols: cols, unchangedMs: NUDGE_QUIET_MS };
   }
 
   it.each([80, 152])('finds the empty composer at %i columns', async (cols) => {
     const view = await painted(cols, '❯');
     expect(view.styled?.find((line) => line.text.startsWith('❯'))?.wrapped).toBe(true);
+    expect(readMuseInput(view).reason).toBeUndefined();
     expect(muse.nudge?.readiness(view)).toBe('ready');
   });
 

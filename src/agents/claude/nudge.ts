@@ -1,5 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, footerBelow, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -9,6 +10,39 @@ const RULE_INK = '#888888';
 const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
+
+/** A strict prefix of Claude's own footer is evidence of a repaint in progress. */
+function partialClaudeFooter(row: string): boolean {
+  if (!row.startsWith('  ')) return false;
+  const text = row.slice(2);
+  if (!text.trim()) return false;
+  const bases = [
+    '⏵⏵ auto mode on', '⏵⏵ accept edits on', '⏵⏵ bypass permissions on', "⏵⏵ don't ask on",
+    '⏸ plan mode on', '⏸ manual mode on', '-- INSERT -- ⏵⏵ auto mode on',
+    '? for shortcuts', '← for agents', '↓ to manage', 'esc to interrupt', 'PR #1',
+  ];
+  const countForms = (part: string) => /^\d+ (?:shell|background task|agent|teammate|worktree)s?$/u.test(part);
+  const complete = (part: string) => bases.includes(part) || countForms(part) || /^PR #[1-9]\d*$/u.test(part) ||
+    bases.some(base => part === `${base} (shift+tab to cycle)`);
+  const prefix = (part: string) => {
+    const digits = /^\d+/u.exec(part)?.[0] ?? '1';
+    const pr = /^PR #(\d*)/u.exec(part)?.[1] ?? '1';
+    const forms = [...bases, ...bases.map(base => `${base} (shift+tab to cycle)`),
+      `PR #${pr || '1'}`, ...['shell', 'shells', 'background task', 'background tasks',
+        'agent', 'agents', 'teammate', 'teammates', 'worktree', 'worktrees'].map(noun => `${digits} ${noun}`)];
+    return !complete(part) && forms.some(form => form.startsWith(part) && form !== part);
+  };
+  const parts = text.split(' · ');
+  if (parts.length > 1 && !parts.slice(0, -1).every(complete)) return false;
+  if (text.endsWith(' ·') && text.slice(0, -2).split(' · ').every(complete)) return true;
+  if (text.endsWith(' · ') && parts.slice(0, -1).every(complete)) return true;
+  return prefix(parts.at(-1) ?? '');
+}
+
+/** A second complete built-in footer below the frame is a redraw in flight. */
+function ownFooter(row: string): boolean {
+  return /^ {2}(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask) on|⏸ (?:plan|manual) mode on|-- INSERT -- ⏵⏵ auto mode on|\? for shortcuts|← for agents|\d+ background tasks?)(?:\b|$)/u.test(row);
+}
 
 function ruleInk(line: StyledLine): boolean {
   // The title can have its own ink. The rule on both sides still has to
@@ -22,7 +56,25 @@ function ruleInk(line: StyledLine): boolean {
 }
 
 export function composerVisible(view: NudgeView): boolean {
-  return liveFrameCaret(view) && editorBounds(view) !== undefined;
+  return readClaudeInput(view).span !== undefined;
+}
+
+/** The same owned frame is used for readiness, mail and input visibility. */
+export function readClaudeInput(view: NudgeView) {
+  const proof = readFramedInput(view, {
+    top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text), bottom: text => PLAIN_RULE.test(text),
+    marker: PROMPT, markerWidth: 2, ink: ruleInk,
+    busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
+    continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
+    repaint: (rows, bottom) => rows.slice(bottom + 1).some(partialClaudeFooter) ||
+      rows.slice(bottom + 1).filter(ownFooter).length > 1,
+    caret: (current, first, bottom) => current.cursorHidden ? paintedEditorCaret(current, first, bottom) : current.cursor,
+  });
+  if (proof.span && TITLED_RULE.test(view.rows[proof.span.frame.top]!) &&
+      view.untrimmedRow?.(proof.span.marker.row) === undefined) {
+    return { reason: 'viewport' as const, busy: proof.busy };
+  }
+  return proof;
 }
 
 /** Find the prompt inside Claude's ruled frame, even if status text prints ❯. */
@@ -46,63 +98,25 @@ function composerRow(view: NudgeView): number {
   return fallback();
 }
 
-/** Older built-in footer forms also identify an idle editor. */
-const STANDALONE_MODE_LINE = /^ {2}(?:(?:⏵⏵ (?:auto mode on|accept edits on|bypass permissions on)|⏸ plan mode on)(?: \(shift\+tab to cycle\))?(?: · (?:\d+ shells?|\d+ background tasks?|esc to interrupt|↓ to manage))*|\? for shortcuts)$/u;
-
-const CLAUDE_MODE = /^(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask)|⏸ (?:plan|manual) mode) on(?: \(shift\+tab to cycle\))?$/u;
-const ACTIVITY_COUNT = /^\d+ (?:shell|background task|agent|teammate|worktree)s?$/u;
-const SHORTCUTS = '? for shortcuts';
-const MODE_LINE_STARTS = ['⏵', '⏸', '--', '?', '←', '↓', 'PR', 'esc', '·'];
-
-/**
- * A mode can share its row with counters, a PR and key hints in any order.
- * Without a mode Claude can put the agents hint before the shortcuts hint.
- * Check every segment so an appended choice still blocks a queued nudge.
- */
-function modeLine(text: string): boolean {
-  if (!text.startsWith('  ')) return false;
-  // Vim insert mode accepts text. A visual selection does not.
-  const parts = text.slice(2).replace(/^-- INSERT -- /u, '').split(' · ');
-  if (CLAUDE_MODE.test(parts[0]!)) parts.shift();
-  else if (!parts.includes(SHORTCUTS)) return false;
-  return parts.every(part => /^PR #[1-9]\d*$/u.test(part) || ACTIVITY_COUNT.test(part) ||
-    part === SHORTCUTS || part === '← for agents' || part === 'esc to interrupt' || part === '↓ to manage');
-}
-
-const BACKGROUND_COUNT = /^ {2}\d+ background tasks?$/u;
-
-/** Every complete Claude-owned row that can end the user status area. */
-function builtInFooter(text: string): boolean {
-  return modeLine(text) || STANDALONE_MODE_LINE.test(text) || BACKGROUND_COUNT.test(text);
-}
-
 /** Input rows in Claude's bottom editor, whose cursor can be left on the footer after a paste. */
 export function composerSpan(raw: readonly string[], cols?: number): [number, number] | undefined {
   const rows = raw.map(row => row.trimEnd());
-  const last = lastMatchingRow(rows, /\S/u);
-  if (!builtInFooter(rows[last] ?? '')) return;
-  const bottom = lastMatchingRow(rows.slice(0, last), PLAIN_RULE);
-  if (bottom < 2) return;
-  const width = rows[bottom]!.length;
-  if (cols !== undefined && (width < cols - 1 || width > cols)) return;
-  let first = bottom - 1;
-  while (first > 0 && (rows[first] === '' || rows[first]!.startsWith('  '))) first--;
-  const top = rows[first - 1] ?? '';
+  const geometry = readFrameGeometry(rows, { top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text),
+    bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, cols);
+  if ('reason' in geometry) return;
+  const { first, bottom } = geometry.frame;
   const input = rows[first] ?? '';
-  if (!PROMPT.test(input) || !(PLAIN_RULE.test(top) || TITLED_RULE.test(top)) || stringWidth(top) !== width) return;
   // An independent choice pointer or a box inside a proposed editor may be
   // a real inset prompt. Leave that drawing to the ordinary prompt readers.
   if (rows.slice(first + 1, bottom).some(row => /^ {2,}(?:[❯›>]\s|[│┃┌┐└┘╭╮╰╯])/u.test(row))) return;
 
-  // A shortcuts hint alone is shared with real choosers. A typed Claude
-  // marker, its mode line or its completed turn establishes editor ownership.
+  // Text-only prompt detection has no terminal cursor. The painted frame and
+  // Claude's own marker distinguish its draft from a transcript quotation.
   const before = rows.slice(0, first - 1).filter(row => row.trim() && !/^ *new task\? \/clear\b/u.test(row)).at(-1);
   if (!input.startsWith('❯\u00a0') && input !== '❯' &&
-      !/^ {2}(?:-- INSERT -- )?[⏵⏸]/u.test(rows[last]!) &&
       !/^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u.test(before ?? '')) return;
-  // Status output can have arbitrary text, but a second built-in mode row
-  // would put the proposed editor above another interface.
-  if (rows.slice(bottom + 1, last).some(builtInFooter)) return;
+  if (rows.slice(bottom + 1).some(row => /^❯(?:[ \u00a0]|$)/u.test(row) ||
+    /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(row))) return;
   return [first, bottom - 1];
 }
 
@@ -157,81 +171,20 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
   return result;
 }
 
-function liveFrameCaret(view: NudgeView): boolean {
-  const { styled } = view;
-  if (!styled) return false;
-  const first = composerRow(view);
-  const top = styled[first - 1];
-  if (!top || !ruleInk(top) || !(PLAIN_RULE.test(top.text) || TITLED_RULE.test(top.text))) return false;
-  const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
-  const lower = styled[bottom];
-  if (!lower || stringWidth(top.text) !== stringWidth(lower.text) ||
-    (view.viewportCols !== undefined && stringWidth(lower.text) < view.viewportCols - 1)) return false;
-  const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : view.cursor;
-  if (!caret || caret.y < first || caret.y >= bottom || caret.x < 2) return false;
-  const row = view.untrimmedRow?.(caret.y);
-  return row === undefined || (row.text.trimEnd() === styled[caret.y]?.text && caret.x <= stringWidth(row.text));
+function editorBounds(view: NudgeView) {
+  const span = readClaudeInput(view).span;
+  return span ? { first: span.marker.row, bottom: span.frame.bottom } : postKeyEmptyBounds(view);
 }
 
-function queueFooter(rows: readonly StyledLine[], contiguous: boolean, view: NudgeView): boolean {
-  // The status line is printed by the user's command. It may have any content
-  // and any number of rows. Only Claude's own final mode row is parsed here.
-  const last = rows.at(-1)?.text.trimEnd();
-  const mode = last !== undefined && builtInFooter(last);
-  // Claude's own footer ends the status area. Output painted after it is a
-  // replacement panel or a changing screen, never another status row.
-  if (rows.slice(0, -1).some(row => builtInFooter(row.text.trimEnd()))) return false;
-  if (view.cursor !== undefined || view.cursorHidden) {
-    // A submitted mailbox key can repaint the framed editor before its caret.
-    // Only that post-key check may use a compact, complete built-in footer.
-    if (!liveFrameCaret(view) && !(view.mailKeySent && mode && rows.length <= 2)) return false;
-  } else if (!mode || (!contiguous && !STANDALONE_MODE_LINE.test(last ?? ''))) return false;
-  // A partial or malformed built-in mode marker is never accepted as the
-  // final row. Earlier rows are opaque status output from the user's script.
-  return last === undefined || mode || !startsModeLine(rows.at(-1)!);
-}
-
-/**
- * A plain idle editor can have unrelated text below it. From the first
- * character of a mode marker, Vim prefix or list item, require the whole
- * footer before paste and before Enter. Only the original standalone modes
- * and background count can appear without the model. A partial item cannot.
- */
-function startsModeLine(row: StyledLine): boolean {
-  const text = row.text.trim();
-  return /^\d/u.test(text) || MODE_LINE_STARTS.some(start => text.startsWith(start) || start.startsWith(text));
-}
-
-function idleFooter(rows: readonly StyledLine[], contiguous: boolean, view: NudgeView): boolean {
-  if (queueFooter(rows, contiguous, view)) return true;
-  if (!rows.length) return liveFrameCaret(view);
-  const status = rows.at(-1)!.text.trimEnd();
-  return rows.length === 1 && BACKGROUND_COUNT.test(status) &&
-    (view.cursor === undefined || liveFrameCaret(view));
-}
-
-function editorBounds(view: NudgeView, first = composerRow(view)) {
-  const { styled } = view;
-  if (!styled || styled.length !== view.rows.length || styled[first]?.text !== view.rows[first]) return;
-  const top = styled[first - 1];
-  if (!top || top.text !== view.rows[first - 1] || !ruleInk(top)) return;
-  const titled = TITLED_RULE.test(top.text);
-  if (!titled && !PLAIN_RULE.test(top.text)) return;
-  const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
-  const lower = styled[bottom];
-  if (bottom <= first || !lower || lower.text !== view.rows[bottom] || !ruleInk(lower)) return;
-  const { rows: footer, contiguous } = footerBelow(styled, bottom);
-  if (!idleFooter(footer, contiguous, view)) return;
-  if (titled) {
-    // A title also appears in quoted output. Require a full-width lower rule
-    // and the caret on one of its live input rows.
-    if (stringWidth(top.text) !== lower.text.length || styled.slice(first, bottom).some(row =>
-        PLAIN_RULE.test(row.text) && ruleInk(row))) return;
-    const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : view.cursor;
-    if (!caret || caret.y < first || caret.y >= bottom || caret.x < 2) return;
-    const row = view.untrimmedRow?.(caret.y);
-    if (!row || row.text.trimEnd() !== styled[caret.y]!.text || caret.x > stringWidth(row.text)) return;
-  }
+/** A submitted key can erase the caret before the queued turn is acknowledged. */
+function postKeyEmptyBounds(view: NudgeView) {
+  if (!view.mailKeySent || readClaudeInput(view).reason !== 'cursor') return;
+  const geometry = readFrameGeometry(view.rows, { top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text),
+    bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, view.viewportCols);
+  if ('reason' in geometry || laterWidget(view.rows, geometry.frame.bottom, false)) return;
+  const { first, bottom } = geometry.frame;
+  if (view.rows.slice(first, bottom).some((row, offset) =>
+    (offset === 0 ? row.replace(PROMPT, '') : row).trim())) return;
   return { first, bottom };
 }
 
@@ -334,7 +287,7 @@ export function activeUsageLimit(view: NudgeView): boolean {
 export function readiness(view: NudgeView): NudgeReadiness {
   const first = composerRow(view);
   const titled = TITLED_RULE.test(view.rows[first - 1] ?? '');
-  const bounds = titled || (view.expectedDraft && view.mailbox && view.requireDraftEnd) ? editorBounds(view, first) : undefined;
+  const bounds = titled || (view.expectedDraft && view.mailbox && view.requireDraftEnd) ? editorBounds(view) : undefined;
   if (titled && !bounds) return 'unknown';
   if (view.expectedDraft && view.mailbox && view.requireDraftEnd) {
     const cursor = bounds && editorCaret(view, bounds.first, bounds.bottom);
@@ -345,7 +298,14 @@ export function readiness(view: NudgeView): NudgeReadiness {
 }
 
 function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness {
-  return readingReadiness(view, reading, {
+  const proof = readClaudeInput(view);
+  if (!proof.span && view.expectedDraft === undefined && postKeyEmptyBounds(view)) {
+    return proof.busy ? 'queue' : 'ready';
+  }
+  if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
+    view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
+      /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
+  const result = readingReadiness(view, reading, {
     placeholder: PLACEHOLDER,
     placeholderInk: line => line.text === QUEUED_HINT ? confirmingQueue : placeholderInk(line),
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
@@ -354,14 +314,12 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     queueWhileBusy: true,
     clippedFooterOnWrappedDraft: true,
     wrappedRightMargin: 2,
-    // The user's status command owns the area below the lower rule. Claude's
-    // built-in mode row, when present, is the final footer row. The live frame
-    // and caret prove the composer independently of the status command.
-    queueFooter: (rows, contiguous) => queueFooter(rows, contiguous, view),
-    idleFooter: (rows, contiguous) => idleFooter(rows, contiguous, view),
+    composerFramed: true,
     // The rule above the composer may carry the session's title in the same grey.
     selectComposer: (_lines, current) => composerRow(current),
     ruleRows: [PLAIN_RULE, TITLED_RULE],
     ruleInk,
   });
+  if (proof.busy && result === 'ready' && view.expectedDraft === undefined) return view.whenBusy === 'skip' ? 'busy' : 'queue';
+  return result;
 }

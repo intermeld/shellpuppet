@@ -137,14 +137,17 @@ describe('what lies below a framed composer', () => {
   const museTop = `── Voice input (Alt+V to start) ${'─'.repeat(35)}`;
   const inked = (rows: string[], rules: string[], fg: string, dim: boolean): NudgeView => ({
     rows,
+    cursor: (() => { const y = rows.map((row, i) => row.startsWith('❯') && rules.includes(rows[i - 1] ?? '')).lastIndexOf(true);
+      return y < 0 ? undefined : { y, x: Math.max(fg === '#888888' ? 2 : 1, rows[y]!.length) }; })(),
     styled: rows.map((text) => ({ text, spans: rules.includes(text)
       ? [{ from: 0, to: text.length, fg, bg: null, bold: false, dim, italic: false, inverse: false }] : [] })),
   });
   const claudeBusy = (below: string[], draft = '') => inked(['❯ earlier request', '✻ Thinking… (12s · ↓ 300 tokens)',
     claudeRule, draft === '' ? '❯' : `❯\u00a0${draft}`,
     claudeRule, ...below], [claudeRule], '#888888', false);
+  const museRule = '─'.repeat(museTop.length);
   const museBusy = (below: string[]) => inked(['❯ earlier request', '◇ Calling tools (12s · esc to interrupt)', museTop, '❯',
-    claudeRule, ...below], [museTop, claudeRule], '#676c74', true);
+    museRule, ...below], [museTop, museRule], '#676c74', true);
   const panel = ['Application requests access to files', '  > Permit this action', '    Cancel'];
 
   const claudeIdleDraft = (below: string[]) => {
@@ -183,7 +186,7 @@ describe('what lies below a framed composer', () => {
     for (const gap of ['', '  ', '  Custom script detail']) {
       for (const footer of [[gap, status, extended], [status, gap, extended]]) {
         expect(claudeIdleDraft(footer)).toBe('ready');
-        expect(claude.nudge!.readiness(claudeBusy(footer))).toBe(gap.trim() ? 'queue' : 'busy');
+        expect(claude.nudge!.readiness(claudeBusy(footer))).toBe('queue');
       }
     }
   });
@@ -192,7 +195,7 @@ describe('what lies below a framed composer', () => {
     const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
     const mode = '  ⏵⏵ auto mode on · PR #27';
     expect(claude.nudge!.readiness(claudeBusy([mode]))).toBe('queue');
-    expect(claude.nudge!.readiness(claudeBusy([status, '', mode]))).toBe('busy');
+    expect(claude.nudge!.readiness(claudeBusy([status, '', mode]))).toBe('queue');
     expect(claude.nudge!.readiness(claudeBusy([status, mode]))).toBe('queue');
   });
 
@@ -277,23 +280,23 @@ describe('what lies below a framed composer', () => {
     expect(claude.nudge!.readiness(claudeBusy([status, '  ' + mode]))).toBe('queue');
   });
 
-  it.each([
-    '  PR #42 · 1 shell',
-    '  ⏵⏵ select mode on · PR #42',
-    '  -- VISUAL -- ⏸ plan mode on (shift+tab to cycle)',
-    '  ⏵⏵ auto mode on · PR #42 Allow access',
-    '  ⏵⏵ auto mode on · PR #xyz',
-    '  ⏵⏵ auto mode on · PR #42 · 1. Continue',
-    '  ⏵⏵ auto mode on · PR #42 · 2 options',
-    '  ⏵⏵ auto mode on · Choose a branch · 1 shell',
-    '  ⏵⏵ auto mode on · PR #42 · ctrl+y to approve access',
-    '  ⏵⏵ auto mode on · PR #42 · git status',
-    '  ⏵⏵ auto mode on · PR #42 ·  · 1 shell',
-    '  ⏵⏵ auto mode on·PR #42',
-    '  ? for shortcuts · Select a task',
-  ])('blocks a queue when the Claude Code footer contains %s', row => {
+  it.each<[string, 'busy' | 'queue']>([
+    ['  PR #42 · 1 shell', 'queue'],
+    ['  ⏵⏵ select mode on · PR #42', 'queue'],
+    ['  -- VISUAL -- ⏸ plan mode on (shift+tab to cycle)', 'busy'],
+    ['  ⏵⏵ auto mode on · PR #42 Allow access', 'busy'],
+    ['  ⏵⏵ auto mode on · PR #xyz', 'queue'],
+    ['  ⏵⏵ auto mode on · PR #42 · 1. Continue', 'busy'],
+    ['  ⏵⏵ auto mode on · PR #42 · 2 options', 'busy'],
+    ['  ⏵⏵ auto mode on · Choose a branch · 1 shell', 'busy'],
+    ['  ⏵⏵ auto mode on · PR #42 · ctrl+y to approve access', 'busy'],
+    ['  ⏵⏵ auto mode on · PR #42 · git status', 'queue'],
+    ['  ⏵⏵ auto mode on · PR #42 ·  · 1 shell', 'queue'],
+    ['  ⏵⏵ auto mode on·PR #42', 'queue'],
+    ['  ? for shortcuts · Select a task', 'busy'],
+  ])('judges a row below the Claude Code frame: %s', (row, expected) => {
     const status = '  Sonnet 5.5 medium █░░░░░░░░░ 6%';
-    expect(claude.nudge!.readiness(claudeBusy([status, row]))).toBe('busy');
+    expect(claude.nudge!.readiness(claudeBusy([status, row]))).toBe(expected);
   });
 
   it('never queues when a panel is painted below the composer', () => {

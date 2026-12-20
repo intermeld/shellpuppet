@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { claude } from '../../src/agents/claude/index.js';
+import { muse } from '../../src/agents/muse/index.js';
 import { agy } from '../../src/agents/agy/index.js';
 import { codex } from '../../src/agents/codex/index.js';
 import { grok } from '../../src/agents/grok/index.js';
 import { hermes } from '../../src/agents/hermes/index.js';
 import { qoder } from '../../src/agents/qoder/index.js';
 import type { NudgeView } from '../../src/agents/types.js';
+import { menuIsHistorical } from '../../src/agents/structuralInput.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 
 const rule = '─'.repeat(80);
@@ -30,20 +32,20 @@ describe('Claude Code monitor footer', () => {
       const below = status ? [custom, footer] : [footer];
 
       // Issue #546: a monitor count is neutral to a framed idle composer.
-      it.fails(`reads an idle composer with ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
+      it(`reads an idle composer with ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
         const view = inked([rule, '❯\u00a0', rule, ...below], [rule], '#888888');
         expect(claude.nudge!.readiness({ ...view, cursor: { x: 2, y: 1 } })).toBe('ready');
       });
 
       // Issue #546: a monitor count is neutral to a framed busy composer.
-      it.fails(`queues under ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
+      it(`queues under ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
         const view = inked(['❯ earlier request', '✻ Thinking… (12s · ↓ 300 tokens)',
           rule, '❯\u00a0', rule, ...below], [rule], '#888888');
         expect(claude.nudge!.readiness({ ...view, cursor: { x: 2, y: 3 }, whenBusy: 'queue' })).toBe('queue');
       });
 
       // Issue #546: the exact mailbox draft stays owned under a monitor footer.
-      it.fails(`confirms a mail draft with ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
+      it(`confirms a mail draft with ${count} monitor${count === 1 ? '' : 's'}${suffix}`, () => {
         const prompt = `❯\u00a0${draft}`;
         const view = inked([rule, prompt, rule, ...below], [rule], '#888888');
         expect(claude.nudge!.readiness({ ...view, cursor: { x: prompt.length, y: 1 },
@@ -66,13 +68,110 @@ describe('Muse approval with a background task', () => {
   });
 
   // Issue #545: task rows do not make a marked approval historical.
-  it.fails('reports approval when task rows precede the status line', () => {
+  it('reports approval when task rows precede the status line', () => {
     expect(detectPrompt([...menu, ...task, status].join('\n'), 'muse')?.selectedOption).toBe(0);
   });
 
   // Issue #545: task rows do not make a marked approval historical.
-  it.fails('reports approval when task rows follow the status line', () => {
+  it('reports approval when task rows follow the status line', () => {
     expect(detectPrompt([...menu, status, ...task].join('\n'), 'muse')?.selectedOption).toBe(0);
+  });
+
+  it('ends the menu after a newer transcript turn or input box', () => {
+    expect(detectPrompt([...menu, status, '◆ Answered the question.'].join('\n'), 'muse')).toBeNull();
+    expect(detectPrompt([...menu, status, menu[0]!, '❯', rule].join('\n'), 'muse')).toBeNull();
+  });
+
+  it('blocks a later dialog without calling the menu historical', () => {
+    const after = menu.length - 3;
+    const dialog = 'Application requests access to files';
+    expect(menuIsHistorical([...menu, status, dialog], after)).toBe(false);
+    expect(detectPrompt([...menu, status, dialog].join('\n'), 'muse')).toBeNull();
+    expect(menuIsHistorical([...menu, status, dialog, '◆ Later answer.'], after)).toBe(true);
+  });
+});
+
+describe('owned input spans', () => {
+  const voice = '── Voice input (Alt+V to start) ';
+  const museTop = voice + '─'.repeat(rule.length - voice.length);
+  const claudeView = (above: string[] = [], below: string[] = []): NudgeView => {
+    const view = inked([...above, rule, '❯\u00a0', rule, ...below], [rule], '#888888');
+    return { ...view, cursor: { x: 2, y: above.length + 1 } };
+  };
+  const museView = (above: string[] = [], below: string[] = []): NudgeView => {
+    const view = inked([...above, museTop, '❯', rule, ...below], [museTop, rule], '#676c74');
+    return { ...view, cursor: { x: 1, y: above.length + 1 } };
+  };
+
+  it('keeps unknown rows above and below either focused frame neutral', () => {
+    expect(claude.nudge!.readiness(claudeView(['opaque header'], ['  2 monitors', 'opaque status']))).toBe('ready');
+    expect(muse.nudge!.readiness(museView(['opaque header'], ['  2 monitors', 'opaque status']))).toBe('ready');
+  });
+
+  it('names missing and moved cursor proof', () => {
+    const claudeFrame = claudeView();
+    expect(claude.nudge!.inputProof!({ ...claudeFrame, cursor: undefined }).reason).toBe('cursor');
+    expect(claude.nudge!.readiness({ ...claudeFrame, cursor: { x: 2, y: 2 } })).toBe('unknown');
+    const museFrame = museView();
+    expect(muse.nudge!.inputProof!({ ...museFrame, cursor: undefined }).reason).toBe('cursor');
+    expect(muse.nudge!.readiness({ ...museFrame, cursor: { x: 1, y: 2 } })).toBe('unknown');
+  });
+
+  it('accepts a painted Muse caret when the terminal cursor is elsewhere', () => {
+    const frame = museView();
+    const rows = [...frame.rows];
+    rows[1] = '❯ ';
+    const styled = frame.styled!.map((line, i) => i === 1 ? { ...line, text: '❯ ',
+      spans: [{ from: 1, to: 2, fg: null, bg: null, bold: false, dim: false,
+        italic: false, inverse: true }] } : line);
+    expect(muse.nudge!.inputProof!({ ...frame, rows, styled, cursor: { x: 0, y: 3 } }).span?.cursor)
+      .toEqual({ x: 1, y: 1 });
+  });
+
+  it('uses the framed marker when the transcript contains another marker', () => {
+    expect(claude.nudge!.readiness(claudeView(['❯ quoted list', '● Earlier answer.']))).toBe('ready');
+    expect(muse.nudge!.readiness(museView(['❯ quoted list', '◆ Earlier answer.']))).toBe('ready');
+  });
+
+  it('blocks a dialog replacing either input box', () => {
+    const dialog = ['Application requests access to files', '  > Permit this action', '    Cancel'];
+    expect(claude.nudge!.inputProof!(claudeView([], dialog)).reason).toBe('competing-widget');
+    expect(muse.nudge!.inputProof!(museView([], dialog)).reason).toBe('competing-widget');
+  });
+
+  it('blocks a side panel that takes focus from either input box', () => {
+    const panel = ['┌────────────────┐', '│ Side panel     │', '└────────────────┘'];
+    const claudeFrame = claudeView([], panel);
+    const museFrame = museView([], panel);
+    expect(claude.nudge!.inputProof!({ ...claudeFrame, cursor: { x: 4, y: 4 } }).reason).toBe('cursor');
+    expect(muse.nudge!.inputProof!({ ...museFrame, cursor: { x: 4, y: 4 } }).reason).toBe('cursor');
+  });
+
+  it('blocks a frame before its caret or lower rule is painted', () => {
+    const frame = claudeView();
+    expect(claude.nudge!.readiness({ ...frame, cursor: undefined })).toBe('unknown');
+    expect(claude.nudge!.inputProof!({ ...frame, rows: frame.rows.slice(0, 2),
+      styled: frame.styled?.slice(0, 2) }).reason).toBe('frame');
+    const museFrame = museView();
+    expect(muse.nudge!.readiness({ ...museFrame, cursor: undefined })).toBe('unknown');
+    expect(muse.nudge!.inputProof!({ ...museFrame, rows: museFrame.rows.slice(0, 2),
+      styled: museFrame.styled?.slice(0, 2) }).reason).toBe('frame');
+    expect(claude.nudge!.inputProof!(claudeView([], ['  ⏵']))).toMatchObject({ reason: 'repaint' });
+  });
+
+  it('rejects mismatched ink and an unproved continuation', () => {
+    const frame = claudeView();
+    const styled = frame.styled!.map((line, i) => i === 2 ? { ...line, spans: [] } : line);
+    expect(claude.nudge!.inputProof!({ ...frame, styled }).reason).toBe('ink');
+    const rows = [rule, '❯\u00a0', 'unproved text', rule];
+    expect(claude.nudge!.inputProof!({ ...inked(rows, [rule], '#888888'),
+      cursor: { x: 2, y: 1 } }).reason).toBe('continuation');
+  });
+
+  it('masks a Claude draft containing menu text through an unknown footer', () => {
+    const rows = [rule, '❯\u00a0A note about the menu', '  Which route?', '  1. Allow',
+      '  2. Deny', rule, '  2 monitors'];
+    expect(detectPrompt(rows.join('\n'), 'claude')).toBeNull();
   });
 });
 
