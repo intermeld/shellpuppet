@@ -695,6 +695,7 @@ async function readBootConfig(requestedHome: string) {
 }
 
 type UnreadableReason = 'no-reader' | 'input-box-not-found' | 'no-viewport';
+type TypedScheduleOutcome = ScheduleOutcome & { bodyAcceptance: 'zero' | 'possible' };
 interface UnreadableEpisode {
   reason: UnreadableReason;
   scheduleRuns: number;
@@ -3791,9 +3792,11 @@ export class Daemon {
       return { sessionId: id, outcome: 'skipped', reason: 'pending' };
     }
     try {
-      const result = await this.deliverLine(session, schedule.message, schedule.whenBusy,
+      const { bodyAcceptance, ...result } = await this.deliverLine(session, schedule.message, schedule.whenBusy,
         () => current() && this.mailbox.sessionIdByName(schedule.session) === id, schedule.name);
-      if (result.reason === 'route-changed') return reroute();
+      if (bodyAcceptance === 'zero' && result.outcome !== 'sent' && result.outcome !== 'queued' &&
+          result.outcome !== 'unconfirmed' && (result.acceptedChars ?? 0) === 0 &&
+          session.nudgePendingLine() === null && routeChanged()) return reroute();
       // Ordinary input can also arrive while the scheduled write waits in the input queue.
       if (result.outcome === 'skipped' && session.recentInput) result.reason = 'recent-input';
       this.observeUnreadable(session, result.reason ?? 'ready', 'schedule');
@@ -3804,19 +3807,17 @@ export class Daemon {
   }
 
   private async deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
-    currentDelivery: () => boolean, schedule?: string): Promise<ScheduleOutcome> {
-    if (!session.hasPainted()) return { outcome: 'skipped', reason: 'not-painted' };
+    currentDelivery: () => boolean, schedule?: string): Promise<TypedScheduleOutcome> {
+    if (!session.hasPainted()) return { outcome: 'skipped', reason: 'not-painted', bodyAcceptance: 'zero' };
     const inputVersion = session.nudgeInputVersion();
     const queuedInputVersion = session.nudgeQueuedInputVersion();
     const snapshot = await session.snapshot();
-    if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended' };
-    if (schedule !== undefined && (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
-      return { outcome: 'skipped', reason: 'route-changed' };
-    }
+    if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended', bodyAcceptance: 'zero' };
     const state = session.nudgeState(this.now(), whenBusy);
-    if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt' };
+    if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
     if (!state.ready) return { outcome: 'skipped',
-      reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found' };
+      reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found',
+      bodyAcceptance: 'zero' };
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
     const queued = state.queued;
@@ -3851,29 +3852,30 @@ export class Daemon {
       return true;
     };
     const failedReason = (): NudgeAbortReason => failedCheck;
+    let bodyWriteAttempted = false;
+    const bodyAcceptance = (): TypedScheduleOutcome['bodyAcceptance'] => bodyWriteAttempted ? 'possible' : 'zero';
     try {
       const result = await session.writeNudgeWithReason(line + session.nudgeSubmit(queued), ready,
-        failedReason, schedule, queued, state.suggestion);
+        failedReason, schedule, queued, state.suggestion, () => { bodyWriteAttempted = true; });
       if (result === 'wait') {
-        if (schedule !== undefined && session.nudgePendingLine() === null &&
-            (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
-          return { outcome: 'skipped', reason: 'route-changed' };
-        }
         const reason = failedReason() === 'route-changed' ? 'route-changed' :
           session.hasUnconfirmedMail || session.nudgePendingLine() !== null ? 'pending' : failedReason();
-        return { outcome: 'skipped', reason, ...(reason === 'other-input-arrived' && { acceptedChars: 0 }) };
+        return { outcome: 'skipped', reason, bodyAcceptance: bodyAcceptance(),
+          ...(reason === 'other-input-arrived' && { acceptedChars: 0 }) };
       }
       if (result !== 'sent') {
         if (this.sessionFeed) this.updateFeedSession(session.id);
-        return result;
+        return { ...result, bodyAcceptance: bodyWriteAttempted || (result.acceptedChars ?? 0) > 0 ? 'possible' : 'zero' };
       }
     } catch (error) {
       if (this.sessionFeed && session.summary().deliveryAbort) this.updateFeedSession(session.id);
-      if (error instanceof SessionInputFailedError) return { outcome: 'skipped', reason: 'input-failed' };
-      if (error instanceof SessionProgramEndedError) return { outcome: 'skipped', reason: 'session-ended' };
+      if (error instanceof SessionInputFailedError) return { outcome: 'skipped', reason: 'input-failed',
+        bodyAcceptance: bodyAcceptance() };
+      if (error instanceof SessionProgramEndedError) return { outcome: 'skipped', reason: 'session-ended',
+        bodyAcceptance: bodyAcceptance() };
       throw error;
     }
-    return { outcome: queued ? 'queued' : 'sent' };
+    return { outcome: queued ? 'queued' : 'sent', bodyAcceptance: 'possible' };
   }
 
   private reserveMailboxName(session: Session, profileName?: string) {

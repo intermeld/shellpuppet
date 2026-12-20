@@ -31,12 +31,30 @@ async function pending(settleMs: number): Promise<{
   const read = (verdict: NudgeVerdict): void => {
     (session as unknown as { pendingComposerVerdict: () => NudgeVerdict }).pendingComposerVerdict = () => verdict;
   };
-  expect(await session.writeNudgeWithReason('fixed body\r', (_screen, phase) => phase === 'before'))
+  const bodyWriteAttempt = vi.fn();
+  expect(await session.writeNudgeWithReason('fixed body\r', (_screen, phase) => phase === 'before',
+    undefined, undefined, false, undefined, bodyWriteAttempt))
     .toEqual({ outcome: 'aborted', reason: 'line-not-seen' });
+  expect(bodyWriteAttempt).toHaveBeenCalledTimes(1);
   expect(session.nudgePendingLine()).toBe('fixed body');
   expect(pty.writes).toEqual(['fixed body']);
   return { session, pty, read };
 }
+
+it('does not report a body write when the prewrite renderer wait times out', async () => {
+  const pty = new InputPty();
+  const session = new Session('prewrite-timeout', { command: process.execPath, shell: false, agent: 'claude' }, {
+    platform: 'linux', spawn: () => pty,
+  });
+  const bodyWriteAttempt = vi.fn();
+  vi.spyOn(session as unknown as { renderedBefore: (deadline: number) => Promise<number | undefined> }, 'renderedBefore')
+    .mockResolvedValue(undefined);
+  expect(await session.writeNudgeWithReason('fixed body\r', () => true,
+    undefined, 'check', false, undefined, bodyWriteAttempt))
+    .toEqual({ outcome: 'aborted', reason: 'line-not-seen' });
+  expect(bodyWriteAttempt).not.toHaveBeenCalled();
+  expect(pty.writes).toEqual([]);
+});
 
 it('keeps a pending body through input and an empty reading until the quiet period ends', async () => {
   const { session, read } = await pending(300);

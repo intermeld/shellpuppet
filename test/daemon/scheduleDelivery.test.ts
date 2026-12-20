@@ -8,12 +8,95 @@ import { Mailbox } from '../../src/core/mailbox.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 import { Session } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
+import { recordedSession } from '../integration/recorded-nudge.js';
 
 // Object.create skips Session's field initialisers. Start at its first input
 // revision so the real hasUnconfirmedMail getter can distinguish an empty mailbox.
 function scheduleSession(): Session {
   return Object.assign(Object.create(Session.prototype) as Session, { promptInputRevision: 0 });
 }
+
+it('delivers once by channel when the prewrite renderer wait times out after channel connection', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: f.session.id, name: 'worker', kind: 'session' });
+  let mode: 'typed' | 'channel' = 'typed';
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  vi.spyOn(f.session as unknown as { renderedBefore: (deadline: number) => Promise<number | undefined> }, 'renderedBefore')
+    .mockImplementation(() => { mode = 'channel'; return Promise.resolve(undefined); });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write },
+    pendingSchedules: new Map(), manager: { get: () => f.session }, now: () => f.session.lastChangeAt() + 2000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toMatchObject({ outcome: 'sent', route: 'channel' });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(f.writes).toEqual([]);
+});
+
+it('never reroutes after the typed body has reached the PTY', async () => {
+  const f = recordedSession();
+  await f.prepare();
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: f.session.id, name: 'worker', kind: 'session' });
+  let mode: 'typed' | 'channel' = 'typed';
+  const message = 'Run my check.';
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  f.observed.write = data => { if (data === message) mode = 'channel'; };
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write },
+    pendingSchedules: new Map(), manager: { get: () => f.session }, now: () => f.session.lastChangeAt() + 2000 });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message, cron: '* * * * *' }, () => true);
+  expect(f.writes).toContain(message);
+  expect(result).toMatchObject({ outcome: 'aborted', route: 'typed' });
+  expect(write).not.toHaveBeenCalled();
+}, 10_000);
+
+it.each([
+  ['skipped', 'input-box-not-found'],
+  ['skipped', 'pending'],
+  ['skipped', 'not-painted'],
+  ['aborted', 'line-not-seen'],
+  ['pending', 'channel-wait'],
+] as const)('reroutes zero-body typed %s with %s', async (outcome, reason) => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let mode: 'typed' | 'channel' = 'typed';
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0,
+    nudgePendingLine: () => null, pendingSchedule: () => undefined });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write }, pendingSchedules: new Map(),
+    manager: { get: () => session }, now: () => 10_000,
+    deliverLine: () => { mode = 'channel'; return Promise.resolve({ outcome, reason, bodyAcceptance: 'zero' }); } });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toMatchObject({ outcome: 'sent', route: 'channel' });
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['aborted', 'possible', 4],
+  ['unconfirmed', 'zero', 0],
+] as const)('does not reroute a typed %s with %s body acceptance', async (outcome, bodyAcceptance, acceptedChars) => {
+  const mailbox = new Mailbox({ enabled: false, policy: () => false });
+  mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
+  let mode: 'typed' | 'channel' = 'typed';
+  const write = vi.fn(() => Promise.resolve('confirmed' as const));
+  const session = Object.assign(scheduleSession(), { id: 's1', recentInputUntil: 0,
+    nudgePendingLine: () => null, pendingSchedule: () => undefined });
+  const daemon = Object.create(Daemon.prototype) as Daemon;
+  Object.assign(daemon, { mailbox, mailboxFeeds: { deliveryMode: () => mode, write }, pendingSchedules: new Map(),
+    manager: { get: () => session }, now: () => 10_000,
+    deliverLine: () => { mode = 'channel'; return Promise.resolve({ outcome, reason: 'line-not-seen',
+      bodyAcceptance, ...(acceptedChars && { acceptedChars }) }); } });
+  const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
+    enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => true);
+  expect(result).toMatchObject({ outcome, route: 'typed' });
+  expect(write).not.toHaveBeenCalled();
+});
 
 it.each([
   ['claude-answered', 'skip', 'sent', undefined],
@@ -214,7 +297,7 @@ it.each([
 it.each([
   ['recent input', true, true, false, 'recent-input'],
   ['expired schedule', false, false, false, 'schedule-changed'],
-  ['ended session', false, true, true, 'session-ended'],
+  ['ended session', false, true, true, 'no-session'],
 ] as const)('keeps the %s guard when a channel connects during the snapshot', async (_case, recent, current, ended, reason) => {
   const mailbox = new Mailbox({ enabled: false, policy: () => false });
   mailbox.register({ id: 's1', name: 'worker', kind: 'session' });
@@ -234,7 +317,7 @@ it.each([
     pendingSchedules: new Map(), manager: { get: () => session }, now: () => 10_000 });
   const result = await daemon['deliverScheduled']({ name: 'check', session: 'worker', whenBusy: 'queue',
     enabled: true, message: 'Run my check.', cron: '* * * * *' }, () => current);
-  expect(result).toMatchObject({ outcome: 'skipped', route: ended ? 'typed' : 'channel', reason });
+  expect(result).toMatchObject({ outcome: 'skipped', reason, ...(!ended && { route: 'channel' }) });
   expect(write).not.toHaveBeenCalled();
 });
 

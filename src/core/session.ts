@@ -2846,7 +2846,7 @@ export class Session implements WaitTarget {
   /** Queue a daemon nudge, reporting why a typed body could not be submitted. */
   writeNudgeWithReason(data: string, ready: (screen: string, phase: 'before' | 'submit') => boolean,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    schedule?: string, queuedDelivery = false, suggestionBeforePaste?: string):
+    schedule?: string, queuedDelivery = false, suggestionBeforePaste?: string, onBodyWriteAttempt?: () => void):
     Promise<'sent' | 'wait' | ({ outcome: 'aborted' } & NudgeAbort)> {
     let abortReason: NudgeAbortReason | null = null;
     let acceptedChars = 0;
@@ -2864,7 +2864,7 @@ export class Session implements WaitTarget {
         this.writingSchedule = true;
         const result = await this.withSubmitGuard(() => this.writeInput(data, false, ready,
           reason => { abortReason = reason; }, this.nudgeSubmit(queuedDelivery), failedCheck, {
-            suggestionBeforePaste, onInputAccepted: chars => { acceptedChars += chars; },
+            suggestionBeforePaste, onBodyWriteAttempt, onInputAccepted: chars => { acceptedChars += chars; },
           }));
         if (result !== null) this.deliveryAbort = undefined;
         if (abortReason !== null) return aborted(abortReason);
@@ -3095,13 +3095,14 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail, onInputAccepted }: {
+    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
       suggestionBeforePaste?: string;
       humanInput?: boolean;
       onInputAccepted?: (chars: number) => void;
+      onBodyWriteAttempt?: () => void;
     } = {}): Promise<string | null> {
     const hasInput = reportingChunks(data);
     const onAccepted = (chunk: string) => {
@@ -3223,6 +3224,8 @@ export class Session implements WaitTarget {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
+        // An attempted PTY write may accept bytes even if it throws before its receipt callback.
+        if (body.length > 0) onBodyWriteAttempt?.();
         await this.writeData(body, chunk => {
           acceptedChars += chunk.length;
           onAccepted(chunk);
