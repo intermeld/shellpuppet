@@ -143,8 +143,8 @@ describe('owned input spans', () => {
     const panel = ['┌────────────────┐', '│ Side panel     │', '└────────────────┘'];
     const claudeFrame = claudeView([], panel);
     const museFrame = museView([], panel);
-    expect(claude.nudge!.inputProof!({ ...claudeFrame, cursor: { x: 4, y: 4 } }).reason).toBe('cursor');
-    expect(muse.nudge!.inputProof!({ ...museFrame, cursor: { x: 4, y: 4 } }).reason).toBe('cursor');
+    expect(claude.nudge!.inputProof!({ ...claudeFrame, cursor: { x: 4, y: 4 } }).reason).toBe('competing-widget');
+    expect(muse.nudge!.inputProof!({ ...museFrame, cursor: { x: 4, y: 4 } }).reason).toBe('competing-widget');
   });
 
   it('blocks a frame before its caret or lower rule is painted', () => {

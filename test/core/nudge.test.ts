@@ -37,15 +37,27 @@ async function load(name: string): Promise<NudgeObservation> {
   const renderer = new ScreenRenderer({ cols: meta.cols, rows: meta.rows });
   await renderer.write(fs.readFileSync(path.join(FIXTURES, `${name}.ansi`), 'utf8'));
   const styled = renderer.styledLines({ last: 2000 }).lines;
-  // The ANSI capture records the final footer write but omits the input
-  // caret position. The visible framed marker supplies its recorded row.
-  const marker = styled.map((line, i) => line.text.startsWith('❯') &&
-    (name.startsWith('claude') ? /^─{10,}$/u : /^── Voice input /u).test(styled[i - 1]?.text ?? '')).lastIndexOf(true);
-  const cursor = marker >= 0 ? { y: marker, x: Math.max(name.startsWith('claude') ? 2 : 1,
-    styled[marker]!.text.length) } : renderer.cursor;
+  // These recordings omit the final input cursor move. Keep their recorded
+  // cursor so the capture alone cannot prove editor focus.
+  const cursor = renderer.cursor;
   await renderer.dispose();
   return { rows: styled.map((line) => line.text), styled, cursor, viewportRows: meta.rows,
     viewportCols: meta.cols, unchangedMs: NUDGE_QUIET_MS };
+}
+
+/** Synthetic focus matching today's live Claude and Muse editor geometry. */
+function syntheticFocusedCapture(screen: NudgeObservation): NudgeObservation {
+  const styled = screen.styled ?? [];
+  const marker = styled.map((line, i) => line.text.startsWith('❯') &&
+    (/^─{10,}$/u.test(styled[i - 1]?.text ?? '') || /^── Voice input /u.test(styled[i - 1]?.text ?? '')))
+    .lastIndexOf(true);
+  if (marker < 0) throw new Error('No editor marker in the synthetic focus fixture.');
+  const claudeFrame = /^─{10,}$/u.test(styled[marker - 1]?.text ?? '');
+  if (styled[marker]?.text.startsWith('❯ [ShellPuppet]')) {
+    const bottom = styled.findIndex((line, index) => index > marker && /^─{10,}$/u.test(line.text));
+    if (bottom > marker + 1) return { ...screen, cursor: { y: bottom - 1, x: styled[bottom - 1]!.text.length } };
+  }
+  return { ...screen, cursor: { y: marker, x: Math.max(claudeFrame ? 2 : 1, styled[marker]!.text.length) } };
 }
 
 function plain(screen: string): NudgeObservation {
@@ -208,18 +220,32 @@ const QODER_BASH_PROMPT = `
 `;
 
 describe('nudge readiness', () => {
+  it('holds recordings that omitted the final input cursor move', async () => {
+    for (const name of ['claude-answered', 'claude-prompt-typed', 'live96-1-composer-typed',
+      'live96-3-done-composer-hint', 'muse-busy-first', 'muse-violet'] as const) {
+      const screen = await load(name);
+      const module = name.startsWith('claude') ? claude : muse;
+      expect(module.nudge!.inputProof!(screen).reason, name).toBe('cursor');
+      expect(nudgeVerdict(module, screen).ready, name).toBe(false);
+    }
+    // This recording also omits the final move, but its saved cursor sits on
+    // the draft continuation, so the owned draft remains blocked as a draft.
+    const wrapped = await load('muse-nudge-wrapped');
+    expect(muse.nudge!.inputProof!(wrapped).span).toBeDefined();
+    expect(nudgeVerdict(muse, wrapped)).toEqual({ ready: false, reason: 'draft' });
+  });
   describe('Claude Code', () => {
-    it('is ready on a captured idle screen with an empty composer', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: is ready on a captured idle screen with an empty composer', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       expect(readinessOf(claude, screen)).toBe('ready');
       expect(nudgeVerdict(claude, screen)).toEqual({ ready: true });
     });
 
-    it('finds an idle composer between full-width rules marked as wraps, with a title in the top rule', async () => {
+    it('synthetic focus: finds an idle composer between full-width rules marked as wraps, with a title in the top rule', async () => {
       // Claude Code pads its rows to the full width, so xterm marks the
       // composer row and the rule under it as wraps. The top rule can carry the
       // session title in the same grey.
-      const screen = await load('claude-answered');
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const rows = screen.styled!;
       const composerAt = rows.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
       const top = rows[composerAt - 1]!;
@@ -248,8 +274,8 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, screen)).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('treats the recorded suggestion phrase as empty when the captured composer draws it dim', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: treats the recorded suggestion phrase as empty when the captured composer draws it dim', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const text = '❯ Try "write a test for <filepath>"';
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, text, { dim: true });
       const next = { ...screen, rows: styled.map((line) => line.text), styled };
@@ -257,37 +283,37 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, next)).toEqual({ ready: true });
     });
 
-    it('treats the recorded suggestion phrase in typed ink as a draft', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: treats the recorded suggestion phrase in typed ink as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const text = '❯ Try "write a test for <filepath>"';
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, text, { dim: false });
       expect(readinessOf(claude, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
-    it('treats a suggested next prompt drawn dim on the captured composer as empty', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: treats a suggested next prompt drawn dim on the captured composer as empty', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, '❯ how is the review getting on?', { dim: true });
       const next = { ...screen, rows: styled.map((line) => line.text), styled };
       expect(readinessOf(claude, next)).toBe('ready');
       expect(nudgeVerdict(claude, next)).toEqual({ ready: true });
     });
 
-    it('treats the same words in typed ink as a draft', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: treats the same words in typed ink as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, '❯ how is the review getting on?', { dim: false });
       expect(readinessOf(claude, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
-    it('refuses a dim composer containing a written nudge and extra words when awaiting Enter', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: refuses a dim composer containing a written nudge and extra words when awaiting Enter', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const line = '[ShellPuppet] 2 messages are waiting';
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, `❯ ${line} extra`, { dim: true });
       expect(nudgeVerdict(claude, { ...screen, rows: styled.map((row) => row.text), styled,
         expectedDraft: line })).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('refuses a later copy of the expected nudge as the only composer', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: refuses a later copy of the expected nudge as the only composer', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const line = '[ShellPuppet] 2 messages are waiting';
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, `❯ ${line}`, {});
       const at = styled.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
@@ -296,9 +322,9 @@ describe('nudge readiness', () => {
         expectedDraft: line })).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('treats a suggestion marked as a wrap, between wrapped rules, as empty', async () => {
+    it('synthetic focus: treats a suggestion marked as a wrap, between wrapped rules, as empty', async () => {
       // Seen live: the padded composer row carries the suggestion and is marked as a wrap.
-      const screen = await load('claude-answered');
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const replaced = replaceComposer(screen.styled ?? [], /^❯/u, '❯ how is the review getting on?', { dim: true });
       const composerAt = replaced.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
       const marked = replaced.map((row, i) => (i === composerAt || i === composerAt + 1 ? { ...row, wrapped: true } : row));
@@ -316,8 +342,8 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, screen)).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('reads a captured draft as a draft', async () => {
-      const screen = await load('claude-prompt-typed');
+    it('synthetic focus: reads a captured draft as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-prompt-typed'));
       expect(readinessOf(claude, screen)).toBe('draft');
       expect(nudgeVerdict(claude, screen)).toEqual({ ready: false, reason: 'draft' });
     });
@@ -329,7 +355,7 @@ describe('nudge readiness', () => {
     it('queues behind a captured turn that is thinking or calling a tool', async () => {
       // A running turn with an empty composer takes a queued line, never an idle nudge.
       for (const name of ['claude-thinking', 'claude-tool-call-running']) {
-        const screen = await load(name);
+        const screen = syntheticFocusedCapture(await load(name));
         expect(readinessOf(claude, screen)).toBe('queue');
         expect(nudgeVerdict(claude, screen)).toEqual({ ready: false, reason: 'quiet' });
         expect(nudgeVerdict(claude, { ...screen, composerUnchangedMs: NUDGE_QUIET_MS - 1 })).toEqual({ ready: false, reason: 'quiet' });
@@ -597,10 +623,10 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(muse, { ...wrapped, rows: [...wrapped.rows.slice(0, 3), '─'.repeat(cols)],
         unchangedMs: 0, expectedDraft: longLine })).toEqual({ ready: true });
     });
-    it('before Enter, accepts a captured daemon line wrapped above a frame row marked as a wrap', async () => {
+    it('synthetic focus: before Enter, accepts a daemon line wrapped above a frame row marked as a wrap', async () => {
       const line = '[ShellPuppet] Message m1 from chair-mute is waiting. Read it with the session_inbox tool, ' +
         'or run: node "C:\\tools\\example\\shellpuppet-cli-xyzx\\dist\\cli\\index.js" inbox';
-      const screen = await load('muse-nudge-wrapped');
+      const screen = syntheticFocusedCapture(await load('muse-nudge-wrapped'));
       const frameAt = screen.styled!.findIndex((row, i) => i > 0 && /^─{10,}$/u.test(row.text.trimEnd()) &&
         screen.styled![i - 1]!.text.includes('inbox'));
       expect(screen.styled![frameAt]!.wrapped).toBe(true);
@@ -616,12 +642,12 @@ describe('nudge readiness', () => {
       expect(check({ ...screen, rows: styled.map((row) => row.text), styled }, line))
         .toEqual({ ready: false, reason: 'draft' });
     });
-    it('finds an idle composer when every row after a reply is marked as a wrap', async () => {
+    it('synthetic focus: finds an idle composer when every row after a reply is marked as a wrap', async () => {
       // Muse pads its rows to the full width once the transcript has text, so
       // xterm marks nearly every row as a wrap, the rule above the composer too.
       // The row under the short composer line is the only one left unmarked,
       // as in the captured screens.
-      const screen = await load('muse-violet');
+      const screen = syntheticFocusedCapture(await load('muse-violet'));
       const composerAt = screen.styled!.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
       expect(composerAt).toBeGreaterThan(0);
       const marked = screen.styled!.map((row, i) => (i === 0 || i === composerAt + 1 ? row : { ...row, wrapped: true }));
@@ -636,8 +662,8 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(muse, { ...view, styled: typed }).ready).toBe(false);
     });
 
-    it('treats a rotating grey tip as an empty composer, and the same words in typed ink as a draft', async () => {
-      const screen = await load('muse-violet');
+    it('synthetic focus: treats a rotating grey tip as an empty composer, and the same words in typed ink as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('muse-violet'));
       const tip = '❯ /resume reopens a past session (--last for the latest)';
       const grey = replaceComposer(screen.styled ?? [], /^❯\s*$/u, tip, { fg: '#676c74' });
       expect(nudgeVerdict(muse, { ...screen, rows: grey.map((row) => row.text), styled: grey })).toEqual({ ready: true });
@@ -646,30 +672,30 @@ describe('nudge readiness', () => {
         .toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('finds an idle composer when the plain rule under it is marked as a wrap too', async () => {
-      const screen = await load('muse-violet');
+    it('synthetic focus: finds an idle composer when the plain rule under it is marked as a wrap too', async () => {
+      const screen = syntheticFocusedCapture(await load('muse-violet'));
       const composerAt = screen.styled!.map((row) => row.text.startsWith('❯')).lastIndexOf(true);
       const marked = screen.styled!.map((row, i) => (i > 0 ? { ...row, wrapped: true } : row));
       expect(marked[composerAt + 1]!.text.startsWith('─')).toBe(true);
       expect(nudgeVerdict(muse, { ...screen, rows: marked.map((row) => row.text), styled: marked })).toEqual({ ready: true });
     });
 
-    it('is ready on a captured idle screen with a bare composer', async () => {
-      const screen = await load('muse-violet');
+    it('synthetic focus: is ready on a captured idle screen with a bare composer', async () => {
+      const screen = syntheticFocusedCapture(await load('muse-violet'));
       expect(readinessOf(muse, screen)).toBe('ready');
       expect(nudgeVerdict(muse, screen)).toEqual({ ready: true });
     });
 
-    it('treats the captured grey hint as an empty composer', async () => {
-      const screen = await load('live96-3-done-composer-hint');
+    it('synthetic focus: treats the captured grey hint as an empty composer', async () => {
+      const screen = syntheticFocusedCapture(await load('live96-3-done-composer-hint'));
       expect(readinessOf(muse, screen)).toBe('ready');
       expect(nudgeVerdict(muse, screen)).toEqual({ ready: true });
     });
 
-    it('treats other words in the hint grey on the captured composer as an empty composer', async () => {
+    it('synthetic focus: treats other words in the hint grey on the captured composer as an empty composer', async () => {
       // Muse Code rotates its grey tips; only typed ink makes a draft. Before
       // Enter, the nudge still checks that the composer holds exactly its line.
-      const screen = await load('live96-3-done-composer-hint');
+      const screen = syntheticFocusedCapture(await load('live96-3-done-composer-hint'));
       const styled = rewriteBody(
         screen.styled ?? [],
         /^❯/u,
@@ -681,8 +707,8 @@ describe('nudge readiness', () => {
         exactEmpty: true })).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('treats the recorded hint in typed ink as a draft', async () => {
-      const screen = await load('live96-3-done-composer-hint');
+    it('synthetic focus: treats the recorded hint in typed ink as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('live96-3-done-composer-hint'));
       const text = '❯ Start a message with ! to run a shell command yourself';
       const styled = replaceComposer(screen.styled ?? [], /^❯/u, text, { fg: '#ccd3db' });
       expect(readinessOf(muse, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
@@ -699,14 +725,14 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(muse, screen)).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('reads a captured draft that wraps over several rows as a draft', async () => {
-      const screen = await load('live96-1-composer-typed');
+    it('synthetic focus: reads a captured draft that wraps over several rows as a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('live96-1-composer-typed'));
       expect(readinessOf(muse, screen)).toBe('draft');
       expect(nudgeVerdict(muse, screen)).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('queues behind a captured turn that is thinking', async () => {
-      const screen = await load('muse-busy-first');
+    it('synthetic focus: queues behind a captured turn that is thinking', async () => {
+      const screen = syntheticFocusedCapture(await load('muse-busy-first'));
       expect(readinessOf(muse, screen)).toBe('queue');
       expect(nudgeVerdict(muse, screen)).toEqual({ ready: false, reason: 'quiet' });
       expect(nudgeVerdict(muse, { ...screen, composerUnchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: true, queued: true });
@@ -724,26 +750,26 @@ describe('nudge readiness', () => {
       expect(NUDGE_QUIET_MS).toBe(1_500);
     });
 
-    it('waits out a quiet period on an otherwise ready screen', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: waits out a quiet period on an otherwise ready screen', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       expect(nudgeVerdict(claude, { ...screen, unchangedMs: NUDGE_QUIET_MS - 1 })).toEqual({ ready: false, reason: 'quiet' });
       expect(nudgeVerdict(claude, { ...screen, unchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: true });
     });
 
-    it('does not treat a negative or non-finite quiet period as elapsed', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: does not treat a negative or non-finite quiet period as elapsed', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       for (const unchangedMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
         expect(nudgeVerdict(claude, { ...screen, unchangedMs })).toEqual({ ready: false, reason: 'quiet' });
       }
     });
 
-    it('does not let a short quiet period hide a draft', async () => {
-      const screen = await load('claude-prompt-typed');
+    it('synthetic focus: does not let a short quiet period hide a draft', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-prompt-typed'));
       expect(nudgeVerdict(claude, { ...screen, unchangedMs: 0 })).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('stays unready while a stall has settled, and a waiting prompt outranks that stall', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: stays unready while a stall has settled, and a waiting prompt outranks that stall', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       expect(nudgeVerdict(claude, { ...screen, stall: STALL })).toEqual({ ready: false, reason: 'stalled' });
       expect(nudgeVerdict(claude, { ...plain(CLAUDE_CODE_TRUST_PROMPT), stall: STALL })).toEqual({ ready: false, reason: 'prompt' });
     });
@@ -763,8 +789,8 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, screen)).toEqual({ ready: false, reason: 'draft' });
     });
 
-    it('synthetic: a finished spinner above the last echoed prompt leaves the empty composer ready', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: synthetic: a finished spinner above the last echoed prompt leaves the empty composer ready', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const styled = (screen.styled ?? []).map((line) => ({ ...line }));
       let echo = -1;
       for (let i = styled.length - 1; i >= 0; i--) {
@@ -785,8 +811,8 @@ describe('nudge readiness', () => {
       expect(nudgeVerdict(claude, next)).toEqual({ ready: true });
     });
 
-    it('does not judge a viewport whose plain rows and styled rows disagree', async () => {
-      const screen = await load('claude-answered');
+    it('synthetic focus: does not judge a viewport whose plain rows and styled rows disagree', async () => {
+      const screen = syntheticFocusedCapture(await load('claude-answered'));
       const rows = screen.rows.map((row, index) => (index === screen.rows.length - 1 ? `${row}x` : row));
       const mismatched = { ...screen, rows };
       expect(readinessOf(claude, mismatched)).toBe('unknown');
@@ -848,8 +874,8 @@ describe('a wrapped row below rule-like text', () => {
     return { ...screen, styled, rows: styled.map((line) => line.text) };
   }
 
-  it('does not read a typed draft ending in chrome-like text as an empty composer', async () => {
-    const screen = await load('claude-answered');
+  it('synthetic focus: does not read a typed draft ending in chrome-like text as an empty composer', async () => {
+    const screen = syntheticFocusedCapture(await load('claude-answered'));
     const at = lastRow(screen, /^❯/u);
     const draft = `❯ draft words ${'x'.repeat(30)} /effort`;
     const view = splice(screen, at, 1, [row(draft, false), row('❯', true)]);

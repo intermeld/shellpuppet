@@ -14,8 +14,12 @@ const TOP_RULE = /^── Voice input \(Alt\+V to start\) ─+$/u;
 const BOTTOM_RULE = /^─{10,}$/u;
 
 function ruleInk(line: StyledLine): boolean {
-  return line.spans.some(span => span.from === 0 && span.dim && span.fg === RULE_INK) &&
-    !line.spans.some(span => span.fg === TYPED_INK);
+  const titleEnd = TOP_RULE.test(line.text) ? line.text.search(/─+$/u) : 0;
+  for (let index = 0; index < line.text.length; index++) {
+    const span = line.spans.find(item => item.from <= index && item.to > index);
+    if (!span || (index < 3 || index >= titleEnd) && (!span.dim || span.fg !== RULE_INK || span.inverse)) return false;
+  }
+  return line.text.length > 0 && !line.spans.some(span => span.fg === TYPED_INK);
 }
 
 function placeholderInk(line: StyledLine): boolean {

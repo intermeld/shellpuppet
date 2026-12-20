@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildNudgeBatch } from '../../src/core/mailbox.js';
-import { composerVisible, readiness } from '../../src/agents/claude/nudge.js';
+import { composerVisible, readClaudeInput, readiness } from '../../src/agents/claude/nudge.js';
 import { recordedSession } from './recorded-nudge.js';
 
 const batch = buildNudgeBatch([{ id: 'm1', from: { id: 's1', name: 'reviewer' } }]);
@@ -45,7 +45,7 @@ const deliveries = [80, 112, 181].flatMap(cols => statusCases.flatMap(status =>
   [false, true].map(busy => ({ cols, status, busy,
     name: `${cols} columns, ${status.name}, ${busy ? 'busy' : 'idle'}` }))));
 
-it.each(deliveries)('delivers with $name', async ({ cols, status, busy }) => {
+it.each(deliveries)('checks delivery with $name', async ({ cols, status, busy }) => {
   const f = recordedSession('claude', { cols, rows: 24 });
   f.bytes(screen(cols, '', [], false));
   await advance(f.session.snapshot());
@@ -56,6 +56,16 @@ it.each(deliveries)('delivers with $name', async ({ cols, status, busy }) => {
   f.bytes(screen(cols, '', status.rows, busy, true));
   await advance(f.session.snapshot());
   const view = f.session['nudgeView']();
+  if (status.name === 'status text with a prompt marker') {
+    // The later selection marker can own Enter even though it says "status".
+    expect(composerVisible(view)).toBe(false);
+    expect(readClaudeInput(view).reason).toBe('competing-widget');
+    const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
+    expect(result.outcome).toBe('wait');
+    expect(f.writes).toEqual([]);
+    await f.session.kill();
+    return;
+  }
   expect(readiness(view)).toBe(busy ? 'queue' : 'ready');
   expect(composerVisible(view)).toBe(true);
   f.session.nudgeState(f.session.lastChangeAt(), undefined, true);

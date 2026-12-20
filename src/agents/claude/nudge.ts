@@ -50,9 +50,11 @@ function ruleInk(line: StyledLine): boolean {
   const titled = TITLED_RULE.exec(line.text);
   const titleStart = titled?.[1]?.length ?? line.text.length;
   const titleEnd = titled ? line.text.length - titled[2]!.length : titleStart;
-  if (titled && (line.spans[0]?.from !== 0 || (line.spans.at(-1)?.to ?? 0) < line.text.length)) return false;
-  return line.spans.length > 0 && line.spans.every(span =>
-    (span.from >= titleStart && span.to <= titleEnd) || (span.fg === RULE_INK && !span.dim));
+  for (let index = 0; index < line.text.length; index++) {
+    const span = line.spans.find(item => item.from <= index && item.to > index);
+    if (!span || ((index < titleStart || index >= titleEnd) && (span.fg !== RULE_INK || span.dim))) return false;
+  }
+  return line.text.length > 0;
 }
 
 export function composerVisible(view: NudgeView): boolean {
@@ -68,7 +70,8 @@ export function readClaudeInput(view: NudgeView) {
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
     repaint: (rows, bottom) => rows.slice(bottom + 1).some(partialClaudeFooter) ||
       rows.slice(bottom + 1).filter(ownFooter).length > 1,
-    caret: (current, first, bottom) => current.cursorHidden ? paintedEditorCaret(current, first, bottom) : current.cursor,
+    caret: (current, first, bottom) => current.cursor && current.cursor.y >= first && current.cursor.y < bottom
+      ? current.cursor : paintedEditorCaret(current, first, bottom),
   });
   if (proof.span && TITLED_RULE.test(view.rows[proof.span.frame.top]!) &&
       view.untrimmedRow?.(proof.span.marker.row) === undefined) {
@@ -91,7 +94,7 @@ function composerRow(view: NudgeView): number {
     if (!PROMPT.test(styled[first]!.text) || !ruleInk(styled[first - 1]!)) continue;
     if (!(PLAIN_RULE.test(styled[first - 1]!.text) || TITLED_RULE.test(styled[first - 1]!.text))) continue;
     const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
-    const caret = view.cursorHidden ? paintedEditorCaret(view, first, bottom) : cursor;
+    const caret = cursor && cursor.y >= first && cursor.y < bottom ? cursor : paintedEditorCaret(view, first, bottom);
     if (bottom > first && (view.mailKeySent || (!cursor && !view.cursorHidden) ||
       (caret && caret.y >= first && caret.y < bottom))) return first;
   }
@@ -209,7 +212,7 @@ export function ownsMailDraft(view: NudgeView, line: string): boolean {
 
 /** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
 function editorCaret(view: NudgeView, first: number, bottom: number) {
-  if (!view.cursorHidden) return view.cursor;
+  if (view.cursor && view.cursor.y >= first && view.cursor.y < bottom) return view.cursor;
   if (view.mailBodyUncontested) return paintedEditorCaret(view, first, bottom);
 }
 
