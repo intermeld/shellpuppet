@@ -5943,7 +5943,7 @@ export class Daemon {
     const sameDecision = old?.decision && decision && (previousAtWidth !== undefined
       ? previousAtWidth === decision.exact
       : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision)) ||
-      (kind === 'permission' && prompt.signature.startsWith('claude-plan-panel:') &&
+      (kind === 'permission' && prompt.signature === 'claude-plan-panel' &&
         old?.signature === prompt.signature && old?.decision === undefined && decision === undefined);
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
