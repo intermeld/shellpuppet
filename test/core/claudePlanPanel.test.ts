@@ -48,6 +48,8 @@ describe('synthetic Claude Code plan panel', () => {
     it(`masks a synthetic file viewer at ${cols} columns`, () => {
       const fixture = claudePanel(cols, 'file');
       expect(detectPrompt(fixture.screen, 'claude')).toBeNull();
+      expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1 }))
+        .toEqual({ ready: true });
       expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
         answer: ['● The answer is ready.', '  Answer continues.'] });
     });
@@ -55,6 +57,16 @@ describe('synthetic Claude Code plan panel', () => {
     it(`recognises a framed synthetic plan without its optional keyboard hint at ${cols} columns`, () => {
       const fixture = claudePanel(cols, 'plan', 'idle', 'Person draft', false);
       expect(detectPrompt(fixture.screen, 'claude')?.question).toBe('Plan awaiting approval');
+    });
+  }
+
+  for (const cols of [120, 90] as const) {
+    it(`detects a synthetic 33-row plan panel in a ${cols} x 37 viewport`, () => {
+      const fixture = claudePanel(cols, 'plan', 'idle', 'Person draft', true, false, 33);
+      expect(fixture.rows).toHaveLength(37);
+      expect(detectPrompt(fixture.screen, 'claude')?.question).toBe('Plan awaiting approval');
+      expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: 37, unchangedMs: NUDGE_QUIET_MS + 1 }))
+        .toEqual({ ready: false, reason: 'plan-panel-open' });
     });
   }
 

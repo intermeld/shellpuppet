@@ -3817,11 +3817,15 @@ export class Daemon {
     const queuedInputVersion = session.nudgeQueuedInputVersion();
     const snapshot = await session.snapshot();
     if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended', bodyAcceptance: 'zero' };
+    const prompt = session.answerablePrompt(snapshot.screen);
     const state = session.nudgeState(this.now(), whenBusy);
+    if (prompt !== null && !(session.agent === 'claude' && state.reason === 'plan-panel-open')) {
+      return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
+    }
     if (!state.ready) return { outcome: 'skipped',
       reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found',
       bodyAcceptance: 'zero' };
-    if (session.answerablePrompt(snapshot.screen) !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
+    if (prompt !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
     const queued = state.queued;
