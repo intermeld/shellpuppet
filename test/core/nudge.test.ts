@@ -52,12 +52,11 @@ function syntheticFocusedCapture(screen: NudgeObservation, ownedDraft?: string):
     (/^─{10,}$/u.test(styled[i - 1]?.text ?? '') || /^── Voice input /u.test(styled[i - 1]?.text ?? '')))
     .lastIndexOf(true);
   if (marker < 0) throw new Error('No editor marker in the synthetic focus fixture.');
-  const claudeFrame = /^─{10,}$/u.test(styled[marker - 1]?.text ?? '');
   if (ownedDraft && styled[marker]?.text.startsWith('❯ [ShellPuppet]')) {
     const bottom = styled.findIndex((line, index) => index > marker && /^─{10,}$/u.test(line.text));
     if (bottom > marker + 1) return { ...screen, cursor: { y: bottom - 1, x: styled[bottom - 1]!.text.length } };
   }
-  return { ...screen, cursor: { y: marker, x: claudeFrame ? 2 : 1 } };
+  return { ...screen, cursor: { y: marker, x: 2 } };
 }
 
 function plain(screen: string): NudgeObservation {
@@ -237,7 +236,11 @@ describe('nudge readiness', () => {
   it('synthetic focus: keeps a Muse placeholder cursor at the insertion cell', async () => {
     const screen = syntheticFocusedCapture(await load('live96-3-done-composer-hint'));
     const marker = screen.rows.map(row => row.startsWith('❯')).lastIndexOf(true);
-    expect(screen.cursor).toEqual({ x: 1, y: marker });
+    expect(screen.cursor).toEqual({ x: 2, y: marker });
+    const renderer = new ScreenRenderer({ cols: 80, rows: 24 });
+    await renderer.write('\x1b[2;3H');
+    expect(renderer.cursor.x).toBe(2);
+    await renderer.dispose();
   });
   describe('Claude Code', () => {
     it('synthetic focus: is ready on a captured idle screen with an empty composer', async () => {

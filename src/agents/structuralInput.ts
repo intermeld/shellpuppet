@@ -51,20 +51,46 @@ export function paintedCaret(view: NudgeView, first: number, bottom: number) {
 /** Only a drawn input or dialog, or a new transcript turn, can supersede a frame. */
 export function laterWidget(rows: readonly string[], after: number, bareTurn = true,
   styled?: readonly StyledLine[], cursor?: { x: number; y: number }): InputProof['competing'] {
-  const highlighted = (row: number) => styled?.[row]?.spans.some(span => span.inverse || span.bg !== null) === true;
-  const optionIndent = (text: string): number | undefined => {
-    const match = /^(\s*)(?:[>❯⟩›]\s+)?(\S.*)$/u.exec(text);
-    if (!match) return;
-    return text.indexOf(match[2]!);
-  };
-  const alignedLater = (row: number, indent: number) => {
-    for (let next = row + 1; next < Math.min(rows.length, row + 4); next++) {
-      const text = rows[next]!.trimEnd();
-      if (!text) continue;
-      if (/^\s*(?:[⏵⏸?←↓]|esc to interrupt\b)/iu.test(text)) return false;
-      return optionIndent(text) === indent && !/^[─━═└╰]/u.test(text.trimStart());
+  const highlighted = (row: number) => {
+    const text = rows[row]!.trimEnd();
+    const first = text.search(/\S/u);
+    if (first < 0) return false;
+    for (let index = first; index < text.length; index++) {
+      if (!styled?.[row]?.spans.some(span => span.from <= index && span.to > index &&
+        (span.inverse || span.bg !== null))) return false;
     }
-    return false;
+    return true;
+  };
+  const ownFooter = (row: number) => {
+    const text = rows[row] ?? '';
+    // These rows follow an editor or an approval's lower rule. Their control
+    // glyphs or section separators make them footer ink, never option text.
+    return row <= after + 4 && (/^ {2}(?:⏵|⏸|\?|←|↓)/u.test(text) ||
+      /^ {2}\S.*(?: · \S+){2,}/u.test(text));
+  };
+  const option = (row: number): { indent: number; selected: boolean; glyph?: string } | undefined => {
+    const text = rows[row]?.trimEnd() ?? '';
+    if (!text || ownFooter(row) || /^[─━═└╰]/u.test(text.trimStart())) return;
+    const marked = /^(\s*)([>❯⟩›])([ \u00a0]+)(\S.*)$/u.exec(text);
+    if (marked) return { indent: marked[1]!.length + 1 + marked[3]!.length,
+      selected: true, glyph: marked[2] };
+    const plain = /^(\s+)(\S.*)$/u.exec(text);
+    if (!plain) return;
+    return { indent: plain[1]!.length, selected: highlighted(row) };
+  };
+  const choiceAt = (row: number) => {
+    const selected = option(row);
+    if (!selected?.selected) return false;
+    const adjacent = [row - 1, row + 1].filter(next => next > after && next < rows.length)
+      .map(next => ({ row: next, option: option(next) }))
+      .filter((item): item is { row: number; option: NonNullable<ReturnType<typeof option>> } =>
+        item.option !== undefined && item.option.indent === selected.indent && !item.option.selected);
+    if (adjacent.length === 0) return false;
+    // A prompt-shaped custom status row can follow another status row before
+    // the agent's footer. It is not a selector merely because indents align.
+    if (selected.glyph === '❯' && adjacent.every(item => item.row < row) &&
+      !/^\s*❯\s+\d+\./u.test(rows[row]!)) return false;
+    return true;
   };
   for (let row = after + 1; row < rows.length; row++) {
     const text = rows[row]!.trimEnd();
@@ -78,9 +104,7 @@ export function laterWidget(rows: readonly string[], after: number, bareTurn = t
       nextNumbered?.[1] === numbered[1]) {
       return { row: cursor.y, kind: 'dialog' };
     }
-    const marked = /^\s*[>❯⟩›]\s+\S/u.test(text);
-    if ((marked || highlighted(row)) &&
-      (cursor?.y === row || (optionIndent(text) !== undefined && alignedLater(row, optionIndent(text)!)))) {
+    if (choiceAt(row)) {
       return { row, kind: 'dialog' };
     }
     if (/^[●◆] \S/u.test(text) || (bareTurn && /^❯[ \u00a0]\S/u.test(text))) return { row, kind: 'turn' };

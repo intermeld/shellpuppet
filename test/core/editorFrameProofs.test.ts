@@ -16,10 +16,10 @@ function frame(agent: 'claude' | 'muse', extras: string[] = [], partial?: 'top' 
   const styled: StyledLine[] = rows.map((text, y) => ({ text, spans: y === 0 || y === 2
     ? [{ from: 0, to: partial === (y === 0 ? 'top' : 'bottom') ? 1 : text.length,
       fg: ink, bg: null, bold: false, dim: agent === 'muse', italic: false, inverse: false }] : [] }));
-  const caret: StyledLine = { text: '❯  ', spans: painted ? [{ from: agent === 'claude' ? 2 : 1, to: agent === 'claude' ? 3 : 2,
+  const caret: StyledLine = { text: '❯  ', spans: painted ? [{ from: 2, to: 3,
     fg: null, bg: null, bold: false, dim: false, italic: false, inverse: true }] : [] };
   const view = { rows, styled, cursor: extras.length ? { x: 2, y: extras.length > 1 ? 4 : 3 } :
-    painted ? { x: 0, y: 3 } : { x: agent === 'claude' ? 2 : 1, y: 1 },
+    painted ? { x: 0, y: 3 } : { x: 2, y: 1 },
     cursorHidden: false, viewportCols: 80, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1,
     untrimmedRow: (y: number) => y === 1 ? caret : styled[y] };
   return { view, module: agent === 'claude' ? claude : muse };
@@ -52,8 +52,13 @@ describe('editor frame proof regressions', () => {
         expect(nudgeVerdict(module, view).ready).toBe(false);
       });
     }
-    it(`${agent} accepts a strict painted caret when the terminal cursor is on the footer`, () => {
+    it(`${agent} holds a stale painted caret when the terminal cursor is on the footer`, () => {
       const { view, module } = frame(agent, [], undefined, true);
+      expect(module.nudge!.inputProof!(view).reason).toBe('cursor');
+    });
+    it(`${agent} accepts a painted caret when the terminal cursor is hidden`, () => {
+      const { view, module } = frame(agent, [], undefined, true);
+      view.cursorHidden = true;
       expect(module.nudge!.inputProof!(view).span).toBeDefined();
     });
   }
@@ -65,7 +70,7 @@ describe('editor frame proof regressions', () => {
     expect(detectPrompt(rows.join('\n'), 'muse')).toBeNull();
   });
 
-  it('uses a strict painted caret at the end of a synthetic owned Claude mail draft', () => {
+  it('holds a stale painted caret at the end of a synthetic owned Claude mail draft', () => {
     const { view } = frame('claude');
     const text = '❯\u00a0owned';
     view.rows[1] = text;
@@ -76,6 +81,8 @@ describe('editor frame proof regressions', () => {
         bold: false, dim: false, italic: false, inverse: true }] } : view.styled[y];
     view.cursor = { x: 0, y: 3 };
     expect(claude.nudge!.readiness({ ...view, expectedDraft: 'owned', mailbox: true,
-      requireDraftEnd: true, mailBodyUncontested: true })).toBe('ready');
+      requireDraftEnd: true, mailBodyUncontested: true })).not.toBe('ready');
+    expect(claude.nudge!.readiness({ ...view, cursorHidden: true, expectedDraft: 'owned',
+      mailbox: true, requireDraftEnd: true, mailBodyUncontested: true })).toBe('ready');
   });
 });

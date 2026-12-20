@@ -117,15 +117,17 @@ describe('owned input spans', () => {
     expect(muse.nudge!.readiness({ ...museFrame, cursor: { x: 1, y: 2 } })).toBe('unknown');
   });
 
-  it('accepts a painted Muse caret when the terminal cursor is elsewhere', () => {
+  it('accepts a painted Muse caret only when the terminal cursor is hidden', () => {
     const frame = museView();
     const rows = [...frame.rows];
-    rows[1] = '❯ ';
-    const styled = frame.styled!.map((line, i) => i === 1 ? { ...line, text: '❯ ',
-      spans: [{ from: 1, to: 2, fg: null, bg: null, bold: false, dim: false,
+    rows[1] = '❯  ';
+    const styled = frame.styled!.map((line, i) => i === 1 ? { ...line, text: '❯  ',
+      spans: [{ from: 2, to: 3, fg: null, bg: null, bold: false, dim: false,
         italic: false, inverse: true }] } : line);
-    expect(muse.nudge!.inputProof!({ ...frame, rows, styled, cursor: { x: 0, y: 3 } }).span?.cursor)
-      .toEqual({ x: 1, y: 1 });
+    expect(muse.nudge!.inputProof!({ ...frame, rows, styled, cursor: { x: 0, y: 3 } }).reason)
+      .toBe('cursor');
+    expect(muse.nudge!.inputProof!({ ...frame, rows, styled, cursor: { x: 0, y: 3 },
+      cursorHidden: true }).span?.cursor).toEqual({ x: 2, y: 1 });
   });
 
   it('uses the framed marker when the transcript contains another marker', () => {

@@ -82,8 +82,8 @@ export function readClaudeInput(view: NudgeView) {
         rows.slice(bottom + 1).filter(ownFooter).length > 1 ||
         (footer >= 0 && rows.slice(footer + 1).some(row => row.trim() !== ''));
     },
-    caret: (current, first, bottom) => current.cursor && current.cursor.y >= first && current.cursor.y < bottom
-      ? current.cursor : paintedEditorCaret(current, first, bottom),
+    caret: (current, first, bottom) => current.cursorHidden === true
+      ? paintedEditorCaret(current, first, bottom) : current.cursor,
   });
   if (proof.span && TITLED_RULE.test(view.rows[proof.span.frame.top]!) &&
       view.untrimmedRow?.(proof.span.marker.row) === undefined) {
@@ -106,7 +106,7 @@ function composerRow(view: NudgeView): number {
     if (!PROMPT.test(styled[first]!.text) || !ruleInk(styled[first - 1]!)) continue;
     if (!(PLAIN_RULE.test(styled[first - 1]!.text) || TITLED_RULE.test(styled[first - 1]!.text))) continue;
     const bottom = styled.findIndex((row, y) => y > first && PLAIN_RULE.test(row.text) && ruleInk(row));
-    const caret = cursor && cursor.y >= first && cursor.y < bottom ? cursor : paintedEditorCaret(view, first, bottom);
+    const caret = view.cursorHidden === true ? paintedEditorCaret(view, first, bottom) : cursor;
     if (bottom > first && (view.mailKeySent || (!cursor && !view.cursorHidden) ||
       (caret && caret.y >= first && caret.y < bottom))) return first;
   }
@@ -224,8 +224,9 @@ export function ownsMailDraft(view: NudgeView, line: string): boolean {
 
 /** Claude can park the hidden terminal cursor elsewhere and draw its caret in reverse video. */
 function editorCaret(view: NudgeView, first: number, bottom: number) {
+  if (view.cursorHidden === true) return view.mailBodyUncontested
+    ? paintedEditorCaret(view, first, bottom) : undefined;
   if (view.cursor && view.cursor.y >= first && view.cursor.y < bottom) return view.cursor;
-  if (view.mailBodyUncontested) return paintedEditorCaret(view, first, bottom);
 }
 
 function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {

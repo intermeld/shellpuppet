@@ -18,11 +18,11 @@ function focused(agent: 'claude' | 'muse', below: string[], painted = false,
       dim: agent === 'muse', italic: false, inverse: false }]
     : row === 3 && colour ? [{ from: 0, to: text.length, fg: null,
       bg: '#525252', bold: false, dim: false, italic: false, inverse: false }] : [] }));
-  const caret: StyledLine = { text: '❯  ', spans: [{ from: agent === 'claude' ? 2 : 1,
-    to: agent === 'claude' ? 3 : 2, fg: null, bg: null, bold: false,
+  const caret: StyledLine = { text: '❯  ', spans: [{ from: 2,
+    to: 3, fg: null, bg: null, bold: false,
     dim: false, italic: false, inverse: true }] };
   const view = { rows, styled, cursor: painted ? { x: 3, y: 4 } :
-    { x: agent === 'claude' ? 2 : 1, y: 1 }, cursorHidden: false,
+    { x: 2, y: 1 }, cursorHidden: false,
     viewportCols: 80, viewportRows: 24, unchangedMs: NUDGE_QUIET_MS + 1,
     untrimmedRow: (row: number) => row === 1 ? painted ? caret : { ...caret, spans: [] } : styled[row] };
   return { view, module: agent === 'claude' ? claude : muse };
