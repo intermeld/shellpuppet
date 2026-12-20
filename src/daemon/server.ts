@@ -3810,8 +3810,12 @@ export class Daemon {
     }
   }
 
+  private deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
+    currentDelivery: () => boolean, schedule: string): Promise<TypedScheduleOutcome>;
+  private deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
+    currentDelivery: () => boolean): Promise<ScheduleOutcome>;
   private async deliverLine(session: Session, line: string, whenBusy: Schedule['whenBusy'] | undefined,
-    currentDelivery: () => boolean, schedule?: string): Promise<TypedScheduleOutcome> {
+    currentDelivery: () => boolean, schedule?: string): Promise<ScheduleOutcome | TypedScheduleOutcome> {
     if (!session.hasPainted()) return { outcome: 'skipped', reason: 'not-painted', bodyAcceptance: 'zero' };
     const inputVersion = session.nudgeInputVersion();
     const queuedInputVersion = session.nudgeQueuedInputVersion();
@@ -3819,13 +3823,17 @@ export class Daemon {
     if (snapshot.exited) return { outcome: 'skipped', reason: 'session-ended', bodyAcceptance: 'zero' };
     const prompt = session.answerablePrompt(snapshot.screen);
     const state = session.nudgeState(this.now(), whenBusy);
+    // Schedule calls carry zero-body evidence for rerouting. A direct prompt
+    // check keeps the plain outcome shape.
+    const promptOutcome = schedule === undefined ? { outcome: 'skipped' as const, reason: 'prompt' } :
+      { outcome: 'skipped' as const, reason: 'prompt', bodyAcceptance: 'zero' as const };
     if (prompt !== null && !(session.agent === 'claude' && state.reason === 'plan-panel-open')) {
-      return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
+      return promptOutcome;
     }
     if (!state.ready) return { outcome: 'skipped',
       reason: state.reason === 'busy' && whenBusy === 'queue' ? 'cannot-queue' : state.reason ?? 'input-box-not-found',
       bodyAcceptance: 'zero' };
-    if (prompt !== null) return { outcome: 'skipped', reason: 'prompt', bodyAcceptance: 'zero' };
+    if (prompt !== null) return promptOutcome;
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
     const queued = state.queued;
