@@ -171,7 +171,7 @@ export class MailNudgeWriteError extends Error {
 }
 
 export type NudgeAbortReason = 'line-not-seen' | 'other-input-arrived' | 'screen-changed' |
-  'prompt-showing' | 'plan-panel-open' | 'stalled' | 'schedule-changed' | 'session-ended' | 'route-changed';
+  'prompt-showing' | 'plan-panel-open' | 'side-panel-open' | 'stalled' | 'schedule-changed' | 'session-ended' | 'route-changed';
 type NudgeAbort = { reason: NudgeAbortReason; acceptedChars?: number };
 import type {
   Logger,
@@ -2205,7 +2205,8 @@ export class Session implements WaitTarget {
       }
       else {
         this.markStaleMail(owned, true);
-        if (this.planPanelOpen() && !this.planOwnDraft(owned.line)) return { outcome: 'wait', reason: 'plan-panel-open' };
+        const panelHold = this.panelHoldReason(owned.line);
+        if (panelHold) return { outcome: 'wait', reason: panelHold };
         const held = owned.observeOnly ? OCCUPIED_OWN_LINE : this.occupiedMailReason(owned) ?? 'expired-line';
         this.submitGuard?.signal.throwIfAborted();
         if (owned.cancelled && !owned.current && owned.lastKey?.output === this.outputVersion) {
@@ -2279,7 +2280,7 @@ export class Session implements WaitTarget {
             if (!composer.retryReady || (composer.transcript && !composer.exact)) return { outcome: 'wait', reason: held };
             const output = this.outputVersion;
             const keyChars = this.writeMailSubmitKey(owned, false);
-            if (keyChars === null) return { outcome: 'wait', reason: 'plan-panel-open' };
+            if (keyChars === null) return { outcome: 'wait', reason: this.panelHoldReason(owned.line) ?? 'side-panel-open' };
             input.acceptedChars += keyChars;
             const enteredAt = performance.now();
             const until = enteredAt + settleMs;
@@ -2479,7 +2480,8 @@ export class Session implements WaitTarget {
       attempt.audited = true;
       return { outcome: 'unconfirmed', ids: attempt.ids, queued: attempt.queued };
     }
-    if (this.planPanelOpen() && !attempt.lastKey) return { outcome: 'wait', reason: 'plan-panel-open' };
+    const panelHold = this.panelHoldReason(attempt.line);
+    if (panelHold && !attempt.lastKey) return { outcome: 'wait', reason: panelHold };
     if (this.unconfirmedNudge === attempt && !attempt.cancelled && !attempt.audited) {
       const reason = attempt.lastKey?.receiptBefore !== undefined ? 'pending-queue-receipt'
         : attempt.lastKey ? 'pending-confirmation' : 'pending-submit';
@@ -2643,7 +2645,7 @@ export class Session implements WaitTarget {
   }
 
   private writeMailSubmitKey(attempt: MailAttempt, queued: boolean): number | null {
-    if (this.planPanelOpen() && !this.planOwnDraft(attempt.line)) return null;
+    if (this.panelHoldReason(attempt.line)) return null;
     const key = this.nudgeSubmit(queued);
     this.writePty(key, attempt);
     this.reportInputRevision++;
@@ -2697,7 +2699,7 @@ export class Session implements WaitTarget {
     this.submitGuard?.signal.throwIfAborted();
     if (performance.now() >= drainUntil) return 'wait';
     attempt.queued = before.queued;
-    if (this.planPanelOpen() && !before.exact) return 'wait';
+    if (this.panelOpen() && !before.exact) return 'wait';
     const output = this.outputVersion;
     const keyChars = this.writeMailSubmitKey(attempt, attempt.queued);
     if (keyChars === null) return 'wait';
@@ -2870,7 +2872,8 @@ export class Session implements WaitTarget {
     };
     const queued = this.writeChain.then(async () => {
       try {
-        if (this.planPanelOpen()) return aborted('plan-panel-open');
+        const panelHold = this.panelHoldReason();
+        if (panelHold) return aborted(panelHold);
         if (this.scheduleDraft !== null || this.hasUnconfirmedMail) return 'wait' as const;
         this.scheduleName = schedule;
         this.writingSchedule = true;
@@ -2936,8 +2939,9 @@ export class Session implements WaitTarget {
       this.nudgeComposerKey = key;
       this.nudgeComposerSince = now;
     }
-    if (this.planPanelOpen()) {
-      return { ready: false, reason: 'plan-panel-open', queued: false, paneQuiet: pane !== undefined, regionKey: key };
+    const panelHold = this.panelHoldReason();
+    if (panelHold) {
+      return { ready: false, reason: panelHold, queued: false, paneQuiet: pane !== undefined, regionKey: key };
     }
     // Only a clear or submit of an occupied composer can release mail early.
     // A subsequent editing write may still be buffered behind the empty repaint.
@@ -2971,8 +2975,19 @@ export class Session implements WaitTarget {
     return this.agent === 'claude' && claudePanel(this.nudgeView().rows)?.plan === true;
   }
 
+  panelOpen(): boolean {
+    return this.agent === 'claude' && claudePanel(this.nudgeView().rows) !== null;
+  }
+
+  panelHoldReason(body?: string): 'plan-panel-open' | 'side-panel-open' | null {
+    if (this.agent !== 'claude') return null;
+    const panel = claudePanel(this.nudgeView().rows);
+    if (!panel || (body && this.panelOwnDraft(body))) return null;
+    return panel.plan ? 'plan-panel-open' : 'side-panel-open';
+  }
+
   /** The existing composer reader proves the entire draft at the caret. */
-  private planOwnDraft(body: string): boolean {
+  private panelOwnDraft(body: string): boolean {
     if (!body || this.agent !== 'claude' || this.renderer.hasPendingWrites) return false;
     const view = this.nudgeView();
     return this.agentModule?.nudge?.inputProof?.(view).span !== undefined &&
@@ -3016,7 +3031,7 @@ export class Session implements WaitTarget {
   nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', suggestionBeforePaste?: string): boolean {
     // A viewer key may have reached the PTY while its echo is still being parsed.
     if (this.renderer.hasPendingWrites) return false;
-    if (this.planPanelOpen()) return this.scheduleDraft === line && this.planOwnDraft(line);
+    if (this.panelOpen()) return this.scheduleDraft === line && this.panelOwnDraft(line);
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
     if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
@@ -3046,7 +3061,7 @@ export class Session implements WaitTarget {
 
   /** The exact draft or a new, length-matched paste placeholder. */
   private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true): boolean | 'box' {
-    if (this.planPanelOpen()) return this.planOwnDraft(body);
+    if (this.panelOpen()) return this.panelOwnDraft(body);
     const submit = this.agentModule?.input?.submit;
     const readBox = direct ? this.plainTextBoxReader(body) : undefined;
     if (readBox) {
@@ -3143,10 +3158,11 @@ export class Session implements WaitTarget {
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
-    if (!humanInput && this.planPanelOpen() && /[\r\n]/u.test(data) &&
+    const panelHold = this.panelHoldReason();
+    if (!humanInput && panelHold && /[\r\n]/u.test(data) &&
       (!typedSubmit || nudge || data.slice(0, -((this.agentModule?.input?.submit?.key ?? '\r').length)) === '')) {
-      onNudgeAbort?.('plan-panel-open');
-      onTypedSubmit?.({ submitted: false, submitRetried: false, message: 'plan-panel-open' });
+      onNudgeAbort?.(panelHold);
+      onTypedSubmit?.({ submitted: false, submitRetried: false, message: panelHold });
       return this.renderer.snapshot().screen;
     }
     const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
@@ -3308,8 +3324,9 @@ export class Session implements WaitTarget {
               this.refuseIfInputFailed();
               this.refuseIfEnded();
               this.submitGuard?.signal.throwIfAborted();
-              if (this.planPanelOpen() && !this.planOwnDraft(body)) {
-                onTypedSubmit?.({ submitted: false, submitRetried: false, message: 'plan-panel-open' });
+              const panelHold = this.panelHoldReason(body);
+              if (panelHold) {
+                onTypedSubmit?.({ submitted: false, submitRetried: false, message: panelHold });
                 return screen;
               }
               this.writePty(key);
@@ -3372,7 +3389,7 @@ export class Session implements WaitTarget {
         const proof = typedDraftSeen && this.typedDraftVisible(body, placeholdersBefore, !nudge);
         if (readableComposer && !proof) {
           onTypedSubmit?.({ submitted: false, submitRetried: false,
-            message: this.planPanelOpen() ? 'plan-panel-open' : lineNotSeen });
+            message: this.panelHoldReason(body) ?? lineNotSeen });
           return screen;
         }
         // On Windows the program can end before its exit event; never send Enter after it.
@@ -3380,9 +3397,10 @@ export class Session implements WaitTarget {
           throw new Error(`Session ${this.id} exited while input was being written.`);
         }
         this.submitGuard?.signal.throwIfAborted();
-        if (this.planPanelOpen() && !this.planOwnDraft(body)) {
-          onNudgeAbort?.('plan-panel-open');
-          onTypedSubmit?.({ submitted: false, submitRetried: false, message: 'plan-panel-open' });
+        const submitPanelHold = this.panelHoldReason(body);
+        if (submitPanelHold) {
+          onNudgeAbort?.(submitPanelHold);
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: submitPanelHold });
           return screen;
         }
         this.writePty(key);
@@ -3466,8 +3484,9 @@ export class Session implements WaitTarget {
       return { submitRetried: false,
         message: 'Submit key sent; this programme has no readable composer.' };
     }
-    if (this.planPanelOpen() && !this.planOwnDraft(body)) {
-      return { submitRetried: false, message: 'plan-panel-open' };
+    const panelHold = this.panelHoldReason(body);
+    if (panelHold) {
+      return { submitRetried: false, message: panelHold };
     }
     const settleMs = this.agentModule.input?.submit?.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
     const repainted = await this.waitForSubmitRepaint(settleMs);
@@ -3494,8 +3513,9 @@ export class Session implements WaitTarget {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };
     }
-    if (this.planPanelOpen() && !this.planOwnDraft(body)) {
-      return { submitRetried: false, message: 'plan-panel-open' };
+    const retryPanelHold = this.panelHoldReason(body);
+    if (retryPanelHold) {
+      return { submitRetried: false, message: retryPanelHold };
     }
     this.writePty(key);
     onInputAccepted?.(key.length);

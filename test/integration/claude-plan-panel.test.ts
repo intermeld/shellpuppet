@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { IPty } from 'node-pty';
 import { expect, it, vi } from 'vitest';
 import { recordedSession, batch } from './recorded-nudge.js';
-import { claudePanel } from '../fixtures/claudePlanPanel.js';
+import { claudePanel, claudePlain } from '../fixtures/claudePlanPanel.js';
 import { api, claimFixtureParent, eventually, repoRoot, startTestDaemon } from './helpers.js';
 import type { SessionDeps } from '../../src/core/session.js';
 import { Daemon } from '../../src/daemon/server.js';
@@ -39,6 +39,38 @@ it.each([120, 90] as const)('holds every automatic Enter path under a tall synth
   expect(f.writes).toEqual([]);
 });
 
+it.each([120, 90] as const)('holds every automatic Enter path under synthetic panels at %i columns', async cols => {
+  for (const kind of ['plan', 'diff', 'file', 'unknown'] as const) {
+    const f = recordedSession('claude', { cols, rows: 24 });
+    f.bytes(claudePanel(cols, kind, 'idle', 'Person draft', true, false, 6, false).ansi);
+    await f.session.snapshot();
+    const reason = kind === 'plan' ? 'plan-panel-open' : 'side-panel-open';
+    expect(f.session.answerablePrompt(f.session.getScreen())?.question ?? null, kind)
+      .toBe(kind === 'plan' ? 'Plan awaiting approval' : null);
+    expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true).reason, kind).toBe(reason);
+    expect(await f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000))
+      .toMatchObject({ outcome: 'wait', reason });
+    expect(await f.session.writeNudgeWithReason('scheduled reminder\r', () => true))
+      .toMatchObject({ outcome: 'aborted', reason });
+    expect((await f.session.writeWithResult('\r')).message).toBe(reason);
+    expect((await f.session.writeWithResult('', { submitMode: 'on' })).message).toBe(reason);
+    expect(f.session['writeMailSubmitKey']({ line: batch.line } as never, false)).toBeNull();
+    expect(await f.session['checkTypedSubmission']('owned body', '\r', 0, true, '', false, null))
+      .toMatchObject({ submitRetried: false, message: reason });
+    expect(f.writes).toEqual([]);
+  }
+});
+
+it('refuses raw automatic Enter while a synthetic side panel survives an incomplete editor repaint', async () => {
+  const f = recordedSession('claude', { cols: 120, rows: 24 });
+  const fixture = claudePanel(120, 'unknown');
+  f.bytes(fixture.ansi + `\x1b[${fixture.markerRow + 2};1H\x1b[2K` +
+    `\x1b[${fixture.markerRow + 1};3H`);
+  await f.session.snapshot();
+  expect((await f.session.writeWithResult('\r')).message).toBe('side-panel-open');
+  expect(f.writes).toEqual([]);
+});
+
 it('reports a non-Claude answerable prompt before a recent-input nudge hold', async () => {
   const f = recordedSession('codex');
   f.bytes('\x1b[2J\x1b[HContinue? (y/n)');
@@ -61,6 +93,15 @@ it('allows a person to press Enter while the synthetic plan panel is open', asyn
   await f.session.snapshot();
   await f.session.write('\r', { humanInput: true });
   expect(f.writes).toEqual(['\r']);
+});
+
+it('allows a person and an explicit key call under a synthetic file panel', async () => {
+  const f = recordedSession('claude', { cols: 120, rows: 24 });
+  f.bytes(claudePanel(120, 'file').ansi);
+  await f.session.snapshot();
+  await f.session.write('\r', { humanInput: true });
+  await f.session.writeEnter();
+  expect(f.writes).toEqual(['\r', '\r']);
 });
 
 it('keeps automatic raw and typed fallback Enter out of an empty synthetic panel editor', async () => {
@@ -86,34 +127,59 @@ it('holds a synthetic mail recovery key and the extra Enter retry while the plan
   expect(f.writes).toEqual([]);
 });
 
-it.each(['empty', 'owned'] as const)('checks a synthetic %s draft after typed delivery under a plan', async state => {
+it.each(['plan', 'diff', 'file'] as const)('allows only an owned typed draft under a synthetic %s panel', async kind => {
+  for (const state of ['empty', 'owned'] as const) {
   const f = recordedSession('claude', { cols: 120, rows: 24 });
-  f.bytes(claudePanel(120).ansi);
+  f.bytes(claudePanel(120, kind, 'idle', 'Person draft', true, false, 6, false).ansi);
   await f.session.snapshot();
   f.observed.write = data => {
-    if (data === 'owned body') f.bytes(claudePanel(120, 'plan', state === 'owned' ? 'draft' : 'idle', data).ansi);
+    if (data === 'owned body') f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
+      data, true, false, 6, false).ansi);
   };
   const result = await f.session.writeWithResult('owned body', { submitMode: 'on' });
   if (state === 'empty') {
-    expect(result.message).toBe('plan-panel-open');
+    expect(result.message).toBe(kind === 'plan' ? 'plan-panel-open' : 'side-panel-open');
     expect(f.writes).toEqual(['owned body']);
   } else expect(f.writes).toContain('\r');
+  }
 });
 
-it.each(['empty', 'owned'] as const)('checks a synthetic %s editor if a plan opens during mail paste', async state => {
+it.each(['plan', 'diff', 'file'] as const)('allows only an owned mail draft when a synthetic %s panel opens during paste', async kind => {
+  for (const state of ['empty', 'owned'] as const) {
   const f = recordedSession('claude', { cols: 120, rows: 24 });
-  f.bytes(claudePanel(120, 'diff').ansi);
-  await f.session.snapshot();
+  f.bytes(claudePlain().ansi);
+  await f.settle();
   f.observed.write = data => {
-    if (data.includes(batch.line)) f.bytes(claudePanel(120, 'plan', state === 'owned' ? 'draft' : 'idle', batch.line).ansi);
+    if (data.includes(batch.line)) f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
+      batch.line, true, false, 6, false).ansi);
   };
   const result = await f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000);
   const enters = f.writes.filter(data => data === '\r');
   if (state === 'empty') {
     expect(enters).toEqual([]);
-    expect(result).toMatchObject({ outcome: 'wait', reason: 'plan-panel-open' });
+    expect(result).toMatchObject({ outcome: 'wait', reason: kind === 'plan' ? 'plan-panel-open' : 'side-panel-open' });
   }
   else expect(enters).toHaveLength(1);
+  }
+});
+
+it.each(['plan', 'diff', 'file'] as const)('allows only an owned scheduled draft when a synthetic %s panel opens during paste', async kind => {
+  for (const state of ['empty', 'owned'] as const) {
+    const f = recordedSession('claude', { cols: 120, rows: 24 });
+    f.bytes(claudePlain().ansi);
+    await f.settle();
+    const line = 'scheduled reminder';
+    f.observed.write = data => {
+      if (data === line) f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
+        line, true, false, 6, false).ansi);
+    };
+    const result = await f.session.writeNudgeWithReason(line + '\r', () => true);
+    const reason = kind === 'plan' ? 'plan-panel-open' : 'side-panel-open';
+    if (state === 'empty') {
+      expect(result).toMatchObject({ outcome: 'aborted', reason });
+      expect(f.writes).toEqual([line]);
+    } else expect(f.writes).toContain('\r');
+  }
 });
 
 it('raises one parent notice for a synthetic plan episode and clears WAITING on close', async () => {
