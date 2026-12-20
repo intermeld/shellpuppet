@@ -44,6 +44,13 @@ function ownFooter(row: string): boolean {
   return /^ {2}(?:⏵⏵ (?:auto mode|accept edits|bypass permissions|don't ask) on|⏸ (?:plan|manual) mode on|-- INSERT -- ⏵⏵ auto mode on|\? for shortcuts|← for agents|\d+ background tasks?)(?:\b|$)/u.test(row);
 }
 
+/** Known control rows are not ordinary status output while an older frame remains. */
+function laterControl(row: string): boolean {
+  return /^ {2}(?:-- VISUAL --|Application requests access\b|Allow access\b|Cancel\b|Approve Access\b|[1-9]\d*\. (?:Allow|Deny)\b|(?:⏵⏵|⏸) (?:Allow|Cancel)\b)/iu.test(row) ||
+    /\bPR #[1-9]\d+ Allow access\b/iu.test(row) ||
+    /(?:^ {2}| · )(?:Choose (?:a branch|an option|a template)\b|Select a task\b|Allow (?:access|workspace access)\b|[1-9]\d*\. Continue\b|[1-9]\d* options\b|ctrl\+y to approve access\b)/iu.test(row);
+}
+
 function ruleInk(line: StyledLine): boolean {
   // The title can have its own ink. The rule on both sides still has to
   // match, so a full-width titled row can identify the editor below it.
@@ -68,8 +75,13 @@ export function readClaudeInput(view: NudgeView) {
     marker: PROMPT, markerWidth: 2, ink: ruleInk,
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
-    repaint: (rows, bottom) => rows.slice(bottom + 1).some(partialClaudeFooter) ||
-      rows.slice(bottom + 1).filter(ownFooter).length > 1,
+    repaint: (rows, bottom) => {
+      const footer = rows.findIndex((row, index) => index > bottom && ownFooter(row));
+      return rows.slice(bottom + 1).some(partialClaudeFooter) ||
+        rows.slice(bottom + 1).some(laterControl) ||
+        rows.slice(bottom + 1).filter(ownFooter).length > 1 ||
+        (footer >= 0 && rows.slice(footer + 1).some(row => row.trim() !== ''));
+    },
     caret: (current, first, bottom) => current.cursor && current.cursor.y >= first && current.cursor.y < bottom
       ? current.cursor : paintedEditorCaret(current, first, bottom),
   });

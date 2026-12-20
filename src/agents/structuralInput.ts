@@ -51,32 +51,41 @@ export function paintedCaret(view: NudgeView, first: number, bottom: number) {
 /** Only a drawn input or dialog, or a new transcript turn, can supersede a frame. */
 export function laterWidget(rows: readonly string[], after: number, bareTurn = true,
   styled?: readonly StyledLine[], cursor?: { x: number; y: number }): InputProof['competing'] {
+  const highlighted = (row: number) => styled?.[row]?.spans.some(span => span.inverse || span.bg !== null) === true;
+  const optionIndent = (text: string): number | undefined => {
+    const match = /^(\s*)(?:[>❯⟩›]\s+)?(\S.*)$/u.exec(text);
+    if (!match) return;
+    return text.indexOf(match[2]!);
+  };
+  const alignedLater = (row: number, indent: number) => {
+    for (let next = row + 1; next < Math.min(rows.length, row + 4); next++) {
+      const text = rows[next]!.trimEnd();
+      if (!text) continue;
+      if (/^\s*(?:[⏵⏸?←↓]|esc to interrupt\b)/iu.test(text)) return false;
+      return optionIndent(text) === indent && !/^[─━═└╰]/u.test(text.trimStart());
+    }
+    return false;
+  };
   for (let row = after + 1; row < rows.length; row++) {
     const text = rows[row]!.trimEnd();
-    const opening = /(^|\s)([╭┌])[─━═\s\S]*[╮┐]$/u.exec(text);
+    const opening = /(^|\s)([╭┌])[─━═]{2,}/u.exec(text);
     if (opening) {
-      const left = opening.index + opening[1]!.length;
-      const right = text.length - 1;
-      for (let end = row + 2; end < Math.min(rows.length, row + 30); end++) {
-        if (rows.slice(row + 1, end).some(line => line[left] !== '│' || line[right] !== '│')) break;
-        if ((rows[end]?.[left] === '╰' || rows[end]?.[left] === '└') &&
-          (rows[end]?.[right] === '╯' || rows[end]?.[right] === '┘')) {
-          return { row: cursor && cursor.y >= row && cursor.y <= end ? cursor.y : row, kind: 'dialog' };
-        }
-      }
+      return { row: cursor && cursor.y >= row ? cursor.y : row, kind: 'dialog' };
     }
-    if (/^\s*(?:[>❯⟩›])\s+\S/u.test(text) ||
-      (text.trim() && styled?.[row]?.spans.some(span => span.inverse || span.bg !== null))) {
+    const numbered = /^(\s*)([1-9]\d*)\. \S/u.exec(text);
+    const nextNumbered = /^(\s*)[1-9]\d*\. \S/u.exec(rows[row + 1] ?? '');
+    if (numbered && cursor && cursor.y >= row && cursor.y <= row + 1 &&
+      nextNumbered?.[1] === numbered[1]) {
+      return { row: cursor.y, kind: 'dialog' };
+    }
+    const marked = /^\s*[>❯⟩›]\s+\S/u.test(text);
+    if ((marked || highlighted(row)) &&
+      (cursor?.y === row || (optionIndent(text) !== undefined && alignedLater(row, optionIndent(text)!)))) {
       return { row, kind: 'dialog' };
     }
     if (/^[●◆] \S/u.test(text) || (bareTurn && /^❯[ \u00a0]\S/u.test(text))) return { row, kind: 'turn' };
-    if ((bareTurn && /^❯(?:[ \u00a0]|$)/u.test(text)) || /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(text)) {
+    if (bareTurn && /^❯(?:[ \u00a0]|$)/u.test(text)) {
       return { row, kind: 'input' };
-    }
-    if (/^\s*(?:[>›] (?:Permit|Allow|Deny|Reject|Cancel|Continue)\b|(?:[1-9]\d*\. (?:Allow|Deny|Reject|Cancel|Continue)\b)|(?:Would you like to (?:allow|proceed|run)\b)|(?:Do you want to proceed\?)|(?:Application requests access\b)|(?:Allow access\b)|(?:Cancel access\b)|(?:Choose an option\b)|(?:Choose a template\b)|(?:Select a task\b)|(?:Approve Access\b)|(?:-- VISUAL --)|(?:⏵⏵ Allow workspace access)|(?:⏸ Cancel access)|(?:└ [◇◈◆] (?:Allow|Cancel|Deny|Permit|Approve)\b))/iu.test(text) ||
-      /\b(?:Allow access|Allow workspace access|Cancel access)\b/iu.test(text) ||
-      /(?:^| · )(?:[1-9]\d*\. (?:Allow|Continue|Deny)\b|[1-9]\d* options\b|Allow access\b|Choose a branch\b|Select a task\b|ctrl\+y to approve access\b|Would you like to allow this tool action\?)/iu.test(text)) {
-      return { row, kind: 'dialog' };
     }
   }
   return undefined;

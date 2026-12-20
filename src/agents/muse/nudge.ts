@@ -35,6 +35,9 @@ export function readMuseInput(view: NudgeView) {
       /^└ [◇◈◆].*\brunning\b/iu.test(text),
     continuation: line => (/^ {2,}\S/u.test(line.text) || line.wrapped === true) &&
       (line.spans.length === 0 || bodyStyles(line).every(style => style.fg === TYPED_INK)),
+    repaint: (rows, bottom) => rows.slice(bottom + 1).some(row =>
+      /\bWould you like to allow this tool action\?/u.test(row) ||
+      /^└ [◇◈◆] (?:Allow|Cancel|Deny|Approve)\b/iu.test(row)),
     caret: (current, first, bottom) => current.cursor && current.cursor.y >= first && current.cursor.y < bottom
       ? current.cursor : paintedCaret(current, first, bottom),
   });
@@ -54,6 +57,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     // Enter during a running turn hands the line to that turn.
     queueWhileBusy: true,
     composerFramed: true,
+    selectComposer: (_lines, current) => readMuseInput(current).span?.marker.row ?? -1,
     // The Voice input rule above the composer and the plain rule under it.
     ruleRows: [TOP_RULE, BOTTOM_RULE],
     ruleInk,

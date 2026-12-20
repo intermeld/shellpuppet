@@ -38,7 +38,7 @@ describe('editor frame proof regressions', () => {
     });
     for (const ink of ['inverse', 'background'] as const) {
       it(`${agent} vetoes a later selection highlighted by ${ink}`, () => {
-        const { view, module } = frame(agent, ['  Proceed']);
+        const { view, module } = frame(agent, ['  Proceed', '  Go back']);
         view.styled[3] = { text: '  Proceed', spans: [{ from: 0, to: 9,
           fg: null, bg: ink === 'background' ? '#424242' : null,
           bold: false, dim: false, italic: false, inverse: ink === 'inverse' }] };
