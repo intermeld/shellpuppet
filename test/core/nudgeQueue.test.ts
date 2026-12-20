@@ -212,9 +212,29 @@ describe('what lies below a framed composer', () => {
     expect(claude.nudge!.readiness(claudeBusy(['  Opus 5.5 medium █░░░░░░░░░ 6%', '  ⏵⏵ auto mode on · 1 shell · esc to interrupt']))).toBe('queue');
     expect(claude.nudge!.readiness(claudeBusy(['  Opus 5.5 █░░░░░░░░░ 5%', '  ⏵⏵ auto mode on (shift+tab to cycle)']))).toBe('queue');
     expect(muse.nudge!.readiness(museBusy(['  muse-wonder-1.0 · high · C:/work/project · Launch overrides']))).toBe('queue');
-    // A background-task list is free text: the nudge waits for the turn to end.
-    expect(muse.nudge!.readiness(museBusy(['main · ↓ to select', '└ ◇ Run the build  running',
-      '  muse-wonder-1.0 · high · C:/work/project · Launch overrides']))).toBe('busy');
+    // The foreground Calling tools row stays busy under skip; the task row alone does not cause that hold.
+    const working = museBusy(['main · ↓ to select', '└ ◇ Run the build  running',
+      '  muse-wonder-1.0 · high · C:/work/project · Launch overrides']);
+    expect(muse.nudge!.readiness(working)).toBe('queue');
+    expect(muse.nudge!.readiness({ ...working, whenBusy: 'skip' })).toBe('busy');
+  });
+
+  it.each(['before', 'after'] as const)('keeps Muse background task rows %s the model status neutral', position => {
+    const status = '  muse-wonder-1.0 · high · C:/work/project · Launch overrides';
+    const taskRows = ['main · ↓ to select', '└ ◆ Run the build  running',
+      '└ Hooks running', '└ last event: build', '└ Meta Model running'];
+    const footer = position === 'before' ? [...taskRows, status] : [status, ...taskRows];
+    const idle = inked([museTop, '❯\u00a0', museRule, ...footer], [museTop, museRule], '#676c74', true);
+    expect(muse.nudge!.readiness(idle)).toBe('ready');
+    expect(muse.nudge!.readiness({ ...idle, whenBusy: 'skip' })).toBe('ready');
+    const foreground = inked(['◈ Working (12s · esc to interrupt)', museTop, '❯\u00a0', museRule,
+      ...footer], [museTop, museRule], '#676c74', true);
+    expect(muse.nudge!.readiness(foreground)).toBe('queue');
+    expect(muse.nudge!.readiness({ ...foreground, whenBusy: 'skip' })).toBe('busy');
+    const line = '[ShellPuppet] Message m1 is waiting.';
+    const draft = inked([museTop, `❯\u00a0${line}`, museRule, ...footer],
+      [museTop, museRule], '#676c74', true);
+    expect(muse.nudge!.readiness({ ...draft, expectedDraft: line })).toBe('ready');
   });
 
   it('accepts a background-task count in any mode-line item position', () => {
