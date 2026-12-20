@@ -108,3 +108,84 @@ it('lists the route and unconfirmed result of a channel schedule', async () => {
     expect(audit).toHaveBeenCalledWith(entry, expect.objectContaining({ route: 'channel' }));
   } finally { scheduler.stop(); }
 });
+
+it('keeps a grace-period occurrence pending and coalesces the next due minute', async () => {
+  vi.useFakeTimers();
+  try {
+    const { ScheduleStore, PromptScheduler } = await import('../../src/daemon/schedules.js');
+    vi.setSystemTime(new Date('2026-11-21T12:34:00Z'));
+    const store = new ScheduleStore();
+    store.replace([entry]);
+    let connected = false;
+    const deliver = vi.fn(() => Promise.resolve(connected ? { outcome: 'sent' as const, route: 'channel' as const } :
+      { outcome: 'pending' as const, route: 'channel' as const, reason: 'channel-wait' }));
+    const audit = vi.fn();
+    const scheduler = new PromptScheduler(store, Date.now, deliver, audit);
+    scheduler.start();
+    try {
+      vi.setSystemTime(new Date('2026-11-21T12:35:00Z'));
+      await scheduler.tick();
+      expect(deliver).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(new Date('2026-11-21T12:36:00Z'));
+      await scheduler.tick();
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(audit).toHaveBeenCalledWith(expect.anything(), { outcome: 'skipped', reason: 'coalesced' });
+      connected = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(scheduler.list()[0]?.lastOutcome).toMatchObject({ outcome: 'sent', route: 'channel' });
+    } finally { scheduler.stop(); }
+  } finally { vi.useRealTimers(); }
+});
+
+it('retries the same pending occurrence through typed delivery after grace', async () => {
+  vi.useFakeTimers();
+  try {
+    const { ScheduleStore, PromptScheduler } = await import('../../src/daemon/schedules.js');
+    vi.setSystemTime(new Date('2026-11-21T12:34:00Z'));
+    const store = new ScheduleStore();
+    store.replace([entry]);
+    let grace = true;
+    const deliver = vi.fn(() => Promise.resolve(grace ? { outcome: 'pending' as const, route: 'channel' as const,
+      reason: 'channel-wait' } : { outcome: 'sent' as const, route: 'typed' as const }));
+    const scheduler = new PromptScheduler(store, Date.now, deliver, () => {});
+    scheduler.start();
+    try {
+      vi.setSystemTime(new Date('2026-11-21T12:35:00Z'));
+      await scheduler.tick();
+      grace = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(scheduler.list()[0]?.lastOutcome).toMatchObject({ outcome: 'sent', route: 'typed' });
+    } finally { scheduler.stop(); }
+  } finally { vi.useRealTimers(); }
+});
+
+it('coalesces a due minute while the earlier occurrence is still in flight', async () => {
+  const { ScheduleStore, PromptScheduler } = await import('../../src/daemon/schedules.js');
+  const store = new ScheduleStore();
+  store.replace([entry]);
+  let now = Date.parse('2026-11-21T12:34:00Z');
+  let release!: () => void;
+  let current!: () => boolean;
+  const deliver = vi.fn(async (_schedule: unknown, check: () => boolean) => {
+    current = check;
+    await new Promise<void>(resolve => { release = resolve; });
+    return { outcome: 'sent' as const, route: 'channel' as const };
+  });
+  const audit = vi.fn();
+  const scheduler = new PromptScheduler(store, () => now, deliver, audit);
+  scheduler.start();
+  try {
+    now += 60_000;
+    const first = scheduler.tick();
+    now += 60_000;
+    await scheduler.tick();
+    expect(current()).toBe(true);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledWith(entry, { outcome: 'skipped', reason: 'coalesced' });
+    release();
+    await first;
+    expect(scheduler.list()[0]?.lastOutcome).toMatchObject({ outcome: 'sent', route: 'channel' });
+  } finally { scheduler.stop(); }
+});

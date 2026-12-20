@@ -99,7 +99,7 @@ export class ScheduleStore {
 }
 
 export interface ScheduleOutcome {
-  outcome: 'sent' | 'queued' | 'skipped' | 'aborted' | 'unconfirmed';
+  outcome: 'sent' | 'queued' | 'skipped' | 'aborted' | 'unconfirmed' | 'pending';
   route?: 'channel' | 'typed';
   reason?: string;
   acceptedChars?: number;
@@ -116,6 +116,8 @@ export class PromptScheduler {
   private timer?: NodeJS.Timeout;
   private lastMinute = -Infinity;
   private readonly running = new Set<string>();
+  private readonly inFlight = new Map<string, { schedule: Schedule; coalesced: boolean }>();
+  private readonly pending = new Map<string, { schedule: Schedule; timer?: NodeJS.Timeout }>();
   private readonly last = new WeakMap<Schedule, LastOutcome>();
 
   private get store(): ScheduleStore {
@@ -135,7 +137,49 @@ export class PromptScheduler {
     arm();
   }
 
-  stop(): void { clearTimeout(this.timer); this.timer = undefined; }
+  stop(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const occurrence of this.pending.values()) clearTimeout(occurrence.timer);
+    this.pending.clear();
+  }
+
+  private record(schedule: Schedule, result: ScheduleOutcome, at: string, updateLast = true): void {
+    const { outcome, route, reason, acceptedChars } = result;
+    if (updateLast && (this.last.get(schedule)?.at ?? '') <= at) this.last.set(schedule, { at, outcome, reason,
+      ...(route !== undefined && { route }),
+      ...(acceptedChars !== undefined && { acceptedChars }) });
+    this.audit(schedule, result);
+  }
+
+  private armPending(name: string): void {
+    const occurrence = this.pending.get(name);
+    if (!occurrence || this.timer === undefined) return;
+    occurrence.timer = setTimeout(() => { void this.retryPending(name); }, 1000);
+    occurrence.timer.unref();
+  }
+
+  private async retryPending(name: string): Promise<void> {
+    const occurrence = this.pending.get(name);
+    if (!occurrence || this.timer === undefined) return;
+    const { schedule } = occurrence;
+    if (this.store.get(name)?.config !== schedule || !schedule.enabled) {
+      this.pending.delete(name);
+      this.record(schedule, { outcome: 'skipped', reason: 'schedule-changed' }, new Date(this.now()).toISOString());
+      return;
+    }
+    if (this.running.has(name)) { this.armPending(name); return; }
+    this.running.add(name);
+    let result: ScheduleOutcome;
+    try { result = await this.deliver(schedule, () => this.timer !== undefined &&
+      this.pending.get(name) === occurrence && this.store.get(name)?.config === schedule); }
+    catch { result = { outcome: 'aborted', reason: 'delivery-failed' }; }
+    finally { this.running.delete(name); }
+    if (this.pending.get(name) !== occurrence) return;
+    if (result.outcome === 'pending') { this.armPending(name); return; }
+    this.pending.delete(name);
+    this.record(schedule, result, new Date(this.now()).toISOString());
+  }
 
   async tick(): Promise<void> {
     const time = new Date(this.now());
@@ -145,21 +189,42 @@ export class PromptScheduler {
     await Promise.all(this.store.read().map(async schedule => {
       if (!schedule.enabled || !this.store.get(schedule.name)!.expression.matches(time)) return;
       let result: ScheduleOutcome;
-      if (this.running.has(schedule.name)) result = { outcome: 'skipped', reason: 'pending' };
+      const pending = this.pending.get(schedule.name);
+      if (pending?.schedule === schedule) {
+        this.record(schedule, { outcome: 'skipped', reason: 'coalesced' }, time.toISOString(), false);
+        return;
+      }
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pending.delete(schedule.name);
+      }
+      if (this.running.has(schedule.name)) {
+        const active = this.inFlight.get(schedule.name);
+        if (active?.schedule === schedule) {
+          active.coalesced = true;
+          this.record(schedule, { outcome: 'skipped', reason: 'coalesced' }, time.toISOString(), false);
+          return;
+        }
+        result = { outcome: 'skipped', reason: 'pending' };
+      }
       else {
         this.running.add(schedule.name);
-        const current = () => this.timer !== undefined && Math.floor(this.now() / 60_000) === minute &&
+        const active = { schedule, coalesced: false };
+        this.inFlight.set(schedule.name, active);
+        const current = () => this.timer !== undefined &&
+          (Math.floor(this.now() / 60_000) === minute || active.coalesced) &&
           this.store.get(schedule.name)?.config === schedule;
         try { result = await this.deliver(schedule, current); }
         catch { result = { outcome: 'aborted', reason: 'delivery-failed' }; }
-        finally { this.running.delete(schedule.name); }
+        finally { this.running.delete(schedule.name); this.inFlight.delete(schedule.name); }
+        if (result.outcome === 'pending') {
+          if (this.timer !== undefined && this.store.get(schedule.name)?.config === schedule) {
+            this.pending.set(schedule.name, { schedule });
+            this.armPending(schedule.name);
+          } else result = { outcome: 'skipped', reason: 'schedule-changed' };
+        }
       }
-      const { outcome, route, reason, acceptedChars } = result;
-      const at = time.toISOString();
-      if ((this.last.get(schedule)?.at ?? '') <= at) this.last.set(schedule, { at, outcome, reason,
-        ...(route !== undefined && { route }),
-        ...(acceptedChars !== undefined && { acceptedChars }) });
-      this.audit(schedule, result);
+      this.record(schedule, result, time.toISOString());
     }));
   }
 

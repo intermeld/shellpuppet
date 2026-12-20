@@ -1,6 +1,7 @@
 import { MailboxError, MailboxByteLimitError, type HeldMail, type HeldMailRow, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
 
 type Kind = PauseKind | 'transfer' | 'unreadable';
+type UnreadableReason = 'no-reader' | 'no-viewport' | 'input-box-not-found';
 export interface NoticeFields {
   id: string;
   label: string | null;
@@ -9,7 +10,7 @@ export interface NoticeFields {
   kind: Kind;
   ageMs: number;
   options?: readonly string[];
-  unreadableReason?: 'no-reader' | 'input-box-not-found';
+  unreadableReason?: UnreadableReason;
 }
 
 function field(value: string | null): string {
@@ -82,7 +83,8 @@ export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, rec
   if (meta.phase === 'handover') parts.push('former parent ' + field(meta.former ?? null), 'parent ' + field(recipient));
   if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
   if (fields.kind === 'unreadable') parts.push(fields.unreadableReason === 'no-reader'
-    ? 'the session has no reader for its agent' : 'the session input box could not be found');
+    ? 'the session has no reader for its agent' : fields.unreadableReason === 'no-viewport'
+      ? 'the session screen could not be read' : 'the session input box could not be found');
   if (fields.options?.length) {
     const labels = JSON.stringify(fields.options.map(field));
     if (Buffer.byteLength(labels) <= 2048) parts.push('options ' + labels);
@@ -97,7 +99,7 @@ interface Episode {
   serial: number;
   kind: Kind;
   options?: readonly string[];
-  unreadableReason?: 'no-reader' | 'input-box-not-found';
+  unreadableReason?: UnreadableReason;
   since: number;
   originalTime: number;
   openedAt: number;

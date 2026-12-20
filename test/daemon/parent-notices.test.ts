@@ -95,6 +95,33 @@ it('sends one unreadable episode with the existing reminder cadence and withdraw
   expect(f.inbox()).toEqual([]);
 });
 
+it('withdraws an unreadable notice after a fresh screen scan without another delivery', async () => {
+  const f = fixture(), c = f.child();
+  let reason = 'no-reader';
+  Object.assign(c.session, { snapshot: () => Promise.resolve({ screen: 'Ready', cols: 80 }),
+    nudgeState: () => ({ ready: reason === 'ready', reason }), hasRestoredMail: false });
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  expect(f.inbox()).toHaveLength(1);
+  reason = 'ready';
+  await f.daemon['observePromptSession'](c.session as unknown as Session, false);
+  expect(f.inbox()).toEqual([]);
+});
+
+it('checks the input again before an unreadable reminder', () => {
+  const f = fixture(), c = f.child();
+  let reason = 'no-reader';
+  Object.assign(c.session, { nudgeState: () => ({ ready: reason === 'ready', reason }) });
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'no-reader', 'schedule');
+  expect(f.inbox()).toHaveLength(1);
+  reason = 'ready';
+  f.time(5_000 + 15 * 60_000);
+  f.tick();
+  expect(f.inbox()).toEqual([]);
+  expect(f.box.log().filter(message => message.notice?.kind === 'unreadable')).toHaveLength(1);
+});
+
 it('audits an unreadable unparented session once without sending mail', () => {
   const f = fixture(), c = f.child();
   Object.assign(c.session, { parent: undefined });
