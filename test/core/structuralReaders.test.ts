@@ -84,10 +84,10 @@ describe('Muse approval with a background task', () => {
 
   it('blocks a later dialog without calling the menu historical', () => {
     const after = menu.length - 3;
-    const dialog = 'Application requests access to files';
-    expect(menuIsHistorical([...menu, status, dialog], after)).toBe(false);
-    expect(detectPrompt([...menu, status, dialog].join('\n'), 'muse')).toBeNull();
-    expect(menuIsHistorical([...menu, status, dialog, '◆ Later answer.'], after)).toBe(true);
+    const dialog = ['╭── Application access ──╮', '│ Choose an action       │'];
+    expect(menuIsHistorical([...menu, status, ...dialog], after)).toBe(false);
+    expect(detectPrompt([...menu, status, ...dialog].join('\n'), 'muse')).toBeNull();
+    expect(menuIsHistorical([...menu, status, ...dialog, '◆ Later answer.'], after)).toBe(true);
   });
 });
 

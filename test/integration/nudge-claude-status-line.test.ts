@@ -14,6 +14,7 @@ const statusCases = [
   { name: 'no context bar', rows: ['  Project example · 50%'] },
   { name: 'non-English and emoji', rows: ['  📁 ejemplo · listo'] },
   { name: 'status text with a prompt marker', rows: ['  Project example', '❯ status output'] },
+  { name: 'coloured gauge', rows: ['\x1b[48;2;80;80;80m  Context ███░ 50%\x1b[0m'] },
 ] as const;
 
 function screen(cols: number, body: string, status: readonly string[], busy: boolean, update = false, footer = mode) {
@@ -45,7 +46,7 @@ const deliveries = [80, 112, 181].flatMap(cols => statusCases.flatMap(status =>
   [false, true].map(busy => ({ cols, status, busy,
     name: `${cols} columns, ${status.name}, ${busy ? 'busy' : 'idle'}` }))));
 
-it.each(deliveries)('checks delivery with $name', async ({ cols, status, busy }) => {
+it.each(deliveries)('delivers with $name', async ({ cols, status, busy }) => {
   const f = recordedSession('claude', { cols, rows: 24 });
   f.bytes(screen(cols, '', [], false));
   await advance(f.session.snapshot());
@@ -56,22 +57,23 @@ it.each(deliveries)('checks delivery with $name', async ({ cols, status, busy })
   f.bytes(screen(cols, '', status.rows, busy, true));
   await advance(f.session.snapshot());
   const view = f.session['nudgeView']();
-  if (status.name === 'status text with a prompt marker') {
-    // The later selection marker can own Enter even though it says "status".
-    expect(composerVisible(view)).toBe(false);
-    expect(readClaudeInput(view).reason).toBe('competing-widget');
-    const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
-    expect(result.outcome).toBe('wait');
-    expect(f.writes).toEqual([]);
-    await f.session.kill();
-    return;
-  }
   expect(readiness(view)).toBe(busy ? 'queue' : 'ready');
   expect(composerVisible(view)).toBe(true);
   f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
   const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
   expect(result).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r']);
+  await f.session.kill();
+});
+
+it('holds a synthetic two-choice list below an otherwise focused Claude editor', async () => {
+  const f = recordedSession('claude', { cols: 120, rows: 24 });
+  f.bytes(screen(120, '', ['> Proceed', '  Go back'], false));
+  await advance(f.session.snapshot());
+  expect(readClaudeInput(f.session['nudgeView']()).reason).toBe('competing-widget');
+  const result = await advance(f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000));
+  expect(result.outcome).not.toBe('sent');
+  expect(f.writes).toEqual([]);
   await f.session.kill();
 });
 

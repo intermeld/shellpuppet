@@ -46,18 +46,18 @@ async function load(name: string): Promise<NudgeObservation> {
 }
 
 /** Synthetic focus matching today's live Claude and Muse editor geometry. */
-function syntheticFocusedCapture(screen: NudgeObservation): NudgeObservation {
+function syntheticFocusedCapture(screen: NudgeObservation, ownedDraft?: string): NudgeObservation {
   const styled = screen.styled ?? [];
   const marker = styled.map((line, i) => line.text.startsWith('❯') &&
     (/^─{10,}$/u.test(styled[i - 1]?.text ?? '') || /^── Voice input /u.test(styled[i - 1]?.text ?? '')))
     .lastIndexOf(true);
   if (marker < 0) throw new Error('No editor marker in the synthetic focus fixture.');
   const claudeFrame = /^─{10,}$/u.test(styled[marker - 1]?.text ?? '');
-  if (styled[marker]?.text.startsWith('❯ [ShellPuppet]')) {
+  if (ownedDraft && styled[marker]?.text.startsWith('❯ [ShellPuppet]')) {
     const bottom = styled.findIndex((line, index) => index > marker && /^─{10,}$/u.test(line.text));
     if (bottom > marker + 1) return { ...screen, cursor: { y: bottom - 1, x: styled[bottom - 1]!.text.length } };
   }
-  return { ...screen, cursor: { y: marker, x: Math.max(claudeFrame ? 2 : 1, styled[marker]!.text.length) } };
+  return { ...screen, cursor: { y: marker, x: claudeFrame ? 2 : 1 } };
 }
 
 function plain(screen: string): NudgeObservation {
@@ -233,6 +233,11 @@ describe('nudge readiness', () => {
     const wrapped = await load('muse-nudge-wrapped');
     expect(muse.nudge!.inputProof!(wrapped).span).toBeDefined();
     expect(nudgeVerdict(muse, wrapped)).toEqual({ ready: false, reason: 'draft' });
+  });
+  it('synthetic focus: keeps a Muse placeholder cursor at the insertion cell', async () => {
+    const screen = syntheticFocusedCapture(await load('live96-3-done-composer-hint'));
+    const marker = screen.rows.map(row => row.startsWith('❯')).lastIndexOf(true);
+    expect(screen.cursor).toEqual({ x: 1, y: marker });
   });
   describe('Claude Code', () => {
     it('synthetic focus: is ready on a captured idle screen with an empty composer', async () => {
@@ -626,7 +631,7 @@ describe('nudge readiness', () => {
     it('synthetic focus: before Enter, accepts a daemon line wrapped above a frame row marked as a wrap', async () => {
       const line = '[ShellPuppet] Message m1 from chair-mute is waiting. Read it with the session_inbox tool, ' +
         'or run: node "C:\\tools\\example\\shellpuppet-cli-xyzx\\dist\\cli\\index.js" inbox';
-      const screen = syntheticFocusedCapture(await load('muse-nudge-wrapped'));
+      const screen = syntheticFocusedCapture(await load('muse-nudge-wrapped'), line);
       const frameAt = screen.styled!.findIndex((row, i) => i > 0 && /^─{10,}$/u.test(row.text.trimEnd()) &&
         screen.styled![i - 1]!.text.includes('inbox'));
       expect(screen.styled![frameAt]!.wrapped).toBe(true);
