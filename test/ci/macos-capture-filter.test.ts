@@ -35,19 +35,35 @@ it('outputs only allowlisted DTrace signal fields', () => {
   ]);
 });
 
-it('keeps only the wait phase, browser and child PIDs and timestamp from wait4 events', () => {
+it('keeps the signed wait4 selector for a child, any child or a process group on entry and return', () => {
   expect(filtered('dtrace', [
     'wait4-entry\t123\t456\t1797855908010',
     'wait4-return\t123\t456\t1797855908012',
     'wait4-entry\t123\t0\t1797855908013',
+    'wait4-return\t123\t0\t1797855908014',
     'wait4-entry\t0\t456\t1797855908013',
-    'wait4-entry\t123\t-1\t1797855908013',
+    'wait4-entry\t123\t-1\t1797855908015',
+    'wait4-return\t123\t-1\t1797855908016',
+    'wait4-entry\t123\t-989\t1797855908017',
+    'wait4-return\t123\t-989\t1797855908018',
+    'wait4-entry\t-1\t456\t1797855908013',
+    'wait4-entry\t123\t\t1797855908013',
+    'wait4-entry\t123\t-2147483649\t1797855908013',
+    'wait4-entry\t123\t2147483648\t1797855908013',
+    'wait4-entry\t123\t-1.5\t1797855908013',
+    'wait4-entry\t123\tprivate\t1797855908013',
     'wait4-entry\t123\t456\tprivate',
     'wait4-private\t123\t456\t1797855908013',
     'wait4-return\t123\t456\t1797855908013\tprivate',
   ])).toEqual([
     'wait4-entry pid=123 child=456 atMs=1797855908010',
     'wait4-return pid=123 child=456 atMs=1797855908012',
+    'wait4-entry pid=123 child=0 atMs=1797855908013',
+    'wait4-return pid=123 child=0 atMs=1797855908014',
+    'wait4-entry pid=123 child=-1 atMs=1797855908015',
+    'wait4-return pid=123 child=-1 atMs=1797855908016',
+    'wait4-entry pid=123 child=-989 atMs=1797855908017',
+    'wait4-return pid=123 child=-989 atMs=1797855908018',
   ]);
 });
 

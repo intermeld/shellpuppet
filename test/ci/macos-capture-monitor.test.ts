@@ -59,12 +59,16 @@ it('retains mandatory probes and reports missing wait probes when falling back t
   expect(status).toContain('Calibrating DTrace');
 }, 20_000);
 
-it('reports wait probes enabled only with the bounded combined program', () => {
+it('traces every Chrome for Testing wait4 without WNOHANG and pairs returns even for selector zero', () => {
   const { commands, status } = trace();
   expect(commands).toHaveLength(1);
   boundedDTrace(commands[0]!);
   const program = commands[0]!.at(-1)!;
   expect(program).toContain('syscall::wait4:entry, syscall::wait4_nocancel:entry');
   expect(program).toContain('syscall::wait4:return, syscall::wait4_nocancel:return');
+  expect(program).toContain('/execname == "Google Chrome for Testing" && (arg2 & 1) == 0/');
+  expect(program).toMatch(/self->waiting = 1;\s+self->child = \(int\)arg0;/);
+  expect(program).toMatch(/:return\s+\/self->waiting\//);
+  expect(program).toContain('self->waiting = 0;');
   expect(status).toContain('wait4 probes enabled');
 }, 20_000);

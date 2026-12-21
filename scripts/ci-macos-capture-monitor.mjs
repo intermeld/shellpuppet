@@ -71,14 +71,18 @@ export async function superviseTracer({ state, name, signals, command, args, lim
   }
 }
 
+// Only WNOHANG (bit 0) rules out blocking. Selector zero is valid, so
+// track an outstanding call separately from its signed target.
 const waitProbes = `
     syscall::wait4:entry, syscall::wait4_nocancel:entry
-    /execname == "Google Chrome for Testing" && (int)arg0 > 0 && arg2 == 0/ {
+    /execname == "Google Chrome for Testing" && (arg2 & 1) == 0/ {
+      self->waiting = 1;
       self->child = (int)arg0;
       printf("wait4-entry\\t%d\\t%d\\t%d\\n", pid, self->child, walltimestamp / 1000000);
     }
-    syscall::wait4:return, syscall::wait4_nocancel:return /self->child/ {
+    syscall::wait4:return, syscall::wait4_nocancel:return /self->waiting/ {
       printf("wait4-return\\t%d\\t%d\\t%d\\n", pid, self->child, walltimestamp / 1000000);
+      self->waiting = 0;
       self->child = 0;
     }`;
 
