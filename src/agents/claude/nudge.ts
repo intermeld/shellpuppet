@@ -240,8 +240,13 @@ export function retainedDraft(view: NudgeView, line: string, previous?: Retained
   const body = [...styled];
   if (newline) body.splice(last, 1);
   else if (invisible) body[last] = { ...tail, text: visible };
+  // The real frame and caret were proved above. This copy is only for exact
+  // body comparison after removing the one proved suffix. Its physical rows
+  // must follow that local edit, including the moved end after a newline.
   const proof = { ...view, rows: body.map(row => row.text), styled: body, expectedDraft: line,
-    cursor: newline ? undefined : cursor };
+    cursorHidden: false,
+    cursor: newline ? { y: last - 1, x: stringWidth(body[last - 1]!.text) } : cursor,
+    untrimmedRow: (y: number) => body[y] };
   if (readComposer(proof) !== 'ready') return;
   const suffixLength = Number(invisible) + Number(newline);
   if (!suffixLength) return { key: '\x15', bodyLength: line.length };

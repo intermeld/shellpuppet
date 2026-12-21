@@ -105,6 +105,13 @@ async function stranded(suffix: string, options: {
     show: (text: string) => { draft = text; paint(); } };
 }
 
+it.each([['trailing newline', '\n'], ['trailing invisible character', '\u200b']] as const)(
+  'starts a clear after proving the owned body with a %s', async (_name, suffix) => {
+    const s = await stranded(suffix);
+    await s.tick();
+    expect(s.writes).toEqual([s.original, '\r', '\x7f']);
+  });
+
 it.each(['\n', ''] as const)('clears a read peer nudge without new mail or another Enter, suffix %j', async remaining => {
   const s = await stranded('\n', { readWhilePending: true });
   await s.tick(); // Confirmation expires after the inbox read and the turn ends.
