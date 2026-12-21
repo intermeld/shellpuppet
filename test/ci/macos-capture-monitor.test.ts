@@ -6,20 +6,34 @@ import { expect, it } from 'vitest';
 
 // Exercise startup, fallback and cleanup through the actual monitor. No
 // privileged command runs. The synthetic tracer cannot observe real signals.
-function trace(missing = '') {
+function trace(missing = '', timing = '') {
   const directory = mkdtempSync(join(tmpdir(), 'capture-probes-'));
   try {
     const program = `
       source scripts/ci-macos-capture-trace.sh
       node() { command node --import ./test/fixtures/ci-macos-tracer.mjs "$@"; }
-      sleep() { command sleep 0.3; }
+      # Release the combined tracer during the fifth sleep. Resume polling
+      # once the filter has either written ready or paused while draining.
+      polls=0
+      sleep() {
+        if [[ -n "$TRACER_TIMING" && "\${FUNCNAME[1]}" == start_dtrace ]] && (( ++polls <= 5 )); then
+          if (( polls < 5 )); then return 0; fi
+          : > "$RUNNER_TEMP/last-interval"
+          for _ in {1..50}; do
+            if [[ -s "$signals" || -f "$RUNNER_TEMP/draining" ]]; then return 0; fi
+            command sleep 0.05
+          done
+          exit 3
+        fi
+        command sleep 0.3
+      }
       find_tracer() { printf '%s\\n' "$1"; }
       sudo() { return 1; }
-      calibrate() { echo "Calibrating $1" >> "$status"; }
+      calibrate() { echo "Calibrating $1" >> "$status"; [[ "$1" == DTrace ]]; }
       (main start) && main finish success
     `;
     const result = spawnSync('bash', ['-c', program], {
-      env: { ...process.env, RUNNER_TEMP: directory.replaceAll('\\', '/'), MISSING_PROBE: missing },
+      env: { ...process.env, RUNNER_TEMP: directory.replaceAll('\\', '/'), MISSING_PROBE: missing, TRACER_TIMING: timing },
       encoding: 'utf8', timeout: 15_000,
     });
     expect(result.error).toBeUndefined();
@@ -27,7 +41,8 @@ function trace(missing = '') {
     const commands = readFileSync(join(directory, 'commands.jsonl'), 'utf8').trim().split('\n')
       .map(line => JSON.parse(line) as string[]);
     const status = readFileSync(join(directory, 'vitest-macos-capture-trace-status.log'), 'utf8');
-    return { commands, status };
+    const signals = readFileSync(join(directory, 'vitest-macos-capture-dtrace-signals.log'), 'utf8');
+    return { commands, status, signals };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -49,14 +64,31 @@ it.each(['profile:::tick-1sec', 'proc:::signal-send'])('refuses to run DTrace wi
   for (const args of commands.slice(0, -1)) boundedDTrace(args);
 }, 20_000);
 
-it('retains mandatory probes and reports missing wait probes when falling back to signals alone', () => {
-  const { commands, status } = trace('wait4');
+it('calibrates a live DTrace session that becomes ready in the last polling interval', () => {
+  const { commands, status, signals } = trace('', 'late-ready');
+  expect(signals.trim()).toBe('ready');
+  expect(status).toContain('Calibrating DTrace');
+  expect(status).toContain('wait4 probes enabled');
+  expect(commands).toHaveLength(1);
+  boundedDTrace(commands[0]!);
+}, 20_000);
+
+it.each(['immediate', 'late-close'])('waits for filter exit before trying signal-only DTrace (%s)', timing => {
+  const { commands, status } = trace('wait4', timing === 'immediate' ? '' : timing);
   expect(commands).toHaveLength(2);
   for (const args of commands) boundedDTrace(args);
   expect(commands[0]!.at(-1)).toContain('syscall::wait4');
   expect(commands[1]!.at(-1)).not.toContain('wait4');
   expect(status).toContain('wait4 probes unavailable');
-  expect(status).toContain('Calibrating DTrace');
+  expect(status).toMatch(/System tracer and filter have exited\.[\s\S]*Calibrating DTrace/);
+}, 20_000);
+
+it('does not retry DTrace if the filter drains a ready record during cleanup', () => {
+  const { commands, status, signals } = trace('', 'ready-on-stop');
+  expect(signals.trim()).toBe('ready');
+  expect(commands).toHaveLength(2);
+  expect(commands[1]).toContain('/usr/bin/eslogger');
+  expect(status).not.toContain('Calibrating DTrace');
 }, 20_000);
 
 it('traces every Chrome for Testing wait4 without WNOHANG and pairs returns even for selector zero', () => {
