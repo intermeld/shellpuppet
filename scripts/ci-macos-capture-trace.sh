@@ -123,13 +123,15 @@ calibrate() {
 
 start_dtrace() {
   launch_trace dtrace "$1" || return 1
-  for _ in 1 2 3 4 5; do
+  # Check immediately and after each sleep, including the last interval.
+  local poll
+  for poll in 0 1 2 3 4 5; do
+    if (( poll > 0 )); then sleep 1; fi
     if [[ -f "$state/done" ]]; then return 1; fi
     if grep -q '^ready$' "$signals"; then
       calibrate DTrace && [[ ! -f "$state/done" ]]
       return $?
     fi
-    sleep 1
   done
   return 1
 }
@@ -151,13 +153,13 @@ case "$1" in
       exit 0
     fi
     echo 'DTrace wait4 probes unavailable.' | tee -a "$status"
-    # A rejected program exits before BEGIN. Only try the smaller program
-    # once both the first invocation and its filter have closed.
-    if [[ -f "$state/done" ]] && ! grep -q '^ready$' "$signals"; then
-      stop_trace || exit 1
-      if start_dtrace signals-only; then trap - EXIT; exit 0; fi
-    fi
+    # The filter can still be draining after DTrace exits. Check for BEGIN
+    # in the closed log before letting a second invocation overwrite it.
     stop_trace || exit 1
+    if ! grep -q '^ready$' "$signals"; then
+      if start_dtrace signals-only; then trap - EXIT; exit 0; fi
+      stop_trace || exit 1
+    fi
     # eslogger is shipped with macOS, and may work where DTrace cannot.
     signals="$es_signals"
     : > "$signals"
