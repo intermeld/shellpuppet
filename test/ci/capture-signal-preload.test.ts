@@ -41,7 +41,7 @@ it('correlates capture children and both Node signal APIs without recording priv
         expect.stringMatching(/^test\/fixtures\/ci-capture-signal\.mjs:/),
       ]));
       expect(results[i]).toMatchObject({ attempt: attempts[i]!.attempt, sent: true });
-      expect(exits[i]).toMatchObject({ pid: spawns[i]!.pid });
+      expect(exits[i]).toMatchObject({ pid: spawns[i]!.pid, stderrBytes: i === 0 ? Buffer.byteLength('private-fixture') : null });
     }
     expect(attempts[0]).toMatchObject({ api: 'ChildProcess.kill', signal: 'SIGTERM' });
     expect(attempts[1]).toMatchObject({ api: 'process.kill', signal: 'SIGKILL' });

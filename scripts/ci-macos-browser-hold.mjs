@@ -48,12 +48,20 @@ function processSnapshot(result, parent, name) {
   return { state: /^[RSDUITZX]/.test(match[2]) ? match[2][0] : 'unknown', rssKiB: count(match[3]), cpuMs: cpuMilliseconds(match[4]) };
 }
 
-function childCount(result, pid) {
-  if (result.exitCode !== 0) return null;
-  return (result.stdout ?? '').split(/\r?\n/).filter(line => {
-    const match = /^\s*\d+\s+(\d+)\s*$/.exec(line);
-    return match && count(match[1]) === pid;
-  }).length;
+function childSnapshot(result, pid, parent) {
+  const unavailable = { childCount: null, singleChild: null };
+  if (result.exitCode !== 0) return unavailable;
+  const rows = (result.stdout ?? '').trim().split(/\r?\n/).map(line => line.trim().split(/\s+/));
+  const browser = rows.find(row => count(row[0]) === pid && count(row[1]) === parent);
+  if (!browser) return unavailable;
+  const children = rows.filter(row => count(row[1]) === pid);
+  if (children.length !== 1) return { childCount: children.length, singleChild: null };
+  // Darwin ps prints flags in hex. fork clears P_EXEC and exec sets it.
+  // Check the known browser image as a positive control for the flag.
+  const executed = flags => /^[\da-f]{1,8}$/i.test(flags ?? '') ? (Number.parseInt(flags, 16) & 0x4000) !== 0 : null;
+  const [child, , group, state, flags] = children[0];
+  return { childCount: 1, singleChild: { pid: count(child), pgid: count(group),
+    state: /^[RSDUITZX]/.test(state ?? '') ? state[0] : 'unknown', exec: executed(browser[4]) ? executed(flags) : null } };
 }
 
 function threadCount(result, pid) {
@@ -93,11 +101,11 @@ export async function inspectBrowserHold(executable, pid, parent, run = runTool)
   // queries: sampling stacks would suspend the browser and consume its budget.
   const [threads, children, memory, vm] = await Promise.all([
     run('/bin/ps', ['-M', '-c', '-p', String(pid)], 262_144),
-    run('/bin/ps', ['-ax', '-o', 'pid=,ppid='], 262_144),
+    run('/bin/ps', ['-ax', '-o', 'pid=,ppid=,pgid=,state=,flags='], 262_144),
     run('/usr/bin/memory_pressure', ['-Q']),
     run('/usr/bin/vm_stat', []),
   ]);
-  return { executable: browser.name, process: observedProcess, snapshotState: 'matched', childCount: childCount(children, pid),
+  return { executable: browser.name, process: observedProcess, snapshotState: 'matched', ...childSnapshot(children, pid, parent),
     threadCount: threadCount(threads, pid), memoryFreePercent: memoryFreePercent(memory), vm: vmCounters(vm) };
 }
 

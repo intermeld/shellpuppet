@@ -145,7 +145,9 @@ if (log) {
         }
         this.once('exit', (code, signal) => {
           const observedAtMs = Date.now();
-          record('capture exit', { pid, code, signal });
+          // A test wrapper may replace the structured startup error before
+          // it reaches the HTTP response. Read just the pipe counter at exit.
+          record('capture exit', { pid, code, signal, stderrBytes: this.stderr?.bytesRead ?? null });
           if (!browser) return;
           // Start the signing check immediately on a SIGKILL. Other startup
           // failures lack the endpoint file when our exit listener runs,

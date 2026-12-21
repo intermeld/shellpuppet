@@ -26,6 +26,12 @@ function signalRecord(sender, senderName, target, signal, targetName) {
 function dtraceRecord(line) {
   if (line === 'ready') return line;
   const fields = line.split('\t');
+  if (fields.length === 4 && (fields[0] === 'wait4-entry' || fields[0] === 'wait4-return')) {
+    const browser = pid(fields[1]);
+    const child = pid(fields[2]);
+    if (!browser || !child || !/^\d{13}$/.test(fields[3])) return null;
+    return `${fields[0]} pid=${browser} child=${child} atMs=${fields[3]}`;
+  }
   return fields.length === 5 ? signalRecord(...fields) : null;
 }
 
