@@ -84,6 +84,28 @@ it('extracts Endpoint Security identities without emitting executable paths or o
   ]);
 });
 
+it('keeps only recognised sender and target names in both signal sources', () => {
+  const signals = [
+    ['AcmeCustomer42', 'Google Chrome for Testing Helper (AcmeCustomer42)'],
+    ['node-client-123', 'Payroll Sync'],
+    ['Runner.Worker', 'node'],
+    ['Google Chrome for Testing', 'Google Chrome for Testing Helper (Renderer)'],
+    ['launchd', 'Google Chrome fo'],
+  ] as const;
+  const expected = [
+    'sender=123 name=unknown target=456 sig=15 targetName=unknown',
+    'sender=123 name=unknown target=456 sig=15 targetName=unknown',
+    'sender=123 name=Runner.Worker target=456 sig=15 targetName=node',
+    'sender=123 name=Google Chrome for Testing target=456 sig=15 targetName=Google Chrome for Testing Helper (Renderer)',
+    'sender=123 name=launchd target=456 sig=15 targetName=Google Chrome fo',
+  ];
+  const image = (pid: number, name: string) => ({ audit_token: { pid }, executable: { path: '/private/' + name } });
+  expect.soft(filtered('dtrace', signals.map(([sender, target]) => ['123', sender, '456', '15', target].join('\t')))).toEqual(expected);
+  expect(filtered('eslogger', signals.map(([sender, target]) => JSON.stringify({
+    process: image(123, sender), event: { signal: { sig: 15, target: image(456, target) } },
+  })))).toEqual(expected);
+});
+
 it('classifies unified logs and drops free text, paths, arguments and unrecognised records', () => {
   const timestamp = '2026-12-19 08:55:27.123456+0000';
   const entry = (name: string, message: string) => JSON.stringify({

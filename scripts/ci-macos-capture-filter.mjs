@@ -11,8 +11,19 @@ function imageName(path) {
   return typeof path === 'string' ? path.split('/').at(-1) : undefined;
 }
 
+// Match whole names, including the exact shortened forms in Darwin's
+// pr_fname. A prefix match could publish a private suffix.
+const signalNames = new Set([
+  'Google Chrome for Testing', 'Google Chrome for Testing Helper',
+  'Google Chrome for Testing Helper (GPU)', 'Google Chrome for Testing Helper (Renderer)',
+  'Google Chrome for Testing Helper (Plugin)', 'Google Chrome fo', 'chrome_crashpad_handler', 'chrome_crashpad_',
+  'Google Chrome', 'Google Chrome Helper', 'Google Chrome He', 'Chrome Helper',
+  'node', 'spawn-helper', 'Runner.Worker', 'Runner.Listener', 'bash', 'sh', 'kill',
+  'kernel_task', 'launchd', 'runningboardd', 'sudo', 'dtrace', 'eslogger',
+]);
+
 function safeName(name) {
-  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. ()-]{0,63}$/.exec(name)?.[0] === name ? name : 'unknown';
+  return signalNames.has(name) ? name : 'unknown';
 }
 
 function signalRecord(sender, senderName, target, signal, targetName) {
