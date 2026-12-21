@@ -3,30 +3,39 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
-import { setTimeout as delay } from 'node:timers/promises';
 
-// Start the ordinary CLI during the final part of the five-second hold.
-// Its client deadline also pays for a real cold daemon start.
+// Load the client before publishing the five-second hold. Waiting until only
+// two seconds remained let a delayed list command miss the hold entirely.
+const timing = { probeStarted: Date.now(), firstCheck: null, decision: null };
 const home = process.env.SHELLPUPPET_HOME;
 const hold = path.join(home, 'restart-hold.json');
-const expiresAt = JSON.parse(fs.readFileSync(hold, 'utf8')).expiresAt;
+const record = () => fs.writeFileSync(path.join(home, 'peer-timing.json'), JSON.stringify(timing));
+await import('../../../dist/client/http.js');
+timing.stopStarted = Date.now();
+record();
+childProcess.execFileSync(process.execPath, [process.argv[1], 'daemon', 'stop', '--hold', '5'], { timeout: 35_000 });
+timing.stopFinished = Date.now();
+timing.published = fs.statSync(hold).mtimeMs;
+timing.expiresAt = JSON.parse(fs.readFileSync(hold, 'utf8')).expiresAt;
+record();
+
+// Exclude the fixture's own read. Record even a late first check and never
+// let a subsequent spawn hide an early decision.
 const read = fs.readFileSync;
 const spawn = childProcess.spawn;
-let observed = false;
 fs.readFileSync = function(file, ...args) {
   const value = read.call(this, file, ...args);
-  if (!observed && file === hold && Date.now() < expiresAt) {
-    observed = true;
-    fs.writeFileSync(path.join(home, 'peer-saw-hold'), 'yes');
+  if (file === hold && timing.firstCheck === null) {
+    timing.firstCheck = Date.now();
+    record();
   }
   return value;
 };
 childProcess.spawn = function(command, args, ...options) {
-  if (command === process.execPath && args.some(arg => /[\\/]daemon[\\/]index\.js$/.test(arg))) {
-    fs.writeFileSync(path.join(home, 'peer-start-decision'), String(Date.now()));
+  if (timing.decision === null && command === process.execPath && args.some(arg => /[\\/]daemon[\\/]index\.js$/.test(arg))) {
+    timing.decision = Date.now();
+    record();
   }
   return spawn.call(this, command, args, ...options);
 };
 syncBuiltinESMExports();
-await import('../../../dist/client/http.js');
-await delay(Math.max(0, expiresAt - Date.now() - 2000));
