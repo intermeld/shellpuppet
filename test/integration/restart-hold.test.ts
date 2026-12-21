@@ -630,30 +630,33 @@ describe('planned daemon restart hold', () => {
 
   it('prevents auto-start during a hold, then starts when it expires', async () => {
     const value = home();
-    const stop = await cli(value, 'daemon', 'stop', '--hold', '5');
-    expect(stop.code).toBe(0);
-    const record = restartHoldPath(value);
-    const hold = JSON.parse(fs.readFileSync(record, 'utf8')) as { expiresAt: number };
-    const published = fs.statSync(record).mtimeMs;
-    const began = Date.now();
     const probe = path.join(repoRoot, 'test/integration/fixtures/list-during-hold.mjs');
+    const timing = path.join(value, 'peer-timing.json');
+    const began = Date.now();
     try {
       const { stdout } = await execFileAsync(process.execPath, ['--import', pathToFileURL(probe).href, cliEntry, 'list'],
         { env: { ...process.env, SHELLPUPPET_HOME: value }, timeout: 45_000 });
       expect(stdout).toContain('no sessions');
+      const { published, expiresAt, firstCheck, decision } = JSON.parse(fs.readFileSync(timing, 'utf8')) as {
+        published: number; expiresAt: number; firstCheck: number | null; decision: number | null;
+      };
+      expect(firstCheck, 'list did not read the hold').not.toBeNull();
+      expect(firstCheck, 'list must first read the hold before expiry').toBeLessThan(expiresAt);
+      expect(decision, 'list did not spawn the daemon').not.toBeNull();
+      expect(decision).toBeGreaterThanOrEqual(expiresAt);
+      expect(decision).toBeGreaterThanOrEqual(published + 4_000);
+      expect(Date.now() - began).toBeLessThan(45_000);
+      expect(fs.existsSync(restartHoldPath(value))).toBe(false);
+    } catch (error) {
+      console.error('Restart hold timing (ms)', { began, probe: readLog(timing) });
+      throw error;
     } finally {
       const state = readDaemonState(value);
       if (state) started.set(value, state.pid);
     }
-    expect(fs.readFileSync(path.join(value, 'peer-saw-hold'), 'utf8')).toBe('yes');
-    const decision = Number(fs.readFileSync(path.join(value, 'peer-start-decision'), 'utf8'));
-    expect(decision).toBeGreaterThanOrEqual(hold.expiresAt);
-    expect(decision - published).toBeGreaterThanOrEqual(4_000);
-    expect(Date.now() - began).toBeLessThan(45_000);
     const connection = await ensureDaemon({ home: value, daemonEntry: distDaemonEntry });
     started.set(value, connection.pid);
     expect(connection.pid).toBeGreaterThan(0);
-    expect(fs.existsSync(restartHoldPath(value))).toBe(false);
   }, 80_000);
 
   it('explicit start ends the hold and a waiting peer connects', async () => {
