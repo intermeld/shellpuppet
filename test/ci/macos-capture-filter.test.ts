@@ -35,6 +35,22 @@ it('outputs only allowlisted DTrace signal fields', () => {
   ]);
 });
 
+it('keeps only the wait phase, browser and child PIDs and timestamp from wait4 events', () => {
+  expect(filtered('dtrace', [
+    'wait4-entry\t123\t456\t1797855908010',
+    'wait4-return\t123\t456\t1797855908012',
+    'wait4-entry\t123\t0\t1797855908013',
+    'wait4-entry\t0\t456\t1797855908013',
+    'wait4-entry\t123\t-1\t1797855908013',
+    'wait4-entry\t123\t456\tprivate',
+    'wait4-private\t123\t456\t1797855908013',
+    'wait4-return\t123\t456\t1797855908013\tprivate',
+  ])).toEqual([
+    'wait4-entry pid=123 child=456 atMs=1797855908010',
+    'wait4-return pid=123 child=456 atMs=1797855908012',
+  ]);
+});
+
 it('extracts Endpoint Security identities without emitting executable paths or other fields', () => {
   const event = {
     time: 'private-time',

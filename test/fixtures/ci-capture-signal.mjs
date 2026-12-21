@@ -9,9 +9,11 @@ if (throwingStack) Error.prepareStackTrace = () => { throw new Error('stack fail
 const outcomes = [];
 for (const api of ['child', 'process']) {
   const detached = api === 'process' && process.platform !== 'win32';
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--',
-    '--headless=new', '--remote-debugging-port=0', '--user-data-dir=private-fixture'], { stdio: 'ignore', detached });
+  const stdio = api === 'child' ? ['ignore', 'ignore', 'pipe'] : 'ignore';
+  const child = spawn(process.execPath, ['-e', 'process.stderr.write("private-fixture"); setInterval(() => {}, 1000)', '--',
+    '--headless=new', '--remote-debugging-port=0', '--user-data-dir=private-fixture'], { stdio, detached });
   const exited = once(child, 'exit');
+  if (child.stderr) await once(child.stderr, 'data');
   process.kill(child.pid, 0);
   const result = api === 'child' ? child.kill('SIGTERM') : process.kill(detached ? -child.pid : child.pid, 'SIGKILL');
   if (!result) throw new Error('Could not signal the fixture child.');
