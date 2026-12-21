@@ -62,6 +62,28 @@ it('distinguishes a fork still running the browser image from a child that calle
   expect(result.status, result.stderr).toBe(0);
 });
 
+it('keeps native Darwin process states and records unavailable or missing states as null', () => {
+  const program = `
+    const { inspectBrowserHold } = await import(process.argv[1]);
+    const executable = '/private/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+    const states = [];
+    for (const state of ['Hs', '?', '', 'S+', 'R', 'U', 'I', 'T', 'Z']) {
+      const result = await inspectBrowserHold(executable, 15358, 15282, async (command, args) => {
+        if (args.includes('-ww')) return { exitCode: 0, stdout: ' 15282 ' + state + '    31184   0:00.06 ' + executable + '\\n' };
+        if (args.includes('-ax')) return { exitCode: 0, stdout:
+          ' 15358 15282   989 S    4004\\n 15367 15358   989 ' + state + '    00000004\\n' };
+        return { exitCode: null };
+      });
+      states.push({ browser: result.process?.state, child: result.singleChild?.state, exec: result.singleChild?.exec });
+    }
+    console.log(JSON.stringify(states));
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program, helper], { encoding: 'utf8', timeout: 5_000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(['H', null, null, 'S', 'R', 'U', 'I', 'T', 'Z'].map(state =>
+    ({ browser: state, child: state, exec: false })));
+});
+
 it('does not inspect a stale PID and distinguishes unavailable thread and memory data', () => {
   const program = `
     import assert from 'node:assert/strict';

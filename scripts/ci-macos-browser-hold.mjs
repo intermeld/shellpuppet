@@ -41,11 +41,16 @@ function cpuMilliseconds(value) {
   return Math.round(parts.reduce((seconds, part) => seconds * 60 + part, 0) * 1000);
 }
 
+// Darwin ps appends modifiers such as s and + to the primary state.
+function processState(value) {
+  return /^[RUSITHZ]/.test(value ?? '') ? value[0] : null;
+}
+
 function processSnapshot(result, parent, name) {
   if (result.exitCode !== 0) return null;
-  const match = /^\s*(\d+)\s+(\S+)\s+(\d+)\s+(\S+)\s+([^\r\n]+)\s*$/.exec(result.stdout ?? '');
+  const match = /^\s*(\d+)\s+(?:(\S+)\s+)?(\d+)\s+(\S+)\s+([^\r\n]+)\s*$/.exec(result.stdout ?? '');
   if (!match || count(match[1]) !== parent || posix.basename(match[5].trim()) !== name) return null;
-  return { state: /^[RSDUITZX]/.test(match[2]) ? match[2][0] : 'unknown', rssKiB: count(match[3]), cpuMs: cpuMilliseconds(match[4]) };
+  return { state: processState(match[2]), rssKiB: count(match[3]), cpuMs: cpuMilliseconds(match[4]) };
 }
 
 function childSnapshot(result, pid, parent) {
@@ -58,10 +63,15 @@ function childSnapshot(result, pid, parent) {
   if (children.length !== 1) return { childCount: children.length, singleChild: null };
   // Darwin ps prints flags in hex. fork clears P_EXEC and exec sets it.
   // Check the known browser image as a positive control for the flag.
-  const executed = flags => /^[\da-f]{1,8}$/i.test(flags ?? '') ? (Number.parseInt(flags, 16) & 0x4000) !== 0 : null;
-  const [child, , group, state, flags] = children[0];
+  const executed = row => {
+    // A blank state leaves just the flags after the group. No native
+    // state starts with a hexadecimal digit.
+    const flags = row[4] ?? row[3];
+    return /^[\da-f]{1,8}$/i.test(flags ?? '') ? (Number.parseInt(flags, 16) & 0x4000) !== 0 : null;
+  };
+  const [child, , group, state] = children[0];
   return { childCount: 1, singleChild: { pid: count(child), pgid: count(group),
-    state: /^[RSDUITZX]/.test(state ?? '') ? state[0] : 'unknown', exec: executed(browser[4]) ? executed(flags) : null } };
+    state: processState(state), exec: executed(browser) ? executed(children[0]) : null } };
 }
 
 function threadCount(result, pid) {
