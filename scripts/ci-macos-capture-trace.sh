@@ -97,7 +97,7 @@ stop_trace() {
 
 launch_trace() {
   mkdir "$state" || return 1
-  node scripts/ci-macos-capture-monitor.mjs "$state" "$1" "$signals" > /dev/null 2>&1 < /dev/null &
+  node scripts/ci-macos-capture-monitor.mjs "$state" "$1" "$signals" "${2:-}" > /dev/null 2>&1 < /dev/null &
   remember_tracer "$1"
 }
 
@@ -121,6 +121,19 @@ calibrate() {
   return 1
 }
 
+start_dtrace() {
+  launch_trace dtrace "$1" || return 1
+  for _ in 1 2 3 4 5; do
+    if [[ -f "$state/done" ]]; then return 1; fi
+    if grep -q '^ready$' "$signals"; then
+      calibrate DTrace && [[ ! -f "$state/done" ]]
+      return $?
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 main() {
 case "$1" in
   start)
@@ -132,12 +145,17 @@ case "$1" in
     signals="$dtrace_signals"
     : > "$signals"
     : > "$node_signals"
-    if launch_trace dtrace; then
-      for _ in 1 2 3 4 5; do
-        grep -q '^ready$' "$signals" && break
-        sleep 1
-      done
-      if calibrate DTrace; then trap - EXIT; exit 0; fi
+    if start_dtrace with-waits; then
+      echo 'DTrace wait4 probes enabled.' | tee -a "$status"
+      trap - EXIT
+      exit 0
+    fi
+    echo 'DTrace wait4 probes unavailable.' | tee -a "$status"
+    # A rejected program exits before BEGIN. Only try the smaller program
+    # once both the first invocation and its filter have closed.
+    if [[ -f "$state/done" ]] && ! grep -q '^ready$' "$signals"; then
+      stop_trace || exit 1
+      if start_dtrace signals-only; then trap - EXIT; exit 0; fi
     fi
     stop_trace || exit 1
     # eslogger is shipped with macOS, and may work where DTrace cannot.

@@ -71,21 +71,24 @@ export async function superviseTracer({ state, name, signals, command, args, lim
   }
 }
 
-function tracerArguments(name) {
-  // Trace blocking waits for a specific child. A fork that never completes
-  // startup can leave Chrome asleep until teardown. Keep the signal probe
-  // usable with -Z even on hosts without the wait4 probes.
-  if (name === 'dtrace') return ['-n', '/usr/sbin/dtrace', '-q', '-Z', '-n', `
-    dtrace:::BEGIN { started = timestamp; printf("ready\\n"); }
-    profile:::tick-1sec /timestamp - started >= ${lifetimeMs * 1_000_000}/ { exit(0); }
-    syscall::wait4*:entry /execname == "Google Chrome for Testing" && (int)arg0 > 0 && arg2 == 0/ {
+const waitProbes = `
+    syscall::wait4:entry, syscall::wait4_nocancel:entry
+    /execname == "Google Chrome for Testing" && (int)arg0 > 0 && arg2 == 0/ {
       self->child = (int)arg0;
       printf("wait4-entry\\t%d\\t%d\\t%d\\n", pid, self->child, walltimestamp / 1000000);
     }
-    syscall::wait4*:return /self->child/ {
+    syscall::wait4:return, syscall::wait4_nocancel:return /self->child/ {
       printf("wait4-return\\t%d\\t%d\\t%d\\n", pid, self->child, walltimestamp / 1000000);
       self->child = 0;
-    }
+    }`;
+
+function tracerArguments(name, mode) {
+  // Both programs require the signal probe and their own expiry timer,
+  // which must still fire if the supervisor exits.
+  if (name === 'dtrace') return ['-n', '/usr/sbin/dtrace', '-q', '-n', `
+    dtrace:::BEGIN { started = timestamp; printf("ready\\n"); }
+    profile:::tick-1sec /timestamp - started >= ${lifetimeMs * 1_000_000}/ { exit(0); }
+    ${mode === 'signals-only' ? '' : waitProbes}
     proc:::signal-send /args[2] == 9 || args[2] == 15/ {
       printf("%d\\t%s\\t%d\\t%d\\t%s\\n", pid, execname, args[1]->pr_pid, args[2],
         stringof(args[1]->pr_fname));
@@ -98,8 +101,8 @@ function tracerArguments(name) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , state, name, signals] = process.argv;
+  const [, , state, name, signals, mode] = process.argv;
   try {
-    await superviseTracer({ state, name, signals, command: '/usr/bin/sudo', args: tracerArguments(name) });
+    await superviseTracer({ state, name, signals, command: '/usr/bin/sudo', args: tracerArguments(name, mode) });
   } catch { process.exitCode = 1; }
 }
