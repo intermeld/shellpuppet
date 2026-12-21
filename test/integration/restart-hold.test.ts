@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -12,7 +12,7 @@ import { ensureDaemon, waitForPendingDaemon, withDaemonStartLock } from '../../s
 import { daemonLogPath, daemonStatePath, readDaemonState, removeDaemonStateIf } from '../../src/daemon/paths.js';
 import { readRestartHold, restartHoldPath, writeRestartHold } from '../../src/daemon/restartHold.js';
 import type { Logger } from '../../src/core/types.js';
-import { api, distDaemonEntry, eventually, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
+import { api, distDaemonEntry, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cliEntry = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -77,17 +77,22 @@ function spawnDiagnostics(): unknown[] {
   return spawnReports.map((report) => ({ ...report, stderr: readLog(report.stderrPath) }));
 }
 
-async function cli(home: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function cli(home: string, ...args: string[]) {
+  return runNode(home, [cliEntry, ...args]);
+}
+
+async function runNode(home: string, args: string[]) {
+  const began = Date.now();
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cliEntry, ...args], {
+    const { stdout, stderr } = await execFileAsync(process.execPath, args, {
       env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 35_000,
     });
     const pid = readDaemonState(home)?.pid;
     if (pid !== undefined) started.set(home, pid);
-    return { code: 0, stdout, stderr };
+    return { code: 0, stdout, stderr, elapsedMs: Date.now() - began };
   } catch (error) {
-    const failure = error as { code?: number; stdout?: string; stderr?: string };
-    return { code: failure.code ?? -1, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '' };
+    const { code, killed, signal, stdout = '', stderr = '' } = error as ExecFileException;
+    return { code, killed, signal, stdout, stderr, elapsedMs: Date.now() - began };
   }
 }
 
@@ -285,7 +290,7 @@ describe('planned daemon restart hold', () => {
     const marker = path.join(value, 'peer-started');
     const events: unknown[] = [];
     const record = (message: string, meta?: Record<string, unknown>): void => {
-      events.push({ at: Date.now(), message, meta });
+      events.push({ at: Date.now(), message, ...meta });
     };
     const logger: Logger = { debug: record, info: record, warn: record, error: record };
     let signalStopping: () => void = () => undefined;
@@ -326,23 +331,25 @@ describe('planned daemon restart hold', () => {
       viewer: { launchMode: 'no-window' }, daemon: { startWith: [process.execPath] },
     }));
     const closed = new Promise<void>((resolve) => server.once('close', () => { record('stand-in closed'); resolve(); }));
-    const restart = cli(value, 'daemon', 'restart', '--direct');
+    // Keep the real restart coordinator. A full Windows daemon can still be
+    // starting normally when the CLI helper ends its child after 35 seconds.
+    const preload = new URL('./fixtures/restart-with-stand-in.mjs', import.meta.url).href;
+    const spawns = path.join(value, 'restart-spawns');
+    const restart = runNode(value, ['--import', preload, cliEntry, 'daemon', 'restart', '--direct']);
     const reachedStop = await Promise.race([stopping.then(() => true), restart.then(() => false)]);
     if (!reachedStop) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      expect(reachedStop).toBe(true);
+      expect(reachedStop, JSON.stringify(await restart)).toBe(true);
       return;
     }
-    expect(readRestartHold(value, { debug: () => undefined, info: () => undefined,
-      warn: () => undefined, error: () => undefined })?.replacing?.startMode).toBe('direct');
-    const replaced = readRestartHold(value, { debug: () => undefined, info: () => undefined,
-      warn: () => undefined, error: () => undefined })?.replacing;
-    expect(replaced?.instanceId).toBe(oldHasId ? 'old-instance' : undefined);
-    expect(replaced?.pid).toBe(process.pid);
-    expect(replaced?.port).toBe(address.port);
     const previous = process.env['SP_TEST_SPAWN_MARKER'];
     process.env['SP_TEST_SPAWN_MARKER'] = marker;
     try {
+      const replaced = readRestartHold(value, logger)?.replacing;
+      expect(replaced?.startMode).toBe('direct');
+      expect(replaced?.instanceId).toBe(oldHasId ? 'old-instance' : undefined);
+      expect(replaced?.pid).toBe(process.pid);
+      expect(replaced?.port).toBe(address.port);
       const occupied = await startEndpointOccupied(value);
       const checkedOldHealth = new Promise<void>(resolve => {
         const check = (request: http.IncomingMessage) => {
@@ -357,19 +364,21 @@ describe('planned daemon restart hold', () => {
       finishStop();
       await closed;
       const peer = await peerPromise;
+      record('peer connected', { pid: peer.pid, port: peer.port });
       started.set(value, peer.pid);
       const result = await restart;
       expect(result.code).toBe(0);
       expect(occupied).toBe(true);
-      expect(peer.pid).toBe(readDaemonState(value)?.pid);
+      expect(result.stdout).toContain(`restarted on port ${String(peer.port)},`);
+      expect(readDaemonState(value)).toMatchObject({ pid: peer.pid, port: peer.port, instanceId: peer.instanceId });
+      expect(readLog(spawns)).toBe(String(peer.pid) + '\n');
+      expect(spawnReports).toHaveLength(0);
       expect(fs.existsSync(marker)).toBe(false);
-      const startedLines = () => fs.readFileSync(daemonLogPath(value), 'utf8').split('\n')
-        .filter(line => line.includes('"message":"daemon started"'));
-      await eventually(() => startedLines().length === 1, 12_000);
-      expect(startedLines()).toHaveLength(1);
+      expect(fs.existsSync(restartHoldPath(value))).toBe(false);
     } catch (error) {
+      finishStop();
       console.error('Restart failure diagnostics', { error: String(error), restart: await restart,
-        spawns: spawnDiagnostics(), events, daemonLog: readLog(daemonLogPath(value)) });
+        restartSpawns: readLog(spawns), peerSpawns: spawnDiagnostics(), events, daemonLog: readLog(daemonLogPath(value)) });
       throw error;
     } finally {
       finishStop();
@@ -686,19 +695,37 @@ describe('planned daemon restart hold', () => {
     }
   }, 45_000);
 
-  it('ignores malformed and over-long records with one warning', async () => {
+  it('ignores malformed and over-long records with one warning', async ({ signal }) => {
     const value = home();
+    const daemonEntry = path.join(repoRoot, 'test', 'integration', 'fixtures', 'hold-daemon.mjs');
+    const began = Date.now();
+    const events: string[] = [];
+    const record = (stage: string) => { events.push(`${String(Date.now() - began)} ms ${stage}`); };
     const warnings: string[] = [];
-    const logger: Logger = { debug: () => undefined, info: () => undefined, warn: (message) => { warnings.push(message); }, error: () => undefined };
-    for (const raw of ['{', JSON.stringify({ expiresAt: Date.now() + 700_000, pid: process.pid })]) {
+    const logger: Logger = { debug: () => undefined, info: record, warn: (message) => { warnings.push(message); }, error: record };
+    // A Vitest timeout can run teardown while ensureDaemon is still pending.
+    signal.addEventListener('abort', () => console.error('Invalid hold diagnostics', {
+      events, warnings, spawns: spawnDiagnostics(), publishedPid: readDaemonState(value)?.pid,
+    }), { once: true });
+    // Exercise two cold starts in the same home, keeping the warning history.
+    for (const kind of ['malformed', 'over-long']) {
+      const raw = kind === 'malformed' ? '{' : JSON.stringify({ expiresAt: Date.now() + 700_000, pid: process.pid });
       fs.writeFileSync(restartHoldPath(value), raw);
-      const connection = await ensureDaemon({ home: value, logger, daemonEntry: distDaemonEntry });
+      record(kind + ' start');
+      const connection = await ensureDaemon({ home: value, logger, daemonEntry });
       started.set(value, connection.pid);
-      expect(warnings.filter((warning) => warning.includes('restart hold record'))).toHaveLength(raw === '{' ? 1 : 2);
+      record(kind + ' healthy');
+      const count = kind === 'malformed' ? 1 : 2;
+      expect(spawnReports).toHaveLength(count);
+      expect(connection.pid).toBe(spawnReports.at(-1)?.pid);
+      expect(warnings.filter((warning) => warning.includes('restart hold record'))).toHaveLength(count);
       expect(readRestartHold(value, logger)).toBeNull();
-      expect(warnings.filter((warning) => warning.includes('restart hold record'))).toHaveLength(raw === '{' ? 1 : 2);
-      await api(connection.port, connection.token, '/daemon/shutdown', { body: { force: true } });
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(warnings.filter((warning) => warning.includes('restart hold record'))).toHaveLength(count);
+      record(kind + ' shutdown');
+      const stopped = await api(connection.port, connection.token, '/daemon/shutdown', { body: { force: true } });
+      expect(stopped.status).toBe(200);
+      expect(readDaemonState(value)).toBeNull();
+      record(kind + ' stopped');
     }
   }, 45_000);
 
