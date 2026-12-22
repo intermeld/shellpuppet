@@ -14,9 +14,12 @@ const headerWidths = `(() => {
   const left = header.getBoundingClientRect().left + header.clientLeft + parseFloat(style.paddingLeft);
   const contentWidth = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const headerOverflow = header.scrollWidth - header.clientWidth;
+  // Compare painted edges. Adding a fractional left and width can put the
+  // reported right edge a few millionths of a CSS pixel past the same edge.
+  const pixel = edge => Math.round(edge * devicePixelRatio);
   const offenders = [...header.querySelectorAll('*')].filter(el => {
     const box = el.getBoundingClientRect();
-    return box.width > 0 && (box.left < left || box.right > left + contentWidth ||
+    return box.width > 0 && (pixel(box.left) < pixel(left) || pixel(box.right) > pixel(left + contentWidth) ||
       (headerOverflow > 0 && el.scrollWidth > el.clientWidth));
   }).map(el => {
     const rectWidth = el.getBoundingClientRect().width;
