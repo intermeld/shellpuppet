@@ -84,7 +84,7 @@ export class PersonInputQueued extends Error {
 }
 
 class AutomaticInputHeld extends Error {
-  constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'prompt-showing' | 'line-not-seen',
+  constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'prompt-showing' | 'line-not-seen' | 'draft',
     readonly acceptedChars = 0) { super(reason); }
 }
 
@@ -1078,6 +1078,8 @@ export class Session implements WaitTarget {
    * is one string overwritten by the next write.
    */
   private lastInputData: string | null = null;
+  /** Only an uninterrupted sequence of text writes can extend the same draft. */
+  private unsentText?: { text: string; revision: number };
   /** Which prompt the last input answered, and whether it has since gone. */
   private readonly stalePrompts = new StalePromptGuard();
   private exitedFlag = false;
@@ -1773,6 +1775,8 @@ export class Session implements WaitTarget {
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome),
             automaticSubmit: submitMode === 'auto' && result.submitApplied, explicitSubmit: submitMode === 'on' ||
             (submitMode === 'auto' && result.submitApplied && /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
+            typedText: options.kind === undefined && !options.humanInput && !options.terminalReport &&
+              (submitMode === undefined ? /[^\r\n]/u.test(data) : data.length > 0 || (submitMode === 'auto' && result.submitApplied)),
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
               ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
             humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
@@ -1788,7 +1792,7 @@ export class Session implements WaitTarget {
         } else result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
       }
       result.inputBytes = acceptedChars;
-      if (submit?.perCharacterMs !== undefined && !options.terminalReport &&
+      if (acceptedChars && submit?.perCharacterMs !== undefined && !options.terminalReport &&
         (options.kind === undefined || options.humanInput) && pasteText.length > 0 && !pasteText.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(pasteText));
       }
@@ -3301,6 +3305,20 @@ export class Session implements WaitTarget {
     return this.answerablePrompt(screen, Date.now(), undefined, false) !== null && !this.planPanelOpen();
   }
 
+  /** The first row of an uncontested mail paste can still be painting.
+   * Its exact prefix is not evidence of another draft and never authorises Enter. */
+  private pendingMailPrefix(view: ReturnType<Session['nudgeView']>): boolean {
+    const mail = this.unconfirmedNudge;
+    if (!mail || mail.lastKey || mail.editRevision !== this.promptInputRevision ||
+      mail.ptyWriteRevision !== this.ptyWriteRevision || !this.canInspectDraft(mail.typedAtOutput)) return false;
+    const reader = this.agentModule?.nudge;
+    const span = reader?.inputProof?.(view).span;
+    if (!span || span.marker.row + 1 !== span.frame.bottom) return false;
+    const text = view.rows[span.marker.row]!.slice(span.marker.column);
+    return !!text && text.length < mail.line.length && mail.line.startsWith(text) &&
+      reader.readiness({ ...view, expectedDraft: text, requireDraftEnd: true }) === 'ready';
+  }
+
   private typedSubmitDelay(body: string): number {
     const submit = this.agentModule?.input?.submit;
     return Math.max(submit?.delayMs ?? 0, Math.ceil(Array.from(body).length * (submit?.perCharacterMs ?? 0)));
@@ -3315,7 +3333,9 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
+    { onTypedSubmit, typedText, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail,
+      onInputAccepted, onBodyWriteAttempt }: {
+      typedText?: boolean;
       literalBody?: string;
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
@@ -3337,7 +3357,7 @@ export class Session implements WaitTarget {
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     let typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
     const holdInput = (reason: AutomaticInputHeld['reason'], message: string = reason) => {
-      onNudgeAbort?.(reason);
+      if (reason !== 'draft') onNudgeAbort?.(reason);
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: reason, message });
     };
     const hasLineBreak = /[\r\n]/u.test(data);
@@ -3406,6 +3426,23 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!ready(this.renderer.snapshot().screen, 'before')) return null;
     }
+    let prefix = '';
+    if (typedText && module?.nudge && !this.renderer.hasPendingWrites) {
+      const view = this.nudgeView();
+      // A draft verdict alone can describe an incomplete frame or a quoted prompt.
+      const editor = module.input?.composerVisible?.(view) ?? !!module.nudge.inputProof?.(view).span;
+      if (editor && module.nudge.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
+        !(this.agent === 'claude' && dimSuggestion(view))) {
+        const own = this.unsentText;
+        if (own?.revision === this.promptInputRevision &&
+          module.nudge.readiness({ ...view, expectedDraft: own.text, requireDraftEnd: true }) === 'ready') {
+          prefix = own.text;
+        } else if (hasLineBreak || !this.pendingMailPrefix(view)) {
+          holdInput('draft', 'The input box already contains another draft. No text was written.');
+          return this.getScreen(false);
+        }
+      }
+    }
     // Recorded BEFORE the bytes go in, when the screen still shows what this
     // input is answering: the waiter's stale-prompt guard needs that prompt,
     // and its echo guard needs the input itself.
@@ -3438,6 +3475,7 @@ export class Session implements WaitTarget {
       const submit = this.agentModule?.input?.submit;
       let key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
+      const expected = prefix + body;
       const delayMs = nudge ? Math.max(NUDGE_SUBMIT_DELAY_MS, submit?.delayMs ?? 0)
         : this.typedSubmitDelay(body);
       const queuedInputVersion = this.inputQueueVersion;
@@ -3462,8 +3500,8 @@ export class Session implements WaitTarget {
       const outputBeforeBody = this.outputVersion;
       const bodyInputVersion = this.inputVersion;
       const readBox = readableComposer ? matchBox : undefined;
-      const boxBefore = readBox?.(this.nudgeView(), body, null);
-      const claudeBefore = this.agent === 'claude' && readableComposer && body && this.typedDraftVisible(body, null);
+      const boxBefore = readBox?.(this.nudgeView(), expected, null);
+      const claudeBefore = this.agent === 'claude' && readableComposer && expected && this.typedDraftVisible(expected, null);
       let acceptedChars = 0;
       let bodyComplete = false;
       try {
@@ -3546,7 +3584,7 @@ export class Session implements WaitTarget {
         }
         let typedDraftSeen = false;
         if (readableComposer) {
-          typedDraftSeen = await this.waitForTypedDraft(body, placeholdersBefore, bodyWrittenAt,
+          typedDraftSeen = await this.waitForTypedDraft(expected, placeholdersBefore, bodyWrittenAt,
             delayMs, bodyInputVersion, queuedInputVersion, !nudge);
         } else {
           await this.pauseSubmit(delayMs);
@@ -3605,13 +3643,13 @@ export class Session implements WaitTarget {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
           return screen;
         }
-        const proof = typedDraftSeen && this.typedDraftVisible(body, placeholdersBefore, !nudge);
+        const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge);
         if (automaticSubmit && this.questionOpen(beforeSubmitScreen)) {
           holdInput('prompt-showing');
           return screen;
         }
         if (readableComposer && !proof) {
-          const panelHold = this.panelHoldReason(body, true);
+          const panelHold = this.panelHoldReason(expected, true);
           if (panelHold) holdInput(panelHold);
           else onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
@@ -3621,7 +3659,7 @@ export class Session implements WaitTarget {
           throw new Error(`Session ${this.id} exited while input was being written.`);
         }
         this.submitGuard?.signal.throwIfAborted();
-        const submitPanelHold = this.panelHoldReason(body, true);
+        const submitPanelHold = this.panelHoldReason(expected, true);
         if (submitPanelHold) {
           holdInput(submitPanelHold);
           return screen;
@@ -3632,7 +3670,7 @@ export class Session implements WaitTarget {
         if (!nudge) {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
-            ? await this.checkTypedSubmission(body, key, queuedWriteVersion,
+            ? await this.checkTypedSubmission(expected, key, queuedWriteVersion,
               proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted)
             : { submitRetried: false,
               message: "Submit key sent; the agent's composer was not on screen when the text was typed." });
@@ -3675,6 +3713,9 @@ export class Session implements WaitTarget {
       if (!(error instanceof AutomaticInputHeld)) throw error;
       holdInput(error.reason);
       return screen;
+    }
+    if (typedText && module?.nudge && !data.endsWith('\r')) {
+      this.unsentText = { text: prefix + data, revision: this.promptInputRevision };
     }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;

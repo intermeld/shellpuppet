@@ -24,6 +24,7 @@ vi.mock('node:child_process', async importOriginal => {
 
 const clear = '\x1b[2J\x1b[H';
 const editor = (text: string) => clear + '› ' + text + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u';
+const idleEditor = editor('\x1b[2mAsk Codex to do anything\x1b[0m') + '\x1b[1;3H';
 const sessions: Session[] = [];
 
 it.runIf(process.platform === 'win32')('shares the Windows image reader while keeping timed-out and cancelled requests separate', async () => {
@@ -242,8 +243,8 @@ it('protects a Claude editor with a grey titled rule', async () => {
     rule('─'.repeat(79)), '  Opus 5.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') + '\x1b[2;17H');
   expect(f.session.nudgeReadyWithLine('existing draft')).toBe(true);
   const result = await f.session.writeWithResult('new text', { submitMode: 'on' });
-  expect(f.writes).toEqual(['new text']);
-  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+  expect(f.writes).toEqual([]);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'draft' });
 }, 10_000);
 
 it('drains the next PTY event received as the shell echo finishes rendering', async () => {
@@ -952,7 +953,7 @@ it('withholds a shell Enter if an unrecognised screen replaces the prompt', asyn
 
 it('keeps a queued terminal report ahead of a viewer frame after the daemon Enter', async () => {
   const f = terminal('codex', 24, 'codex');
-  await f.paint(editor('Ask Codex to do anything'));
+  await f.paint(idleEditor);
   let sent!: () => void;
   const entered = new Promise<void>(resolve => { sent = resolve; });
   vi.spyOn(f.pty, 'write').mockImplementation(data => {
@@ -971,13 +972,13 @@ it('keeps a queued terminal report ahead of a viewer frame after the daemon Ente
 
 it.each([32, 2050])('immediately delivers a %i-character bracketed paste and following viewer keys', async size => {
   const f = terminal('codex', 24, 'codex');
-  await f.paint('\x1b[?2004h' + editor('Ask Codex to do anything'));
+  await f.paint('\x1b[?2004h' + idleEditor);
   let sent!: () => void;
   const entered = new Promise<void>(resolve => { sent = resolve; });
   vi.spyOn(f.pty, 'write').mockImplementation(data => {
     f.writes.push(data);
     if (f.writes.length === 1) f.output(editor(data));
-    if (f.writes.length === 2 && data === '\r') { f.output(editor('Ask Codex to do anything')); sent(); }
+    if (f.writes.length === 2 && data === '\r') { f.output(idleEditor); sent(); }
   });
   const submitting = f.session.writeWithResult('fresh line', { submitMode: 'on' });
   await entered;

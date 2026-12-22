@@ -98,6 +98,12 @@ input. The result reports `withheld` with reason `prompt-showing`. Use
 `terminal_key` to answer deliberately. A Claude Code plan keeps its separate
 editor and panel checks.
 
+If the agent's reader identifies another draft in the input box,
+`terminal_type` reports `withheld` with reason `draft` and writes zero bytes.
+You can add to your own unsent text while the reader still recognises the
+complete line and nobody else has typed. A suggestion or an unreadable
+screen alone does not establish a draft.
+
 For Codex, use `terminal_type` with `submit: true` to submit a draft with the
 composer checks. ShellPuppet sends Enter at most once per paste. A separate
 `terminal_key` with `key: "enter"` sends Enter
