@@ -1095,7 +1095,9 @@ window.ShellPuppetPane = (() => {
               onGridTaken();
             }
             if (dashboardProof !== null && (!firstGeometry || control.owned === true)) {
-              if (controlMode === 'yours' && pendingTakeGrid) {
+              // An Enlarge reply can arrive while Restore is waiting for a different grid.
+              if (controlMode === 'yours' && pendingTakeGrid &&
+                  control.cols === pendingTakeSize.cols && control.rows === pendingTakeSize.rows) {
                 followedGrid = null;
                 explicitHold = false;
                 pendingTakeGrid = false;

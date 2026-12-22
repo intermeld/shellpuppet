@@ -718,6 +718,7 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
            window.__fitFrames.push(frame);
            if (window.__delayRestoredTake && frame.take) {
              setTimeout(() => { window.__resizes.push(frame); send.call(this, data); }, 4500);
+             if (this === window.__enlarged.socket && !frame.automatic) queueMicrotask(window.__deliverEnlarge);
              return;
            }
            window.__resizes.push(frame);
@@ -767,12 +768,26 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
         };
       })()`);
       await send('Page.bringToFront');
+      // Let the diagnostics see the real Enlarge reply, but deliver it to the
+      // pane only once Restore has asked for its smaller grid on the same socket.
       await evaluate(`(() => { window.__fitPhase = 'enlarge'; window.__recordFitStep('before Enlarge');
+        const stream = window.__enlarged = window.__dashboardDiagnostics.streams.findLast(entry =>
+          entry.socket.readyState === 1 && entry.url.endsWith('/sessions/${ids[1]}/stream'));
+        const socket = stream.socket, receive = socket.onmessage, messages = [];
+        socket.onmessage = event => messages.push(event);
+        window.__deliverEnlarge = () => {
+          socket.onmessage = receive;
+          for (const event of messages) receive.call(socket, event);
+        };
         document.querySelector('.pane[data-session="${ids[1]}"] button[aria-label="Enlarge"]').click();
         window.__recordFitStep('after Enlarge'); })()`);
-      await waitFor('Enlarge', () => evaluate(`({ count: document.querySelectorAll('.pane').length,
-        restore: !!document.querySelector('.pane button[aria-label="Restore"]') })`),
-      value => (value as { count: number; restore: boolean })?.count === 1 && (value as { restore: boolean }).restore);
+      await waitFor('Enlarge reply', () => evaluate(`(() => {
+        const reply = window.__enlarged.geometry.at(-1);
+        return document.querySelectorAll('.pane').length === 1 &&
+          !!document.querySelector('.pane button[aria-label="Restore"]') && reply?.control === 'yours' &&
+          window.__fitFrames.some(frame => frame.phase === 'enlarge' && frame.url === window.__enlarged.url &&
+            frame.take && !frame.automatic && frame.cols === reply.cols && frame.rows === reply.rows);
+      })()`), value => value === true);
       expect((await api(daemon.port, daemon.token, `/sessions/${ids[0]}`, { method: 'DELETE' })).status).toBe(200);
       await evaluateSecond(`window.__resizes.length = 0`);
       await movePanes(evaluate, [ids[4]!], 'primary');
@@ -812,7 +827,7 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
     },
   });
   const result = shot.probe as { share: string; panes: { id: string; size: string }[];
-    resizes: { url: string; cols: number; rows: number; take: boolean }[];
+    frames: { url: string; phase: string; cols: number; rows: number; take?: boolean; automatic?: boolean }[];
     second: { share: string; panes: { id: string; size: string }[];
       resizes: { url: string; cols: number; rows: number; take: boolean }[] } };
   expect(result.share).toBe('4 of 5 here, 2 windows');
@@ -821,9 +836,15 @@ it('keeps pane control through Enlarge, a closed session, and Restore in two win
   expect(result.second.share).toBe('1 of 5 here, 2 windows');
   expect(result.second.panes.map((pane) => pane.id)).toEqual(ids.slice(5));
   expect(result.second.panes.every((pane) => !pane.size.includes('following')), JSON.stringify(result)).toBe(true);
-  for (const id of ids.slice(1, 5)) {
-    expect(result.resizes.filter((frame) => frame.url.includes(`/sessions/${id}/stream`)).length,
-      JSON.stringify(result)).toBeLessThanOrEqual(1);
+  // Count requests when the pane makes them, including any still held by the send delay.
+  for (const pane of result.panes) {
+    const requests = result.frames.filter(frame => frame.phase === 'restore' && frame.url.endsWith(`/sessions/${pane.id}/stream`));
+    expect(requests.length, JSON.stringify(result)).toBeLessThanOrEqual(1);
+    if (pane.id === ids[1]) {
+      expect(requests[0]?.take).toBe(true);
+      expect(requests[0]?.automatic).not.toBe(true);
+      expect(pane.size).toBe(`${requests[0]!.cols}×${requests[0]!.rows}`);
+    }
   }
   expect(result.second.resizes.filter((frame) => frame.url.includes(`/sessions/${ids[5]}/stream`)).length,
     JSON.stringify(result)).toBeLessThanOrEqual(1);
