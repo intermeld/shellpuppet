@@ -9,6 +9,29 @@ import { api, connectWs, eventually, makeTempHome } from './helpers.js';
 import { echoBeforeSubmit, startNudgeDaemon } from './nudge-fixture.js';
 import { recordedSession } from './recorded-nudge.js';
 
+it('keeps MiMo mail waiting when a text redraw leaves the cursor on the footer', async () => {
+  const capture = new URL('../fixtures/nudge/mimo-after-draft.ansi', import.meta.url);
+  const f = recordedSession('mimo', { cols: 96, rows: 31 });
+  f.bytes(fs.readFileSync(capture, 'utf8'));
+  await f.session.snapshot();
+  const draft = 'draft words not sent';
+  const view = f.session['nudgeView']();
+  const input = view.rows.findIndex(row => row.includes(draft));
+  expect(input).toBeGreaterThan(0);
+  expect(view.cursor.y).toBe(input);
+  // The captured cursor is on the line but short of its end.
+  expect(view.cursor.x).toBeLessThan(view.rows[input]!.length);
+  expect(f.session.nudgeReadyWithLine(draft)).toBe(false);
+  const rows = fs.readFileSync(new URL('mimo-after-draft.txt', capture), 'utf8').trimEnd().split(/\r?\n/u);
+  expect(view.rows.slice(0, rows.length)).toEqual(rows);
+  rows[input] = '  ┃';
+  f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n'));
+  await f.session.snapshot();
+  expect(f.session['nudgeView']().cursor.y).toBe(rows.length - 1);
+  await f.deliver();
+  expect(f.writes).toEqual([]);
+});
+
 it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s composer', async agent => {
   const fixture = (file: string) => fs.readFileSync(new URL(`../fixtures/nudge/${file}.txt`, import.meta.url), 'utf8')
     .trimEnd().split(/\r?\n/u);
@@ -23,8 +46,9 @@ it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s compos
       lines.push(grok ? (offset === 0 ? '  │ > ' : '  │   ') + chunk.padEnd(width) + '│' : ('  ┃  ' + chunk).trimEnd());
     }
     rows.splice(input, 1, ...lines);
-    const x = 6 + body.length - (lines.length - 1) * width;
-    const caret = grok ? `\x1b[${input + lines.length};${x + 1}H` : '';
+    // Plain rows omit the cursor movement. Paint a focused echo for both editors.
+    const x = (grok ? 6 : 5) + body.length - (lines.length - 1) * width;
+    const caret = `\x1b[${input + lines.length};${x + 1}H`;
     return { rows, caret };
   };
   const empty = paint('').rows;

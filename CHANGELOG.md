@@ -17,6 +17,7 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- MiMo Code reports provider refusals and other final errors to the supervising parent even when the cursor is hidden or outside the input box.
 - Hermes checks for a late mail echo before the first viewer keystroke and clears only its own exact, unsent line.
 - Typed text no longer joins a draft already in the input box. A caller can still add to its own unsent text.
 - Automatic Enter waits while a permission question or menu is open. A deliberate Enter can still answer it.

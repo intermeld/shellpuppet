@@ -1,6 +1,7 @@
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
-import { barFrame, barHintInk, barInputText, readBarInput } from '../barNudge.js';
-import { matchesWrappedDraft } from '../nudgeReading.js';
+import { barFrame, barHintInk, barObservation, readBarEditor, readBarInput } from '../barNudge.js';
+import { matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
+import { interruptVisible } from './reading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 
@@ -71,25 +72,31 @@ function idleHint(row: StyledLine | undefined, start: number, body: string, befo
 
 /** Read the inset input rows between the two empty gutter rows. */
 export function readiness(view: NudgeView): NudgeReadiness {
-  const { span, busy } = inputProof(view);
-  if (!span) return busy ? 'busy' : 'unknown';
-  const { cursor, editable, frame: { bottom: frame } } = span;
+  const editor = readBarEditor(view, 'mimo');
+  if ('reason' in editor) return 'unknown';
+  const { cursor, editable, foot: frame, busy, pieces, offsets } = editor;
   const { from: start, to: bodyLimit, row: first } = editable[0]!;
   const crop = (row: string) => row.slice(0, columnOffset(row, bodyLimit)).trimEnd();
   const footer = crop(view.rows[frame + 1] ?? '');
   const hint = crop(view.rows[frame + 2] ?? '');
+  if (footer.endsWith('ctrl+p commands')) return 'unknown';
+  if (!cursor) {
+    if (!barObservation(view)) return 'unknown';
+    if (busy || interruptVisible([view.rows[0]!])) return 'busy';
+    // Without focus the shortcuts and their continuation must identify the last editor.
+    const last = frame + (/^\s+e\s+s\s+settings\s+s\s*$/u.test(hint) ? 2 : 1);
+    if (!/tab \S+ mode *ctrl\+p/u.test(footer) || !onlyBlankRowsAfter(view.rows, last)) return 'unknown';
+  }
   if (WRAPPED_BUSY.test(footer) && /^ +interrupt +mode +settings$/u.test(hint)) {
     // A turn starting after Enter confirms delivery only once the pasted line is gone.
-    const empty = editable.length === 1 && !span.occupied && cursor.x === start;
+    const empty = editable.length === 1 && !editor.occupied && cursor?.x === start;
     return empty ? 'busy' : 'unknown';
   }
   // A submission check needs the running state even if the editor could take a queued message.
   if (busy && (view.exactEmpty || view.whenBusy === 'skip' || !controlInk(footer, view.styled?.[frame + 1]))) return 'busy';
-  const offsets = editable.map(({ row }) => columnOffset(view.rows[row]!, start - 3) + 3);
-  const pieces = editable.map(({ row }, i) => barInputText(view, row, offsets[i]!, bodyLimit));
-  const draftAtEnd = cursor.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
+  const draftAtEnd = cursor?.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
   const expected = view.expectedDraft;
-  if ((expected !== undefined || view.requireDraftEnd) && !draftAtEnd) return 'draft';
+  if ((view.requireDraftEnd || (cursor && expected !== undefined)) && !draftAtEnd) return 'draft';
   if (expected !== undefined) {
     const width = bodyLimit - start;
     const matches = (size: number) => matchesWrappedDraft(pieces, expected, size, size, 'painted-words');
@@ -98,11 +105,11 @@ export function readiness(view: NudgeView): NudgeReadiness {
     return busy ? 'busy' : 'draft';
   }
   const body = pieces[0]!;
-  if (pieces.length === 1 && body === '' && cursor.x === start) return busy ? 'queue' : 'ready';
+  if (pieces.length === 1 && body === '' && cursor?.x === start) return busy ? 'queue' : 'ready';
   // A blank box or a suggestion can hold mail without proving a personal draft.
   if (view.proveDraft && (pieces.every(piece => piece === '') ||
       (pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body, false)))) return 'unknown';
   if (busy) return view.whenBusy === undefined ? 'busy' : 'draft';
-  if (pieces.length !== 1 || (cursor.x !== start && cursor.x !== start - 1)) return 'draft';
-  return idleHint(view.styled?.[first], offsets[0]!, body, cursor.x < start) ? 'ready' : 'draft';
+  if (pieces.length !== 1 || (cursor && cursor.x !== start && cursor.x !== start - 1)) return 'draft';
+  return idleHint(view.styled?.[first], offsets[0]!, body, cursor?.x === start - 1) ? 'ready' : 'draft';
 }
