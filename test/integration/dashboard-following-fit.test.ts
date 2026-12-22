@@ -630,7 +630,8 @@ it('preserves a live controller that arrives while a release fit waits', async c
   } finally { original.close(); release(); }
 }, 120_000);
 
-it('leaves an explicit grid in an unchanged pane after neighbour and catalogue events', async context => {
+it.for([900, 1200])('leaves an explicit grid in an unchanged pane after neighbour and catalogue events at %i px high',
+  { timeout: 120_000 }, async (height, context) => {
   if (!browser) { context.skip(); return; }
   const open = await setup();
   const first = await startSession();
@@ -640,11 +641,15 @@ it('leaves an explicit grid in an unchanged pane after neighbour and catalogue e
   const driver = await connectWs(port, second, token);
   try {
     await driver.waitForControl(frame => frame.control === 'yours');
-    await captureDashboard({ browser, viewerUrl: await open(), width: 2000, height: 900,
+    await captureDashboard({ browser, viewerUrl: await open(), width: 2000, height,
       drive: true, probeOnly: true, beforeNavigateScript: gridMode, timeoutMs: 60_000,
       probe: `document.querySelectorAll('.pane').length === 3`,
       interact: async ({ evaluate }) => {
-        await eventually(async () => Number(String(await evaluate(badge(first))).split('×')[0]) > 83);
+        // At the floor a fit can shrink the starting grid to 80 by 24.
+        const fitted = (id: string) => eventually(async () => await evaluate(`
+          ${stream(id)}?.geometry.some(frame => frame.control === 'yours' && frame.acceptedTakeId !== undefined &&
+            ${badge(id)} === frame.cols + '×' + frame.rows)`) === true);
+        await fitted(first);
         await setUnheldGrid(daemon!, first, 108, 36);
         await eventually(async () => await evaluate(badge(first)) === '108×36 (following)');
         const box = await evaluate(`document.querySelector('.pane[data-session="${first}"] .pane-wrap')
@@ -654,7 +659,7 @@ it('leaves an explicit grid in an unchanged pane after neighbour and catalogue e
         await eventually(async () => await evaluate(`${stream(second)}.geometry.some(frame => frame.owned === false)`) === true);
         const fourth = await startSession();
         await eventually(async () => await evaluate(`document.querySelectorAll('.pane').length`) === 4);
-        await eventually(async () => Number(String(await evaluate(badge(fourth))).split('×')[0]) > 83);
+        await fitted(fourth);
         const afterBox = await evaluate(`document.querySelector('.pane[data-session="${first}"] .pane-wrap')
           .getBoundingClientRect().toJSON()`) as typeof box;
         expect(afterBox.width).toBe(box.width);
@@ -665,7 +670,7 @@ it('leaves an explicit grid in an unchanged pane after neighbour and catalogue e
       },
     });
   } finally { driver.close(); }
-}, 120_000);
+});
 
 it('answers a queued API resize only after applying it', async () => {
   await setup();
