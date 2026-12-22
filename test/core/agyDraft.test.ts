@@ -20,14 +20,15 @@ describe('scheduled task rows', () => {
   const draftFooter = (count: number) => '                      ' + footer(count);
   const busyFooter = (count: number) => 'esc to cancel         ' + footer(count);
   const frame = [rule, '>', rule];
+  const empty = { x: 2, y: 1 };
 
   it('reads an idle composer over a running task', () => {
-    expect(readiness({ rows: [...frame, minute, rule, idle(1)] })).toBe('ready');
+    expect(readiness({ cursor: empty, rows: [...frame, minute, rule, idle(1)] })).toBe('ready');
   });
 
   it('accepts unfamiliar schedule wording inside a recognised cron row', () => {
     const task = minute.replace('every minute', 'weekdays at noon');
-    expect(readiness({ rows: [...frame, task, rule, idle(1)] })).toBe('ready');
+    expect(readiness({ cursor: empty, rows: [...frame, task, rule, idle(1)] })).toBe('ready');
   });
 
   it('holds mail when the live draft wraps after its rule and an older prompt is empty', async () => {
@@ -47,14 +48,14 @@ describe('scheduled task rows', () => {
 
   it.each([{ count: 1, tasks: [minute] }, { count: 2, tasks: [daily, minute] }])(
     'preserves a draft and checks its exact text with $count task(s)', ({ tasks, count }) => {
-      const screen = { rows: [rule, '> pear', rule, ...tasks, rule, draftFooter(count)] };
+      const screen = { cursor: { x: 6, y: 1 }, rows: [rule, '> pear', rule, ...tasks, rule, draftFooter(count)] };
       expect(readiness(screen)).toBe('draft');
       expect(readiness({ ...screen, expectedDraft: 'pear' })).toBe('ready');
       expect(readiness({ ...screen, expectedDraft: 'pears' })).toBe('draft');
     });
 
   it('reads consecutive task rows above a shared rule after a scheduled turn', () => {
-    expect(readiness({ rows: ['  bell', '', ...frame, daily, minute, rule, idle(2)] })).toBe('ready');
+    expect(readiness({ cursor: { x: 2, y: 3 }, rows: ['  bell', '', ...frame, daily, minute, rule, idle(2)] })).toBe('ready');
   });
 
   it.each([['>', 'busy'], ['> pear', 'draft']] as const)(
@@ -70,33 +71,35 @@ describe('scheduled task rows', () => {
     expect(readiness({ ...screen, cursor: { ...cursor, x: cursor.x - 1 } })).not.toBe('ready');
   });
 
+  // Cron and status rows are independent of the framed input. Only the
+  // interrupt cue supplies a busy reading.
   it.each([
-    ['an unfamiliar row', [daily, rule, '  Checking status', rule, idle(2)]],
-    ['an unfamiliar row between tasks', [daily, '  Checking status', minute, rule, idle(2)]],
-    ['an invalid timestamp', [daily.replace('06:48:12', '06:88:12'), rule, idle(1)]],
-    ['an unfamiliar task state', [daily.replace('running', 'needs input'), rule, idle(1)]],
-    ['an empty schedule', [daily.replace('daily at 09:30', ''), rule, idle(1)]],
-    ['a missing rule', [daily, idle(1)]],
-    ['text on a rule', [daily, rule + ' More', idle(1)]],
-    ['a truncated task rule', [daily, rule.slice(0, 10), idle(1)]],
-    ['a missing footer', [daily, rule]],
-    ['a bare shortcuts footer', [daily, rule, '? for shortcuts']],
-    ['a bare busy footer', [daily, rule, 'esc to cancel']],
-    ['a missing tasks shortcut', [daily, rule, idle(1).replace(' · /tasks', '')]],
-    ['an incorrect shortcuts count', [daily, rule, idle(2)]],
-    ['an incorrect draft footer count', [daily, rule, draftFooter(11)]],
-    ['an incorrect busy count', [daily, rule, busyFooter(2)]],
-    ['output after the footer', [daily, rule, idle(1), 'More']],
-  ] as const)('holds a nudge for %s', (_name, below) => {
-    expect(readiness({ rows: [...frame, ...below] })).toBe('unknown');
+    ['an unfamiliar row', [daily, rule, '  Checking status', rule, idle(2)], 'ready'],
+    ['an unfamiliar row between tasks', [daily, '  Checking status', minute, rule, idle(2)], 'ready'],
+    ['an invalid timestamp', [daily.replace('06:48:12', '06:88:12'), rule, idle(1)], 'ready'],
+    ['an unfamiliar task state', [daily.replace('running', 'needs input'), rule, idle(1)], 'ready'],
+    ['an empty schedule', [daily.replace('daily at 09:30', ''), rule, idle(1)], 'ready'],
+    ['a missing rule', [daily, idle(1)], 'ready'],
+    ['text on a rule', [daily, rule + ' More', idle(1)], 'ready'],
+    ['a truncated task rule', [daily, rule.slice(0, 10), idle(1)], 'ready'],
+    ['a missing footer', [daily, rule], 'ready'],
+    ['a bare shortcuts footer', [daily, rule, '? for shortcuts'], 'ready'],
+    ['a bare busy footer', [daily, rule, 'esc to cancel'], 'busy'],
+    ['a missing tasks shortcut', [daily, rule, idle(1).replace(' · /tasks', '')], 'ready'],
+    ['an incorrect shortcuts count', [daily, rule, idle(2)], 'ready'],
+    ['an incorrect draft footer count', [daily, rule, draftFooter(11)], 'ready'],
+    ['an incorrect busy count', [daily, rule, busyFooter(2)], 'busy'],
+    ['output after the footer', [daily, rule, idle(1), 'More'], 'ready'],
+  ] as const)('reads %s as %s from the live input', (_name, below, state) => {
+    expect(readiness({ cursor: state === 'ready' ? empty : undefined, rows: [...frame, ...below] })).toBe(state);
   });
 
   it.each([
     ['shared upper rule', [rule, daily]],
     ['separate closing rule', [rule, daily, rule]],
     ['earlier group with a shared closing rule', [rule, daily, minute, rule, '']],
-  ] as const)('rejects a task block above the composer (%s)', (_layout, above) => {
-    expect(readiness({ rows: [...above, ...frame, minute, rule, idle(1)] })).toBe('unknown');
+  ] as const)('reads the newer composer after a task block (%s)', (_layout, above) => {
+    expect(readiness({ cursor: { x: 2, y: above.length + 1 }, rows: [...above, ...frame, minute, rule, idle(1)] })).toBe('ready');
   });
 });
 
@@ -108,11 +111,13 @@ it('reads the insertion point in cells and keeps the wrapped draft occupied unti
   expect(readiness({ ...view, expectedDraft: expected + '!' })).not.toBe('ready');
 });
 
-it('requires a width-driven wrap and the live composer footer', () => {
+it('requires a width-driven wrap and a focused input', () => {
   expect(readiness({ ...view, expectedDraft: 'Map 東京港', rows: [rule, '> Map', ...rows.slice(2)] })).not.toBe('ready');
-  expect(readiness({ ...view, rows: rows.slice(0, -1) })).not.toBe('ready');
-  expect(readiness({ ...view, rows: [...rows, 'Another panel'] })).not.toBe('ready');
-  expect(readiness({ ...view, rows: ['esc to cancel', ...rows], cursor: { ...cursor, y: 3 } })).not.toBe('ready');
+  expect(readiness({ ...view, rows: rows.slice(0, -1) })).toBe('ready');
+  expect(readiness({ ...view, rows: [...rows, 'Another panel'] })).toBe('ready');
+  const interrupted = { ...view, rows: ['esc to cancel', ...rows], cursor: { ...cursor, y: 3 } };
+  expect(readiness(interrupted)).not.toBe('ready');
+  expect(readiness({ ...interrupted, whenBusy: 'skip' })).not.toBe('ready');
 });
 
 it('reads a word split at the edge, including a continuation shaped like a rule', () => {
@@ -126,12 +131,15 @@ it('reads a word split at the edge, including a continuation shaped like a rule'
 
 it('counts literal spaces up to the cursor after a wrapped wide word', () => {
   const last = rows[2]!;
+  const physicalRows = (tail: string) => (y: number) => ({
+    text: y === cursor.y ? tail : rows[y]!.padEnd(view.viewportCols), spans: [],
+  });
   const draft = { ...view, expectedDraft: expected + '  ', cursor: { ...cursor, x: cursor.x + 2 },
-    untrimmedRow: () => ({ text: last + ' '.repeat(72), spans: [] }) };
+    untrimmedRow: physicalRows(last + ' '.repeat(72)) };
   expect(readiness(draft)).toBe('ready');
   expect(readiness({ ...draft, untrimmedRow: undefined })).toBe('ready');
   expect(readiness({ ...draft, cursor })).not.toBe('ready');
-  expect(readiness({ ...draft, untrimmedRow: () => ({ text: last + ' x', spans: [] }) })).not.toBe('ready');
+  expect(readiness({ ...draft, untrimmedRow: physicalRows(last + ' x') })).not.toBe('ready');
 });
 
 it('requires a full preceding row and an indented cursor for a final wrapped separator', () => {

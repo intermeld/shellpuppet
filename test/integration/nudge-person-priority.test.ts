@@ -56,6 +56,30 @@ describe.each(modules)('%s mailbox', agent => {
   });
 });
 
+describe.each(['mail', 'scheduled reminder'])('a late Qoder echo of unsent %s', source => {
+  it.each(['exact', 'edited', 'moved caret'])('protects the viewer reply when the line is %s', async state => {
+    const f = recordedSession('qoder', { cols: 128, rows: 24 });
+    const paint = (body: string) => f.bytes(frame('qoder', 128, 'word', body));
+    const mail = recordedMailbox(f.session);
+    paint('');
+    await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
+    const line = source === 'mail' ? batch.line : source;
+    if (source === 'mail') mail.send();
+    const delivery = source === 'mail' ? mail.tick() : mail.due();
+    await vi.advanceTimersByTimeAsync(5000);
+    await delivery;
+    expect(f.writes).toEqual([line]);
+    paint(line + (state === 'edited' ? '!' : ''));
+    if (state === 'moved caret') f.bytes('\x1b[D');
+    await Promise.all([f.session.snapshot(), vi.advanceTimersByTimeAsync(10)]);
+    if (source === 'mail') await f.session.writeBinary(Buffer.from('reply'));
+    else await f.session.write('reply', { humanInput: true });
+    expect(f.writes).toEqual(state === 'exact' ? [line, '\x15', 'reply'] : [line, 'reply']);
+    if (source === 'mail') expect(mail.mailbox.waitingNudges(f.session.id, 'typed')).toMatchObject([{ state: 'waiting' }]);
+    else if (state === 'exact') expect(f.session.nudgePendingLine()).toBeNull();
+  });
+});
+
 it.each([
   { path: 'mailbox', afterRelease: false }, { path: 'mailbox', afterRelease: true },
   { path: 'parent notice', afterRelease: false },

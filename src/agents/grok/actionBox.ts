@@ -1,4 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { supersedesGrokBox } from './nudge.js';
 
 type Row = string | StyledLine;
 
@@ -40,23 +41,27 @@ function isBoxAction(line: Row | undefined, footer: string): boolean {
 export const actionBoxFooter = /^ {2}[1-9]\d*\/([1-9]\d*):select\b/u;
 
 export function hasActionBoxFooter(lines: readonly string[]): boolean {
-  return actionBoxFooter.test(lines.at(-1) ?? '');
+  for (let row = lines.length - 1; row >= 0; row--) {
+    if (supersedesGrokBox(lines[row]!)) return false;
+    if (actionBoxFooter.test(lines[row]!)) return true;
+  }
+  return false;
 }
 
-/** Read the visible controls, or verify their ink when claiming rows for the filter. */
-export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[]) {
+/** Both permission layouts have a closing bar, one selection and a matching key strip. */
+export function permissionControls(lines: readonly Row[]) {
   let footerRow = lines.length - 1;
-  while (footerRow >= 0 && text(lines[footerRow]).trim() === '') footerRow--;
+  while (footerRow >= 0 && !actionBoxFooter.test(text(lines[footerRow]))) {
+    if (supersedesGrokBox(text(lines[footerRow]))) return null;
+    footerRow--;
+  }
   const footer = text(lines[footerRow]);
   const count = actionBoxFooter.exec(footer);
   if (!count) return null;
   let row = footerRow - 1;
-  const status = lines[row];
-  if (typeof status === 'string') {
-    if (/^ {2}[^\s│]/u.test(status)) row--;
-  } else if (status) {
-    const ink = inkAt(status, 2);
-    if (ink?.fg === 'p6' && ink.bg === '#141414') row--;
+  while (row >= 0 && boxBody(lines[row]) === undefined) {
+    if (supersedesGrokBox(text(lines[row]))) return null;
+    row--;
   }
   if (boxBody(lines[row]) !== '') return null;
   const bottom = row; // Closing bar, immediately after the last radio.
@@ -73,7 +78,15 @@ export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[])
   const firstOption = row + 1;
   const choices = bottom - firstOption;
   if (choices < 2 || choices !== Number(count[1]) || selectedRow === undefined) return null;
+  return { firstOption, bottom, selectedRow, footer, footerRow };
+}
 
+/** Read the visible controls, or verify their ink when claiming rows for the filter. */
+export function actionBox(lines: readonly Row[], styled?: readonly StyledLine[]) {
+  const controls = permissionControls(lines);
+  if (!controls) return null;
+  const { firstOption, bottom, selectedRow, footer } = controls;
+  let row = firstOption - 1;
   while (boxBody(lines[row]) === '') row--;
   if (boxBody(lines[row]) === 'Auto-review blocked this action.  Ctrl+F to view explanation') row--;
   while (boxBody(lines[row]) === '') row--;

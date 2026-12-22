@@ -215,7 +215,7 @@ describe('Other footer readers', () => {
   });
 
   it('reads the base Antigravity, Codex and Grok frames', () => {
-    expect(agy.nudge!.readiness({ rows: [rule, '>', rule, '? for shortcuts'] })).toBe('ready');
+    expect(agy.nudge!.readiness({ rows: [rule, '>', rule, '? for shortcuts'], cursor: { x: 2, y: 1 } })).toBe('ready');
     const codexRows = ['  >_ OpenAI Codex (v1.0.0)', '  /review - review any changes and find issues',
       '› ', '', '  GPT-6 xhigh · Context 100% left · weekly 100% left'];
     expect(codex.nudge!.readiness({ rows: codexRows, cursor: { x: 2, y: 2 } })).toBe('ready');
@@ -244,9 +244,9 @@ describe('Other footer readers', () => {
   }
 
   // Issue #546: a new footer item does not erase an Antigravity composer.
-  it.fails('reads an Antigravity composer above an extra status row', () => {
+  it('reads an Antigravity composer above an extra status row', () => {
     expect(agy.nudge!.readiness({ rows: [rule, '>', rule, '? for shortcuts',
-      '  1 monitor'] })).toBe('ready');
+      '  1 monitor'], cursor: { x: 2, y: 1 } })).toBe('ready');
   });
 
   // Issue #546: a new footer item does not erase a focused Codex composer.
@@ -257,7 +257,7 @@ describe('Other footer readers', () => {
   });
 
   // Issue #546: an additional status item is neutral to a Grok frame.
-  it.fails('reads a Grok composer with a new status item', () => {
+  it('reads a Grok composer with a new status item', () => {
     const width = 80;
     const label = ' Grok sample · review ─┘';
     const rows = ['     A sample answer.', '', '     Worked for 2s', '',
@@ -266,5 +266,87 @@ describe('Other footer readers', () => {
       '  Grok 4.7 xhigh █░░░░░░░░░ 12% · 1 monitor',
       '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
     expect(grok.nudge!.readiness({ rows, cursor: { x: 6, y: 5 } })).toBe('ready');
+  });
+
+  it('keeps the Antigravity input available below cron work and a new footer item', () => {
+    const task = '  ● [12:03:57] cron (every minute) running';
+    const rows = [rule, '>', rule, task, rule,
+      '? for shortcuts       auto · Example · high · 1 task(s) · /tasks', '  1 monitor'];
+    expect(agy.nudge!.readiness({ rows, cursor: { x: 2, y: 1 } })).toBe('ready');
+    expect(agy.nudge!.readiness({ rows: ['Allow this command?', '  ❯ 1. Allow once',
+      '    2. Reject'], cursor: { x: 4, y: 1 } })).toBe('unknown');
+  });
+
+  it('confirms a wrapped Antigravity mail draft under unfamiliar status', () => {
+    const body = 'b'.repeat(78);
+    const rows = [rule, '> ' + body, '', rule, '? for shortcuts', '  1 monitor'];
+    expect(agy.nudge!.readiness({ rows, cursor: { x: 2, y: 2 },
+      expectedDraft: body + ' ', viewportCols: 80 })).toBe('ready');
+  });
+
+  it('proves an owned Antigravity mail line across two or more editor rows', () => {
+    const frameRule = '─'.repeat(120);
+    for (const length of [168, 286]) {
+      const body = 'a'.repeat(length);
+      const pieces = [body.slice(0, 118), body.slice(118, 236), body.slice(236)].filter(Boolean);
+      const rows = [frameRule, ...pieces.map((piece, index) => `${index ? '  ' : '> '}${piece}`),
+        frameRule, '  New status'];
+      const view = { ...inked(rows, [frameRule], '#888888'),
+        cursor: { x: 2 + pieces.at(-1)!.length, y: pieces.length },
+        viewportCols: 120, mailbox: true, mailBodyUncontested: true };
+      expect(agy.nudge!.ownsMailDraft?.(view, body)).toBe(true);
+      expect(agy.nudge!.ownsMailDraft?.({ ...view, cursor: { x: 2, y: pieces.length } }, body)).toBe(false);
+      expect(agy.nudge!.ownsMailDraft?.({ ...view, mailBodyUncontested: false }, body)).toBe(false);
+    }
+  });
+
+  it('reads both Grok box layouts through extra status while keeping their cursor and turn boundary', () => {
+    const label = ' Grok sample · review ─┘';
+    const top = `  ┌${'─'.repeat(76)}┐`;
+    const box = `  │ > ${' '.repeat(73)}│`;
+    const bottom = `  └${'─'.repeat(77 - label.length)}${label}`;
+    const transcript = ['     A sample answer.', '', '     Worked for 2s', ''];
+    const ordinary = [...transcript, top, box, bottom,
+      '  Grok 4.7 xhigh █░░░░░░░░░ 12% · 1 monitor',
+      '  Shift+Tab:mode  │  Ctrl+x:shortcuts', '  New status item'];
+    const unified = [...transcript, top, box, bottom, '',
+      '  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts'.padEnd(71) + '[unified]',
+      '  New status item'];
+    for (const rows of [ordinary, unified]) {
+      expect(grok.nudge!.readiness({ rows, cursor: { x: 6, y: 5 }, viewportCols: 80 })).toBe('ready');
+      expect(grok.nudge!.readiness({ rows, cursor: { x: 0, y: 0 }, viewportCols: 80 })).not.toBe('ready');
+      expect(grok.nudge!.readiness({ rows: [...rows, '     > A newer request'],
+        cursor: { x: 6, y: 5 }, viewportCols: 80 })).not.toBe('ready');
+    }
+    const running = [...transcript.slice(0, -1), '   / Thinking… 3s', ...ordinary.slice(4)];
+    running[running.length - 2] = '  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts';
+    expect(grok.nudge!.readiness({ rows: running, cursor: { x: 6, y: 5 },
+      viewportCols: 80, whenBusy: 'queue' })).toBe('queue');
+    expect(grok.nudge!.readiness({ rows: ['  │  > Run this command?',
+      '  │  1 (•) Yes', '  │  2 (○) No'], cursor: { x: 6, y: 1 } })).toBe('unknown');
+  });
+
+  it('keeps menu-like draft text inside each framed input', () => {
+    const agyRows = [rule, '> 1. Allow once', '  2. Reject', rule, '? for shortcuts', '  New status'];
+    expect(detectPrompt(agyRows.join('\n'), 'agy')).toBeNull();
+    const label = ' Grok sample · review ─┘';
+    const grokRows = ['     Worked for 2s', '', `  ┌${'─'.repeat(76)}┐`,
+      `  │ > 1 (•) Allow once`.padEnd(79) + '│',
+      `  │   2 (○) Reject`.padEnd(79) + '│',
+      `  └${'─'.repeat(77 - label.length)}${label}`, '  New status'];
+    expect(detectPrompt(grokRows.join('\n'), 'grok')).toBeNull();
+  });
+
+  it('uses the focused Antigravity and Grok frames for input visibility', () => {
+    const agyRows = [rule, '>', rule, '  New status'];
+    expect(agy.input!.composerVisible!({ rows: agyRows, cursor: { x: 2, y: 1 } })).toBe(true);
+    expect(agy.input!.composerVisible!({ rows: agyRows, cursor: { x: 0, y: 0 } })).toBe(false);
+    expect(agy.input!.composerVisible!({ rows: agyRows, cursor: { x: 2, y: 1 }, cursorHidden: true })).toBe(false);
+    const label = ' Grok sample · review ─┘';
+    const grokRows = ['     Worked for 2s', '', `  ┌${'─'.repeat(76)}┐`,
+      `  │ > ${' '.repeat(73)}│`, `  └${'─'.repeat(77 - label.length)}${label}`, '  New status'];
+    expect(grok.input!.composerVisible!({ rows: grokRows, cursor: { x: 6, y: 3 } })).toBe(true);
+    expect(grok.input!.composerVisible!({ rows: grokRows, cursor: { x: 0, y: 0 } })).toBe(false);
+    expect(grok.input!.composerVisible!({ rows: grokRows, cursor: { x: 6, y: 3 }, cursorHidden: true })).toBe(false);
   });
 });

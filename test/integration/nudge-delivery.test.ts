@@ -23,11 +23,16 @@ it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s compos
       lines.push(grok ? (offset === 0 ? '  │ > ' : '  │   ') + chunk.padEnd(width) + '│' : ('  ┃  ' + chunk).trimEnd());
     }
     rows.splice(input, 1, ...lines);
-    return rows;
+    const x = 6 + body.length - (lines.length - 1) * width;
+    const caret = grok ? `\x1b[${input + lines.length};${x + 1}H` : '';
+    return { rows, caret };
   };
-  const empty = paint('');
+  const empty = paint('').rows;
   const f = recordedSession(agent, { cols: Math.max(...empty.map(row => row.length)) + 1, rows: empty.length + 4 });
-  const draw = (body: string) => f.bytes('\x1b[2J\x1b[H' + paint(body).join('\r\n'));
+  const draw = (body: string) => {
+    const { rows, caret } = paint(body);
+    f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') + caret);
+  };
   f.observed.write = data => draw(data === '\r' ? '' : data);
   draw('');
   await f.settle();

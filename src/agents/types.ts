@@ -32,7 +32,8 @@ export interface PromptRows {
 }
 export type PromptShape =
   | { kind: 'dialog'; signature: DialogSignature }
-  | { kind: 'menu'; order: number; detect: (raw: string[], lines: PromptLine[], tail: PromptLine[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]) => DetectedPrompt | null }
+  | { kind: 'menu'; order: number; detect: (raw: string[], lines: PromptLine[], tail: PromptLine[], busy: (text: string) => boolean,
+      viewportRows?: number, styled?: readonly StyledLine[], promptBelow?: (row: number) => boolean) => DetectedPrompt | null }
   | PromptRows;
 
 export interface PromptSettler {
@@ -56,6 +57,7 @@ export interface ReadingRules {
   contentRegion?: (lines: readonly StyledLine[]) => readonly StyledLine[];
   /** Rows owned by a live frame, even if its controls were painted on physical wraps. */
   claimPromptRows?: (lines: readonly StyledLine[], prompt: DetectedPrompt | null) => readonly [number, number] | null;
+  composerSpan?: (rows: readonly string[]) => [number, number] | undefined;
   composer?: (lines: readonly StyledLine[], index: number, signature: CompiledSignature, context: ReadingContext) => boolean;
   busyWithoutComposer?: boolean;
   busy?: (lines: readonly StyledLine[], turnStart: number, chrome: number, signature: CompiledSignature, context: ReadingContext) => boolean;

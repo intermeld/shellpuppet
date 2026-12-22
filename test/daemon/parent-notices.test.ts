@@ -1147,6 +1147,29 @@ function renderedChild(f: ReturnType<typeof fixture>, agent: string, cols: numbe
   return live;
 }
 
+it('reports Antigravity folder trust once per question through navigation and redraws', async () => {
+  const f = fixture(), child = renderedChild(f, 'agy', 80), renderer = child['renderer'];
+  const draw = async (heading: string, second = false) => {
+    const rows = [heading, '', 'This folder needs permission.', '',
+      (second ? '  ' : '> ') + 'Yes, I trust this folder', (second ? '> ' : '  ') + 'No, exit', '', '  ↑/↓ Navigate · enter Confirm'];
+    await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    f.daemon['updatePromptState'](child, child.answerablePrompt(child.getScreen()));
+    return f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs;
+  };
+  try {
+    const question = 'Do you trust the contents of this project?';
+    expect(await draw(question)).toBe(0);
+    f.time(10_000);
+    expect(await draw(question)).toBe(5000);
+    await child.write('\x1b[B', { humanInput: true });
+    f.time(15_000);
+    expect(await draw(question, true)).toBe(10_000);
+    expect(f.history()).toHaveLength(1);
+    expect(await draw('Do you trust the next folder?')).toBe(0);
+    expect(f.history().map(message => message.notice?.phase)).toEqual(['first', 'first']);
+  } finally { await renderer.dispose(); }
+});
+
 function grokApproval(cols = 110) {
   const f = fixture(), child = renderedChild(f, 'grok', cols);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });

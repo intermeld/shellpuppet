@@ -1,6 +1,8 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 
 const RULE_INDENTED = '^\\s*[─━]{10,}';
+// Tool and queue markers can use the same indent and colour as a reply.
+const ANSWER = { text: '^ {2}(?![●▸] )\\S' };
 
 export const reading: AgentSignature = {
   // Antigravity CLI 1.4.10. A summary of
@@ -14,7 +16,7 @@ export const reading: AgentSignature = {
   programs: ['agy', 'antigravity'],
   measured: 'Antigravity CLI 1.4.10',
   composer: { text: '^>' },
-  chrome: [{ text: RULE_INDENTED }, { text: '^[⠀-⣿] {2}' }, { text: '^└ ' }],
+  chrome: [{ text: RULE_INDENTED }, { text: '^ {2}● \\[\\d\\d:\\d\\d:\\d\\d\\] cron ' }, { text: '^[⠀-⣿] {2}' }, { text: '^└ ' }],
   frame: { text: RULE_INDENTED },
   busy: [{ text: '^[⠀-⣿] {2}\\S' }, { text: '^esc to cancel' }],
   turn: { text: '^> \\S' },
@@ -22,9 +24,5 @@ export const reading: AgentSignature = {
     { start: { text: '^○ Thought for ' } },
     { start: { text: '^[⠀-⣿] {2}\\S' } },
   ],
-  answer: {
-    start: { text: '^ {2}\\S', lead: { fg: ['default', '#ffffff', '#000000', 'p7', 'p15'] } },
-    continues: { text: '^ {2}\\S', lead: { fg: ['default', '#ffffff', '#000000', 'p7', 'p15'] } },
-    upward: true,
-  },
+  answer: { start: ANSWER, continues: ANSWER, upward: true },
 };

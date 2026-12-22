@@ -4,7 +4,7 @@ import type { NudgeView } from '../../src/agents/types.js';
 import { NUDGE_QUIET_MS, nudgeVerdict } from '../../src/core/nudge.js';
 
 /** Synthetic square composer with the channel sharing the last footer row. */
-function view(cols: 80 | 112, phase: 'welcome' | 'after-turn', draft = '', busy = false, margin = 0): NudgeView {
+function view(cols: 80 | 112 | 120, phase: 'welcome' | 'after-turn', draft = '', busy = false, margin = 0): NudgeView {
   const label = ' Grok sample · review ─┘';
   const frame = cols - margin;
   const top = `  ┌${'─'.repeat(frame - 4)}┐`;
@@ -24,6 +24,44 @@ function verdict(screen: NudgeView) {
 }
 
 describe('Grok unified-channel footer', () => {
+  it.each([
+    ['Turn off caching for 30s.', ''],
+    ['Turn off caching for 30s.', '     Then try the request again.                  1:02 AM'],
+    ['Worked for 2s', '     Then try the request again.'],
+    ['Turn cancelled by user in 1m1s.', '     More output'],
+    ['Turn stopped after 2h3m4s.', '       A continuation'],
+  ])('holds an unfinished answer containing "%s" followed by "%s"', (line, next) => {
+    for (const cols of [80, 120] as const) {
+      for (const draft of ['', 'Next request']) {
+        const screen = view(cols, 'after-turn', draft, false, 2);
+        const rows = ['     > Troubleshoot the cache', '', '     ' + line, next, ...screen.rows.slice(4)];
+        expect(grok.nudge!.readiness({ ...screen, rows, viewportRows: cols === 80 ? 24 : 34,
+          whenBusy: 'skip', expectedDraft: draft || undefined })).toBe('unknown');
+      }
+    }
+  });
+
+  it.each(['Turn cancelled by user in 1m1s.', 'Turn cancelled by user in 1m 1s.',
+    'Turn cancelled in 0.9s.', 'Worked for 1m1s', 'Turn stopped after 2h3m4s.'])(
+    'accepts the focused editor after a timed closing row, %s', closing => {
+      const screen = view(80, 'after-turn', '', false, 2);
+      const read = (last: string, extra = '', footer = '') => {
+        const rows = ['     > Start a task', '', '     ' + last, extra, ...screen.rows.slice(4), footer];
+        return grok.nudge!.readiness({ ...screen, rows, whenBusy: 'skip' });
+      };
+      expect(read(closing)).toBe('ready');
+      expect(read(closing, '   Tip: Use @ to attach files like @sample.txt.')).toBe('ready');
+      expect(read(closing, '   / Still working… 0.1s')).toBe('busy');
+      expect(read(closing, '', '  Shift+Tab:mode  │  Ctrl+c:cancel')).toBe('busy');
+      expect(read(closing, '     > A later request')).toBe('unknown');
+      expect(read('Turn cancelled by user')).toBe('unknown');
+      expect(read('The upload finished in 1m1s.')).toBe('unknown');
+      const typed = view(80, 'after-turn', 'Next request', false, 2);
+      const rows = ['     > Start a task', '', '     ' + closing, '', ...typed.rows.slice(4)];
+      expect(grok.nudge!.readiness({ ...typed, rows, expectedDraft: 'Next request' })).toBe('ready');
+      expect(grok.nudge!.readiness({ ...typed, rows, expectedDraft: 'Next' })).toBe('draft');
+    });
+
   for (const cols of [80, 112] as const) {
     for (const phase of ['welcome', 'after-turn'] as const) {
       it(`accepts the measured two-column frame margin after ${phase} at ${cols} columns`, () => {
@@ -52,14 +90,14 @@ describe('Grok unified-channel footer', () => {
     expect(grok.nudge!.readiness({ ...screen, expectedDraft: 'another line' })).toBe('draft');
   });
 
-  it('holds a prompt and an unknown footer', () => {
+  it('holds a prompt and accepts an unknown footer', () => {
     const screen = view(80, 'after-turn');
     const prompt = { ...screen, rows: ['  │  > Allow a sample command?',
       '  │  1 (•) Yes', '  │  2 (○) No'] };
     expect(verdict(prompt)).toEqual({ ready: false, reason: 'prompt' });
     const unknown = { ...screen, rows: [...screen.rows.slice(0, -1),
       '  Unrecognised choice'.padEnd(71) + '[unified]'] };
-    expect(verdict(unknown)).toEqual({ ready: false, reason: 'input-box-not-found' });
+    expect(verdict(unknown)).toEqual({ ready: true });
   });
 
   it('holds an unfinished answer even when its spinner is no longer visible', () => {
@@ -166,18 +204,18 @@ describe('Grok unified-channel footer', () => {
     expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
-  it('holds an unrecognised row before the welcome tip', () => {
+  it('accepts an unrecognised row before the welcome tip', () => {
     const screen = view(112, 'welcome');
     const rows = ['   An unrelated notice', ...screen.rows];
     expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
-      .toEqual({ ready: false, reason: 'input-box-not-found' });
+      .toEqual({ ready: true });
   });
 
-  it('holds an unrelated URL before the welcome tip', () => {
+  it('accepts an unrelated URL before the welcome tip', () => {
     const screen = view(80, 'welcome');
     const rows = ['               https://unrelated.example/help', ...screen.rows];
     expect(verdict({ ...screen, rows, cursor: { x: 6, y: screen.cursor!.y + 1 } }))
-      .toEqual({ ready: false, reason: 'input-box-not-found' });
+      .toEqual({ ready: true });
   });
 
   for (const cols of [80, 112] as const) {

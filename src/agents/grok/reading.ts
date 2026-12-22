@@ -8,6 +8,8 @@ import type { AgentSignature } from '../../core/reasoning.js';
  * its question is asked in.
  */
 const GROK_BOX_ROW = ' {2}(?:> |\\d+ \\([○•●]\\) |[│:])';
+// The reply shares the transcript indent across themes. Its closing row is required below.
+const ANSWER = { text: '^ {5}(?!Worked for )[^\\s♦>]' };
 
 export const reading: AgentSignature = {
   // Grok Build 1.0.70, with the square composer frame seen in 1.0.89. While the model thinks, its
@@ -23,7 +25,7 @@ export const reading: AgentSignature = {
   composer: { text: '^ {2}│ >' },
   chrome: [{ text: '^ {2}[╭┌]' }, { text: '^ {3}[|/\\\\-] \\S' }, { text: '^ {3}\\S.*shift\\+tab', }],
   frame: { text: '^ {2}[╭╰┌└]' },
-  busy: [{ text: '^ {3}[|/\\\\-] .* \\d+(?:\\.\\d+)?s\\s*$' }, { text: '♦ Thinking…' }],
+  busy: [{ text: '^ {3}[|/\\\\-] .* \\d+(?:\\.\\d+)?s\\s*$' }, { text: '^ {2}│ {2}♦ Thinking…' }],
   turn: { text: '^ {5}> \\S' },
   reasoning: [
     {
@@ -39,11 +41,7 @@ export const reading: AgentSignature = {
       continues: { text: `^ {2}│(?!${GROK_BOX_ROW})` },
     },
   ],
-  answer: {
-    start: { text: '^ {5}(?!Worked for )[^\\s♦>]', lead: { fg: ['default', '#c8c8c8', '#ffffff', '#000000'] } },
-    continues: { text: '^ {5}(?!Worked for )[^\\s♦>]', lead: { fg: ['default', '#c8c8c8', '#ffffff', '#000000'] } },
-    upward: true,
-  },
+  answer: { start: ANSWER, continues: ANSWER, upward: true },
   trailer: { text: '^ {5}Worked for ' },
   requireTrailer: true,
   // A right-aligned time on each message row.

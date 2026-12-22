@@ -762,6 +762,43 @@ describe('OpenCode (built in)', () => {
   });
 });
 
+describe('completed answers in an 80 by 24 terminal', () => {
+  async function result(agent: string, rows: string[]) {
+    const renderer = new ScreenRenderer({ cols: 80, rows: 24 });
+    try {
+      await renderer.write(rows.join('\r\n'));
+      return latestResult(renderer.styledLines().lines, builtIn(agent));
+    } finally { await renderer.dispose(); }
+  }
+
+  const request = ['     > Without any tool, reply with exactly these two words on one',
+    '       line: garden pong. Then stop, please, and wait.          1:02 AM', '     ♦ Thought for 0.9s'];
+  const grokBox = ['  ┌' + '─'.repeat(74) + '┐', '  │ > '.padEnd(77) + '│', '  └' + '─'.repeat(74) + '┘',
+    '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
+  const agyBox = ['─'.repeat(80), '> ', '─'.repeat(80), '? for shortcuts'];
+  const colours = ['0', '37', '97', '38;5;252', '38;2;210;210;210'];
+
+  it.each(colours)('reads a Grok reply after a two-row request in colour %s', async colour => {
+    const answer = '     \x1b[' + colour + 'mgarden pong\x1b[0m' + ' '.repeat(48) + '1:02 AM';
+    const rows = [...request, answer, '     Worked for 3.9s', ...grokBox];
+    expect(await result('grok', rows)).toMatchObject({ found: true, answer: ['     garden pong'],
+      trailer: ['     Worked for 3.9s'], prompt: request[0], status: [grokBox.at(-1)] });
+  });
+
+  it.each(colours)('reads an Antigravity reply below the token summary in colour %s', async colour => {
+    const rows = ['> Reply briefly', '▸ Thought for 4s, 184 tokens', '  \x1b[' + colour + 'mOK\x1b[0m', ...agyBox];
+    expect(await result('agy', rows)).toMatchObject({ found: true, answer: ['  OK'], status: ['? for shortcuts'] });
+  });
+
+  it('keeps the Grok request, tool work and an unfinished answer out of the result', async () => {
+    expect(await result('grok', [...request, '     ♦ Edited one file', '     Worked for 3.9s', ...grokBox]))
+      .toMatchObject({ found: false, reason: 'no-answer' });
+    expect(await result('grok', [...request, '     Still writing', ...grokBox]))
+      .toMatchObject({ found: false, reason: 'unfinished' });
+    expect(await result('grok', [...request, '     Turn cancelled by user in 1m1s.', ...grokBox])).toMatchObject({ found: false });
+  });
+});
+
 describe('Grok (built in)', () => {
   const grok = builtIn('grok');
 
@@ -929,6 +966,25 @@ describe('MiMo Code (built in)', () => {
 
 describe('Antigravity (built in)', () => {
   const agy = builtIn('agy');
+
+  for (const state of ['empty', 'draft', 'after-empty', 'after-draft']) {
+    it.each([[129, 32], [80, 24], [120, 34]])(
+      'requires a turn before returning an answer with the ' + state + ' editor at %ix%i', async (cols, rows) => {
+        const ansi = fs.readFileSync(path.join(FIXTURES, '..', 'nudge', 'agy-' + state + '.ansi'), 'utf8');
+        // Fit the rules, right-aligned footer and return to the caret to the terminal width.
+        const narrower = 129 - cols;
+        const fitted = ansi.replaceAll('─'.repeat(129), '─'.repeat(cols))
+          .replace(' '.repeat(84), ' '.repeat(84 - narrower))
+          .replace(/\[(99|108|128)([CD])/gu, (_, distance: string, direction: string) =>
+            '[' + (Number(distance) - narrower) + direction);
+        const renderer = new ScreenRenderer({ cols, rows, agent: 'agy' });
+        try {
+          await renderer.write(fitted);
+          expect(latestResult(renderer.styledLines({ last: 3000 }).lines, agy)).toMatchObject(
+            state.startsWith('after-') ? { found: true, answer: ['  ok'] } : { found: false, reason: 'no-answer' });
+        } finally { await renderer.dispose(); }
+      });
+  }
 
   it('hides the "Thought for" summary line and the spinner label, and keeps tool calls', async () => {
     const filtered = hideReasoning(await screen('agy-working-after-summary'), agy);

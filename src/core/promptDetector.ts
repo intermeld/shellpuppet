@@ -262,24 +262,25 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
-  const claudeComposer = agent === 'claude' ? claudeComposerSpan(raw, cols) : undefined;
-  if (claudeComposer) {
-    const [first, last] = claudeComposer;
+  const ownedComposer = agent === 'claude' ? claudeComposerSpan(raw, cols) :
+    moduleFor(agent)?.readingRules?.composerSpan?.(raw);
+  if (ownedComposer) {
+    const [first, last] = ownedComposer;
     // Retain the input marker, occupied rows and coordinates for menus and
     // dialogs drawn around the editor. The person's text cannot supply a
     // question, option or control to any of the shared shapes.
-    raw[first] = '❯';
+    raw[first] = agent === 'claude' ? '❯' : agent === 'agy' ? '>' : '  │ >';
     for (let row = first + 1; row <= last; row++) {
       if (raw[row]!.trim()) raw[row] = '  …';
     }
   }
   const lines = contentLines(raw);
   if (lines.length === 0) return null;
-  // A pasted Claude draft must not consume the window used to find a chooser
+  // A pasted draft must not consume the window used to find a chooser
   // above its editor. The other readers still have the full drawing and its
   // original row coordinates, including the editor rules and footer.
-  const tail = (claudeComposer
-    ? lines.filter(line => line.index < claudeComposer[0] || line.index > claudeComposer[1])
+  const tail = (ownedComposer
+    ? lines.filter(line => line.index < ownedComposer[0] || line.index > ownedComposer[1])
     : lines).slice(-TAIL_WINDOW);
   const framedAgent = agent === 'codex' ? 'codex' : 'qoder';
   const framedSpans = agent === 'codex' || agent === 'qoder' || agent === 'generic'
@@ -287,14 +288,15 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const composerSpans = framedSpans.length ? framedSpans :
     (agent === 'codex' || ((agent === 'qoder' || agent === 'generic') && ruledComposerCandidate(raw, framedAgent)))
       ? [] : legacyQoderComposerSpans(raw, agent === 'qoder');
-  if (claudeComposer) composerSpans.push(claudeComposer);
+  if (ownedComposer) composerSpans.push(ownedComposer);
 
   const shapes = promptShapesFor(agent);
   const rows = shapes.filter((shape): shape is PromptRows => shape.kind === 'rows');
   const busy = (text: string): boolean => rows.some(shape => shape.busy?.test(text));
   for (const shape of shapes) {
     if (shape.kind !== 'menu') continue;
-    const prompt = shape.detect(raw, lines, tail, busy, viewportRows, styled);
+    const prompt = shape.detect(raw, lines, tail, busy, viewportRows, styled, row =>
+      detectPlainPrompt(raw.slice(row + 1), agent, viewportRows, styled?.slice(row + 1), false, guardBusyMenu, undefined, cols) !== null);
     if (prompt !== null) return prompt;
   }
 
@@ -325,7 +327,11 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   for (const block of blocks) {
     if (block === null) continue;
     if (block.rows.some(({ line }) => inComposer(line.index))) continue;
-    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows, claudeComposer?.[0]);
+    if (agent === 'grok') {
+      const end = block.rows.at(-1)!.line.index;
+      if ((ownedComposer && ownedComposer[0] > end) || raw.slice(end + 1).some(row => /^ {5}(?:> \S|Worked for )/u.test(row))) continue;
+    }
+    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows, ownedComposer?.[0]);
     if (prompt !== null) return prompt;
   }
 

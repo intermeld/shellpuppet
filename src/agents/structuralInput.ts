@@ -27,10 +27,25 @@ export interface FramedInputLayout {
   bottom: (line: string) => boolean;
   marker: RegExp;
   markerWidth: number;
+  allowUnequalWidth?: boolean;
   ink: (line: StyledLine) => boolean;
   busy: (line: string) => boolean;
   continuation?: (line: StyledLine) => boolean;
   caret?: (view: NudgeView, first: number, bottom: number) => { x: number; y: number } | undefined;
+}
+
+/** Compare rule cells across both edges of one frame, excluding any label. */
+export function matchingRuleInk() {
+  let first: StyledLine['spans'][number] | undefined;
+  return (line: StyledLine) => {
+    if (!line.spans.length) return true;
+    for (const { index } of line.text.matchAll(/[┌╭┐╮└╰┘╯─━]/gu)) {
+      const cell = line.spans.find(span => span.from <= index && index < span.to);
+      first ??= cell;
+      if (!cell || cell.inverse || cell.fg !== first?.fg || cell.bg !== first.bg) return false;
+    }
+    return true;
+  };
 }
 
 /** Some editors paint one reverse-video insertion cell independently of the terminal cursor. */
@@ -77,14 +92,14 @@ export function menuIsHistorical(rows: readonly string[], after: number): boolea
 
 /** Text geometry is shared with prompt masking, which receives no terminal cursor. */
 export function readFrameGeometry(rows: readonly string[],
-  layout: Pick<FramedInputLayout, 'top' | 'bottom' | 'marker'>, viewportCols?: number):
+  layout: Pick<FramedInputLayout, 'top' | 'bottom' | 'marker' | 'allowUnequalWidth'>, viewportCols?: number):
   { frame: { top: number; first: number; bottom: number } } | { reason: 'marker' | 'frame' } {
   let foundCandidate = false;
   for (let row = rows.length - 1; row > 0; row--) {
     if (!layout.marker.test(rows[row]!) || !layout.top(rows[row - 1] ?? '')) continue;
     foundCandidate = true;
     const bottom = rows.findIndex((line, index) => index > row && layout.bottom(line));
-    if (bottom < 0 || stringWidth(rows[row - 1]!) !== stringWidth(rows[bottom]!) ||
+    if (bottom < 0 || (!layout.allowUnequalWidth && stringWidth(rows[row - 1]!) !== stringWidth(rows[bottom]!)) ||
         (viewportCols !== undefined && (stringWidth(rows[bottom]!) < viewportCols - 1 ||
           stringWidth(rows[bottom]!) > viewportCols))) continue;
     return { frame: { top: row - 1, first: row, bottom } };

@@ -17,6 +17,10 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- Hiding reasoning and reading results work when Grok fills every row to the edge of the window. Before, neither took effect on such a screen.
+- After an approval is answered in the viewer, unsent Antigravity mail is sent once within 30 seconds, and later messages are no longer held behind it. (Fixes #555)
+- Antigravity and Grok input boxes are found by their frame and cursor, so new status rows no longer hold mail, and Enter is sent only after the complete line is on screen.
+- Grok accepts mail after a cancelled turn, and Antigravity's folder trust question shows as waiting for an answer.
 - The current Claude Code plan panel shows as waiting for approval at every window size. Redraws and resizes keep one waiting request, mail waits until the plan closes, and only a deliberate Enter starts the plan. A typed message still goes in while the plan is open. (Fixes #557)
 - Claude Code answers are read beside an open plan, file or diff panel, without the panel's text.
 - File and diff panels in Claude Code hold automatic Enter but are not reported as approvals. Mail held behind one names that reason after fifteen minutes.

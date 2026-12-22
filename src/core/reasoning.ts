@@ -554,18 +554,21 @@ function guarded<T>(signature: CompiledSignature, body: () => T): T | null {
   }
 }
 
-/** The index of the composer's line and the first line of chrome, or null. */
-function composerAt(lines: readonly StyledLine[], signature: CompiledSignature): { line: number; chrome: number } | null {
-  for (let i = lines.length - 1; i >= 0; i--) {
+/** The first and last composer rows and the first row of chrome above them. */
+function composerAt(lines: readonly StyledLine[], signature: CompiledSignature) {
+  const { composer: composerRule, composerSpan } = moduleFor(signature.name)?.readingRules ?? {};
+  const span = composerSpan?.(lines.map(line => line.text));
+  if (composerSpan && !span) return null;
+  for (let i = span?.[0] ?? lines.length - 1; i >= 0; i--) {
     const candidate = lines[i]!;
-    const composerRule = moduleFor(signature.name)?.readingRules?.composer;
-    if (!(composerRule === undefined ? lineFits(candidate, signature.composer) :
+    if (!span && !(composerRule === undefined ? lineFits(candidate, signature.composer) :
       composerRule(lines, i, signature, readingContext))) continue;
     // Reasoning is never drawn below the composer. A line with reasoning under
     // it is the echo of the person's prompt, taken for the composer while a
     // dialog stands in its place: no composer is found, so the filter reads
     // the whole screen and a result is refused.
-    for (let j = i + 1; j < lines.length; j++) {
+    const end = span?.[1] ?? i;
+    for (let j = end + 1; j < lines.length; j++) {
       if (signature.reasoning.some((block) => lineFits(lines[j]!, block.start))) return null;
     }
     let top = i;
@@ -574,7 +577,7 @@ function composerAt(lines: readonly StyledLine[], signature: CompiledSignature):
       if (!blank(above, signature.tidy) && !signature.chrome.some((test) => lineFits(above, test))) break;
       top--;
     }
-    return { line: i, chrome: top };
+    return { line: i, chrome: top, end };
   }
   return null;
 }
@@ -801,14 +804,14 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
   if (crop) lines = crop === withoutClaudePanel ? withoutClaudePanel(lines, viewportRows) : crop(lines);
   const result = guarded<AgentResult>(signature, () => {
     const editor = signature.builtIn && signature.name === 'claude' ? claudeEditorFrame(lines.map(l => l.text)) : undefined;
-    const composer = editor ? { line: editor.first, chrome: editor.top } : composerAt(lines, signature);
+    const composer = editor ? { line: editor.first, chrome: editor.top, end: editor.bottom } : composerAt(lines, signature);
     if (composer === null) {
       const busy = moduleFor(signature.name)?.readingRules?.busyWithoutComposer === true && lines.some((line) =>
         signature.busy.some((test) => lineFits(line, test)));
       return { found: false, reason: busy ? 'busy' : 'no-composer', status: [] };
     }
     const status = lines
-      .slice((editor?.bottom ?? composer.line) + 1)
+      .slice(composer.end + 1)
       .filter((line) => !blank(line) && !(signature.frame !== undefined && lineFits(line, signature.frame)))
       .map((line) => line.text);
     let turnStart = 0;
@@ -826,7 +829,7 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     // a stale copy in the scrollback above says nothing.
     if (turnBusy(lines, signature, turnStart, composer.chrome)) return { found: false, reason: 'busy', status };
     if (editor) {
-      if (claudeEditorContent(lines, editor.first, editor.bottom) === 'draft')
+      if (claudeEditorContent(lines, composer.line, composer.end) === 'draft')
         return { found: false, reason: 'prompt-typed', status };
     } else if (signature.typed !== undefined) {
       for (let i = composer.chrome; i <= composer.line; i++) {

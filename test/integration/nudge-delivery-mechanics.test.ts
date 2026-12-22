@@ -336,22 +336,22 @@ it.each(['while observing', 'when confirmation returns'])(
     ]);
   });
 
-it('delivers a due schedule on an empty composer while mail has no confirmation', async () => {
-  // Grok allows the first idle Enter before echo. Its empty redraw alone
-  // leaves the mail waiting and releases the composer for a due schedule.
+it('delivers a due schedule on an empty Grok composer after an unechoed mail paste expires', async () => {
+  const advance = mailReceiptClock();
   const f = recordedSession('grok', { cols: 128, rows: 24 });
   const paint = (body = '') => f.bytes(frame('grok', 128, 'word', body));
   paint();
   await f.settle();
   const mail = recordedMailbox(f.session);
   mail.send();
-  f.observed.write = data => { if (data === '\r') paint(); };
-  await eventually(async () => { await mail.tick(); return f.writes.includes('\r'); });
-  expect(f.writes).toEqual([batch.line, '\r']);
+  await eventually(async () => { await mail.tick(); return f.writes.length > 0; });
+  expect(f.writes).toEqual([batch.line]);
+  expect(await mail.due()).toMatchObject({ outcome: 'skipped', reason: 'pending' });
+  advance(31_000);
   await f.settle();
   f.observed.write = data => paint(data === '\r' ? '' : data);
   expect(await mail.due()).toMatchObject({ outcome: 'sent' });
-  expect(f.writes).toEqual([batch.line, '\r', 'scheduled reminder', '\r']);
+  expect(f.writes).toEqual([batch.line, 'scheduled reminder', '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
   expect(mail.deliveryOutcomes).toEqual([]);
 });

@@ -175,7 +175,7 @@ it('reports a continuing hold, relinquishes the unproved draft, and delivers at 
   await vi.advanceTimersByTimeAsync(5 * 60_000);
   await s.tick();
   const held = s.audits.filter(a => a.action === 'nudge-held' &&
-    (a.meta as { reason: string }).reason === 'expired-line');
+    (a.meta as { reason: string }).reason === 'expired-line-ownership-unproved');
   expect(held).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(5 * 60_000);
   await s.tick();
@@ -188,6 +188,15 @@ it('reports a continuing hold, relinquishes the unproved draft, and delivers at 
   for (let i = 0; i < 3; i++) await s.tick();
   expect(s.writes).toEqual([s.original, '\r', s.fresh, '\r']);
   expect(s.mailbox.log().find(m => m.id === s.later)?.state).toBe('nudged');
+});
+
+it('audits missing ownership proof for an expired line after its confirmation window', async () => {
+  const s = await stranded('\nmy draft');
+  await s.tick();
+  expect(s.audits.find(a => a.action === 'nudge-held' &&
+    (a.meta as { reason?: string }).reason === 'expired-line-ownership-unproved')?.meta)
+    .toMatchObject({ reason: 'expired-line-ownership-unproved', messageIds: [s.later] });
+  expect(s.writes).toEqual([s.original, '\r']);
 });
 
 it('leaves a confirmed wrapped idle line alone when the program restores it', async () => {

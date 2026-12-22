@@ -42,7 +42,8 @@ it('records the queued audit flag when Grok paints the occupied busy composer', 
     const rows = ['   / Thinking… 3s', '  ┌' + '─'.repeat(cols - 4) + '┐',
       ('  │ > ' + draft).padEnd(cols - 1) + '│', '  └' + '─'.repeat(cols - 3 - label.length) + label,
       '  Grok 4.7 xhigh █░░░░░░░░░ 12%', hints];
-    f.bytes('\x1b[2J\x1b[H' + rows.map(row => row.length === cols ? row : row + '\r\n').join(''));
+    f.bytes('\x1b[2J\x1b[H' + rows.map(row => row.length === cols ? row : row + '\r\n').join('') +
+      `\x1b[3;${7 + draft.length}H`);
   };
   paint('');
   await f.settle();
