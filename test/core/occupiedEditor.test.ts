@@ -1,10 +1,38 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { submitOutcome } from '../../src/core/session.js';
 import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
+import { barFrame, colours, ink } from '../fixtures/opencodeMimoFrames.js';
 import { frame, modules } from '../integration/nudge-frame.js';
 import { batch, recordedSession } from '../integration/recorded-nudge.js';
 
 const draft = 'Check the seedlings';
+
+it.each([
+  { gutter: true, x: 4, submitMode: 'auto' },
+  { gutter: false, x: 5, submitMode: 'off' },
+  { gutter: false, x: 4, submitMode: 'auto' },
+] as const)('types over a grey MiMo suggestion beside cramped controls (%#)', async ({ gutter, x, submitMode }) => {
+  const f = recordedSession('mimo', { cols: 96, rows: 30 });
+  Reflect.set(f.session, 'command', 'mimo');
+  const footer = '   37.6K/944K (4%) · $0.01  tab switch modectrl+p          @ attach file $ subagent / commands';
+  const draw = (body: string, column: number, bodyInk = colours.typed) =>
+    barFrame('mimo', { cols: 96, body, bodyInk, x: column, footer, after: [' ', '   settings'] }).bytes;
+  const hint = draw('List all bugs  (Tab to accept)', x, colours.grey);
+  f.bytes(gutter ? hint : hint.replaceAll(ink(colours.gutter, '┃'), '┃'));
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(data === '\r' ? hint : draw(data, 5 + data.length));
+  await f.session.writeWithResult(draft, { submitMode });
+  expect(f.writes).toEqual(submitMode === 'auto' ? [draft, '\r'] : [draft]);
+});
+
+it.each(['List all bugs', 'L' + ink(colours.grey, 'ist all bugs')])(
+  'protects typed ink beside a grey MiMo shortcut (%#)', async body => {
+    const f = recordedSession('mimo', { cols: 96, rows: 30 });
+    f.bytes(barFrame('mimo', { cols: 96, body: body + ink(colours.grey, '  (Tab to accept)'), x: 5 }).bytes);
+    await f.session.snapshot();
+    expect((await f.session.writeWithResult(draft, { submitMode: 'off' })).writeWithheld).toBe('draft');
+    expect(f.writes).toEqual([]);
+  });
 
 it.each(modules)('keeps typed text out of an occupied %s editor', async agent => {
   const f = recordedSession(agent, { cols: 128, rows: 24 });
