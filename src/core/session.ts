@@ -3164,11 +3164,11 @@ export class Session implements WaitTarget {
   }
 
   /** The existing composer reader proves the entire draft at the caret. */
-  private panelOwnDraft(body: string): boolean {
+  private panelOwnDraft(body: string, whenBusy?: 'skip' | 'queue'): boolean {
     if (!body || this.agent !== 'claude' || this.renderer.hasPendingWrites) return false;
     const view = this.nudgeView();
     return this.agentModule?.nudge?.inputProof?.(view).span !== undefined &&
-      this.agentModule.nudge.readiness({ ...view, expectedDraft: body, requireDraftEnd: true }) === 'ready';
+      this.agentModule.nudge.readiness({ ...view, expectedDraft: body, requireDraftEnd: true, whenBusy }) === 'ready';
   }
 
   private pendingComposerVerdict(): ReturnType<typeof nudgeVerdict> {
@@ -3208,7 +3208,7 @@ export class Session implements WaitTarget {
   nudgeReadyWithLine(line: string, queued = false, whenBusy?: 'skip' | 'queue', suggestionBeforePaste?: string): boolean {
     // A viewer key may have reached the PTY while its echo is still being parsed.
     if (this.renderer.hasPendingWrites) return false;
-    if (this.panelOpen()) return this.scheduleDraft === line && this.panelOwnDraft(line);
+    if (this.panelOpen()) return this.scheduleDraft === line && this.panelOwnDraft(line, whenBusy);
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
     // Writing the suffix advances the input revision once. The combined echo
     // must include its final insertion point before Enter or a retry.
