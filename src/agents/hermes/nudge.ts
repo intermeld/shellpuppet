@@ -20,14 +20,20 @@ export function confirmQueued(view: NudgeView): boolean {
     view.rows.slice(0, frame.top).some(row => queueTitle.test(row));
 }
 
+/** Check the same editor before typing and when the command is echoed. */
+function inputFrame(view: NudgeView) {
+  return view.styled && composer(view.styled, !view.mailbox && (view.proveDraft || view.whenBusy === undefined));
+}
+
 /** The status row is Hermes's other resting place for an idle insertion cursor. */
-export function inputProof(view: NudgeView, frame = view.styled && composer(view.styled)): InputProof {
+export function inputProof(view: NudgeView, frame = inputFrame(view)): InputProof {
   if (!frame || frame.busy) return { reason: 'frame', busy: !!frame };
   if (view.styled?.some((line, i) => line.text !== view.rows[i]) ||
       (view.viewportCols !== undefined && stringWidth(view.rows[frame.bottom]!) > view.viewportCols)) {
     return { reason: 'viewport', busy: false };
   }
-  const caret = view.cursor?.y === frame.bottom + 1 ? { x: 2, y: frame.first } : view.cursor;
+  const caret = view.cursor?.y === frame.bottom + 1 && view.rows[frame.bottom + 1]?.startsWith(' ☤ ')
+    ? { x: 2, y: frame.first } : view.cursor;
   return inputSpan(view, frame, false, caret, 2, 0);
 }
 
@@ -68,7 +74,7 @@ function exactDraft(view: NudgeView, lines: readonly StyledLine[], frame: Compos
 export function readiness(view: NudgeView): NudgeReadiness {
   const lines = view.styled;
   if (!lines || lines.length !== view.rows.length || lines.some((l, i) => l.text !== view.rows[i])) return 'unknown';
-  const frame = composer(lines);
+  const frame = inputFrame(view);
   if (!frame) return 'unknown';
   const first = lines[frame.first]!;
   if (frame.busy) {
