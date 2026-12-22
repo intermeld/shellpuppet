@@ -261,9 +261,9 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
 }
 
 /** An older list can win the chooser search. Check below it for a newer question too. */
-export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView): boolean {
+export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView, startingEdit = false): boolean {
   if (!prompt.optionRows) return false;
-  const end = completedBeforeEditor(view);
+  const end = completedBeforeEditor(view, startingEdit);
   return end !== undefined && prompt.rows[1] < end && !detectPlainPrompt(view.rows.slice(end), 'claude',
     view.viewportRows, view.styled?.slice(end).map(clearWrapAfterBlank), false, true, undefined, view.viewportCols);
 }

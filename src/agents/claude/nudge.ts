@@ -10,7 +10,7 @@ const RULE_INK = '#888888';
 const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
-const COMPLETION = /^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u;
+const COMPLETION = /^[✻✽✶✢✳·*] (?:.+ · done \d{1,2}:\d{2}|Worked for (?:\d+h )?(?:\d+m )?\d+s)$/u;
 
 /** A Claude editor may start with a plain rule or a grey rule carrying its title. */
 export function claudeEditorTopRule(text: string): boolean {
@@ -35,14 +35,14 @@ export function composerVisible(view: NudgeView): boolean {
 }
 
 /** The same owned frame is used for readiness, mail and input visibility. */
-export function readClaudeInput(view: NudgeView) {
+export function readClaudeInput(view: NudgeView, startingEdit = false) {
   const proof = readFramedInput(view, {
     top: claudeEditorTopRule, bottom: text => PLAIN_RULE.test(text),
     marker: PROMPT, markerWidth: 2, ink: ruleInk,
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
     caret: (current, first, bottom) => current.cursorHidden === true
-      ? paintedEditorCaret(current, first, bottom) : current.cursor,
+      ? paintedEditorCaret(current, first, bottom, startingEdit) : current.cursor,
   });
   if (proof.span) {
     const below = view.rows.slice(proof.span.frame.bottom + 1);
@@ -116,10 +116,14 @@ function completionRow(rows: readonly string[], top: number): number | undefined
 
 /** Only a focused editor immediately following a completed turn supersedes
  * choices in the transcript. After typing, require the exact echo there. */
-export function completedBeforeEditor(view: NudgeView): number | undefined {
-  const { span, busy } = readClaudeInput(view);
+export function completedBeforeEditor(view: NudgeView, startingEdit = false): number | undefined {
+  const { span, busy } = readClaudeInput(view, startingEdit);
   if (!span || busy || span.trimmedContent) return;
-  if (span.occupied) {
+  // A suggestion can be replaced by a new edit. It cannot prove an echo or
+  // authorise Enter on its own, even when the words happen to match.
+  const suggestion = startingEdit && view.styled && view.rows[span.marker.row] !== QUEUED_HINT &&
+    claudeEditorContent(view.styled, span.marker.row, span.frame.bottom) === 'suggestion';
+  if (span.occupied && !suggestion) {
     if (!view.expectedDraft || span.cursor.y !== span.frame.bottom - 1 ||
       span.cursor.x < stringWidth(view.rows[span.cursor.y]!) || readiness(view) !== 'ready') return;
   } else if (span.cursor.y !== span.marker.row || span.cursor.x !== span.marker.column) return;
@@ -234,14 +238,16 @@ function editorCaret(view: NudgeView, first: number, bottom: number) {
   if (view.cursor && view.cursor.y >= first && view.cursor.y < bottom) return view.cursor;
 }
 
-function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {
+function paintedEditorCaret(view: NudgeView, first: number, bottom: number, startingEdit = false) {
   let caret;
   for (let y = first; y < bottom; y++) {
     const row = view.untrimmedRow?.(y, true);
     if (!row) return;
     for (const span of row.spans) {
       if (!span.inverse) continue;
-      if (caret || row.text.slice(span.from, span.to) !== ' ' || span.bold || span.dim || span.italic ||
+      // Claude can paint the insertion cell over the first letter of a dim hint.
+      const firstLetter = startingEdit && y === first && span.from === 2 && span.to === 3;
+      if (caret || (!firstLetter && row.text.slice(span.from, span.to) !== ' ') || span.bold || span.dim || span.italic ||
         span.underline || span.fg !== null || span.bg !== null) return;
       caret = { y, x: stringWidth(row.text.slice(0, span.from)) };
     }

@@ -3306,12 +3306,13 @@ export class Session implements WaitTarget {
 
   /** A question can already take Enter before the scanner reports it.
    * A plan has a separate, guarded editor for replies. */
-  private questionOpen(screen = this.getScreen(false), expectedDraft?: string): boolean {
+  private questionOpen({ screen = this.getScreen(false), expectedDraft, startingEdit = false }:
+    { screen?: string; expectedDraft?: string; startingEdit?: boolean } = {}): boolean {
     if (this.agent === 'muse') return detectPrompt(screen, this.agent, this.renderer.rows,
       this.renderer.styledLines().lines, false, undefined, this.renderer.cols) !== null;
     const prompt = this.answerablePrompt(screen, Date.now(), undefined, false);
     if (!prompt || this.planPanelOpen()) return false;
-    return this.agent !== 'claude' || !supersededClaudeMenu(prompt, { ...this.nudgeView(), expectedDraft });
+    return this.agent !== 'claude' || !supersededClaudeMenu(prompt, { ...this.nudgeView(), expectedDraft }, startingEdit);
   }
 
   /** The first row of an uncontested mail paste can still be painting.
@@ -3417,7 +3418,7 @@ export class Session implements WaitTarget {
     if (automaticSubmit && !typedSubmit && this.renderer.hasPendingWrites) {
       await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
     }
-    if (automaticSubmit && !this.renderer.hasPendingWrites && this.questionOpen()) {
+    if (automaticSubmit && !this.renderer.hasPendingWrites && this.questionOpen({ startingEdit: !!literalBody })) {
       holdInput('prompt-showing');
       return this.getScreen(false);
     }
@@ -3673,7 +3674,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge);
-        if (automaticSubmit && this.questionOpen(beforeSubmitScreen, expected)) {
+        if (automaticSubmit && this.questionOpen({ screen: beforeSubmitScreen, expectedDraft: expected })) {
           holdInput('prompt-showing');
           return screen;
         }
@@ -3830,7 +3831,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     }
     // A prompt or changed composer can appear while the first Enter settles.
-    if (this.writeQueueVersion !== queuedWriteVersion || this.questionOpen(undefined, body) ||
+    if (this.writeQueueVersion !== queuedWriteVersion || this.questionOpen({ expectedDraft: body }) ||
       !this.typedDraftVisible(body, placeholdersBefore)) {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };
@@ -3870,6 +3871,7 @@ export class Session implements WaitTarget {
     literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
+    let offset = 0;
     const beforeChunk = async (chunk: string, bytes = chunk) => {
       // Plain keys and text are valid in every panel, even during a repaint.
       if (claude && panelTyping === 'anywhere') this.refuseIfEnded();
@@ -3882,7 +3884,9 @@ export class Session implements WaitTarget {
           throw new AutomaticInputHeld(hold);
         if (claude && /^[\r\n]/u.test(chunk) && dimSuggestion(this.nudgeView())) throw new AutomaticInputHeld('line-not-seen');
       }
-      if (automaticSubmit && this.questionOpen()) throw new AutomaticInputHeld('prompt-showing');
+      if (automaticSubmit && this.questionOpen({ startingEdit: !!literalBody && offset === 0 })) {
+        throw new AutomaticInputHeld('prompt-showing');
+      }
       // No promise boundary separates the final screen check from the PTY.
       if (chunk && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       this.writePty(bytes, mail);
@@ -3911,7 +3915,6 @@ export class Session implements WaitTarget {
     }
     this.lastWriteWrapped = false;
 
-    let offset = 0;
     while (offset < data.length) {
       // The pipe can fail while a chunk is in flight.
       this.refuseIfInputFailed();
