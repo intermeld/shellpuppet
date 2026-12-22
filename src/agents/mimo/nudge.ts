@@ -5,7 +5,7 @@ import { interruptVisible } from './reading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 
-const placeholders = ['Type your message... (type / for commands)', 'now say hello  (Tab to accept)'];
+const WELCOME = 'Type your message... (type / for commands)';
 // ConPTY can retain isolated letters from the idle controls on this row.
 const BUSY_CONTROLS = /^ {3}[˙·∙🛸 ]+(?:e +)?esc interrupt +(?:s +)?tab switch mode +ctrl\+p settings(?: +[ets])*$/u;
 const USAGE = String.raw`\d+(?:\.\d+)?[KMGB]?/\d+(?:\.\d+)?[KMGB]?↓? \(\d+%\) · \$\d+(?:\.\d+)?`;
@@ -53,12 +53,15 @@ export function idlePane(view: NudgeView): string | undefined {
 
 /** MiMo can put the caret on the blank immediately before a grey follow-up.
  * The two spaces separating the shortcut can have their own ink. */
-function idleHint(row: StyledLine | undefined, start: number, body: string, before: boolean): boolean {
+function idleHint(row: StyledLine | undefined, start: number, body: string, caret: 'before' | 'start' | 'any'): boolean {
   if (!row || !body) return false;
-  const gutter = row.spans.find(span => span.from <= start - 3 && span.to > start - 3)?.fg;
-  if (!placeholders.includes(body) && gutter !== '#fb8147' && gutter !== '#ff8040' && gutter !== '#808080') return false;
   const shortcut = /\S {2}\(Tab to accept\)$/u.exec(body);
-  if (before && (!shortcut || row.text[start - 1] !== ' ')) return false;
+  // The shortcut and suggestion share the editor's grey ink even when the
+  // gutter loses its colour. A short hint can lack the shortcut altogether.
+  const gutter = row.spans.find(span => span.from <= start - 3 && span.to > start - 3)?.fg;
+  if (caret !== 'any' && !shortcut && body !== WELCOME &&
+      gutter !== '#fb8147' && gutter !== '#ff8040' && gutter !== '#808080') return false;
+  if (caret === 'before' && (!shortcut || row.text[start - 1] !== ' ')) return false;
   const gap = shortcut ? start + shortcut.index + 1 : -1;
   let index = 0;
   for (let at = start; at < start + body.length; at++) {
@@ -108,8 +111,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (pieces.length === 1 && body === '' && cursor?.x === start) return busy ? 'queue' : 'ready';
   // A blank box or a suggestion can hold mail without proving a personal draft.
   if (view.proveDraft && (pieces.every(piece => piece === '') ||
-      (pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body, false)))) return 'unknown';
+      (pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body, 'any')))) return 'unknown';
   if (busy) return view.whenBusy === undefined ? 'busy' : 'draft';
   if (pieces.length !== 1 || (cursor && cursor.x !== start && cursor.x !== start - 1)) return 'draft';
-  return idleHint(view.styled?.[first], offsets[0]!, body, cursor?.x === start - 1) ? 'ready' : 'draft';
+  return idleHint(view.styled?.[first], offsets[0]!, body, cursor && cursor.x < start ? 'before' : 'start') ? 'ready' : 'draft';
 }
