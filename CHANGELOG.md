@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.23] - 2026-12-22
+
+ShellPuppet works with the current input boxes and panels of Claude Code, Codex, Qoder and Muse Code again. Codex and Qoder receive mail, scheduled prompts and typed prompts, and their answers can be read (#524, #552). The Claude Code plan panel shows as waiting for approval at every window size, and only a deliberate Enter starts the plan (#557). A waiting Grok approval sends one first notice instead of one every few seconds (#558). Claude Code and Muse Code input is recognised when status rows are added below it (#545, #546), and scheduled prompts use a connected session channel.
+
 ### Changed
 
 - Scheduled prompts use a connected session channel. When no channel is connected, typed delivery follows the existing channel grace period. Schedule results and audit entries identify the route and unconfirmed channel deliveries.
@@ -14,7 +18,9 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - The current Claude Code plan panel shows as waiting for approval at every window size. Redraws and resizes keep one waiting request, mail waits until the plan closes, and only a deliberate Enter starts the plan. A typed message still goes in while the plan is open. (Fixes #557)
-- Claude Code answers are read beside an open plan panel, without the panel's text.
+- Claude Code answers are read beside an open plan, file or diff panel, without the panel's text.
+- File and diff panels in Claude Code hold automatic Enter but are not reported as approvals. Mail held behind one names that reason after fifteen minutes.
+- Muse Code background tasks no longer make an idle Voice input look busy, and scheduled delivery reports a visible prompt even after recent input.
 - Codex receives mail, scheduled prompts and typed prompts in its current ruled input box: when idle, after a long answer, during a turn and when the text spans several rows. Its final answer can be read again. (Fixes #524)
 - Notices below the Codex welcome text no longer hold mail. (Fixes #552)
 - Codex gets one submit key per paste, at least 1,200 ms after the text, so Enter does not add a line break. Text that was not sent is cleared before a person's reply.
@@ -22,10 +28,6 @@ version may change behaviour, and every such change is listed here.
 - When a numbered choice has focus in a Grok permission box with blank rows at its edges, the activity clock no longer restarts the waiting time or triggers repeated first notices. (Fixes #558)
 - Scheduled prompts and held mail distinguish an unpainted screen, a missing reader, a screen that cannot be read and a missing input box. A parent receives a notice when a session remains unreadable; an unparented session is recorded in the audit.
 - A submitted mail nudge stays unconfirmed after its receipt times out, even if a prompt hides the input box. It is not typed again without evidence that the original line was lost. (Fixes #547)
-- Claude Code recognises a titled editor below an upper panel, holding automatic Enter and keeping panel text out of answers. A shared comment control alone no longer marks a Preview panel as a plan awaiting approval.
-- Claude Code holds automatic Enter while any framed side or upper panel is open, including file and diff viewers, but only a plan raises a waiting approval. Held mail behind a non-plan panel names that reason after fifteen minutes.
-- Tall Claude Code plan panels remain visible as approval prompts, while file and diff content mentioning a plan does not create a false prompt. Muse Code background tasks no longer make an idle Voice input look busy, and scheduled delivery reports a visible prompt even after recent input.
-- Claude Code plan panels show as waiting for approval, keep panel text out of answers, and hold automatic Enter while its input is empty. The diff and file panels no longer enter transcript results.
 - Claude Code can receive idle, queued and mail input when monitor counts or custom status text appear below its focused editor. Muse Code keeps an approval available while background task rows change, and clears it after a newer turn or input box. Focus needs the cursor in the editor or a painted caret while the cursor is hidden; a later framed box holds input. (Fixes #545, #546)
 
 ## [0.5.22] - 2026-12-19
