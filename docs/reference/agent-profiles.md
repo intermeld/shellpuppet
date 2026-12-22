@@ -365,6 +365,11 @@ wrapped rows. During a turn, Enter redirects it. ShellPuppet queues a nudge
 with Tab after the empty redirect hint settles and the typed line appears.
 A populated queue or a change of input state holds delivery.
 
+When viewer input interrupts a mail paste, ShellPuppet checks the first
+viewer write for a late echo. It sends Ctrl-U only if the editor shows
+exactly the unsent mail line with the cursor at its end. The viewer's
+keystrokes go through immediately even when the echo has yet to appear.
+
 The first-use confirmation, four-choice command approval and single-question
 clarification each have a measured selection and footer. The approval can
 also show a compact usage footer ending in the shortened working directory.

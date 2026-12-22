@@ -17,6 +17,7 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- Hermes checks for a late mail echo before the first viewer keystroke and clears only its own exact, unsent line.
 - Typed text no longer joins a draft already in the input box. A caller can still add to its own unsent text.
 - Automatic Enter waits while a permission question or menu is open. A deliberate Enter can still answer it.
 - OpenCode and MiMo Code receive mail and scheduled prompts when shortcuts or status lines change. Enter waits for the whole message and the cursor at its end.
