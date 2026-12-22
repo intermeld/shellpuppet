@@ -1011,6 +1011,8 @@ export class Session implements WaitTarget {
   private inputVersion = 0;
   private ptyWriteRevision = 0;
   private outputVersion = 0;
+  private outputAtViewerInput?: number;
+  private viewerEchoPending = false;
   private lastPanelHold?: 'plan-panel-open' | 'side-panel-open';
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
@@ -1651,6 +1653,7 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer, viewer: boolean): MailAttempt | undefined {
+    if (viewer) this.outputAtViewerInput = this.outputVersion;
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
     const mail = this.unconfirmedNudge ?? this.expiredMail ?? this.busyMailHold?.attempt;
@@ -3129,6 +3132,7 @@ export class Session implements WaitTarget {
   private nudgeView() {
     const styled = this.renderer.styledLines().lines;
     const view = { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
+      viewerEchoPending: this.viewerEchoPending,
       runningTurn: this.agent === 'codex' && this.codexRunningTurn,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
       untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
@@ -3529,12 +3533,16 @@ export class Session implements WaitTarget {
         (nudge || (readableComposer && this.pendingComposerVerdict().ready));
       const outputBeforeBody = this.outputVersion;
       const bodyInputVersion = this.inputVersion;
-      const readBox = readableComposer ? matchBox : undefined;
-      const boxBefore = readBox?.(this.nudgeView(), expected, null);
-      const claudeBefore = this.agent === 'claude' && readableComposer && expected && this.typedDraftVisible(expected, null);
+      // The next repaint could be the viewer's echo. Keep this decision through
+      // both the submit check and any cleanup if the viewer interrupts us.
+      this.viewerEchoPending = !nudge && this.outputAtViewerInput !== undefined &&
+        (this.outputAtViewerInput === outputBeforeBody || this.renderer.hasPendingWrites);
       let acceptedChars = 0;
       let bodyComplete = false;
       try {
+        const readBox = readableComposer ? matchBox : undefined;
+        const boxBefore = readBox?.(this.nudgeView(), expected, null);
+        const claudeBefore = this.agent === 'claude' && readableComposer && expected && this.typedDraftVisible(expected, null);
         // Without paste framing a literal line ending could submit a partial draft.
         if (readBox && !this.bracketedPaste && /[\r\n]/u.test(body)) {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
@@ -3732,6 +3740,8 @@ export class Session implements WaitTarget {
         }
         if (bodyComplete) onNudgeAbort?.(failedCheck());
         throw error;
+      } finally {
+        this.viewerEchoPending = false;
       }
       return screen;
     }

@@ -10,6 +10,60 @@ function terminal(agent: 'claude' | 'muse') {
   return f;
 }
 
+function afterTurn(agent: 'claude' | 'muse', previous: string, draft: string) {
+  const editor = frame(agent, 120, 'word', draft);
+  const turn = agent === 'claude' ? '● pong' : '◆ pong';
+  return editor.replace('\x1b[H', '\x1b[H❯ ' + previous + '\r\n' + turn + '\r\n')
+    .replace('\x1b[2;' + (3 + draft.length) + 'H', '\x1b[4;' + (3 + draft.length) + 'H');
+}
+
+for (const agent of ['claude', 'muse'] as const) {
+  it.each(['wait', 'interrupt', 'binary interrupt'])('protects a late viewer echo of a repeated ' + agent + ' line (%s)', async action => {
+    const f = terminal(agent);
+    const draw = (draft: string) => afterTurn(agent, 'Go', draft);
+    const viewer = (text: string) => action === 'binary interrupt' ? f.session.writeBinary(Buffer.from(text))
+      : f.session.write(text, { humanInput: true });
+    f.bytes(draw(''));
+    await f.session.snapshot();
+    await viewer('Go');
+    let interruption: Promise<unknown> | undefined;
+    f.observed.write = text => {
+      if (text === '\r') f.bytes(draw(''));
+      if (text !== 'Go') return;
+      // Only the viewer's copy has reached the screen when the caller checks its echo.
+      f.bytes(draw('Go'));
+      if (action !== 'wait') interruption = f.session.snapshot().then(async () => viewer('!'));
+    };
+    const result = await f.session.writeWithResult('Go', { submitMode: 'auto' });
+    await interruption;
+    expect(f.writes).toEqual(action === 'wait' ? ['Go', 'Go'] : ['Go', 'Go', '!']);
+    expect(submitOutcome(result)).toEqual({ outcome: 'withheld',
+      reason: action === 'wait' ? 'line-not-seen' : 'other-input-arrived' });
+  });
+
+  it.each(['alone', 'after a viewer turn'])('submits repeated ' + agent + ' commands and prose %s', async state => {
+    const f = terminal(agent);
+    if (state === 'after a viewer turn') {
+      f.bytes(frame(agent, 120, 'word', ''));
+      await f.session.snapshot();
+      await f.session.write('Hello', { humanInput: true });
+      await f.session.write('\r', { humanInput: true });
+      f.bytes(afterTurn(agent, 'Hello', ''));
+      await f.session.snapshot();
+      await new Promise(resolve => setTimeout(resolve, 2100));
+    }
+    for (const body of ['/context', '/exit', '/model x', 'Reply with exactly: pong']) {
+      const start = f.writes.length;
+      f.bytes(afterTurn(agent, body, ''));
+      await f.session.snapshot();
+      f.observed.write = text => f.bytes(afterTurn(agent, body, text === '\r' ? '' : text));
+      const result = await f.session.writeWithResult(body, { submitMode: 'auto' });
+      expect(f.writes.slice(start)).toEqual([body, '\r']);
+      expect(submitOutcome(result)).toEqual({ outcome: 'submitted' });
+    }
+  }, 15_000);
+}
+
 it('submits /context below an earlier Claude /context turn', async () => {
   const f = terminal('claude');
   const draw = (draft: string) => frame('claude', 120, 'word', draft, '/context');
@@ -25,13 +79,7 @@ it.each(['claude', 'muse'] as const)('submits ordinary text twice in the same %s
   const f = terminal(agent);
   const body = 'Reply with exactly: pong';
   let sent = false;
-  const draw = (draft: string) => {
-    const editor = frame(agent, 120, 'word', draft);
-    if (!sent) return editor;
-    const turn = agent === 'claude' ? '● pong' : '◆ pong';
-    return editor.replace('\x1b[H', '\x1b[H❯ ' + body + '\r\n' + turn + '\r\n')
-      .replace('\x1b[2;' + (3 + draft.length) + 'H', '\x1b[4;' + (3 + draft.length) + 'H');
-  };
+  const draw = (draft: string) => sent ? afterTurn(agent, body, draft) : frame(agent, 120, 'word', draft);
   f.bytes(draw(''));
   await f.session.snapshot();
   f.observed.write = text => {

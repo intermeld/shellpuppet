@@ -428,9 +428,9 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     // when the module proves that hint ink cannot be used for a person's draft.
     if (rule.anyHintInPlaceholderInk === true && region.rows.some(line => rule.placeholderInk(line))) return 'draft';
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
-    // A focused frame identifies the whole direct draft. An earlier turn
-    // can repeat it. Keep the duplicate guard for mail and scheduled delivery.
-    const direct = rule.composerFramed && !view.mailbox && view.whenBusy === undefined;
+    // A focused frame can repeat a previous turn unless the matching text
+    // could be a late viewer echo. Mail and schedules keep the duplicate guard.
+    const direct = rule.composerFramed && !view.mailbox && view.whenBusy === undefined && !view.viewerEchoPending;
     if (!direct && !view.proveDraft && lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
     const margin = rule.wrappedRightMargin !== undefined && region.rows.length > 1 &&
