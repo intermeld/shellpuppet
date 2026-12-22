@@ -238,8 +238,9 @@ it('drags uneven Grid columns and rows with minimums and keyboard steps, then re
     const first = await evaluate(`(() => {
       const d = document.querySelector('.pane-divider[data-axis="column"]');
       window.__resizes.length = 0;
-      return { box: d?.getBoundingClientRect().toJSON(), width: document.querySelector('.pane').getBoundingClientRect().width };
-    })()`) as { box?: { x: number; y: number; width: number; height: number }; width: number };
+      return { box: d?.getBoundingClientRect().toJSON(), width: document.querySelector('.pane').getBoundingClientRect().width,
+        template: getComputedStyle(document.getElementById('panes')).gridTemplateColumns };
+    })()`) as { box?: { x: number; y: number; width: number; height: number }; width: number; template: string };
     expect(first.box).toBeTruthy();
     const x = first.box!.x + first.box!.width / 2;
     const y = first.box!.y + first.box!.height / 4;
@@ -272,15 +273,27 @@ it('drags uneven Grid columns and rows with minimums and keyboard steps, then re
     await evaluate(`(() => { const d = document.querySelector('.pane-divider[data-axis="row"]');
       d.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })); })()`);
     const home = await evaluate(`getComputedStyle(document.getElementById('panes')).gridTemplateRows`);
+    // A fractional viewport can leave less space for the tracks than clientWidth reports.
+    const narrower = await evaluate(`(() => {
+      const root = document.getElementById('panes');
+      root.style.width = '2198.75px';
+      window.dispatchEvent(new Event('resize'));
+      const widths = [...root.querySelectorAll('.pane')].map(pane => pane.getBoundingClientRect().width);
+      root.style.width = '';
+      window.dispatchEvent(new Event('resize'));
+      return widths;
+    })()`);
     await evaluate(`document.getElementById('grid').click()`);
     const reset = await evaluate(`getComputedStyle(document.getElementById('panes')).gridTemplateColumns`);
-    return { first, during, moved, minimum, row, key, home, reset };
+    return { first, during, moved, minimum, row, key, home, narrower, reset };
   });
-  const result = shot.probe as { first: { width: number }; during: { frames: number; widths: number[]; style: string };
+  const result = shot.probe as { first: { width: number; template: string }; during: { frames: number; widths: number[]; style: string };
+    narrower: number[];
     moved: { widths: number[]; frames: unknown[] }; minimum: number;
     row: { heights: number[]; columns: number; rows: number; template: string }; key: string; home: string; reset: string };
   expect(result.during.frames).toBe(0);
   expect(result.moved.widths[0], JSON.stringify(result)).toBeGreaterThan(result.first.width + 50);
+  expect(Math.min(...result.narrower)).toBeGreaterThanOrEqual(652);
   expect(result.moved.widths[1]).toBeGreaterThanOrEqual(652);
   expect(result.moved.frames).toHaveLength(2);
   expect(result.minimum).toBeGreaterThanOrEqual(652);
@@ -292,7 +305,7 @@ it('drags uneven Grid columns and rows with minimums and keyboard steps, then re
   expect(result.row.heights[3]!).toBeGreaterThanOrEqual(446);
   expect(result.row.heights[4]!).toBeCloseTo(result.row.heights[3]!, 0);
   expect(result.key).not.toBe(result.home);
-  expect(result.reset.split(' ')[0]).toBe(result.reset.split(' ')[1]);
+  expect(result.reset).toBe(result.first.template);
 }, 150_000);
 
 it('keeps a Focus drag alive through relayout and announces its pixel value', async (context) => {
