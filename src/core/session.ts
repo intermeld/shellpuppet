@@ -84,7 +84,7 @@ export class PersonInputQueued extends Error {
 }
 
 class AutomaticInputHeld extends Error {
-  constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'line-not-seen',
+  constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'prompt-showing' | 'line-not-seen',
     readonly acceptedChars = 0) { super(reason); }
 }
 
@@ -1770,7 +1770,8 @@ export class Session implements WaitTarget {
         if (ordinary) this.submitGuard?.signal.throwIfAborted();
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on' ||
+          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome),
+            automaticSubmit: submitMode === 'auto' && result.submitApplied, explicitSubmit: submitMode === 'on' ||
             (submitMode === 'auto' && result.submitApplied && /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
               ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
@@ -3294,6 +3295,12 @@ export class Session implements WaitTarget {
     return submit?.delayMs !== undefined && submit.matches?.(data) === true;
   }
 
+  /** Read the settled question without advancing the prompt scanner's clock.
+   * A plan has a separate, guarded editor for replies. */
+  private questionOpen(screen = this.getScreen(false)): boolean {
+    return this.answerablePrompt(screen, Date.now(), undefined, false) !== null && !this.planPanelOpen();
+  }
+
   private typedSubmitDelay(body: string): number {
     const submit = this.agentModule?.input?.submit;
     return Math.max(submit?.delayMs ?? 0, Math.ceil(Array.from(body).length * (submit?.perCharacterMs ?? 0)));
@@ -3308,11 +3315,12 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
+    { onTypedSubmit, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
       literalBody?: string;
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
+      automaticSubmit?: boolean;
       suggestionBeforePaste?: string;
       humanInput?: boolean;
       onInputAccepted?: (chars: number) => void;
@@ -3327,7 +3335,7 @@ export class Session implements WaitTarget {
     this.refuseIfInputFailed();
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
-    const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
+    let typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
     const holdInput = (reason: AutomaticInputHeld['reason'], message: string = reason) => {
       onNudgeAbort?.(reason);
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: reason, message });
@@ -3377,6 +3385,15 @@ export class Session implements WaitTarget {
       currentBefore = drained === this.outputVersion && !this.renderer.hasPendingWrites;
       if (nudge && !currentBefore) { onNudgeAbort?.(failedCheck()); return null; }
     }
+    if (automaticSubmit && !typedSubmit && this.renderer.hasPendingWrites) {
+      await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+    }
+    if (automaticSubmit && !this.renderer.hasPendingWrites && this.questionOpen()) {
+      holdInput('prompt-showing');
+      return this.getScreen(false);
+    }
+    // A deliberate bare Enter can answer a question without a draft echo.
+    if (explicitSubmit && data === '\r' && currentBefore && this.questionOpen()) typedSubmit = false;
     // Optional stall discovery can use an applied frame. It must not hold a viewer key.
     if (!terminalReport && data.length > 0 && this.agentModule?.stalls !== undefined && !this.stallTracker.tracking) {
       if (!humanInput && !this.unconfirmedNudge && !typedSubmit) {
@@ -3572,9 +3589,13 @@ export class Session implements WaitTarget {
             this.refuseIfInputFailed();
           }
         }
-        if (readableComposer && typedDraftSeen) {
+        if ((readableComposer && typedDraftSeen) || (automaticSubmit && !readableComposer && this.renderer.hasPendingWrites)) {
           const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
           typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites;
+          if (!readableComposer && !typedDraftSeen) {
+            holdInput('line-not-seen');
+            return screen;
+          }
         }
         const beforeSubmitScreen = !nudge ? this.renderer.snapshot().screen : '';
         const beforeSubmitVerdict = !nudge ? this.pendingComposerVerdict() : null;
@@ -3585,6 +3606,10 @@ export class Session implements WaitTarget {
           return screen;
         }
         const proof = typedDraftSeen && this.typedDraftVisible(body, placeholdersBefore, !nudge);
+        if (automaticSubmit && this.questionOpen(beforeSubmitScreen)) {
+          holdInput('prompt-showing');
+          return screen;
+        }
         if (readableComposer && !proof) {
           const panelHold = this.panelHoldReason(body, true);
           if (panelHold) holdInput(panelHold);
@@ -3644,7 +3669,8 @@ export class Session implements WaitTarget {
     }
 
     try {
-      await this.writeData(data, onAccepted, answered, humanInput || terminalReport, literalBody, hasLineBreak ? 'none' : 'anywhere');
+      await this.writeData(data, onAccepted, answered, humanInput || terminalReport, literalBody,
+        hasLineBreak ? 'none' : 'anywhere', automaticSubmit);
     } catch (error) {
       if (!(error instanceof AutomaticInputHeld)) throw error;
       holdInput(error.reason);
@@ -3732,7 +3758,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     }
     // A prompt or changed composer can appear while the first Enter settles.
-    if (this.writeQueueVersion !== queuedWriteVersion ||
+    if (this.writeQueueVersion !== queuedWriteVersion || this.questionOpen() ||
       !this.typedDraftVisible(body, placeholdersBefore)) {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };
@@ -3769,21 +3795,22 @@ export class Session implements WaitTarget {
   }
 
   private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,
-    literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none'): Promise<void> {
+    literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
     const beforeChunk = async (chunk: string, bytes = chunk) => {
       // Plain keys and text are valid in every panel, even during a repaint.
       if (claude && panelTyping === 'anywhere') this.refuseIfEnded();
-      else if (claude) {
+      else if (claude || (automaticSubmit && this.renderer.hasPendingWrites)) {
         const revision = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
         if (revision !== this.outputVersion || this.renderer.hasPendingWrites) throw new AutomaticInputHeld('line-not-seen');
         const hold = this.panelHoldReason();
         if (hold && (panelTyping === 'none' || /[\r\n]/u.test(data) ||
           panelTyping === 'editor' && !this.agentModule?.nudge?.inputProof?.(this.nudgeView()).span))
           throw new AutomaticInputHeld(hold);
-        if (/^[\r\n]/u.test(chunk) && dimSuggestion(this.nudgeView())) throw new AutomaticInputHeld('line-not-seen');
+        if (claude && /^[\r\n]/u.test(chunk) && dimSuggestion(this.nudgeView())) throw new AutomaticInputHeld('line-not-seen');
       }
+      if (automaticSubmit && this.questionOpen()) throw new AutomaticInputHeld('prompt-showing');
       // No promise boundary separates the final screen check from the PTY.
       if (chunk && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       this.writePty(bytes, mail);
