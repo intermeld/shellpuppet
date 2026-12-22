@@ -102,6 +102,30 @@ describe('idle Claude Code prose questions and drafts', () => {
   });
 });
 
+it('keeps a painted Claude countdown outside the decision from 1:51 to 0:43', async () => {
+  const renderer = new ScreenRenderer({ cols: 140, rows: 24, agent: 'claude' });
+  const frame = (time: string, command = 'cat sample.txt', choice = 'No') => [
+    ' Bash command', '', '   ' + command, '',
+    ' \x1b[38;2;255;193;7m⚠ Claude Code will automatically block this request in ' + time +
+      ', to avoid holding up an unattended session\x1b[0m',
+    '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. ' + choice, '', ' Esc to cancel',
+  ];
+  const decision = async (rows: string[]) => {
+    await renderer.write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    const snapshot = renderer.snapshot();
+    const prompt = detectPrompt(snapshot.screen, 'claude', snapshot.rows, renderer.promptStyles(snapshot.lines));
+    expect(prompt?.options).toHaveLength(2);
+    return decisionForReport(prompt!.options);
+  };
+  try {
+    const first = await decision(frame('1:51'));
+    expect(first).toBeDefined();
+    expect(await decision(frame('0:43'))).toBe(first);
+    expect(await decision(frame('0:43', 'cat other.txt'))).not.toBe(first);
+    expect(await decision(frame('0:43', 'cat sample.txt', 'Reject'))).not.toBe(first);
+  } finally { await renderer.dispose(); }
+});
+
 async function museCapture(name: string): Promise<string> {
   const root = path.join(__dirname, '..', 'fixtures', 'reasoning', name);
   const meta = JSON.parse(fs.readFileSync(`${root}.json`, 'utf8')) as { cols: number; rows: number };

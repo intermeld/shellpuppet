@@ -34,7 +34,8 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   let bottom = footerRow - 1;
   // Some builds put a single status row between the closing bar and the key strip.
   if (/^ {2}[^\s│]/u.test(rows[bottom] ?? '')) bottom--;
-  if (rows[bottom]?.trimEnd() !== '  │') return;
+  const edge = rows[bottom]?.trimEnd();
+  if (edge !== '  │' && edge !== '') return;
 
   let top = first;
   // Retain a possibly repainted row as evidence even when its boundary cannot be joined.
@@ -44,6 +45,8 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   if (/^ {3,}(?:♦|[|/\\-]) /u.test(rows[top - 1] ?? '')) {
     while (top < first && !BAR.test(rows[top]!)) top++;
   }
+  // A clipped box can leave a wrapped command above the first visible bar.
+  if (edge === '' && rows[top - 1]?.trimEnd() !== '') return;
   const choices = rows.slice(first, bottom).filter((line, i) => !atMargin(first + i) || BAR.test(line));
   if (choices.length !== Number(count[1]) || !choices.every(line => RADIO.test(line))) return;
   if (!prompt.notice && !rows.slice(top, first).some(text => text.startsWith('  │  │ '))) return;

@@ -98,3 +98,30 @@ it('still includes a ticking line above the same radios for another agent', () =
   const before = decision(panel('♦', '2h17m', '175k', 'inspect sample'), 'generic');
   expect(decision(panel('♦', '2h18m', '175k', 'inspect sample'), 'generic')).not.toBe(before);
 });
+
+function blankEdgedDecision(seconds: number, command = 'Set-Content sample.txt', lastChoice = 'Yes, remember this choice') {
+  const screen = [
+    `   ♦ Checking sample files… ${seconds}s          4m${seconds}s ↓82k [↓][stop]`,
+    '',
+    '  │  >  Check the generated files',
+    '  │  │ ' + command,
+    '  │  … Ctrl+F to expand',
+    '  │  Approval is required for this action.',
+    '  │  2 (•) Yes, proceed',
+    '  │  3 (○) No, reject',
+    '  │    (○) ' + lastChoice,
+    '',
+    '  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel [unified]',
+  ].join('\n');
+  const prompt = detectPrompt(screen, 'grok');
+  const exact = decisionForReport(prompt!.options);
+  expect(exact).toBeDefined();
+  return exact;
+}
+
+it('keeps a blank-edged Grok box stable as the activity clock changes', () => {
+  const before = blankEdgedDecision(13);
+  for (const seconds of [18, 23, 28]) expect(blankEdgedDecision(seconds)).toBe(before);
+  expect(blankEdgedDecision(28, 'Remove-Item sample.txt')).not.toBe(before);
+  expect(blankEdgedDecision(28, 'Set-Content sample.txt', 'Always allow this command')).not.toBe(before);
+});
