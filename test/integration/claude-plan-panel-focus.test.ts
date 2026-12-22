@@ -1,6 +1,28 @@
 import { expect, it, vi } from 'vitest';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
+import { claudeTurn } from './nudge-frame.js';
+
+for (const whenBusy of ['skip', 'queue'] as const) {
+  it.each(['repeated', 'new'])('checks a %s scheduled line when a plan opens (' + whenBusy + ')', async state => {
+    const f = recordedSession('claude', { cols: 90, rows: 34 });
+    const body = 'Review the notes';
+    const previous = state === 'repeated' ? body : 'Earlier request';
+    const draw = (panel: 'closed' | 'draft') => claudeLivePanel(90, panel, body).ansi
+      .replace('❯ Draft a short plan for a garden note.', claudeTurn(previous));
+    f.bytes(draw('closed'));
+    await f.settle();
+    f.observed.write = text => f.bytes(draw(text === body ? 'draft' : 'closed'));
+    const result = await recordedMailbox(f.session).due(whenBusy, body);
+    if (state === 'repeated') {
+      expect(f.writes).toEqual([body]);
+      expect(result).toMatchObject({ outcome: 'aborted', reason: 'plan-panel-open' });
+    } else {
+      expect(f.writes).toEqual([body, '\r']);
+      expect(result).toMatchObject({ outcome: 'sent' });
+    }
+  });
+}
 
 it.each([90, 120] as const)('holds automatic input above a prompt glyph on the first status row at %i columns', async cols => {
   const f = recordedSession('claude', { cols, rows: 34 });
