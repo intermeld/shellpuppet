@@ -391,6 +391,11 @@ describe('Claude Code (built in)', () => {
     expect(result.status.join('\n')).not.toMatch(/^─/m);
   });
 
+  it('keeps the blank separator before the summary out of a full-width reply', async () => {
+    const lines = await screen('claude-answered');
+    expect(latestResult(lines.map(line => ({ ...line, wrapped: true })), claude)).toEqual(latestResult(lines, claude));
+  });
+
   it('refuses while the model is thinking or a tool call is running', async () => {
     for (const name of ['claude-thinking', 'claude-tool-call-running']) {
       expect(latestResult(await screen(name), claude), name).toMatchObject({ found: false, reason: 'busy' });

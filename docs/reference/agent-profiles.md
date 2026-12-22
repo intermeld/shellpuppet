@@ -428,18 +428,24 @@ their returned text; a filtered list omits waiting prompt questions.
 | Muse Code | 1.4.14 | A live reasoning summary line | The summary; answers, tool status and questions stay visible |
 | Qoder | 1.1.80 | A Thinking block behind a `│` bar, in italics, kept after the answer | Every Thinking block |
 | Hermes Agent | 0.23.3, Windows classic interface | Dim reasoning blocks and a live spinner caption | Reasoning, the spinner caption and unclassified transcript rows |
-| OpenCode | 2.0.26 | None: `Thinking` while it thinks, then a collapsed `+ Thought · Ns` | Nothing |
-| MiMo Code | 0.1.16 | None: a collapsed `+ Thought: Ns` before each tool group and the answer | Nothing |
+| OpenCode | 2.0.26 | A spinner and collapsed thought label by default | The heading and barred text of an open thought |
+| MiMo Code | 0.1.16 | A collapsed thought label by default | The heading and indented or muted text of an open thought |
 | Grok | 1.0.70 | A Thinking block behind a `│` bar while it thinks, collapsed to `♦ Thought for Ns` | The live block and the spinner's label |
 | Antigravity | 1.4.10 | A one-line summary, `○ Thought for Ns (…)`, and the subject in the spinner | Both |
 
-The signatures for the CLIs that draw no reasoning describe no reasoning block,
-so for them `hideReasoning` hides nothing by construction: a version or a
-setting that starts drawing reasoning would show it until its signature is
-replaced. `terminal_result` also says which prompt its answer follows; check it
-is the one you sent. Grok and Antigravity identify an answer from its
+Claude Code and Codex have no reasoning block in their signatures. If a new
+version or setting draws reasoning, it will stay visible until the signature
+is replaced. `terminal_result` also says which prompt its answer follows.
+Check it is the one you sent. Grok and Antigravity identify an answer from its
 position and indentation regardless of the terminal's foreground colour.
 Grok still requires a `Worked for` row below the answer.
+
+OpenCode and MiMo Code can fill every row of a short session to the right
+edge before any text scrolls. When the terminal marks the whole input box
+as one wrapped line, the reader checks the complete box and uses its width
+and padding to recognise separate rows. A long prompt or reply that runs
+on to the next row stays together in the result. A filtered screen keeps
+the physical row positions so the same text is hidden in screenshots.
 
 Grok can fill every row to the right edge, even blank rows. When the terminal
 marks the top border, input row and bottom border as continuations, ShellPuppet

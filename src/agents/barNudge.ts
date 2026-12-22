@@ -182,10 +182,10 @@ export function barResultComposer(lines: readonly StyledLine[], index: number, s
 }
 
 /** Keep transcript cells to the left of the editor edge and omit tool gutters. */
-export function barContentRegion(lines: readonly StyledLine[]): readonly StyledLine[] {
+export function barContentRegion(lines: readonly StyledLine[], agent = 'opencode'): readonly StyledLine[] {
   const bar = barFrame({ rows: lines.map(line => line.text), styled: lines });
   if (!bar) return lines;
-  return lines.map(line => {
+  const cropped = lines.map(line => {
     const colour = line.spans.find(span => span.from <= 2 && span.to > 2)?.fg;
     if ((line.text.startsWith('  ┃') || line.text.startsWith('  ╹▀')) &&
         (colour === '#0a0a0a' || colour === '#fb7185')) return { ...line, text: '', spans: [] };
@@ -195,4 +195,50 @@ export function barContentRegion(lines: readonly StyledLine[]): readonly StyledL
     return { ...line, text: line.text.slice(0, boundary).trimEnd(),
       spans: line.spans.filter(span => span.from < boundary).map(span => ({ ...span, to: Math.min(span.to, boundary) })) };
   });
+  // Separate repaints of the transcript and editor can leave hard breaks
+  // in the blank space between them. Require the entire recognised input
+  // box to be marked as one wrap before using its width in the transcript.
+  const foot = lines[bar.foot]!;
+  if (!foot.wrapped) return cropped;
+  const box = barComposerGeometry(cropped.map(line => line.text), cropped, agent);
+  if (!box || !cropped.slice(box.first - 1, box.foot + 1).every(line => line.wrapped)) return cropped;
+  // The edge can stop short of the terminal, particularly beside a panel.
+  // Count padding before removing the panel. The mode row wraps into
+  // the edge even when the edge itself is the last row on screen.
+  const mode = lines[box.foot - 1]!;
+  const width = Math.max(stringWidth(foot.text) + (foot.wrapPadding ?? 0),
+    stringWidth(mode.text) + (mode.wrapPadding ?? 0));
+  return cropped.map((line, i) => {
+    if (!line.wrapped) return line;
+    if (i > 0 && i < box.first - 1) {
+      // A real continuation can start with a prompt or another control,
+      // even after a space or a spare cell before a wide character.
+      const above = cropped[i - 1]!.text;
+      if (stringWidth(above) >= width - 1 && !(agent === 'mimo' && above.endsWith('█'))) return line;
+    }
+    return { ...line, wrapped: false, confirmedWrap: false };
+  });
+}
+
+/** Join actual terminal wraps only when returning text. The filter needs
+ * the original physical indices for screenshots and partial views. */
+export function barText(lines: readonly StyledLine[], tidy: (text: string) => string): string[] {
+  const result: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (i > 0 && line.wrapped) {
+      result[result.length - 1] += ' '.repeat(lines[i - 1]!.wrapPadding ?? 0) + tidy(line.text);
+    } else result.push(tidy(line.text));
+  }
+  return result;
+}
+
+/** MiMo counts the blank lower gutter of an echo as a turn boundary. */
+export function barPrompt(lines: readonly StyledLine[], row: number, tidy: (text: string) => string): string {
+  let end = row;
+  if (tidy(lines[row]!.text) === '  ┃' && row > 0) end--;
+  let first = end;
+  while (first > 0 && lines[first]!.wrapped) first--;
+  if (!/^ {2}┃ {2}\S/u.test(lines[first]!.text)) return tidy(lines[row]!.text);
+  while (lines[end + 1]?.wrapped) end++;
+  return barText(lines.slice(first, end + 1), tidy)[0]!;
 }

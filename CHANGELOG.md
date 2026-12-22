@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenCode and MiMo Code answers can be read before the transcript scrolls, and hiding reasoning leaves the rest of the turn visible. Claude Code answers no longer include a blank line before the summary.
+
 ## [0.5.23] - 2026-12-22
 
 ShellPuppet works with the current input boxes and panels of Claude Code, Codex, Qoder and Muse Code again. Codex and Qoder receive mail, scheduled prompts and typed prompts, and their answers can be read (#524, #552). The Claude Code plan panel shows as waiting for approval at every window size, and only a deliberate Enter starts the plan (#557). A waiting Grok approval sends one first notice instead of one every few seconds (#558). Claude Code and Muse Code input is recognised when status rows are added below it (#545, #546), and scheduled prompts use a connected session channel.

@@ -43,7 +43,7 @@ import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
 import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
 import { withoutClaudePanel } from '../agents/claude/panel.js';
-import { barFrame } from '../agents/barNudge.js';
+import { barFrame, barPrompt, barText } from '../agents/barNudge.js';
 import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
@@ -650,6 +650,10 @@ function claimedRows(
   return rows;
 }
 
+function barReader(signature: CompiledSignature): boolean {
+  return signature.builtIn && (signature.name === 'opencode' || signature.name === 'mimo');
+}
+
 /** `[from, to)` ranges of reasoning above `limit`. */
 function reasoningRanges(
   lines: readonly StyledLine[],
@@ -661,11 +665,12 @@ function reasoningRanges(
   if (framed) return framed(lines, limit);
   const ranges: [number, number][] = [];
   let i = 0;
-  // The parent may have left the retained scrollback. There is no safe way
-  // to classify a leading continuation, so hide it for reasoning signatures.
+  // A leading continuation can have lost its parent. On the two bar
+  // interfaces a question can replace the editor and fill every row.
+  // A whole screen of wrap flags alone cannot identify a thought there.
   if (signature.reasoning.length > 0) {
     while (i < limit && lines[i]!.wrapped) i++;
-    if (i > 0) ranges.push([0, i]);
+    if (i > 0 && (i < limit || !barReader(signature))) ranges.push([0, i]);
   }
   while (i < limit) {
     if (claimed?.has(i)) {
@@ -816,7 +821,8 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
   const result = guarded<AgentResult>(signature, () => {
     const tidy = (text: string): string =>
       (signature.tidy === undefined ? text : text.replace(signature.tidy, '')).replace(/\s+$/u, '');
-    if (signature.builtIn && (signature.name === 'opencode' || signature.name === 'mimo')) {
+    const bar = barReader(signature);
+    if (bar) {
       const rows = lines.map(line => line.text);
       const oldBar = barFrame({ rows, styled: lines }, signature.name);
       const later = oldBar && laterCompletedReply(rows, oldBar.foot, signature.trailer?.text);
@@ -860,7 +866,7 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
       for (let i = answerEnd - 1; i >= 0; i--) {
         if (lineFits(lines[i]!, signature.turn)) {
           turnStart = i + 1;
-          prompt = lines[i]!.text.replace(/\s+$/u, '');
+          prompt = bar ? barPrompt(lines, i, tidy) : lines[i]!.text.replace(/\s+$/u, '');
           break;
         }
       }
@@ -903,6 +909,9 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     }
     const firstReasoningAfter = ranges.find(([from]) => from > start);
     if (firstReasoningAfter !== undefined) end = Math.min(end, firstReasoningAfter[0]);
+    // In Claude's framed view the blank separator before the summary can
+    // itself carry a wrap flag, even after a one-word reply.
+    if (editor) while (end > start && lines[end - 1]!.wrapped && blank(lines[end - 1])) end--;
     const trailer: string[] = [];
     if (frame?.summary !== undefined) trailer.push(tidy(lines[frame.summary]!.text));
     else if (signature.trailer !== undefined) {
@@ -919,7 +928,8 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
       }
     }
     if (signature.requireTrailer && trailer.length === 0) return { found: false, reason: 'unfinished', status };
-    return { found: true, answer: lines.slice(start, end).map((line) => tidy(line.text)), trailer, status, prompt };
+    const answer = lines.slice(start, end);
+    return { found: true, answer: bar ? barText(answer, tidy) : answer.map(line => tidy(line.text)), trailer, status, prompt };
   });
   return result ?? { found: false, reason: 'over-budget', status: [] };
 }
