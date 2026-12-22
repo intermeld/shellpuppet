@@ -69,7 +69,8 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (screen === null) return { ready: false, reason: 'no-viewport' };
   const panel = module.name === 'claude' ? claudePanel(screen.rows) : null;
   if (panel) return { ready: false, reason: panel.plan ? 'plan-panel-open' : 'side-panel-open' };
-  if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled, observation.viewportCols)) return { ready: false, reason: 'prompt' };
+  if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled, observation.viewportCols,
+    observation.expectedDraft ? observation : undefined)) return { ready: false, reason: 'prompt' };
   if (module.nudge.blocked?.({ ...observation, rows: screen.rows, styled: screen.styled })) {
     return { ready: false, reason: 'stalled' };
   }

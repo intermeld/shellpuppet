@@ -10,6 +10,7 @@ const RULE_INK = '#888888';
 const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
+const COMPLETION = /^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u;
 
 /** A Claude editor may start with a plain rule or a grey rule carrying its title. */
 export function claudeEditorTopRule(text: string): boolean {
@@ -102,11 +103,27 @@ export function composerSpan(raw: readonly string[], cols?: number): [number, nu
 
   // Text-only prompt detection has no terminal cursor. The painted frame and
   // Claude's own marker distinguish its draft from a transcript quotation.
-  const before = rows.slice(0, first - 1).filter(row => row.trim() && !/^ *new task\? \/clear\b/u.test(row)).at(-1);
-  if (!input.startsWith('❯\u00a0') && input !== '❯' &&
-      !/^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u.test(before ?? '')) return;
+  if (!input.startsWith('❯\u00a0') && input !== '❯' && completionRow(rows, frame.top) === undefined) return;
   if (rows.slice(bottom + 1).some(row => /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(row))) return;
   return [first, bottom - 1];
+}
+
+function completionRow(rows: readonly string[], top: number): number | undefined {
+  let row = top - 1;
+  while (row >= 0 && (!rows[row]!.trim() || /^ *new task\? \/clear\b/u.test(rows[row]!))) row--;
+  return COMPLETION.test(rows[row] ?? '') ? row : undefined;
+}
+
+/** Only a focused editor immediately following a completed turn supersedes
+ * choices in the transcript. After typing, require the exact echo there. */
+export function completedBeforeEditor(view: NudgeView): number | undefined {
+  const { span, busy } = readClaudeInput(view);
+  if (!span || busy || span.trimmedContent) return;
+  if (span.occupied) {
+    if (!view.expectedDraft || span.cursor.y !== span.frame.bottom - 1 ||
+      span.cursor.x < stringWidth(view.rows[span.cursor.y]!) || readiness(view) !== 'ready') return;
+  } else if (span.cursor.y !== span.marker.row || span.cursor.x !== span.marker.column) return;
+  return completionRow(view.rows, span.frame.top);
 }
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
