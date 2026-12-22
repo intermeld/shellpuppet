@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- When a numbered choice has focus in a Grok permission box with blank rows at its edges, the activity clock no longer restarts the waiting time or triggers repeated first notices. (Fixes #558)
 - Scheduled prompts and held mail distinguish an unpainted screen, a missing reader, a screen that cannot be read and a missing input box. A parent receives a notice when a session remains unreadable; an unparented session is recorded in the audit.
 - A submitted mail nudge stays unconfirmed after its receipt times out, even if a prompt hides the input box. It is not typed again without evidence that the original line was lost. (Fixes #547)
 - Claude Code recognises a titled editor below an upper panel, holding automatic Enter and keeping panel text out of answers. A shared comment control alone no longer marks a Preview panel as a plan awaiting approval.

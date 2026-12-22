@@ -1147,8 +1147,8 @@ function renderedChild(f: ReturnType<typeof fixture>, agent: string, cols: numbe
   return live;
 }
 
-function grokApproval() {
-  const f = fixture(), child = renderedChild(f, 'grok', 110);
+function grokApproval(cols = 110) {
+  const f = fixture(), child = renderedChild(f, 'grok', cols);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
   cleanups.push(() => { void child['renderer'].dispose(); });
   const scan = async (time: number, rows: string[]) => {
@@ -1551,28 +1551,31 @@ function claudeDialog(cols = 140) {
     f.daemon['updatePromptState'](child, prompt);
   };
   const notices = () => f.history().map(m => [m.notice?.episode, m.notice?.phase]);
-  return { f, show, notices };
+  return { f, child, show, notices };
 }
 
 it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
-  const { f, show, notices } = claudeDialog(cols);
+  const { f, child, show, notices } = claudeDialog(cols);
   const scan = async (elapsed: number, rows: string[]) => {
     f.time(5000 + elapsed * 1000);
     await show(rows);
   };
-  for (let elapsed = 0; elapsed <= 60; elapsed++) {
-    const seconds = 100 - elapsed;
-    const duration = seconds >= 60 ? '1:' + String(seconds - 60).padStart(2, '0') : String(seconds) + 's';
+  for (let elapsed = 0; elapsed <= 68; elapsed++) {
+    const seconds = 111 - elapsed;
+    const duration = String(Math.floor(seconds / 60)) + ':' + String(seconds % 60).padStart(2, '0');
     await scan(elapsed, claudePermission(paintedCountdown(duration)));
   }
   expect(notices()).toEqual([[1, 'first']]);
-  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(60000);
-  const warning = paintedCountdown('40s');
-  await scan(61, claudePermission(warning, 'cat other.txt'));
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(68000);
+  const warning = paintedCountdown('0:42');
+  await scan(69, claudePermission(warning, 'cat other.txt'));
   expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
-  await scan(62, claudePermission(warning, 'cat other.txt', 'Allow this command?'));
-  await scan(63, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
+  await scan(70, claudePermission(warning, 'cat other.txt', 'Allow this command?'));
+  await scan(71, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
   expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first']]);
+  await child.write('\r', { humanInput: true });
+  await scan(72, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first'], [5, 'first']]);
 });
 
 it('keeps a replacement command distinct while the Claude countdown continues', async () => {
@@ -1766,6 +1769,56 @@ it('counts one first notice while a Grok activity row ticks and another when the
   await scan(25000, frame('-', '1m34s', '176k', 'remove sample'));
   expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
   expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(0);
+});
+
+it('sends one first notice for a blank-edged Grok box through several timer scans', async () => {
+  const { f, scan, age } = grokApproval();
+  const frame = (seconds: number, command = 'Set-Content sample.txt', choice = 'Yes, remember this choice') => [
+    `   ♦ Checking sample files… ${seconds}s          4m${seconds}s ↓82k [↓][stop]`, '',
+    '  │  >  Check the generated files', '  │  │ ' + command, '  │  … Ctrl+F to expand',
+    '  │  Approval is required for this action.', '  │  2 (•) Yes, proceed', '  │  3 (○) No, reject',
+    '  │    (○) ' + choice, '',
+    '  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel [unified]',
+  ];
+  const notices = () => f.history().map(message => [message.notice?.episode, message.notice?.phase]);
+  const ages = [];
+  for (const elapsed of [0, 5, 10, 15]) {
+    await scan(5000 + elapsed * 1000, frame(13 + elapsed));
+    ages.push(age());
+  }
+  expect(notices()).toEqual([[1, 'first']]);
+  expect(ages).toEqual([0, 5000, 10000, 15000]);
+  await scan(25000, frame(33, 'Remove-Item sample.txt'));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+  await scan(30000, frame(38, 'Remove-Item sample.txt', 'Always allow this command'));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first']]);
+});
+
+it.each([80, 100, 120])('sends a new first notice when a wrapped Grok destination changes on row zero at %i columns', async cols => {
+  const { f, child, scan, age } = grokApproval(cols);
+  const draw = async (time: number, file: string) => {
+    await scan(time, [
+      '   ♦ Checking sample files… 13s          4m13s ↓82k [↓][stop]', '',
+      '  │  >  Check the generated files',
+      "  │  │ Copy-Item -LiteralPath 'D:\\build\\artifacts\\release\\assets\\manifest.json'" +
+        ` -Destination 'D:\\services\\deployment\\config\\overrides\\${file}' -Force`,
+      ...Array.from({ length: 16 }, (_, i) => `  │  │ Get-FileHash .\\checks\\sample-${i + 1}.txt`),
+      '  │  … Ctrl+F to expand', '  │  Approval is required for this action.',
+      '  │  2 (•) Yes, proceed', '  │  3 (○) No, reject', '  │    (○) Yes, remember this choice', '',
+      '  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel [unified]',
+    ]);
+    const rows = child['renderer'].promptRows();
+    expect(rows[0]?.wrapped).toBe(true);
+    expect(rows[0]?.text).toContain(file);
+    return rows;
+  };
+  const before = await draw(5000, 'alpha.json');
+  expect(f.history()).toHaveLength(1);
+  const after = await draw(10000, 'bravo.json');
+  expect(after[0]?.text).toBe(before[0]!.text.replace('alpha.json', 'bravo.json'));
+  expect(after.slice(1)).toEqual(before.slice(1));
+  expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
+  expect(age()).toBe(0);
 });
 
 it('keeps one Grok permission episode as its action timer ticks on successive scans', async () => {
