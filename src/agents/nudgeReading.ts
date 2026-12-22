@@ -295,7 +295,7 @@ export function promptDraft(rows: readonly StyledLine[], expected: string, view:
   const tail = rows.at(-1)!.text;
   const last = at + rows.length - 1;
   const cursor = view.cursor?.y === last ? view.cursor.x : undefined;
-  if (view.proveDraft && (cursor === undefined || cursor < stringWidth(tail))) return false;
+  if ((view.proveDraft || view.requireDraftEnd) && (cursor === undefined || cursor < stringWidth(tail))) return false;
   const raw = rows.map(row => row.text);
   raw[raw.length - 1] = cursorTail(tail, cursor);
   raw[0] = raw[0]!.slice(prefix.length);
