@@ -10,7 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { parseDashboardLayout } from '../../src/daemon/dashboardLayout.js';
-import { api, eventually, makeTempHome, removeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, outsideSessionEnv, removeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 type WindowRow = { id: string; state: string; sessions: string[]; entries: unknown[]; placement: unknown };
 type Layout = { daemonInstanceId: string; revision: number; newSessionsWindow: string | null; windows: WindowRow[]; restoreWarnings: string[] };
@@ -213,13 +213,13 @@ it('exposes layout through the CLI and MCP and reads the saved record without st
   const td = await startTestDaemon({ home, audit: createAuditor(home), launcher: url => {
     urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app' as const });
   } });
-  const env = { ...process.env, SHELLPUPPET_HOME: home };
+  const env = outsideSessionEnv(home);
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [join(repoRoot, 'dist', 'cli', 'index.js'), ...args], { env });
   const client = new Client({ name: 'layout-test', version: '1' });
   try {
     expect(JSON.parse((await cli('dashboard', 'layout', '--json')).stdout)).toMatchObject({ windows: [], revision: 0 });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(repoRoot, 'dist', 'mcp', 'index.js')],
-      env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)) }));
+      env }));
     const layoutResponse = await client.callTool({ name: 'dashboard_layout', arguments: {} });
     expect(JSON.stringify(layoutResponse)).toContain('newSessionsWindow');
     expect(JSON.parse((await cli('dashboard', 'open', '--json')).stdout)).toMatchObject({ outcome: 'pending' });

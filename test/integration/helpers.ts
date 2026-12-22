@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { Daemon } from '../../src/daemon/server.js';
 import type { DaemonOptions } from '../../src/daemon/server.js';
-import { NULL_LOGGER } from '../../src/core/types.js';
+import { NULL_LOGGER, SESSION_IDENTITY_ENV_NAMES } from '../../src/core/types.js';
 
 export const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -21,6 +21,16 @@ export const repoRoot = path.resolve(
 );
 
 export const distDaemonEntry = path.join(repoRoot, 'dist', 'daemon', 'index.js');
+
+/** A client outside any session, connected to the test daemon. */
+export function outsideSessionEnv(home: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !SESSION_IDENTITY_ENV_NAMES.has(name.toUpperCase())) env[name] = value;
+  }
+  env['SHELLPUPPET_HOME'] = home;
+  return env;
+}
 
 /** A disposable, isolated `~/.shellpuppet` substitute. */
 export function makeTempHome(prefix = 'shellpuppet-test-', config: Record<string, unknown> = {}): string {
