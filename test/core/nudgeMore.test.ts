@@ -34,7 +34,11 @@ function load(name: string): NudgeObservation {
       { ...ink, from: start + placeholder.length, to: rows[index]!.length },
     ] };
   }
-  const cursor = name === 'opencode-after-empty' ? { x: 5, y: rows.findIndex(row => row.startsWith('  ╹▀')) - 3 } : undefined;
+  const cursor = name.startsWith('agy-')
+    ? { x: name.endsWith('-draft') ? 2 + 'draft words not sent'.length : 2, y: lastIndexWhere(rows, row => row.startsWith('>')) }
+    : name.startsWith('grok-') && name !== 'grok-square-draft-timeout'
+      ? { x: name.endsWith('-draft') ? 6 + 'draft words not sent'.length : 6, y: lastIndexWhere(rows, row => row.startsWith('  │ > ')) }
+      : name === 'opencode-after-empty' ? { x: 5, y: rows.findIndex(row => row.startsWith('  ╹▀')) - 3 } : undefined;
   return { rows, styled, cursor, viewportRows: rows.length, unchangedMs: NUDGE_QUIET_MS };
 }
 
@@ -129,7 +133,8 @@ describe('placeholder ink', () => {
     it(`${name} in ordinary ink is a draft`, () => {
       const screen = name === 'opencode-empty' || name === 'mimo-empty' ? livePlaceholder(name) : load(name);
       const styled = screen.styled!.map((line) => ({ ...line, spans: line.spans.map((span) => ({ ...span, fg: null })) }));
-      expect(judgement(modules[name.split('-')[0] as keyof typeof modules], { rows: screen.rows, styled })).toBe('draft');
+      const cursor = name === 'agy-empty' ? screen.cursor : undefined;
+      expect(judgement(modules[name.split('-')[0] as keyof typeof modules], { rows: screen.rows, styled, cursor })).toBe('draft');
     });
   }
   it('requires the exact placeholder words', () => {
@@ -287,9 +292,11 @@ describe('live composer position', () => {
     expect(judgement(agy, { rows: scrolled().slice(0, 10) })).toBe('unknown');
   });
 
-  it('requires only blank rows after the footer', () => {
+  it('requires a caret when a notice follows the Antigravity footer', () => {
     const screen = load('agy-after-empty');
-    expect(judgement(agy, { rows: [...screen.rows, 'Another visible line'] })).toBe('unknown');
+    const rows = [...screen.rows, 'Another visible line'];
+    expect(judgement(agy, { rows })).toBe('unknown');
+    expect(judgement(agy, { rows, cursor: screen.cursor })).toBe('ready');
   });
 });
 
@@ -332,7 +339,7 @@ describe('Grok square composer', () => {
     expect(judgement(grok, { rows: screen.rows.slice(0, -1) })).toBe('unknown');
     expect(judgement(grok, { rows: [...screen.rows, 'Later output'] })).toBe('unknown');
     const draft = screen.rows.map((row) => row.replace('│ >       ', '│ > typed '));
-    expect(judgement(grok, { rows: draft })).toBe('draft');
+    expect(judgement(grok, { rows: draft, cursor: { x: 11, y: screen.cursor!.y } })).toBe('draft');
   });
 
   it('requires matching frame corners and the after-turn footer', () => {

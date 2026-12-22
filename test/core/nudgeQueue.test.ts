@@ -36,10 +36,13 @@ async function painted(rows: string[], cols = COLS): Promise<NudgeView> {
   rows.forEach((row, index) => {
     stream += row.length >= cols && rows[index + 1] !== '' ? row : `${row}\r\n`;
   });
-  await renderer.write(stream);
+  const y = rows.findIndex(row => row.startsWith('  │ > '));
+  const x = Math.max(6, rows[y]!.slice(0, -1).trimEnd().length);
+  await renderer.write(stream + `\x1b[${y + 1};${x + 1}H`);
+  const cursor = renderer.cursor;
   const styled = renderer.styledLines({ last: ROWS }).lines;
   await renderer.dispose();
-  return { rows: styled.map((line) => line.text), styled };
+  return { rows: styled.map((line) => line.text), styled, cursor };
 }
 
 const transcript = ['     I answered the earlier question.', '', '     Worked for 41s', ''];

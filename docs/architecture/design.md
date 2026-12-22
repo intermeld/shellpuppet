@@ -620,6 +620,19 @@ message whom, and a clock.
   Type, the module's minimum paste delay, the submit key and bounded confirmation
   share one place in the input queue. A wait may return the message during that
   operation. Viewer input interrupts the paste delay, renderer drain or echo wait.
+  If an Antigravity approval interrupts a paste during a turn, answering
+  it in the viewer preserves the unsent draft. Other typing cancels recovery.
+  The answer starts one 30-second confirmation window, even if the original
+  paste has expired. A focus report leaves the window unchanged. On every
+  scan, including while rate limited or waiting for idle, expiry or a settled
+  empty idle editor ends recovery. The daemon leaves the editor alone and
+  keeps unsent messages eligible for a fresh nudge.
+  Within the window the daemon verifies the complete draft and end caret in
+  the same frame that shows whether the turn is still running. The first
+  accepted submit key marks the batch nudged and ends recovery. The daemon
+  never waits for a receipt, retries the key, clears the line or pastes it
+  again for this submission.
+  The messages remain unread in the inbox.
   Before the first submit key, the daemon can clear its body only if the latest
   fully parsed frame proves the exact draft and the terminal has no answerable
   prompt. It releases the writer to the viewer, records the hold as

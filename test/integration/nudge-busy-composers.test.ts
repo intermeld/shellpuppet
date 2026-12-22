@@ -51,7 +51,7 @@ it.each(['agy', 'codex'] as const)('%s does not retype a submitted batch after a
   f.bytes(frame(agent));
   await f.session.snapshot();
   f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
-  f.observed.write = data => f.bytes(data === key ? frame(agent, '', 'an earlier message') : frame(agent, data));
+  f.observed.write = data => f.bytes(data === key ? frame(agent, '', '', true) : frame(agent, data));
   {
     await mail.tick();
     expect(f.writes).toEqual([expect.stringContaining(id), key]);
@@ -59,13 +59,160 @@ it.each(['agy', 'codex'] as const)('%s does not retype a submitted batch after a
     f.bytes(frame(agent, '', '', true));
     await f.session.snapshot();
     f.session['expireMail']('confirmation-timeout');
-    f.bytes(frame(agent));
-    await f.session.snapshot();
     for (let i = 0; i < 3; i++) {
       await mail.tick();
     }
     expect(f.writes).toEqual([expect.stringContaining(id), key]);
+    if (agent === 'codex') {
+      // A timed-out Tab releases the attempt without confirming the message.
+      expect(f.session.hasPendingMailOperation).toBe(false);
+      expect(mail.mailbox.waitingNudges(f.session.id, 'typed')).toEqual([]);
+      f.bytes(frame(agent));
+      await f.session.snapshot();
+      await mail.tick();
+      expect(mail.mailbox.log()).toMatchObject([{ id, state: 'waiting' }]);
+      expect(f.writes).toEqual([expect.stringContaining(id), key]);
+      return;
+    }
+    // The approval has hidden the Antigravity receipt for over ten minutes.
+    const hold = f.session['busyMailHold'];
+    expect(hold).toBeDefined();
+    hold!.since = performance.now() - 11 * 60_000;
+    await mail.tick();
+    f.bytes(frame(agent));
+    await f.session.snapshot();
+    let result: Awaited<ReturnType<typeof f.session.deliverMailNudge>> | undefined;
+    for (let i = 0; i < 3; i++) {
+      result = await f.session.deliverMailNudge({ ids: [id], line: f.writes[0]! },
+        () => f.session.lastChangeAt() + 2000, undefined,
+        ids => { mail.mailbox.markNudged(ids); });
+      if (result.outcome === 'sent') break;
+    }
+    expect(result).toMatchObject({ outcome: 'sent', queued: true });
+    await mail.tick();
+    expect(f.writes).toEqual([expect.stringContaining(id), key]);
   }
+});
+
+it.each(['empty', 'receipt', 'redraw'] as const)('preserves submitted Antigravity mail after approval with %s', async outcome => {
+  const f = recordedSession('agy', size);
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const mail = recordedMailbox(f.session, () => Math.max(Date.now(), f.session.lastChangeAt() + 2000));
+    const tick = async () => {
+      const delivery = mail.tick();
+      await vi.advanceTimersByTimeAsync(3000);
+      await delivery;
+    };
+    const id = mail.send();
+    f.bytes(frame('agy'));
+    await vi.advanceTimersByTimeAsync(5);
+    f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+    f.observed.write = data => f.bytes(data === '\r' ? frame('agy', '', '', true) : frame('agy', data));
+    await tick();
+    expect(f.writes).toEqual([expect.stringContaining(id), '\r']);
+    const line = f.writes[0]!;
+    if (outcome === 'redraw') {
+      f.bytes(frame('agy', line));
+      await tick();
+      expect(f.writes).toEqual([line, '\r']);
+      f.bytes(frame('agy', '', line));
+    } else {
+      await vi.advanceTimersByTimeAsync(31_000);
+      await tick();
+      if (outcome === 'receipt') f.bytes(frame('agy', 'planning', line));
+      else {
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        await tick();
+        f.observed.write = () => f.bytes(frame('agy'));
+        await f.session.writeBinary(Buffer.from('\r'));
+      }
+    }
+    for (let i = 0; i < 3; i++) await tick();
+    expect(f.writes).toEqual(outcome === 'empty' ? [line, '\r', '\r'] : [line, '\r']);
+    expect(mail.mailbox.log()).toMatchObject([{ id, state: 'nudged' }]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['repaint', 'viewer', 'text', 'navigate', 'edit', 'late viewer', 'late text', 'late navigation'] as const)(
+  'recovers a wrapped Antigravity line after an approval interrupts its queued mail with %s', async mode => {
+  const f = recordedSession('agy', size);
+  f.bytes(frame('agy'));
+  await f.session.snapshot();
+  f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
+  // The scheduler captures Date.now when the mailbox is constructed.
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const mail = recordedMailbox(f.session, () => Math.max(Date.now(), f.session.lastChangeAt() + 2000));
+  const sender = mail.mailbox.claim('Sender' + 'x'.repeat(15));
+  const shorter = mail.mailbox.claim('Sender' + 'x'.repeat(14));
+  const ids = [mail.send(sender.claimId), mail.send(sender.claimId), mail.send(shorter.claimId)];
+  const pending = () => mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state;
+  const wrapped = (line: string) => {
+    const pieces = [line.slice(0, 118), line.slice(118, 236), line.slice(236)].filter(Boolean);
+    const rows = ['  Done', rule, ...pieces.map((piece, index) => `${index ? '  ' : '> '}${piece}`),
+      rule, '? for shortcuts', '  New status'];
+    return '\x1b[2J\x1b[H' + rows.join('\r\n') +
+      `\x1b[${pieces.length + 2};${pieces.at(-1)!.length + 3}H`;
+  };
+  let approval = true;
+  f.observed.write = data => {
+    if (data === '\r') {
+      f.bytes(finished('agy', ''));
+      f.session.noteInboxRead(ids);
+    } else if (data === '\x15') f.bytes(finished('agy', ''));
+    else f.bytes(approval ? frame('agy', '', '', true) : wrapped(data));
+  };
+  try {
+    let scans = 0;
+    const tick = async () => {
+      scans++;
+      let settled = false;
+      const delivery = mail.tick().finally(() => { settled = true; });
+      for (let i = 0; i < 50 && !settled; i++) await vi.advanceTimersByTimeAsync(500);
+      if (!settled) throw new Error(`Mail scan ${scans} did not settle after 25 seconds; writes: ${f.writes.length}`);
+      await delivery;
+    };
+    await tick();
+    expect(f.writes).toHaveLength(1);
+    expect(mail.audits.find(a => a.action === 'nudge-aborted')?.meta).toMatchObject({
+      reason: 'cleanup-timeout', submitSent: false, typedChars: f.writes[0]!.length });
+    expect(f.writes[0]!.length).toBe(168);
+    expect(pending()).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(31_000);
+    await tick();
+    approval = false;
+    const line = f.writes[0]!;
+    const answer = mode === 'edit' ? 'x' : '\r';
+    const write = f.observed.write.bind(f.observed);
+    const navigation = mode === 'navigate' || mode === 'late navigation' ? ['\x1b[B'] : [];
+    for (const key of navigation) {
+      f.observed.write = () => f.bytes(frame('agy', '', '', true).replace('❯ 1.', '  1.').replace('  2.', '❯ 2.'));
+      await f.session.writeBinary(Buffer.from(key));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    f.observed.write = () => f.bytes(wrapped(line));
+    if (mode === 'repaint') f.bytes(wrapped(line));
+    else if (mode === 'text' || mode === 'late text') await f.session.write(answer, { humanInput: true });
+    else await f.session.writeBinary(Buffer.from(answer));
+    f.observed.write = write;
+    const late = mode.startsWith('late');
+    await vi.advanceTimersByTimeAsync(late || mode === 'edit' || mode === 'repaint' ? 35_000 : 25_000);
+    for (let i = 0; i < 4; i++) await tick();
+    if (mode === 'edit' || late) {
+      expect(f.writes).toEqual([line, ...navigation, answer]);
+      expect(pending()).toBe('waiting');
+      expect(mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id)).toEqual(ids);
+      return;
+    }
+    expect(f.writes).toEqual(mode === 'repaint' ? [line, '\x15', line, '\r'] : [line, ...navigation, answer, '\r']);
+    expect(mail.mailbox.log().map(m => m.state)).toEqual(ids.map(() => 'nudged'));
+    expect(pending()).toBe('nudged');
+    const later = mail.send();
+    f.observed.write = data => f.bytes(data === '\r' ? finished('agy', '') : finished('agy', data));
+    for (let i = 0; i < 3; i++) await tick();
+    expect(mail.mailbox.inbox(f.session.id, { markRead: false }).find(entry => entry.id === later)?.state).toBe('nudged');
+    expect(f.writes.filter(write => write === line)).toHaveLength(mode === 'repaint' ? 2 : 1);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(agents)('%s submits once and marks only the line seen in the queue', async agent => {
@@ -335,28 +482,29 @@ it('audits continuing busy Antigravity mail every five minutes and delivers once
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
 });
 
-it('reselects later mail at a settled idle composer after a missing queue receipt', async () => {
-  const f = recordedSession('codex', size);
+it.each(['codex', 'qoder', 'mimo'] as const)('%s reselects later mail at a settled idle composer after a missing queue receipt', async agent => {
+  const key = agent === 'codex' ? '\t' : '\r';
+  const f = recordedSession(agent, size);
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   try {
     const mail = recordedMailbox(f.session, Date.now);
     const first = mail.send();
-    f.bytes(frame('codex'));
+    f.bytes(frame(agent));
     await vi.advanceTimersByTimeAsync(5);
     f.session.nudgeState(Date.now(), undefined, true);
     await vi.advanceTimersByTimeAsync(2000);
-    f.observed.write = data => f.bytes(frame('codex', data === '\t' ? '' : data));
+    f.observed.write = data => f.bytes(frame(agent, data === key ? '' : data));
     const posted = mail.tick();
     await vi.advanceTimersByTimeAsync(3000);
     await posted;
-    expect(f.writes).toEqual([batch.line, '\t']);
+    expect(f.writes).toEqual([batch.line, key]);
     expect(mail.mailbox.log()[0]?.state).toBe('waiting');
-    f.bytes(finished('codex', ''));
+    f.bytes(finished(agent, ''));
     await vi.advanceTimersByTimeAsync(5);
     f.session.nudgeState(Date.now(), undefined, true);
     await vi.advanceTimersByTimeAsync(2000);
     const next = mail.send();
-    f.observed.write = data => f.bytes(finished('codex', data === '\r' ? '' : data));
+    f.observed.write = data => f.bytes(finished(agent, data === '\r' ? '' : data));
     const retry = mail.tick();
     await vi.advanceTimersByTimeAsync(3000);
     await retry;

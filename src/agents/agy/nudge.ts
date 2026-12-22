@@ -1,14 +1,15 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import { bodyStyles, lastMatchingRow, matchesTerminalWrap, matchesWrappedDraft, onlyBlankRowsAfter, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, lastMatchingRow, matchesTerminalWrap, matchesWrappedDraft } from '../nudgeReading.js';
+import { matchingRuleInk, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { reading } from './reading.js';
 
 const PLACEHOLDER = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)';
-const RULE = /^\s*[─━]{10,}/u;
-const TASK_ROW = /^ {2}● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] cron \([^()\s]+(?: [^()\s]+)*\) running$/u;
+const MARKER = /^>(?: |$)/u;
 const TASK_RULE = /^[─━]{10,}$/u;
-const BUSY_FOOTER = /^(?:esc to cancel| {2}Press up to edit queued messages) +auto · [^·]+ · (?:low|medium|high|xhigh|max)(?: · \d+ task\(s\) · \/tasks)?$/u;
+const BUSY_CUE = /^(?:esc to cancel| {2}Press up to edit queued messages)\b/u;
+const FRAME = { top: (row: string) => TASK_RULE.test(row), bottom: (row: string) => TASK_RULE.test(row), marker: MARKER };
+const NEWER = /^>|^\s*[❯›]\s*1[. ]|^[●◆] \S/u;
 
 export function queuedLine(view: NudgeView, line: string): boolean {
   const at = lastMatchingRow(view.rows, /^>/u);
@@ -26,11 +27,11 @@ function placeholderInk(line: StyledLine): boolean {
 
 function matchesWrap(view: NudgeView, composer: number, bottom: number, expected: string): boolean {
   const rows = view.rows.slice(composer, bottom);
-  if (!rows[0]!.startsWith('> ')) return false;
+  if (view.cursor?.y !== bottom - 1 || !rows[0]!.startsWith('> ')) return false;
   const width = stringWidth(view.rows[composer - 1]!);
   const last = rows.length - 1;
   const tail = rows[last]!;
-  const cursor = view.cursor!;
+  const cursor = view.cursor;
   const trailing = cursor.x - stringWidth(tail);
   if (trailing < 0 || cursor.x > width) return false;
   if (view.styled && matchesTerminalWrap(view.styled.slice(composer, bottom), expected, 2, cursor.x)) return true;
@@ -42,6 +43,7 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
     if (view.untrimmedRow && (!physical?.startsWith(toCursor) || !/^ *$/u.test(physical.slice(tail.length)))) return false;
     rows[last] = toCursor;
   }
+  if (!last) return rows[0] === '> ' + expected;
   if (!rows[last]!.startsWith('  ')) return false;
   const pieces = rows.map(row => row.slice(2));
   // A final separator after a full row moves the insertion point to the indent.
@@ -52,66 +54,60 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
   return matchesWrappedDraft(pieces, expected, width - 2);
 }
 
-export function readiness(view: NudgeView): NudgeReadiness {
-  let composer = -1;
-  for (let i = view.rows.length - 1; i >= 0; i--) {
-    if (/^>/u.test(view.rows[i] ?? '')) { composer = i; break; }
+export function readAgyInput(view: NudgeView) {
+  const proof = readFramedInput(view, { ...FRAME, markerWidth: 2, ink: matchingRuleInk(),
+    busy: text => BUSY_CUE.test(text) || /^[⠀-⣿] {2}\S/u.test(text),
+    continuation: line => line.text.startsWith('  ') || line.wrapped === true,
+  });
+  if (!proof.span) return proof;
+  const { top, bottom } = proof.span.frame;
+  const before = view.rows.slice(0, top);
+  const after = view.rows.slice(bottom + 1);
+  const busy = after.some(row => BUSY_CUE.test(row)) ||
+    before.slice(lastMatchingRow(before, /^> \S/u) + 1).some(row => /^[⠀-⣿] {2}\S/u.test(row) || BUSY_CUE.test(row));
+  if (view.cursorHidden) return { reason: 'cursor' as const, busy };
+  if (after.some(row => NEWER.test(row))) return { reason: 'competing-widget' as const, busy };
+  return { ...proof, busy };
+}
+
+export function composerSpan(rows: readonly string[]): [number, number] | undefined {
+  const geometry = readFrameGeometry(rows, FRAME);
+  if ('frame' in geometry && !rows.slice(geometry.frame.bottom + 1).some(row => NEWER.test(row))) {
+    return [geometry.frame.first, geometry.frame.bottom - 1];
   }
-  const upperRule = view.rows[composer - 1] ?? '';
-  if (composer < 1 || !RULE.test(upperRule)) return 'unknown';
-  // Both shared and separate dividers leave a task row immediately above a rule.
-  for (let i = 0; i < composer - 1; i++) {
-    if (TASK_ROW.test(view.rows[i]!) && TASK_RULE.test(view.rows[i + 1]!)) return 'unknown';
+}
+
+export function readiness(view: NudgeView, { span, busy } = readAgyInput(view)): NudgeReadiness {
+  if (!span) {
+    if (busy && !view.cursor && /^> \S/u.test(view.rows[lastMatchingRow(view.rows, MARKER)] ?? '')) return 'draft';
+    return busy ? 'busy' : 'unknown';
   }
-  let bottom = composer + 1;
-  if (view.expectedDraft !== undefined && view.cursor && view.cursor.y > composer &&
-    RULE.test(view.rows[view.cursor.y + 1] ?? '')) bottom = view.cursor.y + 1;
-  const lowerRule = view.rows[bottom] ?? '';
-  if (!RULE.test(lowerRule)) return 'unknown';
+  const composer = span.marker.row;
+  const bottom = span.frame.bottom;
   const multiRowDraft = bottom > composer + 1;
   // Only a cursor-anchored, exact multi-row draft can prove a wrapped prompt glyph.
   if (!multiRowDraft && view.styled?.[composer]?.wrapped) return 'unknown';
-  let footerAt = bottom + 1;
-  let taskCount = 0;
-  while (TASK_ROW.test(view.rows[footerAt] ?? '')) {
-    // Antigravity 1.5.25 groups adjacent cron rows above a single rule.
-    do {
-      taskCount++;
-      footerAt++;
-    } while (TASK_ROW.test(view.rows[footerAt] ?? ''));
-    const divider = view.rows[footerAt] ?? '';
-    if (!TASK_RULE.test(divider) || divider.length !== stringWidth(upperRule) ||
-      divider.length !== stringWidth(lowerRule)) return 'unknown';
-    footerAt++;
+  if (busy && view.whenBusy === 'skip') return 'busy';
+  if (busy && !view.rows.slice(bottom + 1).some(row => BUSY_CUE.test(row))) return span.occupied ? 'draft' : 'busy';
+  if (view.expectedDraft !== undefined) {
+    return matchesWrap(view, composer, bottom, view.expectedDraft) ? 'ready' : 'draft';
   }
-  const footer = view.rows[footerAt] ?? '';
-  if (taskCount > 0 && !footer.endsWith(` · ${taskCount} task(s) · /tasks`)) return 'unknown';
-  const busyFooter = BUSY_FOOTER.test(footer);
-  if ((!busyFooter && !/^(?:\? for shortcuts\b|\s+auto · \S)/u.test(footer)) ||
-    !onlyBlankRowsAfter(view.rows, footerAt)) return 'unknown';
-  const cursor = view.cursor;
-  // The wrapped matcher checks the final insertion cell, including a trailing space.
-  const focused = cursor?.y === bottom - 1 &&
-    (view.expectedDraft === undefined ? cursor.x === 2 : multiRowDraft ||
-      (view.rows[composer] === '> ' + view.expectedDraft && cursor.x === stringWidth(view.rows[composer]!)));
-  if (view.requireDraftEnd && !focused) return 'draft';
-  const queue = busyFooter && focused && TASK_RULE.test(upperRule) && upperRule === lowerRule;
-  const result = readingReadiness(view, reading, {
-    selectComposer: () => composer,
-    // A scheduled turn can start while the mailbox line is still in the composer.
-    draftBeforeBusy: !busyFooter || !cursor,
-    queueWhileBusy: queue,
-    composerFramed: queue,
-    placeholder: PLACEHOLDER,
-    placeholderInk,
-    ...(multiRowDraft && {
-      matchesDraft: (_rows, expected) => matchesWrap(view, composer, bottom, expected),
-    }),
-  });
-  // The queue hint replaces the cancel hint while the turn is taking a message.
-  if (busyFooter && footer.startsWith('  Press up')) {
-    if (view.whenBusy === 'skip' || !queue) return 'busy';
-    if (view.expectedDraft === undefined) return result === 'ready' || result === 'queue' ? 'queue' : 'busy';
+  if (multiRowDraft) return 'unknown';
+  const line = view.rows[composer]!;
+  if (line.trimEnd() !== '>' && !(line.slice(2) === PLACEHOLDER && view.styled?.[composer] && placeholderInk(view.styled[composer]))) {
+    return busy && view.mailbox ? 'busy' : 'draft';
   }
-  return result;
+  if (span.cursor.x !== 2) return 'unknown';
+  return busy ? 'queue' : 'ready';
+}
+
+export function agyMailDraft(view: NudgeView, line: string) {
+  const proof = readAgyInput(view);
+  if (readiness({ ...view, expectedDraft: line, requireDraftEnd: true }, proof) === 'ready') {
+    return proof.busy ? 'queue' : 'idle';
+  }
+}
+
+export function ownsMailDraft(view: NudgeView, line: string): boolean {
+  return view.mailbox === true && view.mailBodyUncontested === true && agyMailDraft(view, line) !== undefined;
 }

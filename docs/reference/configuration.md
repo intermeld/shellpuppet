@@ -800,6 +800,16 @@ the mail stays waiting.
 For an agent with an identifiable queue entry, the daemon keeps watching for
 the submitted line. A later scan can confirm it without typing it again.
 For other agents the next scan that finds the composer available can retry.
+
+One exception applies when you answer an Antigravity approval in the viewer
+after a mail paste during a turn but before Enter. The daemon has 30 seconds
+from your answer to recover the draft, including any wait for idle delivery.
+If time runs out or the idle editor settles empty, it leaves the editor alone
+and the messages stay eligible for a fresh nudge. When the complete draft
+returns in time with the cursor at its end, the daemon sends Enter once and counts
+the messages as nudged. It never retries that submission, even without a
+receipt. The messages remain unread in the inbox.
+
 After a busy Claude Code Enter, the daemon never pastes those messages again
 while the queue receipt is uncertain. An unconfirmed attempt becomes a held
 nudge after 30 seconds. The normal held-mail notice applies after five minutes.

@@ -260,7 +260,9 @@ describe('pre-Enter composer ownership', () => {
     const cursor = { x: 6 + line.length, y: 2 };
     expect(grok.nudge?.readiness({ rows, cursor, expectedDraft: line })).toBe('ready');
     expect(grok.nudge?.readiness({ rows, cursor, expectedDraft: 'different line' })).not.toBe('ready');
-    expect(grok.nudge?.readiness({ rows: [...rows, 'permission choice'], cursor, expectedDraft: line })).not.toBe('ready');
+    expect(grok.nudge?.readiness({ rows: [...rows, '  Background tasks: 2'], cursor, expectedDraft: line })).toBe('ready');
+    const approval = ['  │  > Allow a sample command?', '  │  1 (•) Yes', '  │  2 (○) No'];
+    expect(grok.nudge?.readiness({ rows: [...rows, ...approval], cursor, expectedDraft: line })).not.toBe('ready');
     expect(grok.nudge?.readiness({ rows, cursor: { x: 0, y: 5 }, expectedDraft: line })).not.toBe('ready');
   });
 });

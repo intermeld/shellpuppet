@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { decisionForReport } from '../../src/core/promptText.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
+import { actionBox } from '../../src/agents/grok/actionBox.js';
 
 /**
  * Synthetic Grok permission panel. The key strip names the highlighted choice
@@ -33,6 +34,19 @@ it('keeps one Grok decision while the minute timer on the activity row ticks', (
   const before = decision(panel('♦', '2h17m', '175k', 'inspect sample'));
   expect(before).toBeDefined();
   expect(decision(panel('♦', '2h18m', '175k', 'inspect sample'))).toBe(before);
+});
+
+it('keeps an action approval waiting through extra status rows', () => {
+  const rows = ['  │', '  │  > Run sample checks?', '  │  │ $ echo sample',
+    '  │  y Yes, proceed', '  │',
+    '  │  1 (○) Always allow this folder', '  │  2 (•) Yes, proceed',
+    '  │  3 (○) No, reject', '  │',
+    '  1 monitor', '  Another status item',
+    '  2/3:select  │  y:Yes, proceed  │  Ctrl+f:expand', '  A footer notice'];
+  expect(actionBox(rows)).not.toBeNull();
+  expect(detectPrompt(rows.join('\n'), 'grok')?.notice).toEqual({ kind: 'permission' });
+  expect(actionBox([...rows, '     > A newer request'])).toBeNull();
+  expect(detectPrompt([...rows, '     > A newer request'].join('\n'), 'grok')).toBeNull();
 });
 
 it('keeps one Grok decision while the seconds timer on the activity row ticks', () => {

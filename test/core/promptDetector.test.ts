@@ -16,6 +16,54 @@ import { readingContext } from '../../src/core/readingContext.js';
 import { museWrappedScreen } from '../fixtures/museWrapped.js';
 import { claudeDraft, completedClaudeTurn } from '../fixtures/claudeDraft.js';
 
+describe('Antigravity folder trust', () => {
+  const heading = 'Do you trust the contents of this project?';
+  const text = [heading, '', 'Antigravity CLI requires permission to read, edit, and execute files here.', ''];
+  const choices = ['> Yes, I trust this folder', '  No, exit'];
+  const keys = '  ↑/↓ Navigate · enter Confirm';
+  const read = (rows: string[]) => detectPrompt(rows.join('\n'), 'agy');
+
+  it('recognises either pointer position with a navigation strip and keeps one decision', () => {
+    const first = read([...text, ...choices, '', keys]);
+    const next = read([...text, '  Yes, I trust this folder', '> No, exit', '', keys, '  Another status']);
+    expect(first).toMatchObject({ question: heading, options: ['Yes, I trust this folder', 'No, exit'], optionRows: [4, 5] });
+    expect(next?.signature).toBe(first!.signature);
+    expect(decisionForReport(first!.options)).toBeDefined();
+    expect(decisionForReport(next!.options)).toBe(decisionForReport(first!.options));
+    expect(read(['Use this location?', '', '  > Continue', '    Leave', '', keys])?.options).toEqual(['Continue', 'Leave']);
+  });
+
+  it('requires aligned choices, a pointer and controls below the choices', () => {
+    for (const body of [[...choices], [choices[0]!, '', keys], [choices[0]!, '   No, exit', '', keys],
+      ['  Yes', '  No', '', keys], [keys, '', ...choices], [...choices, '', '  enter Confirm']]) {
+      expect(read([...text, ...body])).toBeNull();
+    }
+  });
+
+  it('ignores a historical trust menu and a menu-shaped draft', () => {
+    const rule = '─'.repeat(80);
+    const menu = [...text, ...choices, '', keys];
+    for (const later of [['> A newer request'], ['● A later turn'], [rule, '>', rule, '? for shortcuts']]) {
+      expect(read([...menu, ...later])).toBeNull();
+    }
+    expect(read([...text, rule, ...choices, keys, rule, '? for shortcuts'])).toBeNull();
+  });
+
+  it.each([
+    ['numbered', ['Run this command?', '', '❯ 1. Yes', '  2. No']],
+    ['second option selected', ['Run this command?', '  1. Yes', '❯ 2. No']],
+    ['letter keys', ['Accept this edit?', '[Y] Yes', '[N] No']],
+    ['confirmation', ['Continue? [y/n]']],
+  ] as const)('reports the later approval after a quoted folder question (%s)', (_, approval) => {
+    const quote = [...text, ...choices, '', keys].map(line => '  ' + line);
+    const live = read([...approval]);
+    expect(live?.question).toBe(approval[0]);
+    expect(read(['> Show the trust prompt', ...quote, '', ...approval])).toMatchObject({
+      question: live!.question, options: live!.options, signature: live!.signature,
+    });
+  });
+});
+
 describe('idle Claude Code prose questions and drafts', () => {
   it.each([80, 170])('ignores a growing draft after a completed turn at %i columns (#511)', cols => {
     const draft = ['Add some blue flowers along the front.', 'Keep the taller plants near the wall.', 'Could we discuss the colours?'];

@@ -173,7 +173,10 @@ In the timing runs above, Antigravity and MiMo Code asked in a fresh folder
 and Claude Code, Qoder and Grok did not, so a trust they hold for a parent
 folder may carry over.
 
-Antigravity's permission questions are numbered choosers, as are Codex's,
+Antigravity 1.6.1 draws its folder trust question with two aligned choices,
+a `>` pointer and navigation and confirmation keys below. Moving the pointer
+preserves the waiting time and the parent notice.
+Antigravity's other permission questions are numbered choosers, as are Codex's,
 Qoder's and Grok's; OpenCode and MiMo Code draw a bordered permission dialog
 that the daemon recognises by its title. Their question menu is recognised by
 its `↑↓ select  enter submit  esc dismiss` footer and `Type your own answer`
@@ -229,13 +232,14 @@ a running turn. A prompt, dialog or settled stall holds the message.
 
 Grok's square framed input box can have a blank status row and a release
 channel at the right of its footer. After a turn, the shortcut hints share
-that footer row; at start-up the channel can appear alone or beside the build
-version. Its model or mode label sits in the bottom frame. Mail and direct
-submit require the complete frame and a cursor inside the input box. After a
-turn they also require its visible completion row; at start-up they require
-recognised welcome content and one complete tip sentence or the complete
-resume sentence, with no added instruction on that line or other text above
-the frame. A running turn, prompt or draft keeps mail waiting.
+that footer row. At start-up the channel can appear alone or beside the build
+version. The right bar can sit one cell inside the welcome frame after typing.
+A visible turn needs its own completion row. A timed cancellation in Grok
+2.0.25 closes the turn for input. A live spinner or cancel control still
+signals work in progress. Status and notice rows outside
+the frame do not remove readiness. During a turn, the cancel control and
+`Enter:send now` on the empty editor allow another message to queue. ShellPuppet
+waits for the exact line and its end caret before sending Enter.
 
 | Busy composer | Submit | Visible confirmation |
 | --- | --- | --- |
@@ -265,10 +269,24 @@ paste, the daemon clears the line with Ctrl-U and makes the messages available
 for a fresh delivery. It leaves other text alone. The same check protects a
 viewer's reply when a turn changes.
 
+When an Antigravity approval hides the receipt after Enter, the daemon
+observes the batch until the matching queue entry or an empty editor returns.
+If you answer the chooser in the viewer before the daemon presses Enter,
+the daemon checks the original line across all rows and requires the cursor
+at its end. Recovery lasts up to 30 seconds from your answer. A settled
+empty idle editor or other typing ends it early. Focus changes leave it
+intact. Unsent messages remain eligible. The restored editor determines
+whether Enter queues the line or sends it immediately. The daemon presses
+Enter once and marks those messages as nudged without waiting for a receipt.
+They remain unread in the inbox. The daemon leaves any retained line alone.
+Cron rows sit outside Antigravity's ruled input and do not remove readiness.
+
 Antigravity, MiMo Code and Qoder require the terminal cursor at the empty
 editor's insertion point before typing and the complete typed line at the end
 of the draft before Enter. An unchanged Qoder placeholder or suggestion cannot
-confirm that its paste arrived.
+confirm that its paste arrived. In Codex and Qoder, the daemon clears a late
+unsent mail or scheduled line before a viewer types only if it can still
+verify the whole line and its end caret.
 
 For all four harnesses, if a busy paste ends before a submit key is sent, the
 daemon waits up to two more seconds for a fresh view of the editor. It clears
@@ -414,7 +432,15 @@ The signatures for the CLIs that draw no reasoning describe no reasoning block,
 so for them `hideReasoning` hides nothing by construction: a version or a
 setting that starts drawing reasoning would show it until its signature is
 replaced. `terminal_result` also says which prompt its answer follows; check it
-is the one you sent.
+is the one you sent. Grok and Antigravity identify an answer from its
+position and indentation regardless of the terminal's foreground colour.
+Grok still requires a `Worked for` row below the answer.
+
+Grok can fill every row to the right edge, even blank rows. When the terminal
+marks the top border, input row and bottom border as continuations, ShellPuppet
+reads each row of that drawing separately. A permission box can replace the
+input box. Its bar, choices and key strip must then show the same continuous
+painting. Ordinary soft wraps elsewhere still belong to the preceding row.
 
 Start a session with the CLI's own command and nothing more is needed. When it
 runs through a shell, a wrapper or a launcher script, name it:
