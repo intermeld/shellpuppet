@@ -40,7 +40,7 @@ function* wrappedRows(words: readonly string[], width: number): Generator<string
 }
 
 export function matchesDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number,
-  requireEnd = false): boolean {
+  requireEnd = false, layout: 'ruled' | 'unruled' = 'unruled'): boolean {
   if (!expected) return false;
   const words = draftWords(expected);
   let count = rows.length;
@@ -56,9 +56,14 @@ export function matchesDraft(rows: readonly StyledLine[], expected: string, view
   } else {
     if (width < 1) return false;
     const input = rows.slice(0, count);
+    // Only an uncontested paste can account for a typed space after the
+    // indent on a hard break in older Codex. Check its exact cells below.
+    if (input.slice(1).some(row => /^ {3}/u.test(row.text) &&
+      (layout === 'ruled' || (!row.wrapped && !view.mailBodyUncontested)))) return false;
     const cursor = view.cursor;
     const atEnd = cursor?.y === at + count - 1 && cursor.x === stringWidth(input[count - 1]!.text);
-    const physical = atEnd && input[0]!.text.startsWith('› ') && matchesTerminalWrap(input, expected, 2, cursor.x);
+    const physical = layout === 'unruled' && atEnd && input[0]!.text.startsWith('› ') &&
+      matchesTerminalWrap(input, expected, 2, cursor.x);
     const pieces = input.map(row => row.text.slice(2));
     const native = words && [...wrappedRows(words, width)];
     if (!physical && !input.every((row, i) => row.text.startsWith(i ? '  ' : '› '))) return false;
@@ -74,8 +79,8 @@ export function matchesDraft(rows: readonly StyledLine[], expected: string, view
   const last = at + count - 1;
   const end = stringWidth(rows[count - 1]!.text);
   const full = end === width + 2;
-  // The footer has one blank row above it, in addition to any insertion row.
-  if (rows.length - count > (full ? 2 : 1)) return false;
+  // Only the unruled footer has a spacer in addition to any insertion row.
+  if (rows.length - count > Number(full) + Number(layout === 'unruled')) return false;
   const cursor = view.cursor;
   if (requireEnd && !(cursor?.y === last && cursor.x === end) &&
     !(full && cursor?.y === last + 1 && cursor.x === 2)) return false;

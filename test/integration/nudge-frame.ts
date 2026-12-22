@@ -17,7 +17,7 @@ export function layout(agent: Module, cols: number, paint: Paint) {
     case 'mimo': return { first: '  ┃  ', indent: '  ┃  ', end: cols - (paint === 'hard' ? 2 : 4) };
     case 'opencode': return { first: '  ┃  ', indent: '  ┃  ', end: cols - 4 };
     case 'grok': return { first: '  │ > ', indent: '  │   ', end: cols - (paint === 'hard' ? 1 : 2) };
-    case 'qoder': return { first: ' > ', indent: '   ', end: cols };
+    case 'qoder': return { first: ' > ', indent: '   ', end: cols - 3 };
     case 'codex': return { first: '› ', indent: '  ', end: cols - 1 };
     case 'agy': return { first: '> ', indent: '  ', end: cols };
     default: return { first: '❯ ', indent: '  ', end: cols };
@@ -29,8 +29,10 @@ export function layout(agent: Module, cols: number, paint: Paint) {
 export function frame(agent: Module, cols: number, paint: Paint, body: string, submitted?: string): string {
   const layoutRow = layout(agent, cols, paint);
   const first = layoutRow.first;
-  const indent = paint === 'terminal' ? '' : layoutRow.indent;
-  const end = paint === 'terminal' ? cols : layoutRow.end;
+  // Qoder pads both sides of the input even when the terminal advances the row.
+  const bareWrap = paint === 'terminal' && agent !== 'qoder';
+  const indent = bareWrap ? '' : layoutRow.indent;
+  const end = bareWrap ? cols : layoutRow.end;
   const input = [first];
   const add = (glyph: string) => {
     if (stringWidth(input.at(-1)!) + stringWidth(glyph) > end) input.push(indent);
@@ -77,13 +79,20 @@ export function frame(agent: Module, cols: number, paint: Paint, body: string, s
     above = ['\x1b[2m  Worked for 1s • 00:00' + reset];
     below = ['', '  GPT-example high · Context 99% left · weekly 90% left'];
     if (!body) input[0] += '\x1b[2mAsk Codex to do anything' + reset;
-  } else if (agent === 'qoder' && !body) {
-    input[0] += '\x1b[38;2;149;149;143mType your message or @path/to/file' + reset;
+  } else if (agent === 'qoder') {
+    const edge = '\x1b[38;2;149;148;144m' + rule + reset;
+    above = [' Auto Mode Shift+Tab to Don\'t Ask', edge];
+    below = [edge, ' Example Model · ctx ░░░░░░░░░░ 2% · C:\\work'];
+    const marker = ' \x1b[38;2;251;191;36m> ' + reset;
+    const hint = '\x1b[38;2;0;0;0;48;2;149;149;143m ' + reset +
+      '\x1b[38;2;149;149;143m Type your message or @path/to/file' + reset;
+    input[0] = marker + (body ? '\x1b[38;2;238;238;235m' + input[0]!.slice(3) : hint);
+    if (body) input[input.length - 1] += '\x1b[38;2;0;0;0;48;2;238;238;235m ' + reset;
   } else if (agent === 'agy') below.push('? for shortcuts');
   const editor = input.map((row, i) => {
     if (i === input.length - 1) return row;
-    if (paint === 'terminal') return row;
-    if (paint !== 'soft') return row + '\r\n';
+    if (bareWrap) return row;
+    if (paint === 'hard' || paint === 'word') return row + '\r\n';
     if (agent === 'hermes' || agent === 'grok') return row;
     return row + ' '.repeat(cols - stringWidth(plain[i]!));
   }).join('');

@@ -210,7 +210,7 @@ describe('Other footer readers', () => {
   });
 
   // Issue #546: a new status row does not close a focused Qoder input.
-  it.fails('queues in Qoder with an extra status row', () => {
+  it('queues in Qoder with an extra status row', () => {
     expect(qoder.nudge!.readiness(qoderView([...qoderRows, '  1 monitor']))).toBe('queue');
   });
 
@@ -250,7 +250,7 @@ describe('Other footer readers', () => {
   });
 
   // Issue #546: a new footer item does not erase a focused Codex composer.
-  it.fails('reads a Codex composer with a new model status item', () => {
+  it('reads a Codex composer with a new model status item', () => {
     const rows = ['  >_ OpenAI Codex (v1.0.0)', '  /review - review any changes and find issues',
       '› ', '', '  GPT-6 xhigh · Context 100% left · weekly 100% left', '  1 monitor'];
     expect(codex.nudge!.readiness({ rows, cursor: { x: 2, y: 2 } })).toBe('ready');

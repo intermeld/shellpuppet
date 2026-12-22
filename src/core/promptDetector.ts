@@ -39,8 +39,9 @@
 import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
-import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
+import { readFrameGeometry } from '../agents/structuralInput.js';
+import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { claudePanel, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
@@ -241,7 +242,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
 
 /** A marked chooser above a running composer can still own the next input. */
 export function hasNudgePrompt(rows: readonly string[], module: AgentModule, viewportRows: number,
-  styled?: readonly StyledLine[]): boolean {
+  styled?: readonly StyledLine[], cols?: number): boolean {
   if (module.name === 'claude') {
     const panel = claudePanel(rows);
     if (panel?.plan) return true;
@@ -250,7 +251,8 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
       rows = styled.map(line => line.text);
     }
   }
-  return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined) !== null;
+  return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined,
+    undefined, cols) !== null;
 }
 
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
@@ -276,7 +278,12 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const tail = (claudeComposer
     ? lines.filter(line => line.index < claudeComposer[0] || line.index > claudeComposer[1])
     : lines).slice(-TAIL_WINDOW);
-  const composerSpans = qoderComposerSpans(raw);
+  const framedAgent = agent === 'codex' ? 'codex' : 'qoder';
+  const framedSpans = agent === 'codex' || agent === 'qoder' || agent === 'generic'
+    ? ruledComposerSpans(raw, framedAgent, cols, styled) : [];
+  const composerSpans = framedSpans.length ? framedSpans :
+    (agent === 'codex' || ((agent === 'qoder' || agent === 'generic') && ruledComposerCandidate(raw, framedAgent)))
+      ? [] : legacyQoderComposerSpans(raw, agent === 'qoder');
   if (claudeComposer) composerSpans.push(claudeComposer);
 
   const shapes = promptShapesFor(agent);
@@ -340,20 +347,64 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   return null;
 }
 
-/** Qoder's input starts with ` > `; wrapped rows keep the text in column 4.
- * Its mode line above or model status below distinguishes this input from a
- * chooser with the same pointer. A key-help hint alone is shared with other
- * choosers, so it cannot establish the composer frame.
- */
-function qoderComposerSpans(raw: string[]): [number, number][] {
+/** Text-only masking uses the same paired-rule geometry as the focused readers. */
+function ruledComposerCandidate(raw: string[], agent: 'qoder' | 'codex'): boolean {
+  const rule = agent === 'qoder' ? /^(?:\s*[─━]{10,}|─{10,} [^─\s][^─]* ─{3,})$/u : /^─{10,}$/u;
+  const marker = agent === 'qoder' ? /^ > /u : /^›(?: |$)/u;
+  return raw.some((row, index) => marker.test(row) && rule.test(raw[index - 1] ?? ''));
+}
+
+function ruledComposerSpans(raw: string[], agent: 'qoder' | 'codex', cols?: number,
+  styled?: readonly StyledLine[]): [number, number][] {
+  const rule = agent === 'qoder' ? /^\s*[─━]{10,}$/u : /^─{10,}$/u;
+  const title = /^─{10,} [^─\s][^─]* ─{3,}$/u;
+  const marker = agent === 'qoder' ? /^ > /u : /^›(?: |$)/u;
+  const proof = readFrameGeometry(raw, { top: row => rule.test(row) || (agent === 'qoder' && title.test(row)),
+    bottom: row => rule.test(row), marker }, cols);
+  if (!('frame' in proof)) return [];
+  const { first, bottom } = proof.frame;
+  const continuation = agent === 'codex' ? /^ {2}/u : /^ {3}/u;
+  if (raw.slice(first + 1, bottom).some(row => row.trim() && !continuation.test(row))) return [];
+  // Any supported chooser shape can be live while the input frame redraws.
+  // Keep those rows available to the prompt readers rather than masking them.
+  const candidateLines = raw.slice(first, bottom).map((text, offset) => ({ text, index: first + offset }));
+  const shapes = promptShapesFor(agent).filter((shape): shape is PromptRows => shape.kind === 'rows');
+  if ([numberedBlock(candidateLines, shapes), letterBlock(candidateLines),
+    keyHintBlock(candidateLines, shapes), pointerBlock(candidateLines, raw, shapes)]
+    .some(block => block !== null)) return [];
+  if (raw.slice(bottom + 1).some(row => marker.test(row) || /^\s*[┌╭]/u.test(row))) return [];
+  if (styled) {
+    if (styled.length !== raw.length || styled[proof.frame.top]?.text !== raw[proof.frame.top] ||
+      styled[proof.frame.bottom]?.text !== raw[proof.frame.bottom]) return [];
+    const ink = (index: number) => {
+      const line = styled[index]!;
+      return agent === 'codex' ? line.spans.length === 1 && line.spans[0]?.from === 0 &&
+        line.spans[0].to === line.text.length && ['#808080', 'p8'].includes(line.spans[0].fg ?? '') :
+        (title.test(line.text) && line.spans.every(span => span.fg === null && span.bg === null &&
+          !span.bold && !span.dim && !span.italic && !span.inverse)) ||
+        (line.spans.length > 0 && line.spans.every(span => span.fg === '#959490'));
+    };
+    if (!ink(proof.frame.top) || !ink(proof.frame.bottom)) return [];
+    if (styled.slice(first, bottom).some((row, offset) => row.text !== raw[first + offset] ||
+      row.spans.some(span => span.inverse || span.underline))) return [];
+  }
+  return [[proof.frame.first, proof.frame.bottom - 1]];
+}
+
+/** Older clipped views can show the mode or model line without both rules. */
+function legacyQoderComposerSpans(raw: string[], requireBoth = false): [number, number][] {
   const spans: [number, number][] = [];
   for (let start = 0; start < raw.length; start++) {
     if (!QODER_COMPOSER.test(raw[start] ?? '')) continue;
     let end = start;
-    while (!QODER_STATUS.test(raw[end + 1] ?? '') && /^ {3}\S/.test(raw[end + 1] ?? '')) end++;
-    const modeAbove = raw.slice(Math.max(0, start - 3), start).some((line) => QODER_MODE.test(line));
+    while (!QODER_STATUS.test(raw[end + 1] ?? '') && /^ {3}\S/u.test(raw[end + 1] ?? '')) end++;
+    const modeAbove = raw.slice(Math.max(0, start - 3), start).some(line => QODER_MODE.test(line));
     const statusBelow = QODER_STATUS.test(raw[end + 1] ?? '');
-    if (modeAbove || statusBelow) spans.push([start, end]);
+    if (requireBoth ? !modeAbove || !statusBelow : !modeAbove && !statusBelow) continue;
+    const interior = raw.slice(start, end + 1);
+    if (interior.some(line => /^\s*❯\s*\d+\.\s+\S/u.test(line))) continue;
+    if (/\?/u.test(raw[start]!) && interior.filter(line => /^\s*\d+\.\s+\S/u.test(line)).length >= 2) continue;
+    spans.push([start, end]);
   }
   return spans;
 }

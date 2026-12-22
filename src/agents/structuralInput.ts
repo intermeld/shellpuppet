@@ -12,6 +12,7 @@ export interface OwnedInputSpan {
   editable: { row: number; from: number; to: number }[];
   cursor: { x: number; y: number };
   occupied: boolean;
+  trimmedContent: boolean;
 }
 
 export interface InputProof {
@@ -91,6 +92,20 @@ export function readFrameGeometry(rows: readonly string[],
   return { reason: foundCandidate || rows.some(row => layout.marker.test(row)) ? 'frame' : 'marker' };
 }
 
+/** A result reader has no cursor, so it can claim only the latest painted frame. */
+export function framedResultComposer(lines: readonly StyledLine[], index: number,
+  layout: Pick<FramedInputLayout, 'top' | 'bottom' | 'marker' | 'ink'>,
+  laterTurn: RegExp, laterMenu?: RegExp): boolean | undefined {
+  const rows = lines.map(line => line.text);
+  if (!rows.some((row, at) => layout.marker.test(row) && layout.top(rows[at - 1] ?? ''))) return;
+  const geometry = readFrameGeometry(rows, layout);
+  if ('reason' in geometry) return false;
+  const { top, first, bottom } = geometry.frame;
+  if (index !== first || !layout.ink(lines[top]!) || !layout.ink(lines[bottom]!)) return false;
+  return !rows.slice(bottom + 1).some(row => laterTurn.test(row) || laterMenu?.test(row)) &&
+    laterWidget(rows, bottom, false) === undefined;
+}
+
 /** Read one viewport. Unknown rows outside the frame carry no negative evidence. */
 export function readFramedInput(view: NudgeView, layout: FramedInputLayout): InputProof {
   let busy = view.rows.some(layout.busy);
@@ -119,9 +134,17 @@ export function readFramedInput(view: NudgeView, layout: FramedInputLayout): Inp
   if (!caret || caret.y < candidate || caret.y >= bottom || caret.x < markerColumn ||
       caret.x > stringWidth(rows[candidate - 1]!) ||
       (caret.y > candidate && caret.x < 2)) return failed('cursor');
-  const physical = view.untrimmedRow?.(caret.y);
-  if (physical && (physical.text.trimEnd() !== rows[caret.y] || caret.x > stringWidth(physical.text))) {
-    return failed('viewport');
+  // Content trimmed from a styled row belongs to the draft. The frame and
+  // caret remain valid, but the visible text alone cannot prove an exact line.
+  let trimmedContent = false;
+  for (let row = candidate; row < bottom; row++) {
+    const cells = view.untrimmedRow?.(row);
+    if (!cells) continue;
+    const visible = rows[row]!;
+    if (!cells.text.startsWith(visible) || (row === caret.y && caret.x > stringWidth(cells.text))) return failed('viewport');
+    const start = row === candidate ? Math.max(markerColumn, visible.length) : visible.length;
+    if (start > visible.length && !layout.marker.test(cells.text.slice(0, start))) return failed('marker');
+    if (/[^ ]/u.test(cells.text.slice(start))) trimmedContent = true;
   }
   return { busy, span: {
     frame: { top: candidate - 1, bottom }, marker: { row: candidate, column: markerColumn },
@@ -130,7 +153,8 @@ export function readFramedInput(view: NudgeView, layout: FramedInputLayout): Inp
       to: stringWidth(rows[candidate - 1]!),
     })),
     cursor: caret,
-    occupied: rows[candidate]!.slice(markerColumn).trim() !== '' ||
+    trimmedContent,
+    occupied: trimmedContent || rows[candidate]!.slice(markerColumn).trim() !== '' ||
       rows.slice(candidate + 1, bottom).some(row => row.trim() !== ''),
   } };
 }

@@ -6,8 +6,8 @@ beforeEach(() => { vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance
 afterEach(() => { vi.useRealTimers(); });
 
 async function advance<T>(pending: Promise<T>) {
-  await vi.advanceTimersByTimeAsync(6000);
-  return pending;
+  const [result] = await Promise.all([pending, vi.advanceTimersByTimeAsync(6000)]);
+  return result;
 }
 
 async function deliver(agent: Module, cols: number, paint: Paint, line: string, painted: string) {

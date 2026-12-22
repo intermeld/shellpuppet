@@ -84,6 +84,9 @@ export class PersonInputQueued extends Error {
 type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pending' |
   'nudge-expired' | 'nudge-pending-stale' | 'nudge-clear-sent' | 'nudge-released' | 'nudge-retired';
 
+/** A boolean keeps the original key. A proved Codex draft can select the key at submit time. */
+type NudgeCheck = (screen: string, phase: 'before' | 'submit') => boolean | 'idle' | 'queue';
+
 interface MailNudge {
   /** Recheck the selected parent notices before typing or submitting this line. */
   current?: (() => boolean) & { ids?: readonly string[] };
@@ -1021,11 +1024,14 @@ export class Session implements WaitTarget {
   private inputQueueVersion = 0;
   /** A scheduled prompt whose guarded write has yet to clear. */
   private scheduleDraft: string | null = null;
+  /** A late Codex echo can still belong to the aborted write when the viewer takes over. */
+  private schedulePaste?: { outputBeforeBody: number; bodyInputVersion: number; ptyWriteRevision: number };
   private scheduleName?: string;
   private deliveryAbort?: { source: 'schedule' | 'nudge'; name?: string } & NudgeAbort;
   private writingSchedule = false;
   private pendingTurnSubmitted = false;
   private pendingTurnBusy = false;
+  private codexRunningTurn = false;
   private pendingQuietSince = 0;
   private readonly pendingClock = () => performance.now();
   private readonly pendingNudgeSettleMs: number;
@@ -1623,13 +1629,21 @@ export class Session implements WaitTarget {
     return queued;
   }
 
-  private notePersonInput(data: string | Buffer): void {
+  private notePersonInput(data: string | Buffer, viewer = true): void {
     if (this.busyMailHold) this.releaseMail(this.busyMailHold.attempt, UNCONFIRMED_OWN_LINE);
     this.lastMail = undefined;
     this.lastMailBody = undefined;
     this.releasedMailBody = undefined;
-    this.expiredMail = undefined;
     const pending = this.unconfirmedNudge;
+    if (viewer && this.agent === 'codex') {
+      if (pending) this.clearRetainedMail(pending);
+      else if (this.expiredMail && !this.expiredMail.lastKey && this.expiredMail.clearOutput === undefined) {
+        this.clearRetainedMail(this.expiredMail);
+      }
+      this.clearUnsentSchedule();
+    }
+    this.schedulePaste = undefined;
+    this.expiredMail = undefined;
     if (!firstIdleTurn(pending) && !pending?.receiptOnly) this.expireMail('other-input-arrived');
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
@@ -1947,7 +1961,7 @@ export class Session implements WaitTarget {
   }
 
   private releaseMail(attempt: MailAttempt, reason: typeof UNCONFIRMED_OWN_LINE | typeof OCCUPIED_OWN_LINE |
-    'queue-receipt' | 'inbox-read' | 'expired-line-timeout', settleLateRead?: () => void): void {
+    'queue-receipt' | 'inbox-read' | 'expired-line-timeout' | 'retained-draft', settleLateRead?: () => void): void {
     // A release report can synchronously withdraw a notice and select another ID.
     const heldIds = new Set<string>();
     collectBatchIds(attempt, heldIds);
@@ -1991,6 +2005,11 @@ export class Session implements WaitTarget {
   private expireMail(reason: string): void {
     const attempt = this.unconfirmedNudge;
     this.unconfirmedNudge = undefined;
+    if (attempt?.lastKey && this.agent === 'codex' && reason.endsWith('-timeout')) {
+      const cleared = reason === 'confirmation-timeout' && attempt.queuedInputVersion === this.inputQueueVersion &&
+        this.clearRetainedMail(attempt);
+      return this.releaseMail(attempt, cleared ? 'retained-draft' : UNCONFIRMED_OWN_LINE);
+    }
     if (attempt && firstIdleTurn(attempt) && (reason === 'confirmation-timeout' || reason === 'renderer-timeout')) {
       // A withdrawn batch with a known empty box has nothing left to confirm.
       // A read is not a withdrawal. Ending a withdrawn batch sends no key and does not hold later mail.
@@ -2055,12 +2074,16 @@ export class Session implements WaitTarget {
   }
 
   /** Rate limits still allow receipt expiry, batch retirement and ownership checks. */
-  checkMailDeadline(): string | undefined {
+  checkMailDeadline(): string | undefined;
+  checkMailDeadline(confirm: () => Promise<unknown>): string | undefined | Promise<undefined>;
+  checkMailDeadline(confirm?: () => Promise<unknown>): string | undefined | Promise<undefined> {
     this.checkIdleMailDeadline();
     this.releaseMailIfDue();
     if (this.idleMailHold) return UNCONFIRMED_OWN_LINE;
     const attempt = this.unconfirmedNudge;
     if (attempt && !this.inboxReceipt && performance.now() >= attempt.expiresAt) {
+      // Use the same serialised receipt and cleanup slot as a due schedule.
+      if (confirm && this.agent === 'codex' && attempt.lastKey) return confirm().then(() => undefined);
       if (submittedBusyMail(attempt) || (attempt.lastKey && !attempt.lastKey.idleTurn) ||
         (this.isIdleRepaintMail(attempt) &&
         (this.renderer.hasPendingWrites || !this.mailDraftCleared(attempt, this.mailComposer(attempt))))) {
@@ -2188,7 +2211,7 @@ export class Session implements WaitTarget {
       (previous.cancelled ??= {}).restored = true;
       previous.expiresAt = performance.now() + MAIL_PENDING_MS;
     }
-    const composer = previous && this.mailComposer(previous);
+    let composer = previous && this.mailComposer(previous);
     if (previous?.expiredRetry && previous.lastKey?.idleTurn && composer?.empty &&
       !composer.queued && !composer.ownDraft && previous.finished?.('any')) {
       previous.cancelled ??= {};
@@ -2215,17 +2238,18 @@ export class Session implements WaitTarget {
           return { outcome: 'wait', reason: held };
         }
         const retained = this.agentModule.nudge.retainedDraft !== undefined;
-        const composer = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
-        const shape = composer.retained;
+        const recovered = this.mailComposer(owned, retained ? 'retained' : undefined, owned.lastEdit);
+        const shape = recovered.retained;
         const editing = retained && (owned.lastEdit !== undefined || shape?.key === '\x7f' ||
           (owned.cancelled !== undefined && owned.lastKey !== undefined));
-        const checked = retained || composer.exact || !composer.safe ? composer : this.mailComposer(owned, 'ignore-invisible');
-        const emptyEditor = composer.empty && !composer.ownDraft && !checked.exact && !shape;
+        const checked = retained || recovered.exact || !recovered.safe || this.agent === 'codex'
+          ? recovered : this.mailComposer(owned, 'ignore-invisible');
+        const emptyEditor = recovered.empty && !recovered.ownDraft && !checked.exact && !shape;
         const retry = owned.expiredRetry;
         const idleTurn = owned.lastKey?.idleTurn;
         if (!editing && !owned.cancelled && (retry || idleTurn || owned.observeOnly) && owned.clearOutput === undefined &&
-          this.outputVersion !== owned.lastKey?.output && composer.safe && !composer.ownDraft &&
-          (this.mailDraftCleared(owned, composer) || composer.turnStarted)) {
+          this.outputVersion !== owned.lastKey?.output && recovered.safe && !recovered.ownDraft &&
+          (this.mailDraftCleared(owned, recovered) || recovered.turnStarted)) {
           this.expiredMail = undefined;
           if (owned.observeOnly) this.lastMail = undefined;
           return { outcome: 'sent', ids: owned.ids, queued: owned.queued };
@@ -2237,7 +2261,7 @@ export class Session implements WaitTarget {
             this.unconfirmedNudge = owned;
             return { outcome: 'wait', reason: 'pending-confirmation' };
           }
-          if (!shape && !composer.exact && performance.now() < owned.expiresAt) return { outcome: 'wait', reason: 'pending-confirmation' };
+          if (!shape && !recovered.exact && performance.now() < owned.expiresAt) return { outcome: 'wait', reason: 'pending-confirmation' };
           if (performance.now() >= retry.until) idleTurn.receiptUntil = 0;
         }
         if (owned.clearOutput !== undefined && this.outputVersion === owned.clearOutput) {
@@ -2246,8 +2270,8 @@ export class Session implements WaitTarget {
         // Another turn can hide this editor for longer than the confirmation
         // window. Keep the line for the next idle scan, including empty repaints.
         if (idleTurn && owned.clearOutput === undefined && (!owned.cancelled || idleTurn.interrupted)) {
-          const waitingForRestore = idleTurn.interrupted && composer.empty && !composer.ownDraft && !shape;
-          if ((!owned.cancelled && batch === null) || composer.queued || waitingForRestore) return { outcome: 'wait', reason: held };
+          const waitingForRestore = idleTurn.interrupted && recovered.empty && !recovered.ownDraft && !shape;
+          if ((!owned.cancelled && batch === null) || recovered.queued || waitingForRestore) return { outcome: 'wait', reason: held };
         }
         if (emptyEditor) {
           this.expiredMail = undefined;
@@ -2266,6 +2290,13 @@ export class Session implements WaitTarget {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
         } else if (owned.clearOutput !== undefined) {
           return { outcome: 'wait', reason: 'expired-line-clearing' };
+        } else if (this.agent === 'codex' && !owned.cancelled) {
+          if (!batch || owned.lastKey || !recovered.exact || owned.ptyWriteRevision !== this.ptyWriteRevision ||
+            this.answerablePrompt(this.renderer.snapshot().screen)) return { outcome: 'wait', reason: held };
+          // Only the paste was seen. Resume the ordinary first submit below.
+          this.expiredMail = undefined;
+          previous = this.unconfirmedNudge = owned;
+          composer = recovered;
         } else if (checked.exact && checked.safe &&
           (!this.answerablePrompt(this.renderer.snapshot().screen) || this.planPanelOpen())) {
           if (!owned.lastKey && !owned.cancelled && !checked.queued && this.agentModule.nudge.idleMailEditor) {
@@ -2277,17 +2308,17 @@ export class Session implements WaitTarget {
           if (!idleTurn && !owned.cancelled && !retry && !checked.queued) {
             // The old Enter may have met a finishing turn. Retry only the
             // untouched line in the idle editor, once, inside this input slot.
-            if (!composer.retryReady || (composer.transcript && !composer.exact)) return { outcome: 'wait', reason: held };
+            if (!recovered.retryReady || (recovered.transcript && !recovered.exact)) return { outcome: 'wait', reason: held };
             const output = this.outputVersion;
             const keyChars = this.writeMailSubmitKey(owned, false);
             if (keyChars === null) return { outcome: 'wait', reason: this.panelHoldReason(owned.line) ?? 'side-panel-open' };
             input.acceptedChars += keyChars;
             const enteredAt = performance.now();
             const until = enteredAt + settleMs;
-            owned.lastKey = { output, draftSeen: true, exact: composer.exact, retried: true,
-              idleTurn: this.agentModule.nudge.idleMailEditor && { prompt: composer.prompt,
+            owned.lastKey = { output, draftSeen: true, exact: recovered.exact, retried: true,
+              idleTurn: this.agentModule.nudge.idleMailEditor && { prompt: recovered.prompt,
                 receiptUntil: enteredAt + MAIL_RUNNING_RECEIPT_MS },
-              busyEnter: composer.transcript && { settleUntil: until, transcript: composer.transcript } };
+              busyEnter: recovered.transcript && { settleUntil: until, transcript: recovered.transcript } };
             owned.expiredRetry = { output, until };
             owned.expiresAt = enteredAt + MAIL_PENDING_MS;
             owned.report?.('nudge-retried', owned.queued, 'expired-line');
@@ -2315,9 +2346,10 @@ export class Session implements WaitTarget {
       this.unconfirmedNudge = undefined;
       return { outcome: 'sent', ids: previous.ids, queued: previous.queued };
     }
-    if (previous && this.isIdleRepaintMail(previous) && performance.now() >= previous.expiresAt) {
+    const submittedCodex = previous?.lastKey && this.agent === 'codex';
+    if (previous && (submittedCodex || this.isIdleRepaintMail(previous)) && performance.now() >= previous.expiresAt) {
       this.expireMail('confirmation-timeout');
-      return { outcome: 'wait', reason: OCCUPIED_OWN_LINE };
+      return { outcome: 'wait', reason: submittedCodex ? undefined : OCCUPIED_OWN_LINE };
     }
     if (previous && submittedBusyMail(previous)) {
       if (performance.now() >= previous.expiresAt) {
@@ -2331,7 +2363,7 @@ export class Session implements WaitTarget {
       }
     }
     const turn = previous?.lastKey?.idleTurn;
-    if (turn?.running && performance.now() < turn.receiptUntil) {
+    if ((submittedCodex && composer?.exact) || (turn?.running && performance.now() < turn.receiptUntil)) {
       return { outcome: 'wait', reason: 'pending-confirmation' };
     }
     // The first slot may have seen only part of the paste. An idle empty
@@ -2444,29 +2476,29 @@ export class Session implements WaitTarget {
         throw new MailNudgeWriteError(typedChars, error);
       }
       this.unconfirmedNudge = attempt;
-      const delay = Math.max(submit.delayMs ?? 0, Math.ceil(Array.from(batch.line).length * (submit.perCharacterMs ?? 0)));
+    }
+    if (!resume || (this.agent === 'codex' && performance.now() >= attempt.expiresAt)) {
+      const delay = this.typedSubmitDelay(attempt.line);
       deadline += delay;
       await this.pauseSubmit(delay);
     }
 
     this.refuseIfEnded();
-    const firstKey = !attempt.lastKey;
+    const mayRetry = !attempt.lastKey && this.agent !== 'codex';
     let result: 'sent' | 'exact' | 'wait' | undefined;
     try {
       result = await this.submitMailNudge(attempt, deadline, settleMs, mayQueue, input, resume ? onWrite : undefined);
-      if (result === 'exact' && firstKey && !attempt.lastKey?.busyEnter && !attempt.lastKey?.idleTurn) {
+      if (result === 'exact' && mayRetry && !attempt.lastKey?.busyEnter && !attempt.lastKey?.idleTurn) {
         result = await this.submitMailNudge(attempt, performance.now() + settleMs, settleMs, mayQueue, input);
       }
     } finally {
       if (!attempt.released && result !== 'sent' && !attempt.cancelled && !attempt.lastKey &&
-        attempt.startedQueued && this.agentModule.nudge.queuedLine && !this.submitGuard?.signal.aborted) {
-        await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
-      } else if (result !== 'sent' && !this.submitGuard?.signal.aborted && attempt.lastKey && attempt.startedQueued && this.agentModule.nudge.stagedDraft &&
-        await this.flushOutputBefore(performance.now() + settleMs) === this.outputVersion &&
-        !attempt.released && attempt.editRevision === this.promptInputRevision) {
-        const final = this.mailComposer(attempt);
-        if (this.mailDraftCleared(attempt, final)) result = 'sent';
-        else if (final.stagedDraft && !this.answerablePrompt(this.renderer.snapshot().screen)) this.clearStagedMail(attempt);
+        !this.submitGuard?.signal.aborted) {
+        if (attempt.startedQueued && this.agentModule.nudge.queuedLine) {
+          await this.cleanUnsubmittedMail(attempt, attempt.line.length, onCleanupTimeout);
+        } else if (this.agent === 'codex' && result === 'wait' && attempt === this.unconfirmedNudge) {
+          this.clearRetainedMail(attempt);
+        }
       }
     }
     const inboxReceipt = this.takeInboxReceipt(result === 'sent' && attempt.queued);
@@ -2528,6 +2560,8 @@ export class Session implements WaitTarget {
     if (attempt.editRevision !== this.promptInputRevision || this.mailDraftCleared(attempt, composer) ||
       (output !== (cancelled.clearOutput ?? attempt.typedAtOutput) && composer.empty && !composer.ownDraft)) {
       this.expireMail('stale-line-gone');
+    } else if (attempt.lastKey && this.agent === 'codex' && performance.now() >= attempt.expiresAt) {
+      this.expireMail('confirmation-timeout');
     } else if (attempt.lastKey && this.agentModule?.nudge?.retainedDraft) {
       this.expireMail(performance.now() >= attempt.expiresAt ? 'stale-cleanup-timeout' : 'stale-line');
     } else if (performance.now() >= attempt.expiresAt && (!composer.exact || cancelled.clearOutput !== undefined)) {
@@ -2576,13 +2610,21 @@ export class Session implements WaitTarget {
     } finally { clearTimeout(timer); }
   }
 
-  /** Called on a freshly proved exact draft, still inside its serialised input slot. */
+  private clearRetainedMail(attempt: MailAttempt): boolean {
+    const frame = !attempt.receiptOnly && attempt.cancelled?.clearOutput === undefined &&
+      attempt.editRevision === this.promptInputRevision && attempt.ptyWriteRevision === this.ptyWriteRevision &&
+      this.canInspectDraft(attempt.typedAtOutput) ? this.mailComposer(attempt) : undefined;
+    const retained = !!frame && (!!frame.stagedDraft || (!attempt.lastKey && frame.exact));
+    if (retained) this.clearStagedMail(attempt);
+    if (attempt.lastKey && attempt.queued) attempt.receiptOnly = true;
+    return retained;
+  }
+
   private clearStagedMail(attempt: MailAttempt): void {
     this.writePty('\x15', attempt);
     this.reportInputRevision++;
     attempt.report?.('nudge-clear-sent', attempt.queued, attempt.lastKey ? 'retained-draft' : 'unsubmitted-line');
-    if (attempt.lastKey?.receiptBefore !== undefined) attempt.receiptOnly = true;
-    else this.expireMail('unsubmitted-line-cleared');
+    if (attempt === this.unconfirmedNudge && attempt.lastKey?.receiptBefore === undefined) this.expireMail('unsubmitted-line-cleared');
   }
 
   /** Keep the writer slot until a fresh frame proves the unsent text, or the grace period expires. */
@@ -2635,8 +2677,7 @@ export class Session implements WaitTarget {
         this.unconfirmedNudge = undefined;
         return { outcome: 'sent', ids: attempt.ids, queued: attempt.queued };
       }
-      const retained = attempt.lastKey && this.outputVersion !== attempt.lastKey.output && composer.stagedDraft;
-      if (attempt.lastKey ? retained : composer.exact || composer.stagedDraft) this.clearStagedMail(attempt);
+      if (composer.stagedDraft || (!attempt.lastKey && composer.exact)) this.clearStagedMail(attempt);
     }
     // A queue receipt can still confirm a key that was already written. A
     // subsequent scan must never retry it over the viewer's input.
@@ -2648,6 +2689,7 @@ export class Session implements WaitTarget {
     if (this.panelHoldReason(attempt.line)) return null;
     const key = this.nudgeSubmit(queued);
     this.writePty(key, attempt);
+    if (this.agent === 'codex' && !queued) this.codexRunningTurn = false;
     this.reportInputRevision++;
     return key.length;
   }
@@ -2660,6 +2702,7 @@ export class Session implements WaitTarget {
     const drainUntil = this.isIdleRepaintMail(attempt) ? Math.min(deadline, attempt.expiresAt)
       : staged ? deadline + settleMs : deadline;
     let before;
+    let checkedDraft = false;
     for (;;) {
       if (await this.flushOutputBefore(drainUntil) !== this.outputVersion || this.promptInputRevision !== attempt.editRevision) return 'wait';
       if (this.inboxReceipt || attempt.observeOnly || attempt.released) return 'wait';
@@ -2690,9 +2733,15 @@ export class Session implements WaitTarget {
       const nudge = this.agentModule?.nudge;
       const requiresEcho = before.transcript !== undefined || (!before.queued && nudge?.requireIdleMailEcho === 'at-caret') ||
         ((before.queued || attempt.startedQueued) && nudge?.queuedLine !== undefined);
-      if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) break;
+      if (requiresEcho ? before.exact : before.ownDraft || (before.empty && !attempt.needsDraft)) {
+        // A queue hint or prompt can arrive during the first Codex reading.
+        if (this.agent !== 'codex' || checkedDraft) break;
+        checkedDraft = true;
+        continue;
+      }
       // A partial echo can finish painting within this input slot. Once an
       // occupied frame appears, only the module recognising our body permits a key.
+      checkedDraft = false;
       attempt.needsDraft = true;
       await this.pauseSubmit(Math.min(deadline - performance.now(), NUDGE_SUBMIT_POLL_MS));
     }
@@ -2711,11 +2760,10 @@ export class Session implements WaitTarget {
     const idleTurn = !attempt.queued && this.agentModule?.nudge?.idleMailEditor
       ? { prompt: before.prompt, receiptUntil: keyedAt + MAIL_RUNNING_RECEIPT_MS }
       : undefined;
-    if (idleTurn) {
+    if (idleTurn) this.lastMail = undefined;
+    if (idleTurn || this.agent === 'codex' || (attempt.queued && before.transcript && !attempt.lastKey)) {
       attempt.expiresAt = keyedAt + MAIL_PENDING_MS;
-      this.lastMail = undefined;
     }
-    if (attempt.queued && before.transcript && !attempt.lastKey) attempt.expiresAt = keyedAt + MAIL_PENDING_MS;
     attempt.lastKey = { output, draftSeen: before.ownDraft, exact: before.exact, retried: attempt.lastKey !== undefined, repaintUntil,
       receiptBefore: attempt.queued ? before.receipt : undefined,
       idleTurn,
@@ -2761,22 +2809,20 @@ export class Session implements WaitTarget {
       mailbox: true, mailBodyUncontested: attempt.ptyWriteRevision === this.ptyWriteRevision,
       suggestionBeforePaste: attempt.suggestionBeforePaste ?? null };
     const module = this.agentModule!.nudge!;
-    const safe = (!hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled) || this.planPanelOpen()) &&
+    const safe = (!hasNudgePrompt(raw.rows, this.agentModule!, raw.viewportRows, raw.styled, raw.viewportCols) || this.planPanelOpen()) &&
       !module.blocked?.(view) && !this.getStalled();
     const reading = safe ? module.readiness(view) : 'unknown';
-    const needsQueue = reading === 'busy' || reading === 'queue';
-    const inspectDraft = attempt.startedQueued ? module.stagedDraft : undefined;
-    const stagedDraft = safe ? inspectDraft?.(view, attempt.line) : undefined;
-    // A completion can change the first key. Once a key has been sent,
-    // retries and confirmation belong to that key's delivery path.
-    const queued = inspectDraft ? (attempt.lastKey ? attempt.queued : stagedDraft !== 'idle')
-      : (reading === 'unknown' ? attempt.queued : needsQueue);
     const lastKey = attempt.lastKey;
+    const stagedDraft = safe ? module.stagedDraft?.(view, attempt.line) : undefined;
+    const needsQueue = reading === 'busy' || reading === 'queue' || (reading === 'draft' && stagedDraft === 'queue');
+    // After the key, only the exact draft and caret matter for cleanup.
+    const staged = module.stagedDraft && (attempt.startedQueued || lastKey);
+    const queued = staged ? (lastKey ? attempt.queued : stagedDraft !== 'idle') : reading === 'unknown' ? attempt.queued : needsQueue;
     const prior = lastKey?.busyEnter;
     const idleEditor = !queued || lastKey?.idleTurn ? module.idleMailEditor?.(view) : undefined;
     const prompt = idleEditor?.prompt;
     const transcript = queued || attempt.startedQueued || prior ? module.queueTranscript?.(view, attempt.line) : undefined;
-    const exact = inspectDraft ? stagedDraft === (queued ? 'queue' : 'idle') :
+    const exact = staged ? (lastKey ? !!stagedDraft : stagedDraft === (queued ? 'queue' : 'idle')) :
       safe && typeof reading !== 'object' && module.readiness({ ...view, expectedDraft: attempt.line, queueDraft: queued && module.queueKey !== undefined,
         requireDraftEnd: module.requireIdleMailEcho === 'at-caret' || transcript !== undefined ||
           (attempt.startedQueued && module.queuedLine !== undefined) }) === 'ready';
@@ -2789,7 +2835,8 @@ export class Session implements WaitTarget {
     const editor = transcript?.editorRows ?? idleEditor ?? idleRetryRows?.(view);
     const freshEditor = lastKey !== undefined && editor !== undefined &&
       this.renderer.regionPaintedAfter(editor.first, editor.bottom, lastKey.output);
-    const retryReady = !lastKey?.idleTurn && (!lastKey || !idleRetryRows || freshEditor) &&
+    const retryReady = !lastKey?.idleTurn &&
+      (!lastKey || !idleRetryRows || freshEditor) &&
       (!prior || (freshEditor && transcript?.matching === 0 && transcript.markers <= prior.transcript.markers));
     const receipt = safe ? module.queuedLine?.(view, attempt.line) : undefined;
     // Some agents acknowledge idle Enter by starting a turn. A module that
@@ -2856,13 +2903,14 @@ export class Session implements WaitTarget {
   }
 
   /** Queue a daemon nudge, reporting why a typed body could not be submitted. */
-  writeNudgeWithReason(data: string, ready: (screen: string, phase: 'before' | 'submit') => boolean,
+  writeNudgeWithReason(data: string, ready: NudgeCheck,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
     schedule?: string, queuedDelivery = false, suggestionBeforePaste?: string, onBodyWriteAttempt?: () => void):
     Promise<'sent' | 'wait' | ({ outcome: 'aborted' } & NudgeAbort)> {
     let abortReason: NudgeAbortReason | null = null;
     let acceptedChars = 0;
     const aborted = (reason: NudgeAbortReason) => {
+      if (this.writingSchedule) this.clearUnsentSchedule();
       const abort = { reason, ...(reason === 'other-input-arrived' && { acceptedChars }) };
       if (this.scheduleDraft !== null) this.deliveryAbort = {
         source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, ...abort,
@@ -2897,6 +2945,15 @@ export class Session implements WaitTarget {
 
   nudgePendingLine(): string | null { return this.scheduleDraft; }
   pendingSchedule(): string | undefined { return this.scheduleDraft === null ? undefined : this.scheduleName; }
+
+  private clearUnsentSchedule(): void {
+    const paste = this.schedulePaste;
+    if (!paste || !this.scheduleDraft || this.pendingTurnSubmitted ||
+      paste.ptyWriteRevision !== this.ptyWriteRevision || paste.bodyInputVersion !== this.inputVersion ||
+      !this.canInspectDraft(paste.outputBeforeBody)) return;
+    this.clearTypedDraft(this.scheduleDraft, true);
+  }
+
   /** Clear after an observed submitted turn or a whole quiet period of proven emptiness. */
   async clearConsumedNudge(): Promise<boolean> {
     if (this.scheduleDraft === null || this.writingSchedule) return false;
@@ -2911,6 +2968,7 @@ export class Session implements WaitTarget {
     }
     if (!(this.pendingTurnBusy || this.pendingClock() - this.pendingQuietSince >= this.pendingNudgeSettleMs)) return false;
     this.scheduleDraft = null;
+    this.schedulePaste = undefined;
     this.deliveryAbort = undefined;
     this.pendingTurnSubmitted = false;
     this.pendingTurnBusy = false;
@@ -2965,9 +3023,15 @@ export class Session implements WaitTarget {
 
   private nudgeView() {
     const styled = this.renderer.styledLines().lines;
-    return { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
+    const view = { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
+      runningTurn: this.agent === 'codex' && this.codexRunningTurn,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
       untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
+    if (this.agent === 'codex') {
+      const proof = this.agentModule?.nudge?.inputProof?.(view);
+      if (proof?.span) this.codexRunningTurn = proof.busy;
+    }
+    return view;
   }
 
   planPanelOpen(): boolean {
@@ -3036,7 +3100,7 @@ export class Session implements WaitTarget {
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
     // A scheduled paste can still show the original idle suggestion when
     // the submit delay expires. Its pre-paste check already established quiet.
-    if (suggestionBeforePaste === undefined) return false;
+    if (suggestionBeforePaste === undefined || this.agent === 'qoder') return false;
     const idle = nudgeVerdict(this.agentModule, { ...view, whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS });
     return idle.ready && idle.suggestion === suggestionBeforePaste;
   }
@@ -3134,7 +3198,7 @@ export class Session implements WaitTarget {
   }
 
   private async writeInput(data: string, terminalReport: boolean,
-    ready?: (screen: string, phase: 'before' | 'submit') => boolean,
+    ready?: NudgeCheck,
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
@@ -3213,7 +3277,7 @@ export class Session implements WaitTarget {
     // and its echo guard needs the input itself.
     if (!terminalReport) this.lastInputData = data;
     if (!nudge && !terminalReport && data.length > 0) {
-      this.notePersonInput(data);
+      this.notePersonInput(data, humanInput === true);
     }
     if (!terminalReport && data.length > 0) {
       // Discovery may still be queued. Capture the screen this input answers
@@ -3239,7 +3303,7 @@ export class Session implements WaitTarget {
 
     if (typedSubmit) {
       const submit = this.agentModule?.input?.submit;
-      const key = nudgeKey ?? submit!.key;
+      let key = nudgeKey ?? submit!.key;
       const body = data.slice(0, -key.length);
       const delayMs = nudge ? Math.max(NUDGE_SUBMIT_DELAY_MS, submit?.delayMs ?? 0)
         : this.typedSubmitDelay(body);
@@ -3281,6 +3345,9 @@ export class Session implements WaitTarget {
           onAccepted(chunk);
         }, undefined, false, readBox !== undefined);
         bodyComplete = true;
+        if (nudge && this.agent === 'codex' && canOwnBody) {
+          this.schedulePaste = { outputBeforeBody, bodyInputVersion, ptyWriteRevision: this.ptyWriteRevision };
+        }
         const bodyWrittenAt = performance.now();
         // A copy present before typing cannot establish that the new body has arrived.
         if (!currentBefore || boxBefore === true) {
@@ -3356,6 +3423,7 @@ export class Session implements WaitTarget {
           // the check repeats until the screen holds the line or the wait ends.
           // Any other input during the wait still abandons the submit.
           const deadline = performance.now() + NUDGE_SUBMIT_WAIT_MS;
+          let checkedIdle = false;
           for (;;) {
             const drained = await this.flushOutputBefore(deadline);
             this.submitGuard?.signal.throwIfAborted();
@@ -3364,7 +3432,17 @@ export class Session implements WaitTarget {
               onNudgeAbort?.('other-input-arrived');
               return null;
             }
-            if (drained === this.outputVersion && !this.renderer.hasPendingWrites && ready(this.renderer.snapshot().screen, 'submit')) break;
+            if (drained === this.outputVersion && !this.renderer.hasPendingWrites) {
+              const decision = ready(this.renderer.snapshot().screen, 'submit');
+              if (decision === true) break;
+              if (decision) {
+                key = this.nudgeSubmit(decision === 'queue');
+                if (decision === 'queue' || checkedIdle) break;
+                checkedIdle = true;
+                continue;
+              }
+            }
+            checkedIdle = false;
             if (performance.now() >= deadline) {
               onNudgeAbort?.(failedCheck());
               return null;
@@ -3403,6 +3481,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         this.writePty(key);
+        if (this.agent === 'codex' && key === '\r' && (proof === 'box' || nudge)) this.codexRunningTurn = false;
         onAccepted(key);
         if (!nudge) {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
@@ -3418,19 +3497,15 @@ export class Session implements WaitTarget {
         }
         if (nudge) {
           this.scheduleDraft = null;
+          this.schedulePaste = undefined;
           this.pendingTurnSubmitted = false;
           this.pendingTurnBusy = false;
         }
       } catch (error) {
         if (error instanceof PersonInputQueued) {
           const written = body.slice(0, acceptedChars);
-          if (canOwnBody && written && this.inputVersion === bodyInputVersion && this.canInspectDraft(outputBeforeBody) &&
-            nudgeVerdict(this.agentModule, { ...this.nudgeView(), expectedDraft: written, unchangedMs: 0,
-              stall: this.getStalled(), queueDraft: key !== this.nudgeSubmit(),
-              suggestionBeforePaste: suggestionBeforePaste ?? null }).ready) {
-            this.writePty('\x15');
-            this.reportInputRevision++;
-            if (nudge) this.scheduleDraft = null;
+          if (canOwnBody && written && this.inputVersion === bodyInputVersion && this.canInspectDraft(outputBeforeBody)) {
+            this.clearTypedDraft(written, nudge, key !== this.nudgeSubmit(), suggestionBeforePaste);
           }
           onNudgeAbort?.('other-input-arrived');
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
@@ -3446,6 +3521,22 @@ export class Session implements WaitTarget {
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
     return screen;
+  }
+
+  private clearTypedDraft(written: string, nudge: boolean, queueDraft = false, suggestionBeforePaste?: string): void {
+    const view = this.nudgeView();
+    const inspect = this.agentModule?.nudge?.stagedDraft;
+    const verdict = nudgeVerdict(this.agentModule, { ...view, expectedDraft: written, unchangedMs: 0,
+      stall: this.getStalled(), queueDraft, suggestionBeforePaste: suggestionBeforePaste ?? null },
+      inspect ? (inspect(view, written) ? 'ready' : 'draft') : undefined);
+    if (!verdict.ready) return;
+    this.writePty('\x15');
+    this.reportInputRevision++;
+    if (nudge) {
+      this.scheduleDraft = null;
+      this.schedulePaste = undefined;
+      this.deliveryAbort = undefined;
+    }
   }
 
   private typedLineInTranscript(body: string, beforeScreen: string): boolean {
@@ -3505,7 +3596,9 @@ export class Session implements WaitTarget {
     }
     this.refuseIfInputFailed();
     this.refuseIfEnded();
-    if (draftSeen === 'box') return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
+    if (draftSeen === 'box' || this.agent === 'codex') {
+      return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
+    }
     // A prompt or changed composer can appear while the first Enter settles.
     if (this.writeQueueVersion !== queuedWriteVersion ||
       !this.typedDraftVisible(body, placeholdersBefore)) {

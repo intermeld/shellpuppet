@@ -4,12 +4,12 @@ import { bodyStyles, lastMatchingRow, matchesWrappedDraft, readingReadiness } fr
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { selectedOption } from './prompts.js';
 import { reading, RULE_INDENTED } from './reading.js';
+import { readFramedInput } from '../structuralInput.js';
+import { frameInk, PLAIN_RULE, ruleInk, TITLED_RULE } from './frame.js';
 
 /** Grey placeholder on an idle Qoder composer. `? for shortcuts` is status above the frame. */
 const PLACEHOLDER = 'Type your message or @path/to/file';
 const SPINNER = /^ [⠀-⣿] .+ \(esc to cancel, [^()]+\)(?: +\? for shortcuts)?$/u;
-const RULE = /^─{10,}$/u;
-const STATUS = /^ \S.* Model · .*ctx [░█]+ \d+% · \S/u;
 
 export function queuedLine(view: NudgeView, line: string): boolean {
   const at = view.rows.lastIndexOf('  Queued (press ↑ to edit):');
@@ -29,6 +29,50 @@ const GREY = '#95958f';
 const TYPED = '#eeeeeb';
 const FRAME = new RegExp(RULE_INDENTED, 'u');
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function editorCaret(view: NudgeView, first: number, bottom: number) {
+  if (!view.cursorHidden) return view.cursor;
+  let caret: { x: number; y: number } | undefined;
+  for (let y = first; y < bottom; y++) {
+    const row = view.untrimmedRow?.(y);
+    for (const span of row?.spans ?? []) {
+      const painted = span.fg === '#000000' && [GREY, TYPED].includes(span.bg ?? '');
+      const defaultSpace = span.fg === null && span.bg === GREY && row?.text.slice(span.from, span.to) === ' ';
+      const cell = graphemes.segment(row!.text).containing(span.from);
+      if ((!painted && !defaultSpace) || cell?.index !== span.from ||
+        cell.segment.length !== span.to - span.from || stringWidth(cell.segment) < 1) continue;
+      if (caret) return undefined;
+      caret = { x: stringWidth(row!.text.slice(0, span.from)), y };
+    }
+  }
+  return caret;
+}
+
+/** The painted closing rule, measured opening edge and focused marker own Qoder's input. */
+export function readQoderInput(view: NudgeView) {
+  if (!view.styled) return { reason: 'ink' as const, busy: view.rows.some(row => SPINNER.test(row)) };
+  const proof = readFramedInput(view, {
+    top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text), bottom: text => PLAIN_RULE.test(text),
+    marker: /^ > /u, markerWidth: 3, ink: frameInk,
+    busy: text => SPINNER.test(text),
+    continuation: line => /^ {3}/u.test(line.text),
+    caret: editorCaret,
+  });
+  const marker = lastMatchingRow(view.rows, /^ > /u);
+  const turn = lastMatchingRow(view.rows.slice(0, marker), /^ > \S/u);
+  const busy = turn >= 0 ? view.rows.slice(turn + 1).some(text => SPINNER.test(text)) : proof.busy;
+  const span = proof.span;
+  if (span) {
+    const menu = view.rows.findIndex((text, index) => index > span.frame.bottom && selectedOption.test(text));
+    if (menu >= 0) return { reason: 'competing-widget' as const, busy,
+      competing: { row: menu, kind: 'dialog' as const } };
+    const row = view.rows.findIndex((text, index) => index > span.frame.bottom && /^ > /u.test(text));
+    if (row >= 0) return { reason: 'competing-widget' as const, busy,
+      competing: { row, kind: 'turn' as const } };
+    return { ...proof, busy };
+  }
+  return { ...proof, busy };
+}
 
 /** ConPTY can leave spaces between coloured words in the default colours. */
 function inComposerInk(line: StyledLine, start: number, colour: string, caretEnd?: number): boolean {
@@ -112,40 +156,30 @@ function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeVie
 }
 
 export function readiness(view: NudgeView): NudgeReadiness {
-  const rows = view.rows;
-  const at = lastMatchingRow(rows, /^ > /u);
-  const cursor = view.cursor;
-  const draftAtEnd = view.expectedDraft !== undefined && rows[at] === ' > ' + view.expectedDraft &&
-    cursor?.y === at && cursor.x === stringWidth(rows[at]);
-  if (view.requireDraftEnd && !draftAtEnd) return 'draft';
-  const upper = rows[at - 1] ?? '';
-  const spinner = lastMatchingRow(rows, SPINNER);
-  if (spinner >= 0 && !rows.slice(spinner + 1, at).some(row => row.startsWith(' > '))) {
-    const firstRule = spinner + (rows[spinner + 1]?.startsWith('   └ Tip: ') ? 2 : 1);
-    if (firstRule !== at - 3 || !RULE.test(rows[firstRule]!) ||
-      !/^ (?:Default|Accept Edits|Plan|Auto) Shift\+Tab to \S/u.test(rows[at - 2] ?? '') ||
-      !RULE.test(upper) || rows[at + 1] !== upper || !STATUS.test(rows[at + 2] ?? '') ||
-      rows.slice(at + 3).some(row => row.trim())) return 'busy';
-    // The two rules in the editor's own ink bound the input even when
-    // full-width dividers mark the editor as wrapped.
-    const ruled = [at - 1, at + 1].every(i => view.styled?.[i]?.spans.some(s =>
-      s.from === 0 && s.to === upper.length && s.fg === '#959490'));
-    if (!ruled || view.whenBusy === 'skip') return 'busy';
-    const row = view.styled?.[at];
-    if (!row || row.text !== rows[at] || cursor?.y !== at) return 'busy';
-    if (view.expectedDraft !== undefined) return draftAtEnd ? 'ready' : 'busy';
-    // Ordinary input removes the grey hint and its painted insertion cell.
-    if (cursor.x === 3 && row.text === ' >   ' + PLACEHOLDER && placeholderInk(row) &&
-      row.spans.some(s => s.from === 3 && s.to === 4 && s.bg === '#95958f')) return 'queue';
-    return view.whenBusy === undefined ? 'busy' : 'draft';
+  const proof = readQoderInput(view);
+  const span = proof.span;
+  if (span) {
+    if (span.trimmedContent) return 'draft';
+    if (view.expectedDraft === undefined && (span.cursor.y !== span.marker.row || span.cursor.x !== 3)) {
+      return proof.busy ? 'busy' : span.occupied ? 'draft' : 'unknown';
+    }
+    if (view.expectedDraft !== undefined) {
+      if (proof.busy && view.whenBusy === 'skip') return 'busy';
+      const at = span.marker.row;
+      return matchesPastedDraft(view.styled!.slice(at, span.frame.bottom), at, view, view.expectedDraft)
+        ? 'ready' : 'draft';
+    }
+    const result = readingReadiness(view, reading, {
+      selectComposer: () => span.marker.row,
+      placeholder: PLACEHOLDER, placeholderInk,
+      ruleRows: [/^\s*[─━]{10,}$/u], ruleInk,
+      suggestedPrompt, matchesPastedDraft,
+      queueWhileBusy: true, composerFramed: true,
+    });
+    if (proof.busy && result === 'ready' && view.expectedDraft === undefined) {
+      return view.whenBusy === 'skip' ? 'busy' : 'queue';
+    }
+    return result;
   }
-  return readingReadiness(view, reading, {
-    placeholder: PLACEHOLDER,
-    ruleRows: [/^\s*[─━]{10,}$/u],
-    ruleInk: line => line.spans.length > 0 &&
-      line.spans.every(span => span.fg === '#959490'),
-    placeholderInk,
-    suggestedPrompt,
-    matchesPastedDraft,
-  });
+  return proof.busy ? 'busy' : 'unknown';
 }

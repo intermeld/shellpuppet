@@ -109,8 +109,42 @@ it.each([80, 120])('sends one Enter in the ruled Codex box at %i columns', async
   const result = await f.session.writeWithResult(line, { submitMode: 'on' });
   expect(f.writes).toEqual([line, '\r']);
   expect(result.submitRetried).toBe(false);
-  // Mailbox ownership on this frame still uses its original composer checks.
-  expect(f.session['typedDraftVisible'](line, new Set(), false)).toBe(false);
+  // The same ruled input now proves the complete draft for mailbox delivery.
+  expect(f.session['typedDraftVisible'](line, new Set(), false)).toBe(true);
+});
+
+for (const [cols, rows] of [[170, 40], [80, 24]] as const) {
+  it.each(['hint', 'working', 'idle'] as const)('checks the %s screen for automatic Codex Enter at ' + cols, async signal => {
+    const body = 'Review the examples';
+    const work = ['› Previous task', '• Working (5s • esc to interrupt)'];
+    const answer = ['  A final paragraph.'];
+    const f = await terminal('codex', cols, codex(cols, [''], [], 0, work), rows);
+    expect(f.session.nudgeState(Date.now(), 'skip').reason).toBe('busy');
+    f.paint(codex(cols, [''], [], 0, answer));
+    await f.session.snapshot();
+    const draft = codex(cols, [body], [], 0, signal === 'working' ? work : answer);
+    f.clock(() => f.paint(draft + (signal === 'hint' ? at(rows - 1) + '  tab to queue message' + at(2, 2 + body.length) : '')));
+    const result = await f.session.writeWithResult(body, { submitMode: 'auto' });
+    expect(result.submitApplied).toBe(true);
+    expect(f.writes).toEqual(signal === 'idle' ? [body, '\r'] : [body]);
+    if (signal !== 'idle') expect(result.submitted).toBe(false);
+  });
+}
+
+it('withholds explicit Codex submit when the queue hint replaces the shortcuts', async () => {
+  const f = await terminal('codex', 80, codex(80, ['']));
+  f.clock(() => f.paint(codex(80, ['My notes']) + at(23) + '  tab to queue message' + at(4, 10)));
+  await f.session.writeWithResult('My notes', { submitMode: 'on' });
+  expect(f.writes).toEqual(['My notes']);
+});
+
+it('allows five seconds for a short Codex draft to appear and settle after the paste delay', async () => {
+  const f = await terminal('codex', 80, codex(80, ['']));
+  f.clock(ms => {
+    if (ms >= 5_600) f.paint(codex(80, ['My notes']));
+  });
+  await f.session.writeWithResult('My notes', { submitMode: 'on' });
+  expect(f.writes).toEqual(['My notes', '\r']);
 });
 
 it.each([true, false])('withholds Enter in the ruled Codex slash frame (input focused %s)', async focused => {

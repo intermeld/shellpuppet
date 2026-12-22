@@ -13,6 +13,10 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Codex receives mail, scheduled prompts and typed prompts in its current ruled input box: when idle, after a long answer, during a turn and when the text spans several rows. Its final answer can be read again. (Fixes #524)
+- Notices below the Codex welcome text no longer hold mail. (Fixes #552)
+- Codex gets one submit key per paste, at least 1,200 ms after the text, so Enter does not add a line break. Text that was not sent is cleared before a person's reply.
+- Qoder receives mail and returns its answers beside its current titled input box, and incomplete input frames hold input.
 - When a numbered choice has focus in a Grok permission box with blank rows at its edges, the activity clock no longer restarts the waiting time or triggers repeated first notices. (Fixes #558)
 - Scheduled prompts and held mail distinguish an unpainted screen, a missing reader, a screen that cannot be read and a missing input box. A parent receives a notice when a session remains unreadable; an unparented session is recorded in the audit.
 - A submitted mail nudge stays unconfirmed after its receipt times out, even if a prompt hides the input box. It is not typed again without evidence that the original line was lost. (Fixes #547)

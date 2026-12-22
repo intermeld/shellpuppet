@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { describe, expect, it, vi } from 'vitest';
-import { MUSE_SUBMIT_DELAY_MS, NUDGE_SUBMIT_DELAY_MS, NUDGE_SUBMIT_WAIT_MS, Session } from '../../src/core/session.js';
+import { MUSE_SUBMIT_DELAY_MS, NUDGE_SUBMIT_WAIT_MS, Session } from '../../src/core/session.js';
+
+const codexDelay = 1_200;
 
 class RecordingPty implements IPty {
   readonly pid = 0;
@@ -29,10 +31,10 @@ function recordingSession(agent: string, size?: { cols: number; rows: number }):
   return { session, pty };
 }
 
-function draftWait(session: Session, seen: boolean, delayMs = 150): void {
+function draftWait(session: Session, seen: boolean): void {
   // These cases model a composer already on screen when the text is typed.
   vi.spyOn(session, 'shellPromptBeforeAgent').mockReturnValue(false);
-  vi.spyOn(session, 'waitForTypedDraft').mockImplementation(async () => {
+  vi.spyOn(session, 'waitForTypedDraft').mockImplementation(async (_body, _previous, _start, delayMs) => {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
     return seen;
   });
@@ -101,7 +103,7 @@ describe('Muse input submission', () => {
     })).toBe('sent');
     expect(phases).toEqual(['before', 'submit']);
     expect(pty.writes.map((entry) => entry.data)).toEqual(['fixed nudge', '\r']);
-    expect(pty.writes[1]!.at - pty.writes[0]!.at).toBeGreaterThanOrEqual(NUDGE_SUBMIT_DELAY_MS - 5);
+    expect(pty.writes[1]!.at - pty.writes[0]!.at).toBeGreaterThanOrEqual(codexDelay - 5);
   });
 
   it('waits for a Codex nudge line painted after the pause, then submits it', async () => {
@@ -118,7 +120,7 @@ describe('Muse input submission', () => {
     const { session, pty } = recordingSession('codex');
     const started = Date.now();
     expect(await session.writeNudge('fixed nudge\r', (_screen, phase) => phase === 'before')).toBe('aborted');
-    expect(Date.now() - started).toBeGreaterThanOrEqual(NUDGE_SUBMIT_DELAY_MS + NUDGE_SUBMIT_WAIT_MS - 10);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(codexDelay + NUDGE_SUBMIT_WAIT_MS - 10);
     expect(pty.writes.map((entry) => entry.data)).toEqual(['fixed nudge']);
   });
 
@@ -126,7 +128,7 @@ describe('Muse input submission', () => {
     const { session, pty } = recordingSession('codex');
     const pending = session.writeNudge('fixed nudge\r', (_screen, phase) => phase === 'before');
     while (pty.writes.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-    await new Promise((resolve) => setTimeout(resolve, NUDGE_SUBMIT_DELAY_MS + 200));
+    await new Promise((resolve) => setTimeout(resolve, codexDelay + 200));
     const started = Date.now();
     const other = session.write('other');
     expect(await pending).toBe('aborted');
@@ -157,7 +159,7 @@ describe('Muse input submission', () => {
   });
   it('writes Enter after the delay and before a following write', async () => {
     const { session, pty } = recordingSession('muse');
-    draftWait(session, true, MUSE_SUBMIT_DELAY_MS);
+    draftWait(session, true);
     vi.spyOn(session, 'nudgeReadyWithLine').mockImplementation(() =>
       !pty.writes.some((entry) => entry.data === '\r'));
     vi.spyOn(session, 'pendingComposerVerdict').mockReturnValue({ ready: true });
@@ -178,20 +180,21 @@ describe('Muse input submission', () => {
     await codex.session.write('hello\r');
     expect(codex.pty.writes.map((entry) => entry.data)).toEqual(['hello', '\r']);
     expect(codex.pty.writes[1]!.at - codex.pty.writes[0]!.at)
-      .toBeGreaterThanOrEqual(NUDGE_SUBMIT_DELAY_MS - 5);
+      .toBeGreaterThanOrEqual(codexDelay - 5);
     const muse = recordingSession('muse');
     await muse.session.write('\r');
     await muse.session.write('hello');
     expect(muse.pty.writes.map((entry) => entry.data)).toEqual(['\r', 'hello']);
   });
 
-  it('retries Enter only once when the exact typed draft remains', async () => {
+  it('leaves a retained Codex draft unconfirmed after one Enter', async () => {
     const { session, pty } = recordingSession('codex');
     vi.spyOn(session, 'nudgeReadyWithLine').mockReturnValue(true);
     draftWait(session, true);
     const result = await session.writeWithResult('hello\r');
-    expect(pty.writes.map((entry) => entry.data)).toEqual(['hello', '\r', '\r']);
-    expect(result).toMatchObject({ submitted: false, submitRetried: true });
+    expect(pty.writes.map((entry) => entry.data)).toEqual(['hello', '\r']);
+    expect(result.submitted).toBeUndefined();
+    expect(result.submitRetried).toBe(false);
   });
 
   it('never retries Enter once the program has ended', async () => {
@@ -425,12 +428,13 @@ describe('Muse input submission', () => {
     let painted = false;
     vi.spyOn(session, 'nudgeReadyWithLine').mockImplementation(() => painted &&
       !pty.writes.some((entry) => entry.data === '\r'));
-    vi.spyOn(session, 'lastChangeAt').mockImplementation(() => painted ? pty.writes[0]!.at + 250 : Date.now());
+    const paintAt = codexDelay + 50;
+    vi.spyOn(session, 'lastChangeAt').mockImplementation(() => painted ? pty.writes[0]!.at + paintAt : Date.now());
     vi.spyOn(session, 'pendingComposerVerdict').mockReturnValue({ ready: true });
-    setTimeout(() => { painted = true; }, 250);
+    setTimeout(() => { painted = true; }, paintAt);
     const result = await session.writeWithResult('hello\r');
     expect(pty.writes.map((entry) => entry.data)).toEqual(['hello', '\r']);
-    expect(pty.writes[1]!.at - pty.writes[0]!.at).toBeGreaterThanOrEqual(590);
+    expect(pty.writes[1]!.at - pty.writes[0]!.at).toBeGreaterThanOrEqual(paintAt + 340);
     expect(result.submitted).toBe(true);
   });
 

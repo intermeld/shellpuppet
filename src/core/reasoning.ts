@@ -775,7 +775,7 @@ export type AgentResult =
       found: true;
       /** The answer that ends the latest turn, as drawn. */
       answer: string[];
-      /** A turn summary drawn after the answer, when the program draws one. */
+      /** The closing summary for this answer, when the program draws one. */
       trailer: string[];
       /** The status lines under the composer. */
       status: string[];
@@ -858,6 +858,15 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     if (signature.trailer !== undefined) {
       for (let i = end; i < composer.chrome; i++) {
         if (lineFits(lines[i]!, signature.trailer)) trailer.push(tidy(lines[i]!.text));
+      }
+      const before = signature.builtIn && prompt !== null && trailer.length === 0 &&
+        moduleFor(signature.name)?.readingRules?.trailerBeforeAnswer;
+      if (before) {
+        let above = start - 1;
+        while (above >= answerFloor && blank(lines[above], signature.tidy)) above--;
+        if (above >= answerFloor && lineFits(lines[above]!, signature.trailer) && before(lines[above]!)) {
+          trailer.push(tidy(lines[above]!.text));
+        }
       }
     }
     if (signature.requireTrailer && trailer.length === 0) return { found: false, reason: 'unfinished', status };

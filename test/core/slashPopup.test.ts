@@ -65,10 +65,10 @@ it('ignores an inverse popup choice when the footer is clipped', () => {
 });
 
 it.each([
-  { name: 'cursor on the prompt glyph', inverse: false, bold: true, withFooter: false, x: 1 },
-  { name: 'inverse ink in the input body', inverse: true, bold: true, withFooter: false, x: 7 },
-  { name: 'ordinary styled prompt glyph', inverse: false, bold: false, withFooter: true, x: 7 },
-])('keeps the no-popup verdict with $name', ({ inverse, bold, withFooter, x }) => {
+  { name: 'a bold prompt and a clipped footer', inverse: false, bold: true, withFooter: false },
+  { name: 'inverse ink in the input body', inverse: true, bold: true, withFooter: false },
+  { name: 'ordinary styled prompt glyph', inverse: false, bold: false, withFooter: true },
+])('keeps the no-popup verdict with $name', ({ inverse, bold, withFooter }) => {
   const height = withFooter ? 24 : 10;
   const at = withFooter ? 20 : 8;
   const lines = Array.from({ length: height }, () => styled(''));
@@ -77,9 +77,12 @@ it.each([
     { ...ink, inverse, from: 1, to: 7 },
   ] };
   if (withFooter) lines[at + 2] = styled('  GPT-X high · Context 99% left · weekly 76% left · active');
-  expect(nudgeVerdict(codex, { rows: lines.map(line => line.text), styled: lines,
-    viewportCols: 80, viewportRows: height, cursor: { x, y: at },
-    expectedDraft: 'hello', unchangedMs: 5000 })).toEqual({ ready: true });
+  // The short viewport shows column one on the bare marker. A pasted
+  // draft is ready only once the insertion point has followed the text.
+  const view = { rows: lines.map(line => line.text), styled: lines, viewportCols: 80,
+    viewportRows: height, expectedDraft: 'hello', unchangedMs: 5000 };
+  expect(nudgeVerdict(codex, { ...view, cursor: { x: 1, y: at } })).toEqual({ ready: false, reason: 'draft' });
+  expect(nudgeVerdict(codex, { ...view, cursor: { x: lines[at].text.length, y: at } })).toEqual({ ready: true });
 });
 
 it('keeps a wrapped marker row outside the composer', () => {

@@ -1084,7 +1084,7 @@ submit key and timing. The session writes the body first, then waits for a
 readable composer to paint the exact line or a recognised paste placeholder
 and for the screen to settle. The minimum pause always elapses before the
 extra wait for paint and quiet expires. For Codex, the effective upper bound
-before Enter is the greater of 150 ms and 3 ms per body character, plus
+before Enter is the greater of 1,200 ms and 3 ms per body character, plus
 5 seconds of extra wait, polling every 50 ms. Immediately before Enter, the
 same queued operation checks that the composer still shows exactly the typed
 line or a paste placeholder taken as this write's (below), no answerable prompt is
