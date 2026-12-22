@@ -119,7 +119,16 @@ function paintedFooter(footer: StyledLine, edge: StyledLine) {
   return running.test(text) ? 'busy' : 'idle';
 }
 
-export function composer(lines: readonly StyledLine[]): Composer | undefined {
+/** A single slash completion can sit between the lower rule and usage row.
+ * Only the exact command in the normal or selected menu colours can bridge that gap. */
+function commandCompletion(line: StyledLine): string | undefined {
+  const command = /^ (\/[\w-]+)(?: |$)/u.exec(line.text)?.[1];
+  if (!command || line.wrapped) return;
+  if (ink(line, 1, 1 + command.length, s => !s.dim && !s.inverse && !s.italic &&
+    ((s.bg === '#1a1a2e' && s.fg === CREAM) || (s.bg === '#333355' && s.fg === '#ffd700')))) return command;
+}
+
+export function composer(lines: readonly StyledLine[], allowCompletion = false): Composer | undefined {
   let foot = lines.length - 1;
   while (foot > 1 && !lines[foot]!.text.startsWith(' ☤ ')) {
     const line = lines[foot]!;
@@ -127,11 +136,12 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
     foot--;
   }
   // The usage row fixes the lower edge. A divider pasted into a draft is text.
-  const bottom = foot - 1;
-  const edge = lines[bottom];
-  if (!edge) return;
+  if (foot < 3) return;
+  const completion = allowCompletion && commandCompletion(lines[foot - 1]!);
+  const bottom = foot - (completion ? 2 : 1);
+  const edge = lines[bottom]!;
   const kind = paintedFooter(lines[foot]!, edge);
-  if (!kind || lines[foot + 1]?.wrapped) return;
+  if (!kind || (completion && kind !== 'idle') || lines[foot + 1]?.wrapped) return;
   let first = bottom - 1;
   // Locate the styled upper edge first. Neither a trimmed space nor a
   // double-width glyph changes which rows the two painted rules enclose.
@@ -144,6 +154,7 @@ export function composer(lines: readonly StyledLine[]): Composer | undefined {
   const rule = lines[top];
   const head = lines[first];
   if (!rule || !head) return;
+  if (completion && (first !== bottom - 1 || head.text !== '❯ ' + completion)) return;
   if (kind === 'busy' && spinning(rule) && /^☤ ❯(?: |$)/u.test(head.text) && ink(head, 0, 3, s => s.fg === '#b8860b' && s.italic)) {
     return { top, first, bottom, busy: true };
   }
