@@ -10,17 +10,6 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - OpenCode and MiMo Code answers can be read before the transcript scrolls, and hiding reasoning leaves the rest of the turn visible. Claude Code answers no longer include a blank line before the summary.
-
-## [0.5.23] - 2026-12-22
-
-ShellPuppet works with the current input boxes and panels of Claude Code, Codex, Qoder and Muse Code again. Codex and Qoder receive mail, scheduled prompts and typed prompts, and their answers can be read (#524, #552). The Claude Code plan panel shows as waiting for approval at every window size, and only a deliberate Enter starts the plan (#557). A waiting Grok approval sends one first notice instead of one every few seconds (#558). Claude Code and Muse Code input is recognised when status rows are added below it (#545, #546), and scheduled prompts use a connected session channel.
-
-### Changed
-
-- Scheduled prompts use a connected session channel. When no channel is connected, typed delivery follows the existing channel grace period. Schedule results and audit entries identify the route and unconfirmed channel deliveries.
-
-### Fixed
-
 - MiMo Code reports provider refusals and other final errors to the supervising parent even when the cursor is hidden or outside the input box.
 - Hermes checks for a late mail echo before the first viewer keystroke and clears only its own exact, unsent line.
 - Typed text no longer joins a draft already in the input box. A caller can still add to its own unsent text.
@@ -34,6 +23,22 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 - After an approval is answered in the viewer, unsent Antigravity mail is sent once within 30 seconds, and later messages are no longer held behind it. (Fixes #555)
 - Antigravity and Grok input boxes are found by their frame and cursor, so new status rows no longer hold mail, and Enter is sent only after the complete line is on screen.
 - Grok accepts mail after a cancelled turn, and Antigravity's folder trust question shows as waiting for an answer.
+- Restoring an enlarged dashboard pane sends one size request, even when the reply to Enlarge arrives late.
+- Text sent in several parts stays together while the agent is still drawing it, and the last part is no longer dropped.
+- A finished Claude Code answer that shows an old menu or numbered list no longer holds typed text.
+- A slash command or prompt typed to Claude Code is submitted even when an earlier copy is still on screen. (Fixes #569)
+- Dashboard panes keep their minimum size after a divider is dragged and the window has a fractional width.
+
+## [0.5.23] - 2026-12-22
+
+ShellPuppet works with the current input boxes and panels of Claude Code, Codex, Qoder and Muse Code again. Codex and Qoder receive mail, scheduled prompts and typed prompts, and their answers can be read (#524, #552). The Claude Code plan panel shows as waiting for approval at every window size, and only a deliberate Enter starts the plan (#557). A waiting Grok approval sends one first notice instead of one every few seconds (#558). Claude Code and Muse Code input is recognised when status rows are added below it (#545, #546), and scheduled prompts use a connected session channel.
+
+### Changed
+
+- Scheduled prompts use a connected session channel. When no channel is connected, typed delivery follows the existing channel grace period. Schedule results and audit entries identify the route and unconfirmed channel deliveries.
+
+### Fixed
+
 - The current Claude Code plan panel shows as waiting for approval at every window size. Redraws and resizes keep one waiting request, mail waits until the plan closes, and only a deliberate Enter starts the plan. A typed message still goes in while the plan is open. (Fixes #557)
 - Claude Code answers are read beside an open plan, file or diff panel, without the panel's text.
 - File and diff panels in Claude Code hold automatic Enter but are not reported as approvals. Mail held behind one names that reason after fifteen minutes.
