@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
-import { barFrame, barHintInk, barInputText, composerTop, readBarInput } from '../barNudge.js';
+import { barFrame, barHintInk, barObservation, composerTop, readBarEditor, readBarInput } from '../barNudge.js';
 import { isSlashDraft } from '../input.js';
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 import { matchesWrappedDraft } from '../nudgeReading.js';
@@ -65,15 +65,21 @@ export function composerBlock(rows: readonly string[], cursor?: CursorPosition):
 }
 
 export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
-  const bar = readBarInput(view);
-  if (!bar.span || bar.foot === undefined || bar.gutter === undefined || bar.end === undefined) {
-    return bar.busy || BUSY_TAB.test(view.rows[0] ?? '') ? 'busy' : 'unknown';
+  const bar = readBarEditor(view);
+  if ('reason' in bar || (!bar.cursor && (typedBox || !barObservation(view)))) {
+    return BUSY_TAB.test(view.rows[0] ?? '') ? 'busy' : 'unknown';
   }
-  const { foot, gutter, end } = bar;
+  const { foot, gutter, end, pieces, cursor } = bar;
   const rows = composerRows(view.rows, foot, end);
   const inset = gutter + '  ';
   const busy = bar.busy;
   const footer = rows[foot + 1] ?? '';
+  if (!cursor) {
+    if (busy) return 'busy';
+    const tail = rows.slice(foot + 2).filter(row => row.trim());
+    if (!footer.trimEnd().endsWith('ctrl+p commands') ||
+        (tail.length && (tail.length !== 1 || !/ {2,}\d+\.\d+\.\d+ *$/u.test(tail[0]!)))) return 'unknown';
+  }
   const verifiedBusy = isBusyFooter(footer, gutter.length) && footer.trimEnd().length === end &&
     interruptInk(view.styled?.[foot + 1], gutter.length + 9, end);
   if (BUSY_TAB.test(rows[0] ?? '') && !/\besc interrupt\b/u.test(footer)) return 'busy';
@@ -86,19 +92,16 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
 
   const top = composerTop(rows, foot, gutter);
   if (foot - top < 4 || rows[top]!.trimEnd() !== gutter || rows[foot - 2]!.trimEnd() !== gutter) return 'unknown';
-  const pieces: string[] = [];
   for (let i = top + 1; i < foot - 2; i++) {
     const row = rows[i]!.replace(/ +$/u, '');
     if (stringWidth(row) > end || (row !== gutter && !row.startsWith(inset))) return 'unknown';
-    pieces.push(barInputText(view, i, inset.length, end));
   }
   const occupied = busy && view.whenBusy === undefined ? 'busy' : 'draft';
   if (view.expectedDraft !== undefined) {
     if (pieces.some((piece, offset) => barHintInk(view, top + 1 + offset, inset.length, piece.length))) return occupied;
     if (busy && view.whenBusy === 'skip') return 'busy';
-    const cursor = view.cursor;
     if (cursor && (cursor.y <= top || cursor.y >= foot - 2 || cursor.x < inset.length || cursor.x >= end)) return occupied;
-    if (view.requireDraftEnd &&
+    if ((view.requireDraftEnd || view.mailbox || view.whenBusy !== undefined) &&
         (!cursor || cursor.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     const width = end - inset.length - 2;
     if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;

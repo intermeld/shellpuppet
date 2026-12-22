@@ -1,5 +1,5 @@
 import type { StallSignature } from '../types.js';
-import { readingRules } from './readingRules.js';
+import { withoutSidePanel } from './readingRules.js';
 import { serverLost } from '../opencode/stalls.js';
 
 // MiMoCode's evidenced error ink and left bar. OpenCode's measured footer
@@ -7,7 +7,8 @@ import { serverLost } from '../opencode/stalls.js';
 const error = { fg: ['#fb7185'] };
 const bar = { text: '^ {2}┃\\s*$', lead: error };
 const shared: Omit<StallSignature, 'reason' | 'description' | 'marker' | 'rows'> = {
-  contentRegion: readingRules.contentRegion,
+  // Keep the error and tool gutters that the answer reader omits.
+  contentRegion: withoutSidePanel,
   chrome: [{ text: '^ {2}┃', lead: { notFg: ['#0a0a0a', '#fb7185'] } }],
   frameColumns: [2, 5],
   // Controls belong to the completed footer or the framed right-hand panel.

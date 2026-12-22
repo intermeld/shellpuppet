@@ -5,11 +5,7 @@ import { interruptVisible } from './reading.js';
 import { columnOffset } from '../../core/stringWidth.js';
 
 /** The composer edge and its gutter run establish the adjacent panel columns. */
-function contentRegion(lines: readonly StyledLine[], composer?: number): readonly StyledLine[] {
-  if (composer === undefined) {
-    const framed = barContentRegion(lines);
-    if (framed !== lines) return framed;
-  }
+export function withoutSidePanel(lines: readonly StyledLine[], composer?: number): readonly StyledLine[] {
   if (composer === undefined) {
     composer = lines.length - 1;
     while (composer >= 0 && (lines[composer]!.wrapped || !/^ {2}╹▀+/u.test(lines[composer]!.text))) composer--;
@@ -38,7 +34,10 @@ function contentRegion(lines: readonly StyledLine[], composer?: number): readonl
 
 export const readingRules: ReadingRules = {
   composer: barResultComposer,
-  contentRegion,
+  contentRegion(lines) {
+    const framed = barContentRegion(lines);
+    return framed === lines ? withoutSidePanel(lines) : framed;
+  },
   busy(lines, _turnStart, chrome, signature, context) {
     if (signature.builtIn) {
       // A full-width repaint can mark the shortcut row as wrapped.
@@ -73,5 +72,5 @@ export const readingRules: ReadingRules = {
     if (tool) return false;
     return turnStart === 0 ? 'inconclusive' : true;
   },
-  inputRegion: contentRegion,
+  inputRegion: withoutSidePanel,
 };

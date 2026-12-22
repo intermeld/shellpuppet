@@ -66,12 +66,21 @@ function barLayout(view: NudgeView, agent: string) {
   const paneGap = gap >= 4 && outside(foot - 2).search(/\S/u) === gap ? gap : Infinity;
   const divider = [top, foot - 2, foot - 1, foot].some(row => outside(row).startsWith('█'));
   const editable = [];
+  let decorated = false;
   for (let row = top; row <= foot; row++) {
     const right = outside(row);
     const input = row > top && row < foot - 2;
     const besideDivider = divider && right.startsWith('█') && (!input || agent !== 'mimo');
-    if (right.trim() && !besideDivider &&
-        right.search(/\S/u) < (input ? paneGap : 4)) return failed('frame');
+    if (right.trim() && !besideDivider && right.search(/\S/u) < (input ? paneGap : 4)) {
+      const at = view.rows[row]!.length - right.length + right.search(/\S/u);
+      // MiMo can leave a star in its own ink beyond the conversation edge.
+      // Its input is still readable, but this cannot establish focus.
+      if (agent !== 'mimo' || !input || !/^ *[✦✧✶] *$/u.test(right) ||
+          !view.styled?.[row]?.spans.some(span => span.from <= at && at < span.to && span.fg === '#ccbd92')) {
+        return failed('frame');
+      }
+      decorated = true;
+    }
     if (!input) continue;
     const text = main(row);
     if (text !== prefix && !text.startsWith(inset)) return failed('continuation');
@@ -81,16 +90,14 @@ function barLayout(view: NudgeView, agent: string) {
   if (laterWidget(tail, -1) || laterCompletedReply(tail, -1) ||
     tail.some(row => /^ *┃(?:\s*$| {2}\S)/u.test(row) || /^ *╹▀{8,}/u.test(row) ||
     (agent === 'mimo' && UNTIMED_REPLY.test(row)))) return failed('competing-widget');
-  return { ...bar, top, editable, tail, main, prefix };
+  return { ...bar, top, editable, tail, main, prefix, decorated };
 }
 
-export function readBarInput(view: NudgeView, agent = 'opencode'): BarInputProof {
+/** A captured viewport can establish the editor contents without a terminal cursor. */
+export function readBarEditor(view: NudgeView, agent = 'opencode') {
   const layout = barLayout(view, agent);
   if ('reason' in layout) return layout;
   const { top, foot, gutter, end, editable, tail, main } = layout;
-  const cursor = view.cursor;
-  if (!cursor || view.cursorHidden || cursor.y <= top || cursor.y >= foot - 2 ||
-      cursor.x < gutter.length || cursor.x >= end) return { reason: 'cursor', busy: false };
   const footer = tail[0] ?? '';
   const busy = agent === 'mimo' ? interruptVisible(tail) : tail.some(row => /\besc (?:to )?interrupt\b/u.test(row)) ||
     (/\besc\b/u.test(footer) && /\binterrupt\b/u.test(tail[1] ?? '')) ||
@@ -99,9 +106,32 @@ export function readBarInput(view: NudgeView, agent = 'opencode'): BarInputProof
     const physical = view.untrimmedRow?.(row)?.text;
     return physical !== undefined && /[^ ]/u.test(physical.slice(view.rows[row]!.length, columnOffset(physical, end)));
   });
+  const offsets = editable.map(({ row, from }) => columnOffset(view.rows[row]!, from - 3) + 3);
+  const pieces = editable.map(({ row }, i) => barInputText(view, row, offsets[i]!, end));
+  const occupied = trimmedContent || pieces.some(piece => piece !== '') ||
+    editable.some(cell => main(cell.row) !== layout.prefix);
+  const cursor = view.cursor;
+  const focused = cursor && !view.cursorHidden && !layout.decorated && cursor.y > top && cursor.y < foot - 2 &&
+    cursor.x >= gutter.length && cursor.x < end;
+  return { top, foot, gutter, end, editable, busy, occupied, trimmedContent, offsets, pieces,
+    cursor: focused ? cursor : undefined };
+}
+
+/** Reading a recorded line never grants focus for mail, a schedule or a submit. */
+export function barObservation(view: NudgeView): boolean {
+  return !view.cursor && !view.cursorHidden && !view.mailbox && view.whenBusy === undefined &&
+    !view.queueDraft && !view.requireDraftEnd && !view.exactEmpty && !view.proveDraft &&
+    view.suggestionBeforePaste === undefined;
+}
+
+export function readBarInput(view: NudgeView, agent = 'opencode'): BarInputProof {
+  const editor = readBarEditor(view, agent);
+  if ('reason' in editor) return editor;
+  const { top, foot, gutter, end, editable, cursor, busy, trimmedContent, occupied } = editor;
+  if (!cursor) return { reason: 'cursor', busy: false };
   return { busy, foot, gutter, end, span: {
     frame: { top, bottom: foot }, marker: { row: top + 1, column: editable[0]!.from },
-    editable, cursor, trimmedContent, occupied: trimmedContent || editable.some(cell => main(cell.row) !== layout.prefix),
+    editable, cursor, trimmedContent, occupied,
   } };
 }
 
@@ -131,7 +161,7 @@ export function barComposerVisible(view: NudgeView): boolean {
 export function barComposerGeometry(rows: readonly string[], styled?: readonly StyledLine[], agent = 'opencode'):
   { first: number; last: number; foot: number } | undefined {
   const bar = barLayout({ rows, styled }, agent);
-  if ('reason' in bar) return undefined;
+  if ('reason' in bar || bar.decorated) return undefined;
   return { first: bar.top + 1, last: bar.foot - 3, foot: bar.foot };
 }
 
