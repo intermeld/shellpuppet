@@ -1,126 +1,105 @@
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
-import { barFrame, barIsBusy, composerTop } from '../barNudge.js';
-import { cursorTail, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
+import { barFrame, barHintInk, barInputText, readBarInput } from '../barNudge.js';
+import { matchesWrappedDraft } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { reading } from './reading.js';
+import type { StyledLine } from '../../core/renderer.js';
 
 const placeholders = ['Type your message... (type / for commands)', 'now say hello  (Tab to accept)'];
 // ConPTY can retain isolated letters from the idle controls on this row.
 const BUSY_CONTROLS = /^ {3}[˙·∙🛸 ]+(?:e +)?esc interrupt +(?:s +)?tab switch mode +ctrl\+p settings(?: +[ets])*$/u;
 const USAGE = String.raw`\d+(?:\.\d+)?[KMGB]?/\d+(?:\.\d+)?[KMGB]?↓? \(\d+%\) · \$\d+(?:\.\d+)?`;
-const INLINE_CONTROLS = new RegExp(String.raw`^ {3}${USAGE} +tab switch mode +ctrl\+p settings +@ attach file +\$ subagent +/ commands(?: +• MiMoCode \d+\.\d+\.\d+)?$`, 'u');
-const WRAPPED_CONTROLS = new RegExp(String.raw`^ {3}${USAGE} +tab +ctrl\+p +@ attach +\$ +(?:c +)?/$`, 'u');
 const WRAPPED_BUSY = new RegExp(String.raw`^ +[˙·∙🛸 ]+esc +${USAGE} +tab switch +ctrl\+p$`, 'u');
-const COMPLETED_BUILD = /^ {5}▣ {2}Build · MiMo-[^·]+ · \d+(?:\.\d+)?[hms](?: \d+(?:\.\d+)?[ms]){0,2}(?: +⎘ copy)?(?: +[▄█▀])?$/u;
 
-/** The narrow footer lays each shortcut out vertically in its own column. */
-function wrappedControls(first: string, second: string, third: string): boolean {
-  return WRAPPED_CONTROLS.test(first) && /^ +switch +settings +file +subagent +commands$/u.test(second) &&
-    /^ +(?:e +)?mode(?: +[estc])*$/u.test(third) &&
-    first.indexOf('tab') === second.indexOf('switch') && first.indexOf('tab') === third.indexOf('mode');
+function controlInk(row: string, line: StyledLine | undefined): boolean {
+  if (!BUSY_CONTROLS.test(row) || !line) return false;
+  const esc = row.indexOf('esc interrupt');
+  const colour = (at: number) => line.spans.find(span => span.from <= at && at < span.to)?.fg;
+  const key = colour(esc);
+  const caption = colour(esc + 4);
+  return !!key && !!caption && key !== caption &&
+    [0, 1, 2].every(offset => colour(esc + offset) === key) &&
+    Array.from({ length: 9 }, (_, offset) => colour(esc + 4 + offset) === caption).every(Boolean);
 }
 
 export function composerBlock(rows: readonly string[]): string {
-  const bar = barFrame({ rows });
+  const bar = barFrame({ rows }, 'mimo');
   if (!bar) return rows.join('\n');
   return rows.slice(bar.foot - 4).map(row => BUSY_CONTROLS.test(row)
     ? row.slice(row.indexOf('esc interrupt')) : row).join('\n');
 }
 
 export function queuedLine(view: NudgeView, line: string): boolean {
-  const bar = barFrame(view);
+  const bar = barFrame(view, 'mimo');
   if (!bar) return false;
   const content = (row: string) => row.replace(/\s+█?$/u, '');
   return view.rows.slice(0, bar.foot - 4).some((row, i) =>
     content(row) === bar.gutter + '  ' + line && content(view.rows[i + 1] ?? '') === bar.gutter + '   QUEUED');
 }
 
+export function inputProof(view: NudgeView) {
+  return readBarInput(view, 'mimo');
+}
+
+/** The welcome screen animates outside the inset editor even while it is idle. */
+export function idlePane(view: NudgeView): string | undefined {
+  const { span, busy } = inputProof(view);
+  if (!span || busy || span.marker.column <= 5) return undefined;
+  const { from, to } = span.editable[0]!;
+  const rows = view.rows.slice(span.frame.top, span.frame.bottom + 2).map(row =>
+    row.slice(columnOffset(row, from - 3), columnOffset(row, to)).trimEnd());
+  return JSON.stringify([rows, span.cursor]);
+}
+
+/** MiMo can put the caret on the blank immediately before a grey follow-up.
+ * The two spaces separating the shortcut can have their own ink. */
+function idleHint(row: StyledLine | undefined, start: number, body: string, before: boolean): boolean {
+  if (!row || !body) return false;
+  const gutter = row.spans.find(span => span.from <= start - 3 && span.to > start - 3)?.fg;
+  if (!placeholders.includes(body) && gutter !== '#fb8147' && gutter !== '#ff8040' && gutter !== '#808080') return false;
+  const shortcut = /\S {2}\(Tab to accept\)$/u.exec(body);
+  if (before && (!shortcut || row.text[start - 1] !== ' ')) return false;
+  const gap = shortcut ? start + shortcut.index + 1 : -1;
+  let index = 0;
+  for (let at = start; at < start + body.length; at++) {
+    if (at === gap || at === gap + 1) continue;
+    while (index < row.spans.length && row.spans[index]!.to <= at) index++;
+    const span = row.spans[index];
+    if (!span || span.from > at || span.fg !== '#808080') return false;
+  }
+  return true;
+}
+
 /** Read the inset input rows between the two empty gutter rows. */
 export function readiness(view: NudgeView): NudgeReadiness {
-  const bar = barFrame(view);
-  if (bar === null) return 'unknown';
-  const { foot: frame, gutter: prefix, end: bodyLimit } = bar;
-  const status = view.rows[frame - 1]!;
-  const footer = view.rows[frame + 1] ?? '';
-  const hint = view.rows[frame + 2] ?? '';
-  const busyControls = BUSY_CONTROLS.test(footer);
-  if (!status.startsWith(`${prefix}  Build · MiMo-`) &&
-    !(busyControls && status.startsWith(`${prefix}  Plan · MiMo-`))) return 'unknown';
-  const wrapped = wrappedControls(footer, hint, view.rows[frame + 3] ?? '');
+  const { span, busy } = inputProof(view);
+  if (!span) return busy ? 'busy' : 'unknown';
+  const { cursor, editable, frame: { bottom: frame } } = span;
+  const { from: start, to: bodyLimit, row: first } = editable[0]!;
+  const crop = (row: string) => row.slice(0, columnOffset(row, bodyLimit)).trimEnd();
+  const footer = crop(view.rows[frame + 1] ?? '');
+  const hint = crop(view.rows[frame + 2] ?? '');
   if (WRAPPED_BUSY.test(footer) && /^ +interrupt +mode +settings$/u.test(hint)) {
     // A turn starting after Enter confirms delivery only once the pasted line is gone.
-    const empty = composerTop(view.rows, frame, prefix) === frame - 4 && view.rows[frame - 3] === prefix &&
-      view.cursor?.x === prefix.length + 2 && view.cursor.y === frame - 3;
+    const empty = editable.length === 1 && !span.occupied && cursor.x === start;
     return empty ? 'busy' : 'unknown';
   }
-  if (!wrapped && !/tab switch mode/u.test(footer)) return 'unknown';
-  let last = frame + 1;
-  if (wrapped) last += 2;
-  else if (/^\s+e\s+s\s+settings\s+s\s*$/u.test(hint)) last++;
-  if (!onlyBlankRowsAfter(view.rows, last)) return 'unknown';
-  const top = composerTop(view.rows, frame, prefix);
-  const start = prefix.length + 2;
-  const inset = prefix + '  ';
-  const crop = (row: string) => row.slice(0, columnOffset(row, bodyLimit)).trimEnd();
-  if (frame - top < 4 || crop(view.rows[top]!) !== prefix || crop(view.rows[frame - 2]!) !== prefix) return 'unknown';
-
-  const metered = wrapped || INLINE_CONTROLS.test(footer);
-  if (metered) {
-    // Only the transcript pane can establish that its last turn finished.
-    let previous = top - 1;
-    while (previous >= 0 && /^[ ▄█▀]*$/u.test(crop(view.rows[previous]!))) previous--;
-    if (previous < 0 || !COMPLETED_BUILD.test(crop(view.rows[previous]!))) return 'unknown';
-  }
-  const sidebar = metered && /^ +• MiMoCode \d+\.\d+\.\d+$/u.test(footer.slice(columnOffset(footer, bodyLimit)));
-
-  const pieces: string[] = [];
-  for (let y = top + 1; y < frame - 2; y++) {
-    const painted = view.rows[y]!;
-    const boundary = columnOffset(painted, bodyLimit);
-    const outside = painted.slice(boundary);
-    if (outside.trim() && !/^ *[✦✧✶] *$/u.test(outside) && !(sidebar && /^ {4}/u.test(outside))) return 'unknown';
-    const row = painted.slice(0, boundary).trimEnd();
-    if (row !== prefix && !row.startsWith(inset)) return 'unknown';
-    const body = row.slice(start);
-    if (metered && !body && view.untrimmedRow?.(y)?.spans.some(span =>
-      span.to > start && span.from < bodyLimit && span.fg === '#eeeeee')) return 'draft';
-    pieces.push(cursorTail(body, view.cursor?.y === y ? view.cursor.x - start : undefined));
-  }
-  const cursor = view.cursor;
-  const lastBodyRow = frame - 3;
-  const draftAtEnd = cursor?.y === lastBodyRow &&
-    cursor.x === start + stringWidth(pieces[pieces.length - 1] ?? '');
-  if (view.requireDraftEnd && !draftAtEnd) return 'draft';
-  if (busyControls) {
-    if (!cursor || cursor.y !== lastBodyRow || view.whenBusy === 'skip' ||
-      crop(view.rows[top]!) !== prefix || crop(view.rows[frame - 2]!) !== prefix) return 'busy';
-    if (view.expectedDraft !== undefined) {
-      const width = bodyLimit - start;
-      const exact = matchesWrappedDraft(pieces, view.expectedDraft, width) ||
-        matchesWrappedDraft(pieces, view.expectedDraft, width - 2);
-      return exact && draftAtEnd ? 'ready' : 'busy';
-    }
-    if (top === frame - 4 && pieces[0] === '' && cursor.x === start) return 'queue';
-    return view.whenBusy === undefined ? 'busy' : 'draft';
-  }
-  if (footer.includes('esc interrupt')) return 'busy';
-  const busy = barIsBusy(view, reading);
-  if (busy && view.whenBusy === undefined) return 'busy';
-  if (view.expectedDraft !== undefined) {
-    if (metered && (!draftAtEnd || view.cursorHidden)) return 'draft';
+  // A submission check needs the running state even if the editor could take a queued message.
+  if (busy && (view.exactEmpty || view.whenBusy === 'skip' || !controlInk(footer, view.styled?.[frame + 1]))) return 'busy';
+  const offsets = editable.map(({ row }) => columnOffset(view.rows[row]!, start - 3) + 3);
+  const pieces = editable.map(({ row }, i) => barInputText(view, row, offsets[i]!, bodyLimit));
+  const draftAtEnd = cursor.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
+  const expected = view.expectedDraft;
+  if ((expected !== undefined || view.requireDraftEnd) && !draftAtEnd) return 'draft';
+  if (expected !== undefined) {
     const width = bodyLimit - start;
-    const exact = matchesWrappedDraft(pieces, view.expectedDraft, width) ||
-      matchesWrappedDraft(pieces, view.expectedDraft, width - 2);
-    return !busy && exact ? 'ready' : 'draft';
+    const matches = (size: number) => matchesWrappedDraft(pieces, expected, size, size, 'painted-words');
+    if (!pieces.some((piece, i) => barHintInk(view, first + i, offsets[i]!, piece.length)) &&
+        (matches(width) || matches(width - 2))) return 'ready';
+    return busy ? 'busy' : 'draft';
   }
   const body = pieces[0]!;
-  const spans = view.styled?.[top + 1]?.spans.filter(span => span.to > start && span.from < start + body.length);
-  if (metered && (!cursor || cursor.x !== start || cursor.y !== top + 1 || view.cursorHidden)) return 'draft';
-  const gutterInk = view.styled?.[top + 1]?.spans.find(span => span.from <= prefix.length - 1 && span.to >= prefix.length)?.fg;
-  const suggestion = metered && (gutterInk === '#fb8147' || gutterInk === '#ff8040' || gutterInk === '#808080');
-  const placeholder = (placeholders.includes(body) || suggestion) && spans?.length &&
-    spans[0]!.from <= start && spans.at(-1)!.to >= start + body.length &&
-    spans.every((span, i) => span.fg === '#808080' && (!i || spans[i - 1]!.to === span.from));
-  if (pieces.length !== 1 || (body !== '' && !placeholder)) return 'draft';
-  return busy ? 'busy' : 'ready';
+  if (pieces.length === 1 && body === '' && cursor.x === start) return busy ? 'queue' : 'ready';
+  if (busy) return view.whenBusy === undefined ? 'busy' : 'draft';
+  if (pieces.length !== 1 || (cursor.x !== start && cursor.x !== start - 1)) return 'draft';
+  return idleHint(view.styled?.[first], offsets[0]!, body, cursor.x < start) ? 'ready' : 'draft';
 }

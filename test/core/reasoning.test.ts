@@ -957,7 +957,7 @@ describe('MiMo Code (built in)', () => {
     expect(result).toMatchObject({ found: true, answer: ['     PINEAPPLE'] });
   });
 
-  it('refuses while the footer carries no time yet', async () => {
+  it('refuses while the footer offers to interrupt the turn', async () => {
     for (const name of ['mimo-working', 'mimo-working-second-turn']) {
       expect(latestResult(await screen(name), mimo), name).toMatchObject({ found: false, reason: 'busy' });
     }

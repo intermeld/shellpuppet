@@ -1,23 +1,22 @@
-import type { AgentSignature } from '../core/reasoning.js';
+import type { CompiledSignature } from '../core/reasoning.js';
+import type { StyledLine } from '../core/renderer.js';
+import { columnOffset, stringWidth } from '../core/stringWidth.js';
+import { interruptVisible, UNTIMED_REPLY } from './mimo/reading.js';
+import type { InputProof } from './structuralInput.js';
+import { laterCompletedReply, laterWidget } from './structuralInput.js';
 import type { NudgeView } from './types.js';
 
 /** The last bar foot and its aligned gutter in a single viewport. */
-export function barFrame(view: NudgeView): { foot: number; gutter: string; end: number } | null {
+export function barFrame(view: NudgeView, agent = 'opencode'): { foot: number; gutter: string; end: number } | null {
   if (view.styled !== undefined && (view.styled.length !== view.rows.length ||
     view.styled.some((line, index) => line.text !== view.rows[index]))) return null;
   for (let i = view.rows.length - 1; i >= 0; i--) {
-    const match = /^( *)╹▀{8,}/u.exec(view.rows[i]!);
-    if (match !== null) return i < 4 ? null : { foot: i, gutter: match[1] + '┃', end: match[0].length };
+    const match = (agent === 'mimo' ? /^(.*?)╹▀{8,}/u : /^( *)╹▀{8,}/u).exec(view.rows[i]!);
+    if (match !== null) return i < 4 ? null : {
+      foot: i, gutter: ' '.repeat(stringWidth(match[1]!)) + '┃', end: stringWidth(match[0]),
+    };
   }
   return null;
-}
-
-export function barIsBusy(view: NudgeView, reading: AgentSignature): boolean {
-  return (reading.busy ?? []).some(test => {
-    if (test.text === undefined) return false;
-    const marker = new RegExp(test.text, 'u');
-    return view.rows.some(row => marker.test(row));
-  });
 }
 
 /** First gutter row of the uninterrupted input block above the status. */
@@ -27,14 +26,143 @@ export function composerTop(rows: readonly string[], foot: number, gutter: strin
   return top;
 }
 
-/** The editor gutters, mode row and controls identify the live bar even with a draft. */
-export function barComposerVisible(view: NudgeView, controls: string): boolean {
-  const bar = barFrame(view);
-  if (!bar || !view.cursor) return false;
-  const { foot, gutter } = bar;
-  const top = composerTop(view.rows, foot, gutter);
-  const status = view.rows[foot - 1]!;
-  return top <= foot - 4 && view.cursor.y >= top && view.cursor.y < foot &&
-    status.startsWith(gutter) && /^ {2}(?:Build|Plan) · \S/u.test(status.slice(gutter.length)) &&
-    (view.rows[foot + 1] ?? '').includes(controls);
+export interface BarInputProof extends InputProof {
+  foot?: number;
+  gutter?: string;
+  end?: number;
+}
+
+/** Full-width repaints can mark every row as wrapped, with different padding. */
+function barLayout(view: NudgeView, agent: string) {
+  const bar = barFrame(view, agent);
+  const failed = (reason: NonNullable<InputProof['reason']>) => ({ reason, busy: false });
+  if (!bar || bar.end < 40) return failed('frame');
+  const { foot, gutter, end } = bar;
+  // MiMo paints the welcome screen beside the editor. Measure each row
+  // from the closing edge's column, even when the margin has wide glyphs.
+  const left = agent === 'mimo' ? gutter.length - 1 : 0;
+  // Keep the minimum edge width of the ordinary two-column inset.
+  if (end - left < 38) return failed('frame');
+  const prefix = gutter.slice(left);
+  const inset = prefix + '  ';
+  const main = (row: number) => {
+    const text = view.rows[row]!;
+    return text.slice(left ? columnOffset(text, left) : 0, columnOffset(text, end)).trimEnd();
+  };
+  let top = foot - 2;
+  while (top > 0 && main(top - 1).startsWith(prefix)) top--;
+  // Only MiMo's inset welcome editor has stars right up against its edge.
+  const outside = (row: number) => left > 2 ? '' : view.rows[row]!.slice(columnOffset(view.rows[row]!, end));
+  if (foot - top < 4 || main(top) !== prefix || main(foot - 2) !== prefix ||
+      !main(foot - 1).startsWith(inset) || !/\S+ · \S/u.test(main(foot - 1))) return failed('frame');
+  if ([top, top + 1, foot - 2, foot - 1, foot].some(row => {
+    const at = columnOffset(view.rows[row]!, gutter.length - 1);
+    return view.styled?.[row]?.spans.some(span => span.from <= at && span.to > at &&
+      (span.fg === '#0a0a0a' || span.fg === '#fb7185'));
+  })) return failed('ink');
+  // Blank space beside the editor needs no labels. Cropping visible input
+  // requires a separate pane established outside the editable rows.
+  const gap = outside(top).search(/\S/u);
+  const paneGap = gap >= 4 && outside(foot - 2).search(/\S/u) === gap ? gap : Infinity;
+  const divider = [top, foot - 2, foot - 1, foot].some(row => outside(row).startsWith('█'));
+  const editable = [];
+  for (let row = top; row <= foot; row++) {
+    const right = outside(row);
+    const input = row > top && row < foot - 2;
+    const besideDivider = divider && right.startsWith('█') && (!input || agent !== 'mimo');
+    if (right.trim() && !besideDivider &&
+        right.search(/\S/u) < (input ? paneGap : 4)) return failed('frame');
+    if (!input) continue;
+    const text = main(row);
+    if (text !== prefix && !text.startsWith(inset)) return failed('continuation');
+    editable.push({ row, from: left + inset.length, to: end });
+  }
+  const tail = view.rows.slice(foot + 1).map(row => row.slice(0, columnOffset(row, end)));
+  if (laterWidget(tail, -1) || laterCompletedReply(tail, -1) ||
+    tail.some(row => /^ *┃(?:\s*$| {2}\S)/u.test(row) || /^ *╹▀{8,}/u.test(row) ||
+    (agent === 'mimo' && UNTIMED_REPLY.test(row)))) return failed('competing-widget');
+  return { ...bar, top, editable, tail, main, prefix };
+}
+
+export function readBarInput(view: NudgeView, agent = 'opencode'): BarInputProof {
+  const layout = barLayout(view, agent);
+  if ('reason' in layout) return layout;
+  const { top, foot, gutter, end, editable, tail, main } = layout;
+  const cursor = view.cursor;
+  if (!cursor || view.cursorHidden || cursor.y <= top || cursor.y >= foot - 2 ||
+      cursor.x < gutter.length || cursor.x >= end) return { reason: 'cursor', busy: false };
+  const footer = tail[0] ?? '';
+  const busy = agent === 'mimo' ? interruptVisible(tail) : tail.some(row => /\besc (?:to )?interrupt\b/u.test(row)) ||
+    (/\besc\b/u.test(footer) && /\binterrupt\b/u.test(tail[1] ?? '')) ||
+    /^ {3,}[⠀-⣿] /u.test(main(0));
+  const trimmedContent = editable.some(({ row }) => {
+    const physical = view.untrimmedRow?.(row)?.text;
+    return physical !== undefined && /[^ ]/u.test(physical.slice(view.rows[row]!.length, columnOffset(physical, end)));
+  });
+  return { busy, foot, gutter, end, span: {
+    frame: { top, bottom: foot }, marker: { row: top + 1, column: editable[0]!.from },
+    editable, cursor, trimmedContent, occupied: trimmedContent || editable.some(cell => main(cell.row) !== layout.prefix),
+  } };
+}
+
+/** Restore text ink beyond the caret, including typed spaces lost by the viewport trim. */
+export function barInputText(view: NudgeView, y: number, start: number, end: number): string {
+  const physical = view.untrimmedRow?.(y) ?? view.styled?.[y];
+  const row = physical?.text ?? view.rows[y] ?? '';
+  const limit = columnOffset(row, end);
+  let last = start + row.slice(start, limit).replace(/ +$/u, '').length;
+  for (const span of physical?.spans ?? []) {
+    if (span.from < limit && span.to > last && span.fg !== null && span.fg !== '#ffffff' &&
+        span.fg !== '#808080') last = Math.min(limit, span.to);
+  }
+  return row.slice(start, last);
+}
+
+/** Grey text is a suggestion, even if its letters equal the staged line. */
+export function barHintInk(view: NudgeView, y: number, start: number, length: number): boolean {
+  const line = view.untrimmedRow?.(y) ?? view.styled?.[y];
+  return line?.spans.some(span => span.fg === '#808080' && span.from < start + length && span.to > start) ?? false;
+}
+
+export function barComposerVisible(view: NudgeView): boolean {
+  return readBarInput(view).span !== undefined;
+}
+
+export function barComposerGeometry(rows: readonly string[], styled?: readonly StyledLine[], agent = 'opencode'):
+  { first: number; last: number; foot: number } | undefined {
+  const bar = barLayout({ rows, styled }, agent);
+  if ('reason' in bar) return undefined;
+  return { first: bar.top + 1, last: bar.foot - 3, foot: bar.foot };
+}
+
+const composerCache = new WeakMap<readonly StyledLine[], number | null>();
+const mimoComposerCache = new WeakMap<readonly StyledLine[], number | null>();
+
+/** Built-in readers use the measured bar; configured replacements use their signature. */
+export function barResultComposer(lines: readonly StyledLine[], index: number, signature: CompiledSignature,
+  context: { matches: (line: StyledLine, test: CompiledSignature['composer']) => boolean }): boolean {
+  if (!signature.builtIn) return context.matches(lines[index]!, signature.composer);
+  const cache = signature.name === 'mimo' ? mimoComposerCache : composerCache;
+  let foot = cache.get(lines);
+  if (foot === undefined) {
+    foot = barComposerGeometry(lines.map(line => line.text), lines, signature.name)?.foot ?? null;
+    cache.set(lines, foot);
+  }
+  return foot === index;
+}
+
+/** Keep transcript cells to the left of the editor edge and omit tool gutters. */
+export function barContentRegion(lines: readonly StyledLine[]): readonly StyledLine[] {
+  const bar = barFrame({ rows: lines.map(line => line.text), styled: lines });
+  if (!bar) return lines;
+  return lines.map(line => {
+    const colour = line.spans.find(span => span.from <= 2 && span.to > 2)?.fg;
+    if ((line.text.startsWith('  ┃') || line.text.startsWith('  ╹▀')) &&
+        (colour === '#0a0a0a' || colour === '#fb7185')) return { ...line, text: '', spans: [] };
+    const boundary = columnOffset(line.text, bar.end);
+    const right = line.text.slice(boundary);
+    if (!/^ {4,}\S/u.test(right) && !right.startsWith('█')) return line;
+    return { ...line, text: line.text.slice(0, boundary).trimEnd(),
+      spans: line.spans.filter(span => span.from < boundary).map(span => ({ ...span, to: Math.min(span.to, boundary) })) };
+  });
 }

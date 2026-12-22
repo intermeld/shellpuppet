@@ -12,6 +12,7 @@ const size = { cols, rows: 32 };
 const rule = '─'.repeat(cols);
 const greyRule = '\x1b[38;2;149;148;144m' + rule + '\x1b[0m';
 const dim = (text: string) => '\x1b[2m' + text + '\x1b[0m';
+const mimoBusy = '🛸∙˙·∙˙          \x1b[38;2;238;238;238mesc\x1b[38;2;128;128;128m interrupt\x1b[0m';
 function frame(agent: Agent, draft = '', queued = '', dialog = false, overlay: string[] = []) {
   let lines: string[], editor: number, origin: number;
   switch (agent) {
@@ -35,7 +36,7 @@ function frame(agent: Agent, draft = '', queued = '', dialog = false, overlay: s
     case 'mimo':
       lines = ['     ▣  Build · MiMo-Example', ...(queued ? ['  ┃  ' + queued, '  ┃   QUEUED'] : []),
         '', '  ┃', '  ┃  ' + draft, '  ┃', '  ┃  Build · MiMo-Example Xiaomi', '  ╹' + '▀'.repeat(114),
-        '   🛸∙˙·∙˙          esc interrupt                tab switch mode  ctrl+p settings'];
+        '   ' + mimoBusy + '                tab switch mode  ctrl+p settings'];
       editor = lines.length - 5; origin = 5; break;
   }
   if (dialog) lines.push(' Would you like to continue?', ' ❯ 1. Yes', '   2. No', ' Enter to confirm');
@@ -452,7 +453,7 @@ function finished(agent: Agent, draft: string) {
       .replace('  tab to queue message', '  ? for shortcuts');
     case 'agy': return body.replace('⣻  Working...', '  Done').replace('esc to cancel', draft ? '             ' : '? for shortcuts');
     case 'mimo': return body.replace('▣  Build · MiMo-Example', '▣  Build · MiMo-Example · 4s')
-      .replace('🛸∙˙·∙˙          esc interrupt', '12K/944K (1%)');
+      .replace(mimoBusy, '12K/944K (1%)');
     case 'qoder': return body.replace(' ⠸ Generating... (esc to cancel, 4s)', '                                    ');
   }
 }

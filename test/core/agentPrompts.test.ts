@@ -27,9 +27,9 @@ describe('prompt shapes by resolved agent', () => {
     for (const screen of [
       '# Questions\n' + fourAnswers.replaceAll('  ┃', '').replace('↑↓ select  enter submit  esc dismiss', ''),
       fourAnswers.replace('4. West', '7. West'),
-      fourAnswers + '\nThe survey is complete.',
       fourAnswers + '\n  ┃  A new draft\n  ╹▀▀▀▀▀▀▀▀',
     ]) expect(detectPrompt(screen, 'mimo')).toBeNull();
+    expect(detectPrompt(fourAnswers + '\nThe survey is complete.', 'mimo')?.options).toHaveLength(5);
   });
 
   it.each(['opencode', 'mimo'])('runs %s menus and the shared generic detector', (agent) => {

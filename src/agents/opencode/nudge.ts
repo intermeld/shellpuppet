@@ -1,39 +1,21 @@
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
-import { barFrame, composerTop } from '../barNudge.js';
+import { barFrame, barHintInk, barInputText, composerTop, readBarInput } from '../barNudge.js';
 import { isSlashDraft } from '../input.js';
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
-import { cursorTail, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
+import { matchesWrappedDraft } from '../nudgeReading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 
-const FOLDER = String.raw`(?:[A-Za-z]:[\\/]|[\\/~]|…|\.\.?[\\/])`;
-const CONTROLS = String.raw`(shift\+tab agents|\d+(?:\.\d+)?[KMB]? \(\d+%\)(?: · \$\d{1,3}(?:,\d{3})*(?:\.\d+)?)?) {2}ctrl\+p commands`;
-const FOOTER = new RegExp(String.raw`^${FOLDER}.*? {2,}${CONTROLS}$`, 'u');
-const SIDEBAR_FOLDER = new RegExp(String.raw`^ {4}${FOLDER}`, 'u');
-const BUSY_FOOTER = new RegExp(String.raw`^[⬝■]{8} esc interrupt {2,}${CONTROLS}$`, 'u');
+const BUSY_FOOTER = /^[⬝■]{8} esc interrupt\b/u;
 const BUSY_TAB = /^ {3}.*[⠀-⣿] \S.* {2,}\+\s*$/u;
-const WELCOME_VERSION = /^(?: {2}⊙ \d+ MCP(?: failed)? \/mcps)? {2,}\d+\.\d+\.\d+$/u;
 const SUGGESTION = /^Ask anything… ".+"$/u;
 
-/** Crop only the measured sidebar beside the frame. The version and any rows below the footer stay full width. */
+/** Crop a panel only where the closing edge establishes the editor column. */
 function composerRows(rows: readonly string[], foot: number, end: number): readonly string[] {
-  const footer = rows[foot + 1] ?? '';
-  const boundary = columnOffset(footer, end);
-  if (!footer.slice(0, boundary).endsWith('ctrl+p commands') || !SIDEBAR_FOLDER.test(footer.slice(boundary))) return rows;
   return rows.map((row, i) => {
     const boundary = columnOffset(row, end);
-    return i <= foot + 1 && row.slice(boundary, boundary + 4).trim() === '' ? row.slice(0, boundary).trimEnd() : row;
+    return i <= foot + 1 && row.slice(boundary).match(/^ {4,}\S/u) ? row.slice(0, boundary).trimEnd() : row;
   });
-}
-
-function idleFooter(rows: readonly string[], foot: number, indent: number): 'session' | 'welcome' | undefined {
-  const footer = rows[foot + 1] ?? '';
-  if (!footer.startsWith(' '.repeat(indent))) return undefined;
-  const match = FOOTER.exec(footer.slice(indent).trimEnd());
-  if (match === null) return undefined;
-  if (onlyBlankRowsAfter(rows, foot + 1)) return 'session';
-  const tail = rows.slice(foot + 2).filter(row => row.trim() !== '');
-  if (match[1] === 'shift+tab agents' && tail.length === 1 && WELCOME_VERSION.test(tail[0]!.trimEnd())) return 'welcome';
 }
 
 function inInk(line: StyledLine | undefined, from: number, length: number, fg: string): boolean {
@@ -61,10 +43,9 @@ function interruptInk(line: StyledLine | undefined, esc: number, end: number): b
 }
 
 export function idlePane(view: NudgeView): string | undefined {
-  const bar = barFrame(view);
-  if (!bar) return undefined;
+  const bar = readBarInput(view);
+  if (!bar.span || bar.busy || bar.foot === undefined || bar.end === undefined) return undefined;
   const main = composerRows(view.rows, bar.foot, bar.end);
-  if (main === view.rows || idleFooter(main, bar.foot, bar.gutter.length - 1) !== 'session') return undefined;
   return JSON.stringify([main, view.cursor]);
 }
 
@@ -83,49 +64,23 @@ export function composerBlock(rows: readonly string[], cursor?: CursorPosition):
   return block.join('\n');
 }
 
-/** Keep spaces drawn in text ink, including at the right edge the viewport reader trims. */
-function inputText(view: NudgeView, y: number, row: string, start: number, end: number): string {
-  const physical = view.untrimmedRow?.(y) ?? view.styled?.[y];
-  if (!physical) return row.slice(start);
-  const limit = columnOffset(physical.text, end);
-  const visible = physical.text.slice(start, limit).replace(/ +$/u, '');
-  let last = start + visible.length;
-  // ConPTY can extend the final glyph's ink through the padding on a full
-  // repaint. The cursor still advances over actual trailing input spaces.
-  if (visible && !SUGGESTION.test(visible)) {
-    return cursorTail(visible, view.cursor?.y === y ? Math.min(view.cursor.x, end) - start : undefined);
-  }
-  for (const span of physical.spans) {
-    if (span.from < limit && span.to > last && span.fg !== null && span.fg !== '#ffffff' &&
-      !(visible && span.fg === '#808080')) {
-      last = Math.min(limit, span.to);
-    }
-  }
-  return physical.text.slice(start, last);
-}
-
 export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
-  const bar = barFrame(view);
-  if (bar === null) return 'unknown';
+  const bar = readBarInput(view);
+  if (!bar.span || bar.foot === undefined || bar.gutter === undefined || bar.end === undefined) {
+    return bar.busy || BUSY_TAB.test(view.rows[0] ?? '') ? 'busy' : 'unknown';
+  }
   const { foot, gutter, end } = bar;
   const rows = composerRows(view.rows, foot, end);
   const inset = gutter + '  ';
-  const status = rows[foot - 1]!.trimEnd();
-  if (!status.startsWith(inset) || status.length > end ||
-    !/^(?:Build|Plan) · \S+(?: \S+)*$/u.test(status.slice(inset.length))) return 'unknown';
-  const busy = isBusyFooter(rows[foot + 1] ?? '', gutter.length);
-  let welcome = false;
-  if (busy) {
-    const line = view.styled?.[foot + 1];
-    const esc = gutter.length + 9;
-    if (rows[foot + 1]!.trimEnd().length !== end || !interruptInk(line, esc, end)) return 'unknown';
-    if (!onlyBlankRowsAfter(rows, foot + 1)) return 'busy';
-  } else {
-    // The live tab spinner can veto a partially repainted idle footer.
-    if (BUSY_TAB.test(rows[0] ?? '')) return 'busy';
-    const footer = idleFooter(rows, foot, gutter.length - 1);
-    if (!footer) return 'unknown';
-    welcome = footer === 'welcome';
+  const busy = bar.busy;
+  const footer = rows[foot + 1] ?? '';
+  const verifiedBusy = isBusyFooter(footer, gutter.length) && footer.trimEnd().length === end &&
+    interruptInk(view.styled?.[foot + 1], gutter.length + 9, end);
+  if (BUSY_TAB.test(rows[0] ?? '') && !/\besc interrupt\b/u.test(footer)) return 'busy';
+  if (/^ *[⬝■]{4,}/u.test(footer) && !isBusyFooter(footer, gutter.length)) return 'busy';
+  if (busy && !verifiedBusy) return 'busy';
+  if (!busy) {
+    if (BUSY_TAB.test(rows[0] ?? '') || /^[⬝■]{4,}/u.test(rows[foot + 1] ?? '')) return 'busy';
   }
   if (rows[foot]!.trimEnd().length !== end) return 'unknown';
 
@@ -135,21 +90,26 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   for (let i = top + 1; i < foot - 2; i++) {
     const row = rows[i]!.replace(/ +$/u, '');
     if (stringWidth(row) > end || (row !== gutter && !row.startsWith(inset))) return 'unknown';
-    pieces.push(inputText(view, i, row, inset.length, end));
+    pieces.push(barInputText(view, i, inset.length, end));
   }
   const occupied = busy && view.whenBusy === undefined ? 'busy' : 'draft';
   if (view.expectedDraft !== undefined) {
+    if (pieces.some((piece, offset) => barHintInk(view, top + 1 + offset, inset.length, piece.length))) return occupied;
     if (busy && view.whenBusy === 'skip') return 'busy';
     const cursor = view.cursor;
     if (cursor && (cursor.y <= top || cursor.y >= foot - 2 || cursor.x < inset.length || cursor.x >= end)) return occupied;
+    if (view.requireDraftEnd &&
+        (!cursor || cursor.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     const width = end - inset.length - 2;
     if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
-    return matchesWrappedDraft(pieces, view.expectedDraft, width, width, typedBox ? 'paths' : 'cells-or-words') ? 'ready' : occupied;
+    return matchesWrappedDraft(pieces, view.expectedDraft, width, width, typedBox ? 'paths' : 'painted-words') ? 'ready' : occupied;
   }
   if (pieces.length !== 1) return occupied;
   const text = pieces[0]!;
-  if (welcome && SUGGESTION.test(text) && inInk(view.styled?.[top + 1], inset.length, text.length, '#808080')) return 'ready';
-  if (welcome || text !== '' || view.cursor?.x !== inset.length || view.cursor.y !== top + 1) return occupied;
+  if (SUGGESTION.test(text) && inInk(view.styled?.[top + 1], inset.length, text.length, '#808080')) {
+    return busy ? 'busy' : 'ready';
+  }
+  if (text !== '' || view.cursor?.x !== inset.length || view.cursor.y !== top + 1) return occupied;
   return busy ? 'queue' : 'ready';
 }
 

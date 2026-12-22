@@ -1,8 +1,15 @@
 import type { ReadingRules } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
+import { barContentRegion, barFrame, barResultComposer } from '../barNudge.js';
+import { interruptVisible } from './reading.js';
+import { columnOffset } from '../../core/stringWidth.js';
 
 /** The composer edge and its gutter run establish the adjacent panel columns. */
 function contentRegion(lines: readonly StyledLine[], composer?: number): readonly StyledLine[] {
+  if (composer === undefined) {
+    const framed = barContentRegion(lines);
+    if (framed !== lines) return framed;
+  }
   if (composer === undefined) {
     composer = lines.length - 1;
     while (composer >= 0 && (lines[composer]!.wrapped || !/^ {2}╹▀+/u.test(lines[composer]!.text))) composer--;
@@ -30,11 +37,15 @@ function contentRegion(lines: readonly StyledLine[], composer?: number): readonl
 }
 
 export const readingRules: ReadingRules = {
+  composer: barResultComposer,
   contentRegion,
   busy(lines, _turnStart, chrome, signature, context) {
-    // Interrupt hints belong below the composer. A running turn also has an
-    // unfinished footer immediately before it. Printed instructions in the
-    // answer or a completed tool block are not status.
+    if (signature.builtIn) {
+      // A full-width repaint can mark the shortcut row as wrapped.
+      const rows = lines.map(line => line.text);
+      const bar = barFrame({ rows }, 'mimo');
+      return !!bar && interruptVisible(rows.slice(bar.foot + 1).map(row => row.slice(0, columnOffset(row, bar.end))));
+    }
     if (lines.slice(chrome).some(line => signature.busy.some(test => context.matches(line, test)))) return true;
     let last = chrome - 1;
     while (last >= 0 && lines[last]!.text.trim() === '') last--;

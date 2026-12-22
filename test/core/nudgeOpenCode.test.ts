@@ -79,9 +79,8 @@ it('reads and measures the main composer beside the 200-column sidebar', async (
   expect(nudgeVerdict(opencode, { ...submit, cursor: { x: 164, y: foot - 3 } }).ready).toBe(false);
   const key = opencode.nudge!.composerBlock!;
   expect(key(rows)).toBe(key(rows.map(row => row.replace('Connect provider', 'Another sidebar item'))));
-  for (const extra of ['Allow once', '  ┃  Questions']) {
-    expect(nudgeVerdict(opencode, { ...view, rows: [...rows, extra] }).ready).toBe(false);
-  }
+  expect(nudgeVerdict(opencode, { ...view, rows: [...rows, 'Allow once'] }).ready).toBe(true);
+  expect(nudgeVerdict(opencode, { ...view, rows: [...rows, '  ┃  Questions'] }).ready).toBe(false);
 });
 
 it('requires the next word to overflow even when the complete nudge spans several rows', async () => {
@@ -129,20 +128,20 @@ it('accepts the model cost OpenCode adds to the idle footer', async () => {
   const thousands = rows.map((row, i) => i === foot + 1 ? row.replace('18.1K (14%) · $0.06', '1.2M (90%) · $1,234.56') : row);
   expect(nudgeVerdict(opencode, { ...screen, rows: thousands, styled: undefined })).toEqual({ ready: true });
   const noDollar = rows.map((row, i) => i === foot + 1 ? row.replace('$0.06', '0.06 ') : row);
-  expect(nudgeVerdict(opencode, { ...screen, rows: noDollar, styled: undefined }).ready).toBe(false);
+  expect(nudgeVerdict(opencode, { ...screen, rows: noDollar, styled: undefined }).ready).toBe(true);
 });
 
 it('recognises the idle Plan composer', async () => {
   // A full repaint at 80 columns extended the hint ink across its right padding.
-  const screen = await replay('welcome', '\x1b[20;59H\x1b[38;2;128;128;128m     \x1b[22;27HPlan · Example\x1b[K', true);
+  const screen = await replay('welcome', '\x1b[20;59H\x1b[38;2;128;128;128m     \x1b[22;27HPlan · Example\x1b[K\x1b[20;25H', true);
   expect(nudgeVerdict(opencode, screen)).toEqual({ ready: true });
 });
 
 it('recognises a healthy MCP count beside the welcome version', async () => {
-  const screen = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /mcps');
+  const screen = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /mcps\x1b[20;25H');
   expect(nudgeVerdict(opencode, screen)).toEqual({ ready: true });
-  const unknown = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /menu');
-  expect(nudgeVerdict(opencode, unknown)).toEqual({ ready: false, reason: 'input-box-not-found' });
+  const unknown = await replay('welcome', '\x1b[33;3H⊙ 1 MCP /menu\x1b[20;25H');
+  expect(nudgeVerdict(opencode, unknown)).toEqual({ ready: true });
 });
 
 it('keeps the welcome input occupied when spaces hide its hint and the cursor returns Home', async () => {
@@ -194,15 +193,26 @@ it('submits the complete wrapped line once and rejects a suffix or an extra copy
     .toEqual({ ready: false, reason: 'draft' });
 });
 
-it('requires the aligned gutter, folder footer and clear space below the welcome screen', async () => {
+it('requires the complete welcome input box', async () => {
   const screen = await replay('welcome');
   const foot = screen.rows.findIndex(row => row.includes('╹▀'));
   for (const [index, replacement] of [[foot - 4, ''], [foot - 2, '┃'], [foot - 1, 'Build · GLM-5.3'],
-    [foot, '╹▀▀▀▀▀▀▀▀'], [foot + 1, '  ctrl+p commands'], [screen.rows.length, 'Later output']] as const) {
+    [foot, '╹▀▀▀▀▀▀▀▀']] as const) {
     const rows = [...screen.rows];
     rows[index] = replacement;
     const styled = rows.map((text, i) => ({ ...screen.styled[i], text, spans: screen.styled[i]?.spans ?? [] }));
     expect(nudgeVerdict(opencode, { ...screen, rows, styled })).toEqual({ ready: false, reason: 'input-box-not-found' });
+  }
+});
+
+it('keeps welcome input available when controls or notices change', async () => {
+  const screen = await replay('welcome');
+  const foot = screen.rows.findIndex(row => row.includes('╹▀'));
+  for (const [index, replacement] of [[foot + 1, '  ctrl+p commands'], [screen.rows.length, 'Later output']] as const) {
+    const rows = [...screen.rows];
+    rows[index] = replacement;
+    const styled = rows.map((text, i) => ({ ...screen.styled[i], text, spans: screen.styled[i]?.spans ?? [] }));
+    expect(nudgeVerdict(opencode, { ...screen, rows, styled })).toEqual({ ready: true });
   }
 });
 
@@ -246,7 +256,7 @@ it.each(['busy-start', 'busy-entered'])('queues on the captured %s footer after 
   expect(nudgeVerdict(opencode, { ...screen, composerUnchangedMs: NUDGE_QUIET_MS })).toEqual({ ready: true, queued: true });
 });
 
-it('requires the whole busy footer and frame, with no panel below', async () => {
+it('holds busy delivery when the input or a decision changes', async () => {
   const screen = await replay('busy-start', '\x1b[29;6H');
   const foot = screen.rows.findIndex(row => row.includes('╹▀'));
   const footer = screen.rows[foot + 1]!;
@@ -254,10 +264,10 @@ it('requires the whole busy footer and frame, with no panel below', async () => 
   const altered = (index: number, text: string) => screen.rows.map((row, i) => index === i ? text : row);
   const permission = readFileSync(join(fixtures, '..', 'dialogs', 'opencode-permission-dialog.txt'), 'utf8').split(/\r?\n/u);
   for (const rows of [
-    altered(foot - 4, ''), altered(foot - 2, ' ┃'), altered(foot - 1, '  ┃  Unknown · Example'),
+    altered(foot - 4, ''), altered(foot - 2, ' ┃'),
     altered(foot, '  ╹▀'), altered(foot + 1, footer.slice(1)), altered(foot + 1, footer.replace('⬝⬝', '')),
     altered(foot + 1, footer.replace('esc interrupt', 'esc dismiss')), altered(foot + 1, footer.replace('ctrl+p commands', 'enter allow')),
-    altered(foot + 1, footer + '  Allow once'), [...screen.rows, '', 'Other panel'],
+    altered(foot + 1, footer + '  Allow once'),
     [...screen.rows, ...permission], [...screen.rows, '  ┃  Questions', '  ┃  1. Blue', '  ┃  2. Green'],
     // The tab spinner alone can signal work but cannot authorise typing.
     [screen.rows[0]!, ...idle.rows.slice(1)],
@@ -266,6 +276,18 @@ it('requires the whole busy footer and frame, with no panel below', async () => 
     const view = { ...screen, rows, styled, viewportRows: rows.length };
     expect(nudgeVerdict(opencode, view).ready).toBe(false);
     expect(nudgeVerdict(opencode, { ...view, expectedDraft: draft }).ready).toBe(false);
+  }
+});
+
+it('keeps busy input available through a new status or notice', async () => {
+  const screen = await replay('busy-start', '\x1b[29;6H');
+  const foot = screen.rows.findIndex(row => row.includes('╹▀'));
+  for (const rows of [screen.rows.map((row, i) => i === foot - 1 ? '  ┃  Unknown · Example' : row),
+    [...screen.rows, '', 'Other panel']]) {
+    const styled = rows.map((text, index) => screen.styled[index]
+      ? { ...screen.styled[index], text } : { text, spans: [] });
+    expect(nudgeVerdict(opencode, { ...screen, rows, styled }).ready).toBe(true);
+    expect(nudgeVerdict(opencode, { ...screen, rows, styled, expectedDraft: draft }).ready).toBe(false);
   }
 });
 
@@ -279,7 +301,8 @@ it('protects a busy draft and confirms only the complete daemon line before Ente
   expect(nudgeVerdict(opencode, view)).toEqual({ ready: false, reason: 'busy' });
   expect(nudgeVerdict(opencode, { ...view, expectedDraft: draft })).toEqual({ ready: true });
   expect(nudgeVerdict(opencode, { ...view, expectedDraft: 'can see how continuation rows are drawn' }).ready).toBe(false);
-  expect(nudgeVerdict(opencode, { ...view, expectedDraft: draft, rows: [...rows, 'Allow once'] }).ready).toBe(false);
+  expect(nudgeVerdict(opencode, { ...view, expectedDraft: draft, rows: [...rows, 'Allow once'],
+    styled: [...styled, { text: 'Allow once', spans: [] }] }).ready).toBe(true);
 });
 
 it('measures quiet over the entire gutter block through the busy footer', async () => {

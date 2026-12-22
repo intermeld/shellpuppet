@@ -40,6 +40,7 @@ import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
+import { barComposerGeometry } from '../agents/barNudge.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
@@ -262,9 +263,13 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
-  const ownedComposer = agent === 'claude' ? claudeComposerSpan(raw, cols) :
+  const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
+  const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
+    agent === 'claude' ? claudeComposerSpan(raw, cols) :
     moduleFor(agent)?.readingRules?.composerSpan?.(raw);
-  if (ownedComposer) {
+  if (bar) {
+    raw.fill('  ┃', bar.first, bar.last + 1);
+  } else if (ownedComposer) {
     const [first, last] = ownedComposer;
     // Retain the input marker, occupied rows and coordinates for menus and
     // dialogs drawn around the editor. The person's text cannot supply a

@@ -1,4 +1,5 @@
 import type { AgentSignature } from '../../core/reasoning.js';
+import { COMPLETED_REPLY } from '../structuralInput.js';
 
 export const reading: AgentSignature = {
   // OpenCode 2.0.26: no reasoning text is drawn. While the model
@@ -23,7 +24,7 @@ export const reading: AgentSignature = {
     continues: { text: '^ {5}[^\\s→+⠀-⣿]', lead: { fg: ['default', '#eeeeee', '#ffffff', '#000000'] } },
     upward: true,
   },
-  trailer: { text: '^ {5}\\S+ · [^·]+ · \\d[\\d.]*m?s\\b' },
+  trailer: { text: COMPLETED_REPLY.source },
   requireTrailer: true,
   // The sidebar, on the same rows to the right.
   tidy: ' {20,}\\S.*$',

@@ -4,6 +4,7 @@ import { normalise, reportRegion, SELECTED_OPTION_MARKER } from '../../core/prom
 
 import type { DialogSignature } from '../../core/dialogs.js';
 import type { StyledLine } from '../../core/renderer.js';
+import { laterCompletedReply, menuIsHistorical } from '../structuralInput.js';
 
 /** The fixed controls at the foot of OpenCode and MiMo Code's question menu. */
 const QUESTION_MENU_FOOTER = /^ *┃ {2}↑↓ select {2}enter submit {2}esc dismiss\s*$/u;
@@ -12,8 +13,6 @@ const QUESTION_MENU_OPTION = /^ *┃ {2}([1-9]\d*)\. (\S.*)$/u;
 const QUESTION_MENU_DESCRIPTION = /^ *┃ {5}\S/u;
 const QUESTION_MENU_TEXT = /^ *┃ {2}(\S.*)$/u;
 const QUESTION_MENU_BAR = /^ *┃\s*$/u;
-// The wide layout can put the sidebar path to the right of the last bare gutter.
-const QUESTION_MENU_TRAILER = /^(?: *┃(?:\s*$| {12,}\S)| +(?:.* {2,})?ctrl\+p (?:commands|settings)\b)/u;
 
 interface OptionRange {
   numbered: number;
@@ -56,8 +55,7 @@ function questionBody(raw: readonly string[], end: number) {
     optionRanges, optionRows: optionRanges.map(range => range.numbered) };
 }
 
-function hasClippedOptions(raw: readonly string[], viewportRows?: number): boolean {
-  if (viewportRows !== undefined && raw.length !== viewportRows) return false;
+function hasClippedOptions(raw: readonly string[]): boolean {
   const last = raw.at(-1) ?? '';
   const offset = last.startsWith(SELECTED_OPTION_MARKER) ? SELECTED_OPTION_MARKER.length : 0;
   if (!last.startsWith('  ┃  ', offset)) return false;
@@ -72,21 +70,37 @@ function hasClippedOptions(raw: readonly string[], viewportRows?: number): boole
   return false;
 }
 
-/** A fitting menu can have up to two non-empty status or gutter rows below its controls. */
+/** Status text below the controls does not answer the question. */
 function questionFooter(raw: readonly string[], busy?: (text: string) => boolean): number | undefined {
-  let trailers = 0;
   for (let row = raw.length - 1; row >= 0; row--) {
     const text = raw[row]!.trimEnd();
     if (!text) continue;
-    if (QUESTION_MENU_FOOTER.test(text)) return row;
-    if (++trailers > 2 || !QUESTION_MENU_TRAILER.test(text) || busy?.(text)) break;
+    if (QUESTION_MENU_FOOTER.test(text)) return menuIsHistorical(raw, row) || laterCompletedReply(raw, row) ? undefined : row;
+    if (busy?.(text) || /\besc (?:to )?interrupt\b/u.test(text) ||
+        /^ *┃ {2}\S/u.test(text) || /^ *╹▀{8,}/u.test(text) ||
+        /^\s*[╭┌][─━═]{2,}/u.test(text) ||
+        /^[●◆] \S/u.test(text)) break;
+  }
+  return undefined;
+}
+
+function clippedEnd(raw: readonly string[], viewportRows?: number): number | undefined {
+  if (viewportRows !== undefined && raw.length !== viewportRows) return undefined;
+  for (let row = raw.length - 1; row >= 0; row--) {
+    const text = raw[row]!.trimEnd();
+    if (QUESTION_MENU_OPTION.test(text) || QUESTION_MENU_DESCRIPTION.test(text)) {
+      return hasClippedOptions(raw.slice(0, row + 1)) ? row : undefined;
+    }
+    if (QUESTION_MENU_FOOTER.test(text) || QUESTION_MENU_BAR.test(text) || /^ *┃ {2}\S/u.test(text) ||
+        /\besc (?:to )?interrupt\b/u.test(text) ||
+        /^\s*[╭┌][─━═]{2,}/u.test(text)) return undefined;
   }
   return undefined;
 }
 
 /** The renderer requests styles for clipped choices and for focus on a fitting menu. */
 export function hasClippedQuestionShape(raw: readonly string[], viewportRows?: number): boolean {
-  return hasClippedOptions(raw, viewportRows) || questionFooter(raw) !== undefined;
+  return clippedEnd(raw, viewportRows) !== undefined || questionFooter(raw) !== undefined;
 }
 
 // The measured default themes. In the headerless panel the active number and
@@ -153,8 +167,8 @@ function fittingSelection(raw: string[], first: number, optionRanges: OptionRang
 
 /** The numbered block must reach the bottom of the viewport in the panel's own colours. */
 function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, viewportRows?: number, styled?: readonly StyledLine[]): DetectedPrompt | null {
-  if (!styled || styled.length !== raw.length || !hasClippedOptions(raw, viewportRows)) return null;
-  const last = raw.length - 1;
+  const last = clippedEnd(raw, viewportRows);
+  if (!styled || styled.length !== raw.length || last === undefined) return null;
   const body = questionBody(raw, last);
   if (!body) return null;
   const { first, questionEnd, question, options, optionRows } = body;
@@ -187,7 +201,7 @@ function clippedQuestionMenu(raw: string[], busy: (text: string) => boolean, vie
   if (focused !== 1) return null;
   const start = header ? top + 1 : first;
   reportRegion(options, first, last, 'panel');
-  return { question, options, optionRows, signature: normalise(raw.slice(start).join(' ')), rows: [start, last], basis: 'frame' };
+  return { question, options, optionRows, signature: normalise(raw.slice(start, last + 1).join(' ')), rows: [start, last], basis: 'frame' };
 }
 
 /** A fitting question menu has both its footer and the final custom-answer choice. */

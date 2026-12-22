@@ -43,6 +43,8 @@ import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
 import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
 import { withoutClaudePanel } from '../agents/claude/panel.js';
+import { barFrame } from '../agents/barNudge.js';
+import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
 import { detectPrompt } from './promptDetector.js';
@@ -698,6 +700,14 @@ export function hiddenMarker(count: number): string {
   return `[reasoning hidden: ${String(count)} line${count === 1 ? '' : 's'}]`;
 }
 
+/** Claude's panel is separate from the transcript even with a configured signature.
+ * A replacement OpenCode or MiMo composer need not share the built-in sidebar. */
+function contentRegion(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number) {
+  const crop = moduleFor(signature.name)?.readingRules?.contentRegion;
+  if (crop === withoutClaudePanel) return withoutClaudePanel(lines, viewportRows);
+  return signature.builtIn && crop ? crop(lines) : lines;
+}
+
 /**
  * The lines from `firstVisible` on, with every reasoning block above the
  * composer replaced by one marker line. The lines before `firstVisible` are
@@ -711,7 +721,7 @@ export function hideReasoning(
   signature: CompiledSignature,
   firstVisible = 0,
 ): FilteredLines | null {
-  lines = moduleFor(signature.name)?.readingRules?.contentRegion?.(lines) ?? lines;
+  lines = contentRegion(lines, signature);
   // Outside the signature's budget, so the two never nest. A signature with
   // no reasoning rules can hide nothing, so the detector is not run. Dialog
   // signatures are the only patterns the detector times (`dialogs.ts`); its
@@ -802,9 +812,31 @@ export type AgentResult =
  */
 export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number): AgentResult {
   const rules = moduleFor(signature.name)?.readingRules;
-  const crop = rules?.contentRegion;
-  if (crop) lines = crop === withoutClaudePanel ? withoutClaudePanel(lines, viewportRows) : crop(lines);
+  lines = contentRegion(lines, signature, viewportRows);
   const result = guarded<AgentResult>(signature, () => {
+    const tidy = (text: string): string =>
+      (signature.tidy === undefined ? text : text.replace(signature.tidy, '')).replace(/\s+$/u, '');
+    if (signature.builtIn && (signature.name === 'opencode' || signature.name === 'mimo')) {
+      const rows = lines.map(line => line.text);
+      const oldBar = barFrame({ rows, styled: lines }, signature.name);
+      const later = oldBar && laterCompletedReply(rows, oldBar.foot, signature.trailer?.text);
+      if (later) {
+        const status = lines.slice(later.footer + 1).filter(line => !blank(line)).map(line => line.text);
+        if (!lineFits(lines[later.first]!, signature.answer.start) ||
+            (signature.trailer && !lineFits(lines[later.footer]!, signature.trailer))) {
+          return { found: false, reason: 'no-answer', status };
+        }
+        let first = later.first;
+        while (first > oldBar.foot + 2) {
+          let above = first - 1;
+          while (above > oldBar.foot + 1 && blank(lines[above])) above--;
+          if (above <= oldBar.foot + 1 || !lineFits(lines[above]!, signature.answer.start)) break;
+          first = above;
+        }
+        return { found: true, answer: lines.slice(first, later.footer).map(line => tidy(line.text)),
+          trailer: [tidy(lines[later.footer]!.text)], status, prompt: null };
+      }
+    }
     const editor = signature.builtIn && signature.name === 'claude' ? claudeEditorFrame(lines.map(l => l.text)) : undefined;
     const readFrame = signature.builtIn ? rules?.composerFrame : undefined;
     const frame = readFrame?.(lines);
@@ -871,8 +903,6 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     }
     const firstReasoningAfter = ranges.find(([from]) => from > start);
     if (firstReasoningAfter !== undefined) end = Math.min(end, firstReasoningAfter[0]);
-    const tidy = (text: string): string =>
-      (signature.tidy === undefined ? text : text.replace(signature.tidy, '')).replace(/\s+$/u, '');
     const trailer: string[] = [];
     if (frame?.summary !== undefined) trailer.push(tidy(lines[frame.summary]!.text));
     else if (signature.trailer !== undefined) {

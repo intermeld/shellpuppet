@@ -61,15 +61,22 @@ it.each(['80x24', '200x70', 'back to 80x24'])('submits waiting mail once after a
 it('keeps busy controls, a question, a personal draft and an unfocused suggestion held', async () => {
   const f = recordedSession('mimo', { cols: 80, rows: 24 });
   const idle = frame(80, 24);
-  for (const screen of [frame(80, 24, [''], 5, true), frame(80, 24, [typed(hint)]),
+  for (const [caseIndex, screen] of [frame(80, 24, [''], 5, true), frame(80, 24, [typed(hint)]),
     frame(80, 24, [grey(hint) + typed('x')]), frame(80, 24, ['   '], 8), frame(80, 24, [typed('   ')]),
-    idle + '\x1b[1;1H', idle.replace('switch    settings', 'select    settings'),
-    idle.replace('2m 18s', 'running'), idle + '\x1b[17;1H\x1b[J' + menu.join('\r\n')]) {
+    idle + '\x1b[1;1H',
+    idle.replace('tab       ctrl+p', 'esc interrupt  ctrl+p'), idle + '\x1b[17;1H\x1b[J' + menu.join('\r\n')].entries()) {
     f.bytes(screen);
     await f.session.snapshot();
     await f.deliver();
-    expect(f.writes).toEqual([]);
+    expect(f.writes, String(caseIndex)).toEqual([]);
   }
+});
+
+it('accepts a new shortcut label beside the focused input', async () => {
+  const f = recordedSession('mimo', { cols: 80, rows: 24 });
+  f.bytes(frame(80, 24).replace('switch    settings', 'select    settings'));
+  await f.session.snapshot();
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000, undefined, true)).toMatchObject({ ready: true });
 });
 
 it('waits for the exact draft and withholds Enter if a menu takes focus after paste', async () => {
