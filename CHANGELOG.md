@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.24] - 2026-12-22
+
+Every supported agent receives mail, scheduled prompts and typed text in its current input box again, including Hermes, OpenCode, MiMo Code, Antigravity and Grok (#548, #555). Typing is safer: text no longer joins a draft that is already in the input box, and automatic Enter waits while a question or menu is open. A repeated prompt or slash command goes in when an earlier copy is still on screen (#569). The first answers of a new OpenCode or MiMo Code session can be read, and hiding reasoning works when Grok fills every row.
+
 ### Fixed
 
 - OpenCode and MiMo Code answers can be read before the transcript scrolls, and hiding reasoning leaves the rest of the turn visible. Claude Code answers no longer include a blank line before the summary.
