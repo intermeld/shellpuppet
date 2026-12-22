@@ -8,7 +8,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { AGENT_MODULES } from '../../src/agents/index.js';
 import { captureDashboard } from './dashboardCapture.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, connectWs, eventually, repoRoot, setUnheldGrid, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, outsideSessionEnv, repoRoot, setUnheldGrid, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let browser: string | null = null;
@@ -76,7 +76,7 @@ it('fits a CLI session after its live controller leaves', async context => {
     const { stdout } = await promisify(execFile)(process.execPath, [
       join(repoRoot, 'dist', 'cli', 'index.js'), 'start', '--json', '--no-viewer', '--no-shell',
       '--cols', '83', '--rows', String(rows), process.execPath, '-e', 'setInterval(() => {}, 1000)',
-    ], { env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 60_000 });
+    ], { env: outsideSessionEnv(home), timeout: 60_000 });
     return (JSON.parse(stdout) as { id: string }).id;
   };
   const id = await startCli(25);
@@ -418,7 +418,7 @@ it.for(['HTTP', 'MCP', 'CLI'] as const)(
               expect(response.status).toBe(watched ? 409 : 200);
             } else if (kind === 'CLI') {
               const command = promisify(execFile)(process.execPath, [join(repoRoot, 'dist', 'cli', 'index.js'),
-                'resize', id, '108', '36'], { env: { ...process.env, SHELLPUPPET_HOME: home }, timeout: 30_000 });
+                'resize', id, '108', '36'], { env: outsideSessionEnv(home), timeout: 30_000 });
               if (watched) await expect(command).rejects.toHaveProperty('stderr', expect.stringContaining('person is watching'));
               else await command;
             } else {
@@ -426,7 +426,7 @@ it.for(['HTTP', 'MCP', 'CLI'] as const)(
               try {
                 await client.connect(new StdioClientTransport({ command: process.execPath,
                   args: [join(repoRoot, 'dist', 'mcp', 'index.js')],
-                  env: { ...process.env, SHELLPUPPET_HOME: home }, stderr: 'pipe' }));
+                  env: outsideSessionEnv(home), stderr: 'pipe' }));
                 const result = await client.callTool({ name: 'terminal_resize',
                   arguments: { session: id, cols: 108, rows: 36 } });
                 expect(result.isError === true).toBe(watched);
