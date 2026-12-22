@@ -42,7 +42,7 @@ import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../a
 import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
-import { claudePanel, withoutClaudePanel } from '../agents/claude/panel.js';
+import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
@@ -216,6 +216,9 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
       const masked = withoutClaudePanel((styled ?? original.map(text => ({ text, spans: [] }))));
       return detectPrompt(masked.map(line => line.text).join('\n'), agent, viewportRows, masked, observe, undefined, cols);
     }
+    styled = styled?.map(clearWrapAfterBlank);
+    const read = readCells;
+    if (read) readCells = () => read()?.map(clearWrapAfterBlank);
   }
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   let captured: readonly PromptCellRow[] | undefined;
@@ -249,7 +252,7 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
     if (panel) {
       styled = withoutClaudePanel(styled ?? rows.map(text => ({ text, spans: [] })));
       rows = styled.map(line => line.text);
-    }
+    } else styled = styled?.map(clearWrapAfterBlank);
   }
   return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined,
     undefined, cols) !== null;

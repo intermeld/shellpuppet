@@ -16,7 +16,8 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
-import { claudePanel } from '../agents/claude/panel.js';
+import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
+import { dimSuggestion } from '../agents/claude/nudge.js';
 import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { powerShellInputOwner } from './powerShellInputOwner.js';
@@ -79,6 +80,11 @@ interface PromptFrame {
 // bytes still use the same FIFO as every other PTY write.
 export class PersonInputQueued extends Error {
   constructor(message?: string, readonly acceptedChars = 0) { super(message); }
+}
+
+class AutomaticInputHeld extends Error {
+  constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'line-not-seen',
+    readonly acceptedChars = 0) { super(reason); }
 }
 
 type MailEvent = 'nudge-typed' | 'nudge-submitted' | 'nudge-retried' | 'nudge-pending' |
@@ -358,14 +364,15 @@ export interface TypedWriteResult {
   plainSubmitSent?: boolean;
   /** Accepted input in UTF-16 code units, including any submit keys actually written. */
   inputBytes?: number;
-  /** An ordinary daemon write yielded before all its characters reached the PTY. */
-  writeWithheld?: 'other-input-arrived';
+  /** A viewer edit or a screen check stopped the write before it reached the PTY in full. */
+  writeWithheld?: 'other-input-arrived' | AutomaticInputHeld['reason'];
   warning?: string;
 }
 
 /** Raw and key callers have no structured result in which to report a withheld write. */
 function requireCompleteWrite(result: TypedWriteResult): TypedWriteResult {
-  if (result.writeWithheld) throw new PersonInputQueued(result.message, result.inputBytes);
+  if (result.writeWithheld === 'other-input-arrived') throw new PersonInputQueued(result.message, result.inputBytes);
+  if (result.writeWithheld) throw new AutomaticInputHeld(result.writeWithheld, result.inputBytes);
   return result;
 }
 
@@ -993,6 +1000,7 @@ export class Session implements WaitTarget {
   private inputVersion = 0;
   private ptyWriteRevision = 0;
   private outputVersion = 0;
+  private lastPanelHold?: 'plan-panel-open' | 'side-panel-open';
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
   /** A timed-out attempt may still own the untouched editor until it is cleared. */
@@ -1726,6 +1734,8 @@ export class Session implements WaitTarget {
           undefined, undefined, undefined, () => 'line-not-seen',
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome), explicitSubmit: submitMode === 'on' ||
             (submitMode === 'auto' && result.submitApplied && /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
+            literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
+              ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
             humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
@@ -2461,6 +2471,10 @@ export class Session implements WaitTarget {
         }, attempt);
       } catch (error) {
         const typedChars = input.acceptedChars;
+        if (error instanceof AutomaticInputHeld) {
+          if (typedChars) this.unconfirmedNudge = attempt;
+          return { outcome: 'wait', reason: error.reason };
+        }
         if (error instanceof PersonInputQueued) {
           this.unconfirmedNudge = attempt;
           return this.yieldMailToPerson(typedChars);
@@ -2911,7 +2925,8 @@ export class Session implements WaitTarget {
     let acceptedChars = 0;
     const aborted = (reason: NudgeAbortReason) => {
       if (this.writingSchedule) this.clearUnsentSchedule();
-      const abort = { reason, ...(reason === 'other-input-arrived' && { acceptedChars }) };
+      const partial = acceptedChars > 0 && acceptedChars < data.length - this.nudgeSubmit(queuedDelivery).length;
+      const abort = { reason, ...((reason === 'other-input-arrived' || partial) && { acceptedChars }) };
       if (this.scheduleDraft !== null) this.deliveryAbort = {
         source: schedule === undefined ? 'nudge' : 'schedule', name: schedule, ...abort,
       };
@@ -2919,7 +2934,7 @@ export class Session implements WaitTarget {
     };
     const queued = this.writeChain.then(async () => {
       try {
-        const panelHold = this.panelHoldReason();
+        const panelHold = this.renderer.hasPendingWrites ? null : this.panelHoldReason();
         if (panelHold) return aborted(panelHold);
         if (this.scheduleDraft !== null || this.hasUnconfirmedMail) return 'wait' as const;
         this.scheduleName = schedule;
@@ -3035,18 +3050,23 @@ export class Session implements WaitTarget {
   }
 
   planPanelOpen(): boolean {
-    return this.agent === 'claude' && claudePanel(this.nudgeView().rows)?.plan === true;
+    return this.panelHoldReason() === 'plan-panel-open';
   }
 
   panelOpen(): boolean {
-    return this.agent === 'claude' && claudePanel(this.nudgeView().rows) !== null;
+    return this.panelHoldReason() !== null;
   }
 
-  panelHoldReason(body?: string): 'plan-panel-open' | 'side-panel-open' | null {
+  panelHoldReason(body?: string, permitOwnPlan = false): 'plan-panel-open' | 'side-panel-open' | null {
     if (this.agent !== 'claude') return null;
-    const panel = claudePanel(this.nudgeView().rows);
-    if (!panel || (body && this.panelOwnDraft(body))) return null;
-    return panel.plan ? 'plan-panel-open' : 'side-panel-open';
+    const { rows, viewportRows, viewportCols } = this.nudgeView();
+    const panel = claudePanel(rows, viewportRows, this.lastPanelHold === 'plan-panel-open');
+    if (panel) {
+      this.lastPanelHold = panel.plan ? 'plan-panel-open' : 'side-panel-open';
+      if (body && (!panel.plan || permitOwnPlan) && this.panelOwnDraft(body)) return null;
+    } else if (this.lastPanelHold && !this.renderer.hasPendingWrites &&
+      !rows.some(row => claudePanelPart(row, viewportCols))) this.lastPanelHold = undefined;
+    return this.lastPanelHold ?? null;
   }
 
   /** The existing composer reader proves the entire draft at the caret. */
@@ -3202,7 +3222,8 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, explicitSubmit, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
+    { onTypedSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail, onInputAccepted, onBodyWriteAttempt }: {
+      literalBody?: string;
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
@@ -3221,12 +3242,22 @@ export class Session implements WaitTarget {
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     const typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
-    const panelHold = this.panelHoldReason();
-    if (!humanInput && panelHold && /[\r\n]/u.test(data) &&
-      (!typedSubmit || nudge || data.slice(0, -((this.agentModule?.input?.submit?.key ?? '\r').length)) === '')) {
-      onNudgeAbort?.(panelHold);
-      onTypedSubmit?.({ submitted: false, submitRetried: false, message: panelHold });
-      return this.renderer.snapshot().screen;
+    const holdInput = (reason: AutomaticInputHeld['reason'], message: string = reason) => {
+      onNudgeAbort?.(reason);
+      onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: reason, message });
+    };
+    const hasLineBreak = /[\r\n]/u.test(data);
+    if (!humanInput && !terminalReport && this.agent === 'claude' && hasLineBreak) {
+      if (this.renderer.hasPendingWrites) await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+      const panelHold = this.panelHoldReason();
+      if (panelHold && (!typedSubmit || nudge || /[\r\n]/u.test(data.slice(0, -1)) || data.length === 1)) {
+        holdInput(panelHold);
+        return this.renderer.snapshot().screen;
+      }
+      if (/^[\r\n]/u.test(data) && dimSuggestion(this.nudgeView())) {
+        holdInput('line-not-seen', 'draft');
+        return this.renderer.snapshot().screen;
+      }
     }
     const matchBox = nudge ? undefined : this.plainTextBoxReader(data);
     const includeBox = matchBox !== undefined;
@@ -3330,6 +3361,7 @@ export class Session implements WaitTarget {
       const bodyInputVersion = this.inputVersion;
       const readBox = readableComposer ? matchBox : undefined;
       const boxBefore = readBox?.(this.nudgeView(), body, null);
+      const claudeBefore = this.agent === 'claude' && readableComposer && body && this.typedDraftVisible(body, null);
       let acceptedChars = 0;
       let bodyComplete = false;
       try {
@@ -3343,13 +3375,17 @@ export class Session implements WaitTarget {
         await this.writeData(body, chunk => {
           acceptedChars += chunk.length;
           onAccepted(chunk);
-        }, undefined, false, readBox !== undefined);
+        }, undefined, false, this.agent === 'claude' || readBox ? body : undefined, nudge ? 'none' : 'editor');
         bodyComplete = true;
         if (nudge && this.agent === 'codex' && canOwnBody) {
           this.schedulePaste = { outputBeforeBody, bodyInputVersion, ptyWriteRevision: this.ptyWriteRevision };
         }
         const bodyWrittenAt = performance.now();
         // A copy present before typing cannot establish that the new body has arrived.
+        if (claudeBefore) {
+          holdInput('line-not-seen', lineNotSeen);
+          return screen;
+        }
         if (!currentBefore || boxBefore === true) {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
@@ -3390,9 +3426,9 @@ export class Session implements WaitTarget {
               this.refuseIfInputFailed();
               this.refuseIfEnded();
               this.submitGuard?.signal.throwIfAborted();
-              const panelHold = this.panelHoldReason(body);
+              const panelHold = this.panelHoldReason(body, true);
               if (panelHold) {
-                onTypedSubmit?.({ submitted: false, submitRetried: false, message: panelHold });
+                holdInput(panelHold);
                 return screen;
               }
               this.writePty(key);
@@ -3465,8 +3501,9 @@ export class Session implements WaitTarget {
         }
         const proof = typedDraftSeen && this.typedDraftVisible(body, placeholdersBefore, !nudge);
         if (readableComposer && !proof) {
-          onTypedSubmit?.({ submitted: false, submitRetried: false,
-            message: this.panelHoldReason(body) ?? lineNotSeen });
+          const panelHold = this.panelHoldReason(body, true);
+          if (panelHold) holdInput(panelHold);
+          else onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
         // On Windows the program can end before its exit event; never send Enter after it.
@@ -3474,10 +3511,9 @@ export class Session implements WaitTarget {
           throw new Error(`Session ${this.id} exited while input was being written.`);
         }
         this.submitGuard?.signal.throwIfAborted();
-        const submitPanelHold = this.panelHoldReason(body);
+        const submitPanelHold = this.panelHoldReason(body, true);
         if (submitPanelHold) {
-          onNudgeAbort?.(submitPanelHold);
-          onTypedSubmit?.({ submitted: false, submitRetried: false, message: submitPanelHold });
+          holdInput(submitPanelHold);
           return screen;
         }
         this.writePty(key);
@@ -3502,6 +3538,11 @@ export class Session implements WaitTarget {
           this.pendingTurnBusy = false;
         }
       } catch (error) {
+        if (error instanceof AutomaticInputHeld) {
+          if (nudge) this.scheduleDraft = acceptedChars > 0 ? body.slice(0, acceptedChars) : null;
+          holdInput(error.reason);
+          return screen;
+        }
         if (error instanceof PersonInputQueued) {
           const written = body.slice(0, acceptedChars);
           if (canOwnBody && written && this.inputVersion === bodyInputVersion && this.canInspectDraft(outputBeforeBody)) {
@@ -3517,7 +3558,13 @@ export class Session implements WaitTarget {
       return screen;
     }
 
-    await this.writeData(data, onAccepted, undefined, humanInput);
+    try {
+      await this.writeData(data, onAccepted, undefined, humanInput || terminalReport, literalBody, hasLineBreak ? 'none' : 'anywhere');
+    } catch (error) {
+      if (!(error instanceof AutomaticInputHeld)) throw error;
+      holdInput(error.reason);
+      return screen;
+    }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
     return screen;
@@ -3574,7 +3621,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false,
         message: 'Submit key sent; this programme has no readable composer.' };
     }
-    const panelHold = this.panelHoldReason(body);
+    const panelHold = this.panelHoldReason(body, true);
     if (panelHold) {
       return { submitRetried: false, message: panelHold };
     }
@@ -3605,7 +3652,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };
     }
-    const retryPanelHold = this.panelHoldReason(body);
+    const retryPanelHold = this.panelHoldReason(body, true);
     if (retryPanelHold) {
       return { submitRetried: false, message: retryPanelHold };
     }
@@ -3637,15 +3684,31 @@ export class Session implements WaitTarget {
     if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
   }
 
-  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, humanInput = false,
-    literalBody = false): Promise<void> {
+  private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,
+    literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none'): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
+    const claude = !verbatim && this.agent === 'claude' && data.length > 0;
+    const beforeChunk = async (chunk: string, bytes = chunk) => {
+      // Plain keys and text are valid in every panel, even during a repaint.
+      if (claude && panelTyping === 'anywhere') this.refuseIfEnded();
+      else if (claude) {
+        const revision = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+        if (revision !== this.outputVersion || this.renderer.hasPendingWrites) throw new AutomaticInputHeld('line-not-seen');
+        const hold = this.panelHoldReason();
+        if (hold && (panelTyping === 'none' || /[\r\n]/u.test(data) ||
+          panelTyping === 'editor' && !this.agentModule?.nudge?.inputProof?.(this.nudgeView()).span))
+          throw new AutomaticInputHeld(hold);
+        if (/^[\r\n]/u.test(chunk) && dimSuggestion(this.nudgeView())) throw new AutomaticInputHeld('line-not-seen');
+      }
+      // No promise boundary separates the final screen check from the PTY.
+      if (chunk && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
+      this.writePty(bytes, mail);
+      onAccepted?.(chunk);
+    };
     // The viewer's terminal has already encoded its paste, including any bracket markers.
     if ((data.length <= WRITE_CHUNK_CHARS && !(literalBody && this.bracketedPaste && /[\r\n]/u.test(data))) ||
-      (humanInput && this.bracketedPaste)) {
-      if (data !== '' && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.writePty(data, mail);
-      onAccepted?.(data);
+      (verbatim && this.bracketedPaste)) {
+      await beforeChunk(data);
       return;
     }
 
@@ -3657,14 +3720,11 @@ export class Session implements WaitTarget {
     if (this.bracketedPaste) {
       // A guarded input box has already separated the submit key. Line endings
       // left in its body belong inside the paste, including a final CRLF.
-      const newlineAt = literalBody ? -1 : data.search(/[\r\n]+$/);
+      const newlineAt = literalBody?.length ?? data.search(/[\r\n]+$/);
       const body = newlineAt === -1 ? data : data.slice(0, newlineAt);
       const trailer = newlineAt === -1 ? '' : data.slice(newlineAt);
       this.lastWriteWrapped = true;
-      if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.writePty(`${PASTE_START}${body}${PASTE_END}${trailer}`, mail);
-      onAccepted?.(data);
-      return;
+      return beforeChunk(data, `${PASTE_START}${body}${PASTE_END}${trailer}`);
     }
     this.lastWriteWrapped = false;
 
@@ -3682,9 +3742,7 @@ export class Session implements WaitTarget {
         if (code >= 0xd800 && code <= 0xdbff) end -= 1;
       }
 
-      if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
-      this.writePty(data.slice(offset, end), mail);
-      onAccepted?.(data.slice(offset, end));
+      await beforeChunk(data.slice(offset, end));
       offset = end;
       if (offset < data.length) {
         await this.pauseSubmit(WRITE_CHUNK_DELAY_MS);
@@ -3768,6 +3826,7 @@ export class Session implements WaitTarget {
     if (ended !== undefined) throw new SessionProgramEndedError(this.id, ended);
     const oldCols = this.renderer.cols;
     const oldRows = this.renderer.rows;
+    this.panelHoldReason();
     this.pty.resize(cols, rows);
     if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
     this.screenRevision++;
