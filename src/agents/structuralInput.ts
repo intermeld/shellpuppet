@@ -79,6 +79,21 @@ export function laterWidget(rows: readonly string[], after: number, bareTurn = t
   return undefined;
 }
 
+/** OpenCode and MiMo close a reply with the mode, model and elapsed time. */
+export const COMPLETED_REPLY = /^ {5}(?:▣ {2})?[^\s·][^·]* · [^·]+ · \d+(?:\.\d+)?\p{L}+(?:\s|$)/u;
+
+/** A reply can end with an indented example before its completion footer. */
+export function laterCompletedReply(rows: readonly string[], after: number, trailer = COMPLETED_REPLY):
+  { first: number; footer: number } | undefined {
+  for (let footer = rows.length - 1; footer > after + 1; footer--) {
+    if (!trailer.test(rows[footer]!)) continue;
+    let first = footer - 1;
+    while (first > after && (!rows[first]!.trim() || /^ {6}/u.test(rows[first]!))) first--;
+    if (first > after && /^ {5}[^\s▣]/u.test(rows[first]!)) return { first, footer };
+  }
+  return undefined;
+}
+
 /** Opaque status and dialogs do not make a menu historical. */
 export function menuIsHistorical(rows: readonly string[], after: number): boolean {
   let row = after;

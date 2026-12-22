@@ -3201,7 +3201,8 @@ export class Session implements WaitTarget {
     if (this.renderer.hasPendingWrites) return false;
     if (this.panelOpen()) return this.scheduleDraft === line && this.panelOwnDraft(line);
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
-    if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line, whenBusy,
+    if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line,
+      requireDraftEnd: this.agentModule?.name === 'opencode' || this.agentModule?.name === 'mimo', whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
     // A scheduled paste can still show the original idle suggestion when
     // the submit delay expires. Its pre-paste check already established quiet.

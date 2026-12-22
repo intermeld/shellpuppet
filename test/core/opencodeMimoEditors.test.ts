@@ -1,0 +1,255 @@
+import { expect, it } from 'vitest';
+import { ScreenRenderer } from '../../src/core/renderer.js';
+import { nudgeVerdict } from '../../src/core/nudge.js';
+import { latestResult, compileSignatures, signatureFor } from '../../src/core/reasoning.js';
+import { detectPrompt } from '../../src/core/promptDetector.js';
+import { barComposerGeometry, readBarInput } from '../../src/agents/barNudge.js';
+import { opencode } from '../../src/agents/opencode/index.js';
+import { mimo } from '../../src/agents/mimo/index.js';
+import type { NudgeView } from '../../src/agents/types.js';
+import { barFrame, colours, completed, ink, question, type BarAgent, type BarOptions } from '../fixtures/opencodeMimoFrames.js';
+
+async function capture(agent: BarAgent, options: BarOptions = {}) {
+  const frame = barFrame(agent, options);
+  const renderer = new ScreenRenderer({ agent, cols: frame.cols, rows: 24 });
+  try {
+    await renderer.write(frame.bytes);
+    const styled = renderer.styledLines().lines;
+    const physical = styled.map((_, row) => renderer.untrimmedRow(row));
+    return { rows: styled.map(line => line.text), styled,
+      cursor: renderer.cursor, viewportCols: frame.cols, viewportRows: 24,
+      untrimmedRow: (row: number) => physical[row], unchangedMs: 3100, composerUnchangedMs: 3100 };
+  } finally { await renderer.dispose(); }
+}
+
+function ready(agent: BarAgent, view: NudgeView): boolean {
+  return (agent === 'opencode' ? opencode : mimo).nudge!.readiness(view) === 'ready';
+}
+
+const line = 'Review the notebook';
+
+it.each([
+  { agent: 'opencode', screen: 'welcome', indent: 58, end: 134, body: 'Ask anything… "Review the notebook"' },
+  { agent: 'opencode', screen: 'conversation', indent: 2, end: 148, body: '' },
+  { agent: 'mimo', screen: 'welcome', indent: 58, end: 134, body: 'Type your message... (type / for commands)' },
+  { agent: 'mimo', screen: 'conversation', indent: 2, end: 148, body: 'Review the notebook  (Tab to accept)' },
+] as const)('finds the $agent $screen editor on full-width repaints', async ({ agent, screen, indent, end, body }) => {
+  const view = await capture(agent, { cols: 192, indent, end, body, bodyInk: colours.grey, x: indent + 3,
+    prior: screen === 'welcome' ? [] : ['     Ready.', completed(agent), ''] });
+  const styled = view.styled.map(row => ({ ...row, wrapped: true, wrapPadding: 192 - row.text.length }));
+  const module = agent === 'opencode' ? opencode : mimo;
+  expect(nudgeVerdict(module, { ...view, styled })).toEqual({ ready: true });
+  expect(barComposerGeometry(view.rows, styled)?.first).toBe(view.cursor.y);
+  if (body) expect(ready(agent, { ...view, styled, expectedDraft: body, requireDraftEnd: true,
+    cursor: { ...view.cursor, x: view.cursor.x + body.length } })).toBe(false);
+});
+
+it.each(['opencode', 'mimo'] as const)('%s counts a painted space only at a word wrap', async agent => {
+  const first = 'green '.repeat(11) + 'tea ';
+  const last = 'leaves';
+  const expectedDraft = first + last;
+  const view = await capture(agent, { cols: 80, body: [first, last] });
+  expect(ready(agent, { ...view, expectedDraft, requireDraftEnd: true })).toBe(true);
+  expect(ready(agent, { ...view, expectedDraft, requireDraftEnd: true,
+    cursor: { ...view.cursor, x: view.cursor.x - 1 } })).toBe(false);
+  if (agent === 'opencode') expect(opencode.input!.submit!.matchBox!(view, expectedDraft, null)).toBe(true);
+  for (const body of [[first + ' ', last], [first, last + ' '], [first, last + ' personal']]) {
+    const changed = await capture(agent, { cols: 80, body, x: view.cursor.x });
+    expect(ready(agent, { ...changed, expectedDraft, requireDraftEnd: true })).toBe(false);
+  }
+});
+
+const replies = (['opencode', 'mimo'] as const).flatMap(agent => [
+  { agent, mode: 'Plan', duration: '4s', indented: false },
+  { agent, mode: 'Build', duration: '480ms', indented: false },
+  { agent, mode: 'Code review', duration: '2.5min', indented: false },
+  { agent, mode: 'Build', duration: '4s', indented: true },
+]);
+
+it.each(replies)('$agent retires an old editor after $mode lasting $duration', async ({ agent, mode, duration, indented }) => {
+  const footer = completed(agent).replace('Build', mode).replace('4s', duration);
+  const later = indented ? ['     Notes updated.', '         example'] : ['     Notes updated.'];
+  const view = await capture(agent, { body: line, after: ['', ...later, footer] });
+  expect(ready(agent, { ...view, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+  expect(latestResult(view.styled, signatureFor(agent)!)).toMatchObject({ found: true, answer: later, trailer: [footer] });
+});
+
+it.each(['480ms', '1.5min'])('accepts a finished MiMo turn lasting %s without a usage meter', async duration => {
+  const view = await capture('mimo', { prior: [completed('mimo').replace('4s', duration), ''],
+    footer: '   tab switch mode  ctrl+p settings' });
+  expect(mimo.nudge!.readiness({ ...view, whenBusy: 'skip' })).toBe('ready');
+});
+
+it('uses the current MiMo interrupt control even when the last mode has no duration', async () => {
+  const prior = ['     ▣  Build · Local', '     ▣  Plan · Local · 480ms', ''];
+  expect(ready('mimo', { ...await capture('mimo', { prior }), whenBusy: 'skip' })).toBe(true);
+  const idle = await capture('mimo', { prior: [completed('mimo'), '     ▣  Plan · Local', ''] });
+  expect(mimo.nudge!.readiness({ ...idle, whenBusy: 'skip' })).toBe('ready');
+  const active = await capture('mimo', { prior, busy: true });
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'skip' })).toBe('busy');
+  expect(latestResult(active.styled, signatureFor('mimo')!)).toMatchObject({ found: false, reason: 'busy' });
+});
+
+it('holds MiMo input when a repaint leaves an extra letter against the interrupt key', async () => {
+  const footer = '   ∙˙   ' + ink(colours.typed, 'eesc ') + ink(colours.grey, 'interrupt') +
+    '     1K/800K (1%) · $0.01  tab switch mode  ctrl+p settings';
+  const view = await capture('mimo', { footer, prior: ['     ▣  Build · Local', ''], body: line });
+  const styled = view.styled.map(row => ({ ...row, wrapped: true }));
+  expect(mimo.nudge!.inputProof!({ ...view, styled }).busy).toBe(true);
+  expect(latestResult(styled, signatureFor('mimo')!)).toMatchObject({ found: false, reason: 'busy' });
+  expect(nudgeVerdict(mimo, { ...view, styled, mailbox: true })).toEqual({ ready: false, reason: 'busy' });
+  expect(ready('mimo', { ...view, styled, expectedDraft: line })).toBe(false);
+});
+
+it.each(['', '    ↻ /recover    ⎘ copy'])('reads a finished MiMo reply without a duration "%s"', async controls => {
+  const footer = '     ▣  Build · Local' + controls;
+  const answer = '     Notes updated.';
+  const view = await capture('mimo', { prior: [answer, footer, ''] });
+  expect(latestResult(view.styled, signatureFor('mimo')!)).toMatchObject({ found: true, answer: [answer] });
+  expect(nudgeVerdict(mimo, view)).toEqual({ ready: true });
+  const old = await capture('mimo', { body: line, after: ['', answer, footer] });
+  expect(ready('mimo', { ...old, expectedDraft: line })).toBe(false);
+  expect(latestResult(old.styled, signatureFor('mimo')!)).toMatchObject({ found: true, answer: [answer] });
+});
+
+it('ignores an old MiMo spinner above an idle editor', async () => {
+  const view = await capture('mimo', { prior: ['   ⠋ Working', '     Notes updated.', completed('mimo'), ''] });
+  expect(mimo.nudge!.inputProof!(view).busy).toBe(false);
+  expect(ready('mimo', view)).toBe(true);
+});
+
+const accept = '(Tab to accept)';
+const grey = (text: string) => ink(colours.grey, text);
+
+it.each([
+  { caret: 4, gap: grey('  ') },
+  { caret: 5, gap: '  ' },
+])('recognises the grey MiMo follow-up with the caret at column $caret', async ({ caret, gap }) => {
+  const body = grey(line) + gap + grey(accept);
+  const view = await capture('mimo', { body, x: caret });
+  expect(nudgeVerdict(mimo, view)).toEqual({ ready: true });
+  expect(ready('mimo', { ...view, cursor: { ...view.cursor, x: 6 } })).toBe(false);
+  expect(ready('mimo', { ...view, cursorHidden: true })).toBe(false);
+  const expectedDraft = line + '  ' + accept;
+  expect(ready('mimo', { ...view, expectedDraft, cursor: { ...view.cursor, x: 5 + expectedDraft.length } })).toBe(false);
+  for (const typed of [expectedDraft, 'R' + grey(expectedDraft.slice(1)),
+    grey(line) + '  ' + ink(colours.typed, accept), line + '  ' + grey(accept)]) {
+    expect(ready('mimo', await capture('mimo', { body: typed, x: caret }))).toBe(false);
+  }
+  const busy = await capture('mimo', { body, x: caret, busy: true });
+  expect(nudgeVerdict(mimo, { ...busy, whenBusy: 'queue' }).ready).toBe(false);
+});
+
+it('finds the MiMo welcome editor by column with moving cells to its left', async () => {
+  const options = { cols: 180, indent: 52, end: 127, prior: [], x: 55,
+    margin: ['  ✦', '    界 ✧', '✶', '   ✦', '         ✧'],
+    body: 'Type your message... (type / for commands)', bodyInk: colours.grey };
+  const view = await capture('mimo', options);
+  expect(mimo.nudge!.inputProof!(view).span?.marker).toEqual({ row: 1, column: 55 });
+  expect(mimo.input!.composerVisible!(view)).toBe(true);
+  expect(nudgeVerdict(mimo, view)).toEqual({ ready: true });
+  expect(ready('mimo', { ...view, cursor: { x: 54, y: 1 } })).toBe(false);
+  expect(opencode.input!.composerVisible!(view)).toBe(false);
+  for (const moved of [0, 1, 2, 3, 4]) {
+    const rows = view.rows.map((row, i) => i === moved ? ' ' + row : row);
+    expect(mimo.input!.composerVisible!({ rows, cursor: view.cursor })).toBe(false);
+  }
+});
+
+it('keeps the MiMo welcome editor quiet when a distant star appears beside the top row', async () => {
+  const options = { cols: 180, indent: 52, end: 127, prior: [] };
+  const clear = await capture('mimo', options);
+  const stars = await capture('mimo', { ...options, starColumns: [options.end + 9] });
+  expect(ready('mimo', stars)).toBe(true);
+  expect(mimo.nudge!.idlePane!(stars)).toBe(mimo.nudge!.idlePane!(clear));
+});
+
+it('ignores a star past the last input cell only on the MiMo welcome screen', async () => {
+  const end = 127;
+  const options = { cols: 180, indent: 52, end, prior: [], starColumns: [end + 9, end] };
+  const inside = await capture('mimo', { ...options, starColumns: [end + 9, end - 1] });
+  expect(nudgeVerdict(mimo, inside)).toEqual({ ready: false, reason: 'draft' });
+  expect(ready('mimo', await capture('mimo', { ...options, indent: 2 }))).toBe(false);
+  expect(ready('opencode', await capture('opencode', options))).toBe(false);
+  const outside = await capture('mimo', options);
+  expect(nudgeVerdict(mimo, outside)).toEqual({ ready: true });
+  expect(mimo.nudge!.idlePane!(inside)).not.toBe(mimo.nudge!.idlePane!(outside));
+});
+
+it.each(['opencode', 'mimo'] as const)('%s requires the complete visible editor line inside a proved pane', async agent => {
+  expect(ready(agent, { ...await capture(agent, { body: line }), expectedDraft: line,
+    requireDraftEnd: true })).toBe(true);
+  const suffix = line.padEnd(105) + 'keep for later';
+  const partial = await capture(agent, { body: suffix, end: 102, x: 5 + line.length });
+  expect(ready(agent, { ...partial, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+  expect(readBarInput(partial).span).toBeUndefined();
+  const foot = partial.rows.findIndex(row => row.startsWith('  ╹▀'));
+  const wrapped = partial.styled.map((row, index) => ({ ...row,
+    wrapped: [foot - 4, foot - 2, foot - 1, foot, foot + 1].includes(index),
+    wrapPadding: [foot, foot + 1].includes(index) ? 53 : 0 }));
+  expect(ready(agent, { ...partial, styled: wrapped, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+});
+
+it.each(['opencode', 'mimo'] as const)('%s holds an ambiguous trailing typed space', async agent => {
+  const view = await capture(agent, { body: line + '   ', x: 5 + line.length });
+  expect(ready(agent, { ...view, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+});
+
+it.each(['opencode', 'mimo'] as const)('%s does not treat a grey suggestion as a pasted echo', async agent => {
+  const view = await capture(agent, { body: line, bodyInk: colours.grey, x: 5 + line.length });
+  expect(ready(agent, { ...view, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+});
+
+it.each(['opencode', 'mimo'] as const)('%s rejects an old editor after a later completed reply', async agent => {
+  const view = await capture(agent, { body: line,
+    prior: ['  ┃  Prior request', '     Earlier answer.', completed(agent), ''],
+    after: ['', '     Notes updated.', completed(agent)] });
+  expect(ready(agent, { ...view, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+  const result = latestResult(view.styled, signatureFor(agent)!);
+  expect(result.found && result.answer.join('\n').includes('Notes updated.')).toBe(true);
+});
+
+it('judges the latest MiMo build regardless of its model label', async () => {
+  const current = await capture('mimo', { prior: ['     ▣  Build · Local', ''], mode: 'Build · Local', busy: true });
+  expect(mimo.nudge!.readiness({ ...current, whenBusy: 'skip' })).toBe('busy');
+  const historical = await capture('mimo', { prior: ['     ▣  Build · MiMo-Local', '',
+    '  ┃  The next request', '     Done.', completed('mimo'), ''] });
+  expect(mimo.nudge!.readiness({ ...historical, whenBusy: 'skip' })).toBe('ready');
+});
+
+it('requires the whole MiMo queue control within the editor pane', async () => {
+  const prior = ['     ▣  Build · MiMo-Local', ''];
+  const entirelyOutside = '   ·'.padEnd(98) + ink(colours.typed, 'esc') + ' ' +
+    ink(colours.grey, 'interrupt') + '  tab switch mode  ctrl+p settings';
+  const split = '   ·  ' + ink(colours.typed, 'esc') + ' ' + ink(colours.grey, 'interrupt') +
+    ' '.repeat(79) + 'tab switch mode  ctrl+p settings';
+  const pane = (footer: string) => capture('mimo', { cols: 170, end: 94, prior, footer });
+  expect(mimo.nudge!.readiness({ ...await pane(entirelyOutside), whenBusy: 'queue' })).toBe('ready');
+  expect(mimo.nudge!.readiness({ ...await pane(split), whenBusy: 'queue' })).toBe('busy');
+});
+
+it.each(['opencode', 'mimo'] as const)('%s keeps a fitting question below a punctuated notice', agent => {
+  for (const notice of ['Workspace saved.', '     Workspace saved.']) {
+    expect(detectPrompt([...question, notice].join('\n'), agent)?.options).toEqual([
+      'Small', 'Large', 'Type your own answer']);
+  }
+});
+
+it.each(['opencode', 'mimo'] as const)('%s uses a configured replacement composer despite old bar history', async agent => {
+  const old = await capture(agent, { end: 47, after: ['Note for tomorrow',
+    'Write a note'.padEnd(53) + 'Enter to send'] });
+  const signature = compileSignatures([{ name: agent,
+    composer: { text: '^Write a note +Enter to send$' }, answer: { start: { text: '^Note ' } } }]).signatures[0]!;
+  const replacement = old.styled.findIndex(row => row.text === 'Note for tomorrow');
+  expect(replacement).toBeGreaterThan(0);
+  expect(latestResult(old.styled.slice(replacement, replacement + 2), signature)).toMatchObject({ found: true });
+  expect(latestResult(old.styled, signature)).toMatchObject({ found: true, answer: ['Note for tomorrow'] });
+});
+
+it.each(['opencode', 'mimo'] as const)('%s keeps the full answer under a configured short composer', async agent => {
+  const answer = 'Note ' + 'a'.repeat(42) + '     final words';
+  const view = await capture(agent, { end: 47, after: [answer, 'Write a note'] });
+  const signature = compileSignatures([{ name: agent,
+    composer: { text: '^Write a note$' }, answer: { start: { text: '^Note ' } } }]).signatures[0]!;
+  expect(latestResult(view.styled, signature)).toMatchObject({ found: true, answer: [answer] });
+});

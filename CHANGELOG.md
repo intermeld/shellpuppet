@@ -17,6 +17,9 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- OpenCode and MiMo Code receive mail and scheduled prompts when shortcuts or status lines change. Enter waits for the whole message and the cursor at its end.
+- OpenCode and MiMo Code questions stay visible through status updates. Answers leave out sidebar and tool text.
+- MiMo Code accepts input while stars move on the welcome screen, over a grey suggestion and after an interrupted turn.
 - Hermes receives idle mail when the cursor rests on the status bar below a titled input box. Hiding reasoning keeps the box and status visible, even with a clipped clock or compression count. (Fixes #548)
 - Hermes recognises new suggestions and activity labels, accepts input after a failed request and keeps replies from earlier sessions out of a fresh result.
 - Hiding reasoning and reading results work when Grok fills every row to the edge of the window. Before, neither took effect on such a screen.

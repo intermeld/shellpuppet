@@ -237,7 +237,7 @@ describe('Other footer readers', () => {
     });
 
     // Issue #545: a new status row cannot make a framed question historical.
-    it.fails(`reports a ${agent} question with an extra status row`, () => {
+    it(`reports a ${agent} question with an extra status row`, () => {
       expect(detectPrompt([...question, '  1 monitor'].join('\n'), agent)?.options).toEqual([
         'North', 'South', 'Type your own answer']);
     });

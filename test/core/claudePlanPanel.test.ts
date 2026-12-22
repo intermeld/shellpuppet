@@ -47,6 +47,21 @@ describe('Claude Code 2.1.353 panel geometry', () => {
 });
 
 describe('synthetic Claude Code plan panel', () => {
+  it('keeps the file panel out of the answer and prompt with an extra answer colour', () => {
+    const reading = structuredClone(claude.reading);
+    reading.answer.start.lead!.fg!.push('#ccd3db');
+    const configured = compileSignatures([reading]).signatures[0]!;
+    const { styled } = claudePanel(120, 'file');
+    styled[1]!.spans[0]!.fg = '#ccd3db';
+    expect(latestResult(styled, configured, 24)).toMatchObject({
+      found: true, prompt: '❯ make a plan', answer: ['● The answer is ready.', '  Answer continues.'],
+      trailer: ['✻ Worked for 2s'],
+    });
+    expect(hideReasoning(styled, configured)?.lines.slice(0, 4)).toEqual([
+      '❯ make a plan', '● The answer is ready.', '  Answer continues.', '✻ Worked for 2s',
+    ]);
+  });
+
   it('keeps one approval episode signature when the panel changes width', () => {
     const signatures = ([120, 220, 90] as const).map(cols =>
       detectPrompt(claudePanel(cols).screen, 'claude')?.signature);
