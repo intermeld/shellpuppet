@@ -25,7 +25,8 @@ function fixture() {
     const label = 'name-' + id;
     const s = { id, label, cwd: home, agent: 'generic', parent, parentRevision: 1,
       pendingSchedule: () => undefined, collectMailIds() {}, deliverMailNudge: () => Promise.resolve(block === 'input-box-not-found' ?
-        { outcome: 'unknown' } : { outcome: 'wait', reason: block }) };
+        { outcome: 'unknown' } : block === 'input-box-cursor-outside' ?
+          { outcome: 'unknown', reason: block } : { outcome: 'wait', reason: block }) };
     daemon['manager']['sessions'].set(id, s as unknown as Session);
     box.register({ kind: 'session', id, name: label });
     return id;
@@ -343,6 +344,16 @@ it('prefers a live outside parent and keeps unpainted and missing input boxes di
   expect(f.notices(parent)[0]!.text).toContain('input box could not be found');
   expect(f.decisions(child)).toHaveLength(2);
   expect(f.notices(sender)).toEqual([]);
+});
+
+it('names a cursor outside the Hermes input in a held-mail notice', async () => {
+  const f = fixture(), parent = f.session('s1'), child = f.session('s2', parent), sender = f.session('s3');
+  f.send(sender, child);
+  await f.scan(child, 0, 'input-box-cursor-outside');
+  await f.scan(child, fiveMinutes, 'input-box-cursor-outside');
+  expect(f.notices(parent)).toHaveLength(1);
+  expect(f.notices(parent)[0]!.text).toContain('cursor is outside the input box and its idle status row');
+  expect(f.decisions(child)).toHaveLength(1);
 });
 
 it.each(['expired-line', 'expired-line-ownership-unproved', 'expired-line-clearing', 'expired-line-cleared',

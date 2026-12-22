@@ -4,78 +4,13 @@ import { stringWidth } from '../../core/stringWidth.js';
 export const GOLD = '#ffbf00';
 export const CREAM = '#fff8dc';
 const GREY = '#8b8682';
-const hints = new Set([
-  'Set a reminder or schedule a recurring task',
-  "Summarize what's in this folder",
-  'Draft a reply to the last email in my inbox',
-  'Plan a feature, then build it step by step',
-  'Explain this error and how to fix it',
-  'Ask anything, or type / for commands…',
-  'Find and fix a failing test',
-  'Research this topic and write me a brief',
-  'What changed in this repo recently?',
-  'Turn these notes into a to-do list',
-  'Type / to browse commands, or Ctrl+P for the palette',
-]);
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
-const legacyActivity = String.raw`(?:updated \d+ memor(?:y|ies)|ran \d+ commands?|called \d+ tools?|(?:edited|read) \d+ files?|searched \d+ paths?)`;
-
-function counted(noun: string): string {
-  const plural = noun === 'memory' ? 'memories' : noun + 's';
-  return String.raw`(?:1 ${noun}|(?:[2-9]|[1-9]\d+) ${plural})`;
-}
-
-// The collector prints each noun once, in first-seen order (at most three nouns).
-// A legacy singleton already has its own branch. Requiring its comma here keeps
-// repeated groups unambiguous and preserves the counts accepted on older screens.
-function nounList(nouns: readonly string[], legacySingleton?: string): string {
-  const choices = nouns.map(noun => {
-    const rest = nouns.filter(other => other !== noun);
-    if (!rest.length) return counted(noun);
-    const next = ', ' + nounList(rest);
-    return counted(noun) + (noun === legacySingleton ? next : `(?:${next})?`);
-  });
-  return '(?:' + choices.join('|') + ')';
-}
-
-const activity = '(?:' + [
-  legacyActivity,
-  String.raw`edited ${counted('file')} (?:\+0 -[1-9]\d*|\+[1-9]\d* -(?:0|[1-9]\d*))`,
-  'read ' + nounList(['file', 'page', 'skill'], 'file'),
-  'ran ' + nounList(['command', 'script'], 'command'),
-  'updated ' + nounList(['memory', 'task list', 'skill'], 'memory'),
-  '(?:searched the web|searched sessions|listed skills) ' + counted('time'),
-  'browsed ' + counted('page'),
-  'delegated ' + counted('task'),
-].join('|') + ')';
-export const summary = new RegExp(String.raw`^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:${activity} · )*(?:\+\d+ more · )?\d{1,2}:\d{2} [AP]M$`, 'u');
+export const summary = /^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:.+ · )?\d{1,2}:\d{2} [AP]M$/u;
 const plainRule = /^─{4,}$/u;
-const reviewPrefix = '  💾 Self-improvement review: ';
-const skillChange = String.raw`Skill '[\w.-]+' (?:created|patched|written)(?: \([\w./-]+\))?`;
-const skillReview = new RegExp('^' + reviewPrefix + skillChange + '(?: · ' + skillChange + ')*$', 'u');
 const labelledRule = /^(─{4,} )(\S.*?) (─)$/u;
 const spinner = /^── [⠀-⣿] .+ ─{3,}/u;
-const gauge = /(?<= · )\[[█░]{10}\]/u;
-const duration = String.raw`(?:\d+h(?: \d+m)?|\d+m(?: \d+s)?|\d+(?:\.\d+)?s)`;
-const compactDuration = String.raw`(?:${duration}|\d+\.\dd)`;
-const frozenDuration = String.raw`(?:${duration}|\d+d \d+h \d+m|\d+h \d+m \d+s)`;
-const initialFooter = new RegExp(String.raw`^ ☤ \S+ · ctx -- · \[░{10}\] -- · (?:○ cold · )?${duration} · ⏲ ${duration} · .+ {2}/ commands · @ files · ! shell$`, 'u');
-const usage = /^ ☤ \S+ · ~?\d+(?:\.\d+)?[KM]?\/\d+(?:\.\d+)?[KM]? pinned · \[[░█]{10}\] ~?\d+% · (?<detail>◎ \d+(?:\.\d+)?% · (?<cold>○ cold · )?)?◷ \d+(?:\.\d+)?s · ↑ \d+ t\/s · /u;
-const idleTime = new RegExp(`^ · ⏲ ${frozenDuration} · ✓ ${compactDuration}(?= · |$)`, 'u');
-// Clipping can stop inside the duration or after its following separator.
-const secondsPrefix = String.raw`[0-5]?\ds?`;
-const clippedClock = [
-  String.raw`\d+(?:s|\.\d*|\.\d+s)?`,
-  String.raw`\d+m(?: ${secondsPrefix})?`,
-  String.raw`\d+h(?: \d+(?:m(?: ${secondsPrefix})?)?)?`,
-  String.raw`\d+d(?: \d+(?:h(?: \d+m?)?)?)?`,
-  `${frozenDuration} (?:·.*)?`,
-].join('|');
-const clippedIdleTime = new RegExp(String.raw`^ · ⏲(?: (?:${clippedClock}))?\.\.\.$`, 'u');
-const busyClock = '^' + duration + ' · ⏱ ' + duration;
-const busyTime = new RegExp(busyClock + '(?: +enter interrupt · tab queue · ctrl\\+c stop)?$', 'u');
-const compactBusyTime = new RegExp(busyClock + '(?: · …[^\\s·]+)?$', 'u');
-const idleGaugeColours = new Set(['#8fbc8f', '#ffd700', '#ff8c00', '#ff6b6b']);
+const running = /⏱|enter interrupt/u;
+const welcome = 'Welcome to Hermes Agent! Type your message or /help for commands.';
 
 /** Every character in the slice must have a measured style. */
 export function ink(line: StyledLine, from: number, to: number, match: (style: CellStyle) => boolean): boolean {
@@ -97,69 +32,47 @@ export function transcriptRule(line: StyledLine | undefined): boolean {
   return !!line && line.text === '─'.repeat(40) && colour(line, GOLD);
 }
 
+function boundary(line: StyledLine): boolean {
+  return transcriptRule(line) || spinning(line) || /^(?:[?⚠☤] ❯|◆ | {2}Choice \[|❯ )/u.test(line.text) ||
+    /(?:\(y\/n\)|\[y\/n\])\s*:?\s*$/iu.test(line.text);
+}
+
 export function completed(line: StyledLine | undefined): boolean {
-  return !!line && summary.test(line.text) && ink(line, 0, line.text.length, s => s.dim && s.fg === null);
+  return !!line && !line.wrapped && summary.test(line.text) && ink(line, 0, line.text.length, s => s.dim && s.fg === null);
 }
 
-function isSummary(row: StyledLine | string | undefined): boolean {
-  return typeof row === 'string' ? summary.test(row) : completed(row);
-}
-
-/** A completed summary may be followed by one soft-wrapped skill review. */
-export function summaryBefore(lines: readonly (StyledLine | string)[], top: number, cols = 0): number {
-  if (isSummary(lines[top - 1])) return top - 1;
-  const parts: string[] = [];
-  for (let i = top - 1; i > 0; i--) {
+function turnBefore(lines: readonly StyledLine[], top: number, footer: StyledLine) {
+  // The painted greeting, tip and blank row start a new session even when
+  // the previous terminal contents are still visible above them.
+  const greeting = lines[top - 3];
+  if (greeting?.text === welcome && !greeting.wrapped && colour(greeting, CREAM) &&
+      lines[top - 1]?.text === '') return { welcome: top - 3 };
+  // A compact startup can omit the greeting. Both usage values are still
+  // unset, so a shell prompt in the preceding output belongs to the launcher.
+  if (/-- · \[░+\] --/u.test(footer.text)) return {};
+  for (let i = top - 1; i >= 0; i--) {
     const row = lines[i]!;
-    const text = typeof row === 'string' ? row : row.text;
-    if (typeof row !== 'string' && !colour(row, null)) break;
-    // Text-only snapshots lack wrap flags. A continued skill record fills the
-    // preceding row, except for a single trimmed space between its fields.
-    const padding = !parts.length ? 0 : typeof row === 'string' ? cols - stringWidth(text) : row.wrapPadding ?? 0;
-    if (padding < 0 || padding > 1) break;
-    parts.push(text + ' '.repeat(padding));
-    if (typeof row === 'string' ? !text.startsWith(reviewPrefix) : row.wrapped) continue;
-    const previous = lines[i - 1]!;
-    if (typeof previous !== 'string' && previous.wrapped) break;
-    if (isSummary(previous) && skillReview.test(parts.reverse().join(''))) return i - 1;
-    break;
+    if (row.wrapped) continue;
+    if (row.spans[0]?.dim && plainRule.test(row.text)) return;
+    if (summary.test(row.text)) return completed(row) && !lines[i + 1]?.wrapped &&
+      !lines[i - 1]?.spans[0]?.dim && !lines[i + 1]?.spans[0]?.dim ? { summary: i } : undefined;
+    if (!boundary(row)) continue;
+    // A failed request leaves one plain line between the echoed turn and the input.
+    const error = lines[i + 1];
+    const user = lines[i - 1];
+    if (i === top - 2 && transcriptRule(row) && error?.text && !error.wrapped && colour(error, null) &&
+        user?.text.startsWith('❯ ') && ink(user, 0, 1, s => s.fg === GOLD && s.bold) &&
+        transcriptRule(lines[i - 2])) return {};
+    return;
   }
-  return -1;
+  return {};
 }
 
-function footerKind(text: string): 'initial' | 'idle' | 'busy' | 'clipped' | undefined {
-  if (initialFooter.test(text)) return 'initial';
-  // Hermes paints the gauge before its frozen clock. The fields between them
-  // vary, and the width-limited footer can cut off the clock or idle marker.
-  const bar = gauge.exec(text);
-  if (text.startsWith(' ☤ ') && bar) {
-    const clock = text.indexOf(' · ⏲', bar.index + bar[0].length);
-    if (clock >= 0) {
-      const tail = text.slice(clock);
-      if (text.endsWith('...') ? clippedIdleTime.test(tail) : idleTime.test(tail)) return 'idle';
-    } else if (text.endsWith('...') && !/[⏲⏱✓]/u.test(text.slice(bar.index + bar[0].length))) {
-      // At narrower widths even the clock's glyph may be clipped away.
-      return 'clipped';
-    }
-  }
-  const prefix = usage.exec(text);
-  if (prefix) {
-    const time = text.slice(prefix[0].length);
-    if (!prefix.groups?.detail) return compactBusyTime.test(time) ? 'busy' : undefined;
-    if (!prefix.groups.cold && busyTime.test(time)) return 'busy';
-  }
-  if (/^ ☤ \S+ · ctx -- · \[░{10}\] -- · \d+[smh] · ⏱ \d+s +enter interrupt · tab queue · ctrl\+c stop$/u.test(text)) return 'busy';
-}
-
-/** Text-only callers can recognise the recorded phrases within the full idle frame. */
 export function readyScreen(screen: string): boolean {
-  const rows = screen.trimEnd().split('\n').map(row => row.trimEnd());
-  const [top, input, bottom, footer] = rows.slice(-4);
-  if (!top || !(plainRule.test(top) || labelledRule.test(top)) || !input ||
-      !(input.startsWith('❯ ') && hints.has(input.slice(2))) ||
-      !bottom || !plainRule.test(bottom) || bottom.length !== top.length || !footer) return false;
-  const kind = footerKind(footer);
-  return kind === 'initial' || (kind === 'idle' && summaryBefore(rows, rows.length - 4, bottom.length + 1) >= 0);
+  const [top, input, bottom, footer] = screen.trimEnd().split('\n').slice(-4).map(row => row.trimEnd());
+  return !!top && (plainRule.test(top) || labelledRule.test(top)) && !!input?.startsWith('❯ ') &&
+    !!bottom && plainRule.test(bottom) && stringWidth(top) === bottom.length &&
+    !!footer?.startsWith(' ☤ ') && !running.test(footer);
 }
 
 function upperRule(line: StyledLine): boolean {
@@ -177,7 +90,14 @@ export function spinning(line: StyledLine | undefined): boolean {
     ink(line, 3, 4, s => s.fg === GOLD && s.bold);
 }
 
-export interface Composer { top: number; first: number; bottom: number; busy: boolean; idle: boolean; initial: boolean }
+export interface Composer {
+  top: number;
+  first: number;
+  bottom: number;
+  busy: boolean;
+  summary?: number;
+  welcome?: number;
+}
 
 export function draftInk(s: CellStyle, busy: boolean): boolean {
   return (s.fg === null || (!busy && s.fg === CREAM)) && !s.bold && !s.dim && !s.italic && !s.inverse;
@@ -188,36 +108,31 @@ export function idleHint(line: StyledLine): boolean {
     s => s.fg === fg && s.italic && !s.bold && !s.dim && !s.inverse));
 }
 
-export function paintedFooter(footer: StyledLine, edge: StyledLine): ReturnType<typeof footerKind> {
+function paintedFooter(footer: StyledLine, edge: StyledLine) {
   if (!plainRule.test(edge.text) || !colour(edge, GREY)) return;
   const { text } = footer;
-  const kind = footerKind(text);
-  const bar = gauge.exec(text);
-  if (!kind || !bar) return;
-  if ((kind === 'idle' || kind === 'clipped') && footer.wrapped) return;
-  if (text.endsWith('...')) {
-    // The clipped footer can use one terminal cell fewer than the rules.
-    const width = stringWidth(text);
-    if ((kind === 'idle' || kind === 'clipped') && (width === edge.text.length || width === edge.text.length - 1) &&
-        colour(footer, GREY)) return kind;
-    return;
-  }
-  const modelEnd = kind === 'idle' ? 4 : text.indexOf(' · ');
-  if (!ink(footer, 1, 2, s => s.fg === '#c0c0c0') ||
-      !ink(footer, 3, modelEnd, s => s.fg === '#ffd700' && s.bold) ||
-      !ink(footer, bar.index, bar.index + bar[0].length, s => s.fg === '#8a7a4a' ||
-        (s.bold && (kind === 'idle' ? idleGaugeColours.has(s.fg ?? '') : s.fg === '#8fbc8f')))) return;
-  return kind;
+  if (!text.startsWith(' ☤ ') || footer.wrapped) return;
+  const grey = ink(footer, 0, text.length, s => !s.dim && !s.italic && !s.inverse &&
+    (s.fg === GREY && !s.bold || s.fg === '#ffd700' && s.bold));
+  if (!grey && !(ink(footer, 1, 2, s => s.fg === '#c0c0c0') &&
+      ink(footer, 3, 4, s => s.fg === '#ffd700' && s.bold))) return;
+  return running.test(text) ? 'busy' : 'idle';
 }
 
-export function composer(lines: readonly StyledLine[], allowClippedBeforeClock = false): Composer | undefined {
+export function composer(lines: readonly StyledLine[]): Composer | undefined {
   let foot = lines.length - 1;
-  while (foot >= 0 && lines[foot]!.text.trim() === '') foot--;
-  const edge = lines[foot - 1];
+  while (foot > 1 && !lines[foot]!.text.startsWith(' ☤ ')) {
+    const line = lines[foot]!;
+    if (!line.wrapped && (boundary(line) || completed(line) || /^\s*[╭┌][─━═]/u.test(line.text))) return;
+    foot--;
+  }
+  // The usage row fixes the lower edge. A divider pasted into a draft is text.
+  const bottom = foot - 1;
+  const edge = lines[bottom];
   if (!edge) return;
   const kind = paintedFooter(lines[foot]!, edge);
-  if (!kind || (kind === 'clipped' && !allowClippedBeforeClock) || (foot !== lines.length - 1 && kind !== 'initial')) return;
-  let first = foot - 2;
+  if (!kind || lines[foot + 1]?.wrapped) return;
+  let first = bottom - 1;
   // Locate the styled upper edge first. Neither a trimmed space nor a
   // double-width glyph changes which rows the two painted rules enclose.
   while (first > 0 && !(kind === 'busy' ? spinning(lines[first - 1]) : upperRule(lines[first - 1]!))) {
@@ -230,11 +145,11 @@ export function composer(lines: readonly StyledLine[], allowClippedBeforeClock =
   const head = lines[first];
   if (!rule || !head) return;
   if (kind === 'busy' && spinning(rule) && /^☤ ❯(?: |$)/u.test(head.text) && ink(head, 0, 3, s => s.fg === '#b8860b' && s.italic)) {
-    return { top, first, bottom: foot - 1, busy: true, idle: false, initial: false };
+    return { top, first, bottom, busy: true };
   }
-  if (kind === 'busy' || !upperRule(rule) || rule.text.length !== edge.text.length ||
+  if (kind === 'busy' || !upperRule(rule) || stringWidth(rule.text) !== edge.text.length ||
       !/^❯(?: |$)/u.test(head.text) || !ink(head, 0, 1, s => s.fg === CREAM && !s.bold && !s.italic)) return;
-  if (kind !== 'initial' && (summaryBefore(lines, top) < 0 || (head.text.length > 2 &&
-      !idleHint(head) && !ink(head, 2, head.text.length, s => draftInk(s, false))))) return;
-  return { top, first, bottom: foot - 1, busy: false, idle: true, initial: kind === 'initial' };
+  if (head.text.length > 2 && !idleHint(head) && !ink(head, 2, head.text.length, s => draftInk(s, false))) return;
+  const turn = turnBefore(lines, top, lines[foot]!);
+  if (turn) return { top, first, bottom, busy: false, ...turn };
 }

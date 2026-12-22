@@ -1,6 +1,6 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 import type { StyledLine } from '../../core/renderer.js';
-import { colour, completed, composer, CREAM, GOLD, ink, summary, summaryBefore, transcriptRule } from './frame.js';
+import { colour, completed, composer, CREAM, GOLD, ink, summary, transcriptRule } from './frame.js';
 import { activePrompt } from './prompts.js';
 
 const body = { text: '\\S', lead: { fg: [CREAM], bold: false } };
@@ -31,8 +31,7 @@ function toolRow(line: StyledLine): boolean {
 
 /** A previous reply can remain above tool output from the same turn. */
 export function answerFloor(lines: readonly StyledLine[], limit: number): number {
-  let i = summaryBefore(lines, limit);
-  if (i < 0) return limit;
+  let i = limit;
   while (i > 0 && lines[i - 1]!.text === '') i--;
   if (!transcriptRule(lines[--i])) return limit;
   while (i > 0 && !transcriptRule(lines[i - 1])) i--;
@@ -42,24 +41,17 @@ export function answerFloor(lines: readonly StyledLine[], limit: number): number
 /** Only restore content whose enclosing frame identifies its speaker or tool. */
 export function hiddenRanges(lines: readonly StyledLine[], limit: number): [number, number][] {
   const kept = new Set<number>();
-  // A clipped clock can prevent input readiness from being established, but
-  // the completed summary and painted editor still identify the input rows.
-  const frame = composer(lines, true);
+  const frame = limit === lines.length ? composer(lines) : undefined;
   const modal = activePrompt(lines.map(line => line.text), lines);
-  // Keep only the exact welcome line. Hermes has hundreds of translated tips,
-  // so their shared prefix and ink cannot identify safe text.
-  if (frame?.initial && lines[frame.top - 3]?.text ===
-      'Welcome to Hermes Agent! Type your message or /help for commands.' &&
-      colour(lines[frame.top - 3]!, CREAM) &&
-      lines[frame.top - 1]?.text === '') {
-    kept.add(frame.top - 3);
-  }
+  // The tip below the greeting can contain arbitrary text.
+  if (frame?.welcome !== undefined) kept.add(frame.welcome);
   for (let i = 0; i < limit; i++) {
     const line = lines[i]!;
-    if ((frame && i >= frame.top + (frame.busy ? 1 : 0)) ||
+    const preceding = lines[i - 1]?.text === '' ? i - 2 : i - 1;
+    if ((frame && i >= frame.top + (frame.busy ? 1 : 0) && i <= frame.bottom + 1) ||
         (modal && ((i >= modal.rows[0] && i <= modal.rows[1]) || i > modal.rows[1] + 1)) ||
         line.text === '' || transcriptRule(line) ||
-        completed(line)) {
+        i === frame?.summary || (completed(line) && transcriptRule(lines[preceding]))) {
       kept.add(i);
       continue;
     }

@@ -102,13 +102,13 @@ it('does not treat a cold busy clock as an idle composer', async () => {
   expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }).ready).toBe(false);
 });
 
-it('keeps unrecognised footer content hidden', async () => {
+it('keeps the cold input visible through an unrecognised footer item', async () => {
   const view = await paint('cold-welcome');
   const styled = view.styled.map((line, index) => index === 24 ? { ...line,
     text: line.text.replace('○ cold', '○ unknown') } : line);
   const filtered = hideReasoning(styled, signature)!;
-  expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }).ready).toBe(false);
-  expect(filtered.lines).not.toContain(view.rows[18]);
+  expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }).ready).toBe(true);
+  expect(filtered.lines).toContain(view.rows[18]);
   expect(filtered.lines).not.toContain(view.rows[19]);
 });
 

@@ -28,7 +28,7 @@
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE } from './nudge.js';
+import { NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE, unreadableInput } from './nudge.js';
 
 /** A participant name: 1 to 40 letters, digits, dots, underscores or hyphens. */
 export const NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
@@ -85,9 +85,9 @@ export type PauseKind = 'permission' | 'prompt' | 'stalled';
 
 // An input condition or an expired submission can warrant a manual check.
 function inputHold(reason: string) {
+  if (unreadableInput(reason)) return reason;
   switch (reason) {
     case 'unpainted': case 'not-painted': return 'not-painted';
-    case 'no-reader': case 'no-viewport': case 'input-box-not-found': return reason;
     case 'unknown-composer': return 'input-box-not-found';
     case OCCUPIED_OWN_LINE: case UNCONFIRMED_OWN_LINE: return reason;
     case 'busy': case 'draft': case 'prompt': case 'stalled': case 'quiet': case 'recent-input':
@@ -981,7 +981,7 @@ export class Mailbox extends EventEmitter {
     if (recipient.kind === 'session' && this.deps.onHeldMail) {
       this.observeInputHold(recipient, ownHold?.reason ?? reason, waiting, route, now, ownHold?.ageMs);
     }
-    if (reason === 'input-box-not-found' || reason === 'no-reader' || reason === 'no-viewport') {
+    if (unreadableInput(reason)) {
       recipient.unknownComposerSince ??= now;
       if (now - recipient.unknownComposerSince < NUDGE_QUIET_MS) return [];
     } else delete recipient.unknownComposerSince;

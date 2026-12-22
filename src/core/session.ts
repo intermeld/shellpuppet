@@ -23,7 +23,7 @@ import { reportingChunks } from './terminalReports.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { powerShellInputOwner } from './powerShellInputOwner.js';
 import { acquireProcessNameReader } from './windowsProcessName.js';
-import { INPUT_OCCUPIED, nudgeVerdict, NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE } from './nudge.js';
+import { INPUT_OCCUPIED, nudgeVerdict, NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE, unreadableInput } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
 import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
@@ -178,6 +178,11 @@ function mailReceiptDeadline(attempt: MailAttempt): number {
 type MailNudgeResult = { outcome: 'wait' | 'unknown'; reason?: string; acceptedChars?: number } | { outcome: 'done' } |
   { outcome: 'sent'; ids: string[]; queued: boolean; readDuringPaste?: ReadonlySet<string> } |
   { outcome: 'unconfirmed'; ids: string[]; queued: boolean };
+
+function blockedMail(reason: NudgeBlock | undefined): MailNudgeResult {
+  const unknown = reason === 'input-box-not-found' || reason === 'input-box-cursor-outside';
+  return { outcome: unknown ? 'unknown' : 'wait', reason };
+}
 
 export class MailNudgeWriteError extends Error {
   constructor(readonly typedChars: number, cause: unknown) {
@@ -2164,7 +2169,7 @@ export class Session implements WaitTarget {
     }
     if (batch && !this.hasUnconfirmedMail && !this.hasStaleMail && !this.expiredMail && !this.busyMailHold) {
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return Promise.resolve({ outcome: state.reason === 'input-box-not-found' ? 'unknown' : 'wait', reason: state.reason });
+      if (!state.ready) return Promise.resolve(blockedMail(state.reason));
     }
     if (this.mailSlotTimedOut) return Promise.resolve({ outcome: 'wait', reason: 'input-queue' });
     // The input queue and a resumed attempt can outlive the inbox entries.
@@ -2509,7 +2514,7 @@ export class Session implements WaitTarget {
       if (batch.current?.() === false) return { outcome: 'wait', reason: 'notice-changed' };
       // An available empty composer can receive waiting mail again after a submit without a signal.
       const state = this.nudgeState(now(), mayQueue() ? undefined : 'skip', true);
-      if (!state.ready) return { outcome: state.reason === 'input-box-not-found' ? 'unknown' : 'wait', reason: state.reason };
+      if (!state.ready) return blockedMail(state.reason);
       this.expireMail('empty-composer');
       if (batch.ids.length === 0) return { outcome: 'done' };
       const { screen, lines, promptRows } = this.renderer.snapshot();
@@ -2909,7 +2914,8 @@ export class Session implements WaitTarget {
     const needsQueue = reading === 'busy' || reading === 'queue' || (reading === 'draft' && stagedDraft === 'queue');
     // After the key, only the exact draft and caret matter for cleanup.
     const staged = module.stagedDraft && (attempt.startedQueued || lastKey);
-    const queued = staged ? (lastKey ? attempt.queued : stagedDraft !== 'idle') : reading === 'unknown' ? attempt.queued : needsQueue;
+    const queued = staged ? (lastKey ? attempt.queued : stagedDraft !== 'idle') :
+      reading === 'unknown' || reading === 'input-box-cursor-outside' ? attempt.queued : needsQueue;
     const prior = lastKey?.busyEnter;
     const idleEditor = !queued || lastKey?.idleTurn ? module.idleMailEditor?.(view) : undefined;
     const prompt = idleEditor?.prompt;
@@ -3171,7 +3177,7 @@ export class Session implements WaitTarget {
    */
   shellPromptBeforeAgent(): boolean {
     const verdict = this.pendingComposerVerdict();
-    if (verdict.ready || !['no-reader', 'no-viewport', 'input-box-not-found'].includes(verdict.reason)) return false;
+    if (verdict.ready || !unreadableInput(verdict.reason)) return false;
     const view = this.nudgeView();
     // A wrapped continuation belongs to whatever row above it began, such as an agent draft.
     if (view.styled[view.cursor.y]?.wrapped === true) return false;

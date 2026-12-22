@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { hermes } from '../../src/agents/hermes/index.js';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { nudgeVerdict } from '../../src/core/nudge.js';
-import { hideReasoning, signatureFor } from '../../src/core/reasoning.js';
+import { hideReasoning, latestResult, signatureFor } from '../../src/core/reasoning.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 
 const reset = '\x1b[0m';
@@ -34,7 +34,7 @@ async function paint(rows: string[], cols: number, height: number, cursorX: numb
       viewportCols: cols, unchangedMs: 2000, composerUnchangedMs: 2000, expectedDraft,
       untrimmedRow: (y: number) => renderer.untrimmedRow(y) };
     const filtered = hideReasoning(styled, signatureFor('hermes')!)!;
-    return { verdict: nudgeVerdict(hermes, view), visible: filtered.lines,
+    return { verdict: nudgeVerdict(hermes, view), visible: filtered.lines, result: latestResult(styled, signatureFor('hermes')!),
       footer: view.rows.at(-1), rows: view.rows, filtered };
   } finally { await renderer.dispose(); }
 }
@@ -66,7 +66,7 @@ it.each([80, 112].flatMap(cols => [
   { cols, editor: 'typed', input: cream + '❯ ' + reset + 'Please check the result.' },
   { cols, editor: 'wrapped', input: cream + '❯ ' + reset + 'Review the example. '.repeat(10) },
   { cols, editor: 'wrapped at the rule', input: cream + '❯ ' + reset + 'x'.repeat(cols - 3) + '\r\nMore text' },
-]))('keeps the entire idle screen at $cols columns with $editor input and a clipped footer', async ({ cols, input }) => {
+]))('keeps the entire idle screen at $cols columns with $editor input and a clipped footer', async ({ cols, editor, input }) => {
   const fullFooter = ' ☤ Example alias · 26K/80K pinned · [███░░░░░░░] 31% · ◎ 42% · ○ cold · ' +
     '◷ 2.1s · ↑ 6 t/s · 2h 4m · ⏲ 2m 5s · ✓ 3s';
   // The clipped footer can occupy one cell fewer than the painted rules.
@@ -78,7 +78,8 @@ it.each([80, 112].flatMap(cols => [
   const frame = await paint(rows, cols, 26, 2);
   expect(frame.filtered).toMatchObject({ lines: frame.rows, rows: frame.rows.map((_, i) => i), hiddenLines: 0, hiddenBlocks: 0 });
   expect(frame.filtered.markers).not.toContain(true);
-  if (cols === 80) expect(frame.verdict).toEqual(unknown);
+  if (cols === 80) expect(frame.verdict).toEqual(editor === 'empty' ? ready :
+    editor === 'blank' ? unknown : { ready: false, reason: 'draft' });
   const thinking = await paint([dim + 'Synthetic reasoning', ...rows], cols, 26, 2);
   expect(thinking.filtered).toMatchObject({
     lines: ['[reasoning hidden: 1 line]', ...thinking.rows.slice(1)], hiddenLines: 1, hiddenBlocks: 1,
@@ -130,19 +131,19 @@ it.each([
 it.each([
   'ran 0 scripts', 'updated 1 skills', 'read 2 page', 'ran 2 commands, 1 pages', 'studied 1 file',
   'edited 0 files +1 -0', 'edited 1 files +1 -0', 'edited 1 file +0 -0', 'edited 1 file +2',
-])('refuses the unrecognised activity %s', async activity => {
+])('keeps the input through an unrecognised activity %s', async activity => {
   const summary = '─ 8.2s · ' + activity + ' · 09:10 AM';
   const frame = await idle({ summary });
-  expect(frame.verdict).toEqual(unknown);
-  expect(frame.visible).not.toContain(summary);
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(summary);
 });
 
 it.each([
   '2.0d · ⏲ 1.2d · ✓ 9s', '3h 5m · ⏲ 2m 7s · ✓ 1h 2m 3s', '3h 5m · ⏲ 2m 7s · ✓ 1d 2h 3m',
-])('refuses a clock format in the wrong field (%s)', async times => {
+])('keeps the input through an unfamiliar clock format (%s)', async times => {
   const frame = await idle({ times });
-  expect(frame.verdict).toEqual(unknown);
-  expect(frame.visible).not.toContain(frame.footer);
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
 });
 
 // The session age preceding the frozen prompt timer is opaque status text.
@@ -161,10 +162,10 @@ it('uses compact age and frozen prompt clocks on clipped idle footers too', asyn
   expect(frame.visible).toContain(frame.footer);
 });
 
-it('refuses a compact day duration in the clipped frozen prompt clock', async () => {
+it('keeps the input through a compact day duration in the clipped clock', async () => {
   const frame = await idle({ times: '1.1d · ⏲ 1.2d ·...', clipped: true });
-  expect(frame.verdict).toEqual(unknown);
-  expect(frame.visible).not.toContain(frame.footer);
+  expect(frame.verdict).toEqual(ready);
+  expect(frame.visible).toContain(frame.footer);
 });
 
 it.each([
@@ -187,7 +188,26 @@ it('recognises a clipped frozen timer after a live cache status', async () => {
   expect(frame.visible).not.toContain('Synthetic reasoning');
 });
 
-it('recognises a completed frame after an applied skill creation in a wrapped review', async () => {
+it.each(['written', 'synchronised'])('reads the same answer and input after a long wrapped notification (%s)', async verb => {
+  const update = Array.from({ length: 10 }, (_, i) =>
+    `Skill 'longer-sample-name-for-a-skill-edit-${i}' ${verb} (references/status-indicator-example.md)`).join(' · ');
+  const frame = await idle({ cols: 112, height: 26, review: '  💾 Self-improvement review: ' + update,
+    usageRow: grey + ' ☤ sample · ', times: '⏲ 2m' });
+  const count = frame.rows.length - frame.rows.indexOf(legacy) - 5;
+  expect(count).toBe(verb === 'written' ? 9 : 10);
+  expect.soft(frame.verdict).toEqual(ready);
+  expect.soft(frame.visible.slice(-4)).toEqual(frame.rows.slice(-4));
+  expect(frame.result).toMatchObject({ found: true, answer: ['Synthetic answer'], trailer: [legacy] });
+});
+
+it('treats a quoted summary in the answer as ordinary cream text', async () => {
+  const quote = '─ 8.2s · called 1 tool · 09:10 AM';
+  const frame = await idle({ before: reply('Here is the line\r\n' + quote) });
+  expect.soft(frame.verdict).toEqual(ready);
+  expect(frame.result).toMatchObject({ found: true, answer: ['Here is the line', quote], trailer: [legacy] });
+});
+
+it('recognises a completed frame after an applied skill creation in a wrapped notification', async () => {
   const review = "  💾 Self-improvement review: Skill 'synthetic-first' patched · Skill 'synthetic-second' created · " +
     "Skill 'synthetic-third' patched";
   const frame = await idle({ review, usageRow: reportedUsage.replace('◷', '● live 8m · ◷'),
@@ -217,11 +237,12 @@ it.each([
   ['○ cold', '3h 5m · ⏲ 15m 69s...'],
   ['○ cold', '3h 5m · ⏱ 15m 19s...'],
   ['', '3h 5m · ⏱ 15m 19s...'],
-])('refuses the invalid clipped clock with cache label %s and clocks %s', async (cache, times) => {
+])('uses the input frame with cache label %s and clocks %s', async (cache, times) => {
   const usageRow = cache ? reportedUsage.replace('◷', cache + ' · ◷') : usage;
   const frame = await idle({ usageRow, times, clipped: true });
-  expect(frame.verdict).toEqual(unknown);
-  expect(frame.visible).not.toContain(frame.footer);
+  expect(frame.verdict).toEqual(times.includes('⏱') ? unknown : ready);
+  if (times.includes('⏱')) expect(frame.visible).not.toContain(frame.footer);
+  else expect(frame.visible).toContain(frame.footer);
 });
 
 it.each([
@@ -239,10 +260,12 @@ it.each([
   ['ellipsis', (footer: string) => footer.replace(/\.\.\.$/u, '???')],
   ['grey paint', (footer: string) => footer.replace(grey, reset)],
   ['width', (footer: string) => footer.replace('model', 'mod')],
-] as const)('hides a clipped footer with the wrong %s', async (_, changeFooter) => {
+] as const)('checks the clipped status structure when its %s changes', async (field, changeFooter) => {
   const frame = await idle({ times: '3h 5m · ⏲ 15m 19s...', clipped: true, changeFooter });
-  expect(frame.verdict).toEqual(unknown);
-  expect(frame.visible).not.toContain(frame.footer);
+  const structural = field === 'Hermes glyph' || field === 'frozen clock marker' || field === 'grey paint';
+  expect(frame.verdict).toEqual(structural ? unknown : ready);
+  if (structural) expect(frame.visible).not.toContain(frame.footer);
+  else expect(frame.visible).toContain(frame.footer);
 });
 
 it.each([false, true])('hides a lookalike composer without a painted Hermes completion or chrome (clock clipped: %s)', async clockClipped => {
@@ -308,7 +331,7 @@ it('keeps earlier-turn summaries and legacy counts visible', async () => {
   expect((await idle({ summary: earlier })).verdict).toEqual(ready);
 });
 
-it.each(['running', 'running draft', 'welcome'])('keeps the main day-age verdict on the %s frame', async state => {
+it.each(['running', 'running draft', 'welcome'])('accepts a session age in days on the %s frame', async state => {
   const edge = grey + '─'.repeat(131);
   const spinner = grey + '── \x1b[1;38;2;255;191;0m⠹ ' + reset + 'Reading ───';
   const busy = state !== 'welcome';
@@ -320,11 +343,6 @@ it.each(['running', 'running draft', 'welcome'])('keeps the main day-age verdict
       reset + ' -- · ' + age + ' · ⏲ 0s · test  / commands · @ files · ! shell';
     const frame = await paint(['Synthetic transcript', busy ? spinner : edge, input, edge, footer], 132, 24,
       draft ? 10 : busy ? 4 : 2);
-    if (age === '1.2d') {
-      expect(frame.verdict).toEqual(unknown);
-      expect(frame.visible).not.toContain(frame.footer);
-    } else {
-      expect(frame.verdict).toEqual(draft ? { ready: false, reason: 'busy' } : busy ? { ready: true, queued: true } : ready);
-    }
+    expect(frame.verdict).toEqual(draft ? { ready: false, reason: 'busy' } : busy ? { ready: true, queued: true } : ready);
   }
 });

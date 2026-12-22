@@ -145,31 +145,39 @@ export function readFramedInput(view: NudgeView, layout: FramedInputLayout): Inp
     if (layout.marker.test(line.text)) return failed('continuation');
   }
   const caret = layout.caret ? layout.caret(view, candidate, bottom) : view.cursor;
-  const markerColumn = layout.markerWidth;
-  if (!caret || caret.y < candidate || caret.y >= bottom || caret.x < markerColumn ||
-      caret.x > stringWidth(rows[candidate - 1]!) ||
-      (caret.y > candidate && caret.x < 2)) return failed('cursor');
+  return inputSpan(view, geometry.frame, busy, caret, layout.markerWidth, 2, layout.marker);
+}
+
+/** Prove the caret against the editor's own left margin on each row. */
+export function inputSpan(view: NudgeView, { first, bottom }: { first: number; bottom: number },
+  busy: boolean, caret: NudgeView['cursor'], markerColumn: number, continuation: number, marker?: RegExp): InputProof {
+  const { rows } = view;
+  const width = stringWidth(rows[first - 1]!);
+  const margin = (row: number) => row === first ? markerColumn : continuation;
+  if (!caret || caret.y < first || caret.y >= bottom || caret.x > width ||
+      caret.x < margin(caret.y)) return { reason: 'cursor', busy };
   // Content trimmed from a styled row belongs to the draft. The frame and
   // caret remain valid, but the visible text alone cannot prove an exact line.
   let trimmedContent = false;
-  for (let row = candidate; row < bottom; row++) {
+  for (let row = first; row < bottom; row++) {
     const cells = view.untrimmedRow?.(row);
     if (!cells) continue;
     const visible = rows[row]!;
-    if (!cells.text.startsWith(visible) || (row === caret.y && caret.x > stringWidth(cells.text))) return failed('viewport');
-    const start = row === candidate ? Math.max(markerColumn, visible.length) : visible.length;
-    if (start > visible.length && !layout.marker.test(cells.text.slice(0, start))) return failed('marker');
+    if (!cells.text.startsWith(visible) || (row === caret.y && caret.x > stringWidth(cells.text))) {
+      return { reason: 'viewport', busy };
+    }
+    const start = row === first ? Math.max(markerColumn, visible.length) : visible.length;
+    if (start > visible.length && marker && !marker.test(cells.text.slice(0, start))) return { reason: 'marker', busy };
     if (/[^ ]/u.test(cells.text.slice(start))) trimmedContent = true;
   }
   return { busy, span: {
-    frame: { top: candidate - 1, bottom }, marker: { row: candidate, column: markerColumn },
-    editable: Array.from({ length: bottom - candidate }, (_, offset) => ({
-      row: candidate + offset, from: offset === 0 ? markerColumn : 2,
-      to: stringWidth(rows[candidate - 1]!),
+    frame: { top: first - 1, bottom }, marker: { row: first, column: markerColumn },
+    editable: Array.from({ length: bottom - first }, (_, offset) => ({
+      row: first + offset, from: margin(first + offset), to: width,
     })),
     cursor: caret,
     trimmedContent,
-    occupied: trimmedContent || rows[candidate]!.slice(markerColumn).trim() !== '' ||
-      rows.slice(candidate + 1, bottom).some(row => row.trim() !== ''),
+    occupied: trimmedContent || rows[first]!.slice(markerColumn).trim() !== '' ||
+      rows.slice(first + 1, bottom).some(row => row.trim() !== ''),
   } };
 }
