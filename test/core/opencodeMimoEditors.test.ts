@@ -253,3 +253,23 @@ it.each(['opencode', 'mimo'] as const)('%s keeps the full answer under a configu
     composer: { text: '^Write a note$' }, answer: { start: { text: '^Note ' } } }]).signatures[0]!;
   expect(latestResult(view.styled, signature)).toMatchObject({ found: true, answer: [answer] });
 });
+
+it.each([
+  { agent: 'mimo', name: 'a blank box with the caret one cell off', options: { x: 4 }, draft: false },
+  { agent: 'mimo', name: 'a blank box of two rows', options: { body: ['', ''] }, draft: false },
+  { agent: 'mimo', name: 'a grey suggestion during a turn',
+    options: { body: grey(line) + '  ' + grey(accept), x: 5, busy: true }, draft: false },
+  { agent: 'mimo', name: 'typed text during a turn', options: { body: line, busy: true }, draft: true },
+  { agent: 'mimo', name: 'typed text while idle', options: { body: line }, draft: true },
+  { agent: 'mimo', name: 'the suggestion typed out', options: { body: `${line}  ${accept}`, x: 5 }, draft: true },
+  { agent: 'opencode', name: 'a blank box with the caret one cell off', options: { x: 6 }, draft: false },
+  { agent: 'opencode', name: 'a blank box of two rows', options: { body: ['', ''] }, draft: false },
+  { agent: 'opencode', name: 'typed text during a turn', options: { body: line, busy: true }, draft: true },
+  { agent: 'opencode', name: 'typed text while idle', options: { body: line }, draft: true },
+] as { agent: BarAgent; name: string; options: BarOptions; draft: boolean }[])(
+  'tells a personal draft from $name in $agent', async ({ agent, options, draft }) => {
+    const view = await capture(agent, options);
+    const module = agent === 'opencode' ? opencode : mimo;
+    const reading = module.nudge!.readiness({ ...view, whenBusy: 'queue', proveDraft: true });
+    expect(reading === 'draft').toBe(draft);
+  });
