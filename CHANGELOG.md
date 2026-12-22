@@ -17,6 +17,8 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- Hermes receives idle mail when the cursor rests on the status bar below a titled input box. Hiding reasoning keeps the box and status visible, even with a clipped clock or compression count. (Fixes #548)
+- Hermes recognises new suggestions and activity labels, accepts input after a failed request and keeps replies from earlier sessions out of a fresh result.
 - Hiding reasoning and reading results work when Grok fills every row to the edge of the window. Before, neither took effect on such a screen.
 - After an approval is answered in the viewer, unsent Antigravity mail is sent once within 30 seconds, and later messages are no longer held behind it. (Fixes #555)
 - Antigravity and Grok input boxes are found by their frame and cursor, so new status rows no longer hold mail, and Enter is sent only after the complete line is on screen.

@@ -188,7 +188,7 @@ describe('Other footer readers', () => {
   });
 
   // Issue #546: a new footer item does not erase a Hermes input frame.
-  it.fails('reads a Hermes initial frame with an extra footer item', () => {
+  it('reads a Hermes initial frame with an extra footer item', () => {
     expect(hermes.readiness!.readyScreen!(hermesScreen(`${hermesFooter} · 1 monitor`))).toBe(true);
   });
 

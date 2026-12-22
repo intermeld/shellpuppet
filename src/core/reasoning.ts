@@ -722,7 +722,8 @@ export function hideReasoning(
     const claimed = claimedRows(lines, signature, detected);
     // Everything above the composer's own line, the chrome over it included:
     // a spinner there can carry the model's words about what it is thinking.
-    const composer = composerAt(lines, signature);
+    const framed = signature.builtIn && moduleFor(signature.name)?.readingRules?.composerFrame;
+    const composer = framed ? null : composerAt(lines, signature);
     const limit = composer?.line ?? lines.length;
     const ranges = reasoningRanges(lines, signature, limit, claimed);
     const out: FilteredLines = { lines: [], rows: [], markers: [], hiddenLines: 0, hiddenBlocks: 0 };
@@ -800,24 +801,31 @@ export type AgentResult =
  * reasoning block; nothing else is ever returned in its place.
  */
 export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number): AgentResult {
-  const crop = moduleFor(signature.name)?.readingRules?.contentRegion;
+  const rules = moduleFor(signature.name)?.readingRules;
+  const crop = rules?.contentRegion;
   if (crop) lines = crop === withoutClaudePanel ? withoutClaudePanel(lines, viewportRows) : crop(lines);
   const result = guarded<AgentResult>(signature, () => {
     const editor = signature.builtIn && signature.name === 'claude' ? claudeEditorFrame(lines.map(l => l.text)) : undefined;
-    const composer = editor ? { line: editor.first, chrome: editor.top, end: editor.bottom } : composerAt(lines, signature);
-    if (composer === null) {
-      const busy = moduleFor(signature.name)?.readingRules?.busyWithoutComposer === true && lines.some((line) =>
+    const readFrame = signature.builtIn ? rules?.composerFrame : undefined;
+    const frame = readFrame?.(lines);
+    const bounds = editor ?? frame;
+    const composer = bounds ? { line: bounds.first, chrome: bounds.top, end: bounds.bottom } :
+      readFrame ? null : composerAt(lines, signature);
+    if (!composer) {
+      const busy = rules?.busyWithoutComposer === true && lines.some((line) =>
         signature.busy.some((test) => lineFits(line, test)));
       return { found: false, reason: busy ? 'busy' : 'no-composer', status: [] };
     }
     const status = lines
-      .slice(composer.end + 1)
+      .slice(composer.end + 1, frame && composer.end + 2)
       .filter((line) => !blank(line) && !(signature.frame !== undefined && lineFits(line, signature.frame)))
       .map((line) => line.text);
+    // A fresh or failed turn has an editor but no completed answer to search.
+    const answerEnd = frame ? frame.summary ?? 0 : composer.chrome;
     let turnStart = 0;
     let prompt: string | null = null;
     if (signature.turn !== undefined) {
-      for (let i = composer.chrome - 1; i >= 0; i--) {
+      for (let i = answerEnd - 1; i >= 0; i--) {
         if (lineFits(lines[i]!, signature.turn)) {
           turnStart = i + 1;
           prompt = lines[i]!.text.replace(/\s+$/u, '');
@@ -827,7 +835,7 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     }
     // A spinner can be drawn in the latest turn or the chrome under it;
     // a stale copy in the scrollback above says nothing.
-    if (turnBusy(lines, signature, turnStart, composer.chrome)) return { found: false, reason: 'busy', status };
+    if (frame?.busy ?? turnBusy(lines, signature, turnStart, composer.chrome)) return { found: false, reason: 'busy', status };
     if (editor) {
       if (claudeEditorContent(lines, composer.line, composer.end) === 'draft')
         return { found: false, reason: 'prompt-typed', status };
@@ -836,19 +844,20 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
         if (lineFits(lines[i]!, signature.typed)) return { found: false, reason: 'prompt-typed', status };
       }
     }
-    const ranges = reasoningRanges(lines, signature, composer.chrome);
+    if (frame && frame.summary === undefined) return { found: false, reason: 'no-answer', status };
+    const ranges = reasoningRanges(lines, signature, answerEnd);
     const inReasoning = (i: number): boolean => ranges.some(([from, to]) => i >= from && i < to);
-    const floor = signature.builtIn ? moduleFor(signature.name)?.readingRules?.answerFloor?.(lines, composer.chrome) : undefined;
+    const floor = signature.builtIn ? rules?.answerFloor?.(lines, answerEnd) : undefined;
     const answerFloor = Math.max(turnStart, floor ?? turnStart);
     let start = -1;
-    for (let i = composer.chrome - 1; i >= answerFloor; i--) {
+    for (let i = answerEnd - 1; i >= answerFloor; i--) {
       if (!inReasoning(i) && lineFits(lines[i]!, signature.answer.start)) {
         start = i;
         break;
       }
     }
     if (start === -1) return { found: false, reason: 'no-answer', status };
-    let end = blockEnd(lines, start, signature.answer, composer.chrome, signature.tidy);
+    let end = blockEnd(lines, start, signature.answer, answerEnd, signature.tidy);
     if (signature.answer.upward) {
       for (;;) {
         let above = start - 1;
@@ -865,12 +874,12 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     const tidy = (text: string): string =>
       (signature.tidy === undefined ? text : text.replace(signature.tidy, '')).replace(/\s+$/u, '');
     const trailer: string[] = [];
-    if (signature.trailer !== undefined) {
+    if (frame?.summary !== undefined) trailer.push(tidy(lines[frame.summary]!.text));
+    else if (signature.trailer !== undefined) {
       for (let i = end; i < composer.chrome; i++) {
         if (lineFits(lines[i]!, signature.trailer)) trailer.push(tidy(lines[i]!.text));
       }
-      const before = signature.builtIn && prompt !== null && trailer.length === 0 &&
-        moduleFor(signature.name)?.readingRules?.trailerBeforeAnswer;
+      const before = signature.builtIn && prompt !== null && trailer.length === 0 && rules?.trailerBeforeAnswer;
       if (before) {
         let above = start - 1;
         while (above >= answerFloor && blank(lines[above], signature.tidy)) above--;

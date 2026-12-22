@@ -15,7 +15,14 @@ export const UNCONFIRMED_OWN_LINE = 'unconfirmed-own-line';
 export const OCCUPIED_OWN_LINE = 'occupied-own-line';
 export const INPUT_OCCUPIED = 'input-occupied';
 
-export type NudgeBlock = 'busy' | 'draft' | 'unknown' | 'no-reader' | 'no-viewport' | 'input-box-not-found' |
+export type UnreadableReason = 'no-reader' | 'no-viewport' | 'input-box-not-found' | 'input-box-cursor-outside';
+
+export function unreadableInput(reason: string | undefined): reason is UnreadableReason {
+  return reason === 'no-reader' || reason === 'no-viewport' ||
+    reason === 'input-box-not-found' || reason === 'input-box-cursor-outside';
+}
+
+export type NudgeBlock = 'busy' | 'draft' | 'unknown' | UnreadableReason |
   'prompt' | 'plan-panel-open' | 'side-panel-open' | 'stalled' | 'quiet' | 'recent-input' |
   typeof OCCUPIED_OWN_LINE | typeof INPUT_OCCUPIED;
 

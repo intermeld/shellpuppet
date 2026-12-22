@@ -5,18 +5,30 @@ import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
 import { cursorTail, matchesTerminalWrap, matchesWrappedDraft } from '../nudgeReading.js';
 import { stringWidth } from '../../core/stringWidth.js';
+import { inputSpan, type InputProof } from '../structuralInput.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
 
 export function idleMailRetryRows(view: NudgeView) {
   const frame = view.styled && composer(view.styled);
-  return frame?.idle ? frame : undefined;
+  return frame?.busy ? undefined : frame;
 }
 
 export function confirmQueued(view: NudgeView): boolean {
   const frame = view.styled && composer(view.styled);
   return frame?.busy === true && view.rows[frame.first] === busyHint &&
     view.rows.slice(0, frame.top).some(row => queueTitle.test(row));
+}
+
+/** The status row is Hermes's other resting place for an idle insertion cursor. */
+export function inputProof(view: NudgeView, frame = view.styled && composer(view.styled)): InputProof {
+  if (!frame || frame.busy) return { reason: 'frame', busy: !!frame };
+  if (view.styled?.some((line, i) => line.text !== view.rows[i]) ||
+      (view.viewportCols !== undefined && stringWidth(view.rows[frame.bottom]!) > view.viewportCols)) {
+    return { reason: 'viewport', busy: false };
+  }
+  const caret = view.cursor?.y === frame.bottom + 1 ? { x: 2, y: frame.first } : view.cursor;
+  return inputSpan(view, frame, false, caret, 2, 0);
 }
 
 /** The progress caption and clocks animate independently of the input widget. */
@@ -66,12 +78,14 @@ export function readiness(view: NudgeView): NudgeReadiness {
         first.text !== busyHint || !ink(first, 0, first.text.length, s => s.fg === '#b8860b' && s.italic)) return 'busy';
     return 'queue';
   }
-  if (!frame.idle || view.queueDraft) return 'unknown';
+  if (view.queueDraft) return 'unknown';
+  const proof = inputProof(view, frame);
+  if (!proof.span) return proof.reason === 'cursor' ? 'input-box-cursor-outside' : 'unknown';
   if (view.expectedDraft !== undefined) return exactDraft(view, lines, frame) ? 'ready' : 'draft';
   if (frame.bottom !== frame.first + 1) return 'draft';
-  if (view.cursor?.y !== frame.first) return 'unknown';
+  const { x } = proof.span.cursor;
   const body = first.text.slice(2);
-  if (body === '') return view.cursor.x > 2 ? 'draft' : 'unknown';
-  if (view.cursor.x === 2 && idleHint(first)) return 'ready';
+  if (body === '') return x > 2 ? 'draft' : 'unknown';
+  if (x === 2 && idleHint(first)) return 'ready';
   return ink(first, 2, first.text.length, s => draftInk(s, false)) ? 'draft' : 'unknown';
 }

@@ -36,7 +36,78 @@ function kept(styled: StyledLine[]) {
 
 const hermes = moduleFor('hermes');
 
-it('recognises the idle composer after a five-row skill review at 112 by 26', async () => {
+it('starts at the painted welcome even with a previous answer or editor in scrollback', async () => {
+  const old = await frame('answered');
+  const fresh = await frame('welcome');
+  // The greeting alone separates the sessions even with an unfamiliar status.
+  fresh.styled.at(-1)!.text = fresh.styled.at(-1)!.text.replace('ctx --', 'active');
+  const visible = hideReasoning(fresh.styled, signature())!.lines;
+  for (const history of [old.styled.slice(0, -4), old.styled]) {
+    const lines = [...history, ...fresh.styled];
+    const filtered = hideReasoning(lines, signature(), history.length)!;
+    expect.soft(filtered.lines).toEqual(visible);
+    expect.soft(filtered.lines).toContain(fresh.rows[30]);
+    expect.soft(filtered.lines).not.toContain(fresh.rows[31]);
+    expect.soft(latestResult(lines, signature())).toEqual({
+      found: false, reason: 'no-answer', status: [fresh.styled.at(-1)!.text],
+    });
+  }
+});
+
+it('hides an unproved greeting when its ink or spacing is missing', async () => {
+  const fresh = await frame('welcome');
+  const changes: [number, Partial<StyledLine>][] = [[30, { spans: [] }], [32, { text: 'More text' }]];
+  for (const [i, change] of changes) {
+    const lines = fresh.styled.map((row, y) => y === i ? { ...row, ...change } : row);
+    expect(kept(lines)).not.toContain(30);
+  }
+});
+
+it('accepts a compact initial editor after plain shell output', async () => {
+  const view = await frame('initial-transcript-112');
+  for (const text of ['Continue? [y/N]', '❯ hermes']) {
+    const styled = view.styled.map((line, y) => y === 1 ? { ...line, text } : line);
+    expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(row => row.text) })).toEqual({ ready: true });
+  }
+});
+
+it.each([['question', 10], ['denied', 16], ['approval', 10]] as const)(
+  'ignores an old editor in scrollback during %s', async (name, hiddenLines) => {
+    const renderer = new ScreenRenderer({ cols: 105, rows: 37, agent: 'hermes' });
+    renderers.push(renderer);
+    const paint = (file: string) => readFileSync(new URL('../fixtures/hermes/' + file + '.ansi', import.meta.url), 'utf8');
+    await renderer.write(paint('answered') + '\x1b[37;1H\x1b[0m\r\n' + paint(name));
+    const { lines, firstVisible } = renderer.styledLines({ above: 400 });
+    expect(firstVisible).toBe(37);
+    const filtered = hideReasoning(lines, signature(), firstVisible)!;
+    expect.soft(filtered.hiddenLines).toBe(hiddenLines);
+    expect.soft(filtered.lines).toEqual(hideReasoning(lines.slice(firstVisible), signature())!.lines);
+    expect(latestResult(renderer.styledLines({ last: 3000 }).lines, signature())).toMatchObject({
+      found: false, reason: name === 'denied' ? 'busy' : 'no-composer', status: [],
+    });
+  });
+
+it('limits the editor to its own rows and one status row', async () => {
+  const { styled, rows } = await frame('answered');
+  const { styled: busy } = await frame('busy');
+  const extra = [...styled, busy[14]!];
+  expect.soft(kept(extra)).not.toContain(styled.length);
+  expect.soft(latestResult(extra, signature()).status).toEqual([rows.at(-1)]);
+  for (const boundary of [busy[29]!, busy[30]!, busy[33]!, busy[34]!]) {
+    expect.soft(latestResult([...styled, boundary], signature()).found).toBe(false);
+  }
+});
+
+it('keeps a quoted duration inside dim reasoning and shows it after a reply', async () => {
+  const { styled } = await frame('busy');
+  const text = '─ 8.2s · studied 1 file · 09:10 AM';
+  for (const index of [14, 26]) styled[index] = { ...styled[index]!, text };
+  const shown = kept(styled);
+  expect(shown).toContain(26);
+  expect(shown.filter(i => i >= 12 && i <= 18)).toEqual([]);
+});
+
+it('recognises the idle composer after a five-row skill update at 112 by 26', async () => {
   const view = await frame('post-turn-review-112');
   expect(view.cursor).toEqual({ x: 2, y: 23 });
   expect(view.styled.slice(17, 22).map(line => !!line.wrapped)).toEqual([false, true, true, true, true]);
@@ -49,7 +120,7 @@ it('recognises the idle composer after a five-row skill review at 112 by 26', as
   expect(latestResult(view.styled, signature())).toMatchObject({ found: true, answer: ['Synthetic answer'] });
 });
 
-it('requires a single plain review between the completed summary and the composer', async () => {
+it('uses the completed summary while notification wording stays neutral', async () => {
   const view = await frame('post-turn-review-112');
   for (const [index, change] of [
     [16, { text: 'An unfinished turn' }], [16, { wrapped: true }], [17, { text: 'A different notification' }],
@@ -58,7 +129,7 @@ it('requires a single plain review between the completed summary and the compose
   ] as const) {
     const styled = view.styled.map((line, i) => i === index ? { ...line, ...change } : line);
     expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(line => line.text) }))
-      .toEqual({ ready: false, reason: 'input-box-not-found' });
+      .toEqual(index === 16 ? { ready: false, reason: 'input-box-not-found' } : { ready: true });
   }
   expect(nudgeVerdict(hermes, { ...view, cursor: { x: 3, y: 23 } }).ready).toBe(false);
 });
@@ -98,7 +169,7 @@ it.each([['initial-top-112', 2], ['initial-transcript-112', 10]] as const)(
     for (const i of [inputRow - 1, inputRow, inputRow + 1, inputRow + 2]) {
       expect(verdict(padded.map((row, y) => y === i ? { ...row, spans: [] } : row))).toEqual(unknown);
     }
-    expect(verdict([...view.styled, { text: 'Later output', spans: [] }])).toEqual(unknown);
+    expect(verdict([...view.styled, { text: 'Later output', spans: [] }])).toEqual({ ready: true });
   },
 );
 
@@ -112,7 +183,7 @@ it.each(['welcome-long-129', 'welcome-seconds-129'])('recognises the synthetic %
   const changed = view.styled.map((line, i) => i === 24 ?
     { ...line, text: line.text.replace('/ commands', '/ other') } : line);
   expect(nudgeVerdict(hermes, { ...view, styled: changed, rows: changed.map(line => line.text) }))
-    .toEqual({ ready: false, reason: 'input-box-not-found' });
+    .toEqual({ ready: true });
 });
 
 it('confirms the exact wrapped draft under the synthetic long-clock welcome footer', async () => {
@@ -141,7 +212,7 @@ it('keeps the completed-frame guards and other Hermes states', async () => {
   });
   const changedSummary = (text: string) => view.styled.map((line, i) => i === 30 ? { ...line, text } : line);
   expect(verdict(changedSummary(view.rows[30]!.replace('+3 more', '+more'))))
-    .toEqual({ ready: false, reason: 'input-box-not-found' });
+    .toEqual({ ready: true });
   expect(verdict(changedSummary(view.rows[30]!.replace('+3 more', '+3 more · +2 more'))))
     .toEqual({ ready: false, reason: 'input-box-not-found' });
   const plainSummary = view.styled.map((line, i) => i === 30 ?
@@ -150,13 +221,14 @@ it('keeps the completed-frame guards and other Hermes states', async () => {
   const otherFooterInk = view.styled.map((line, i) => i === 34 ?
     { ...line, spans: line.spans.map(span => ({ ...span, fg: '#8a7a4a' })) } : line);
   expect(verdict(otherFooterInk)).toEqual({ ready: false, reason: 'input-box-not-found' });
-  expect(verdict(view.styled, { x: 2, y: 31 })).toEqual({ ready: false, reason: 'input-box-not-found' });
+  expect(verdict(view.styled, { x: 2, y: 31 })).toEqual({ ready: false, reason: 'input-box-cursor-outside' });
   const promptInk = view.styled[32]!.spans[0]!;
   const typed = view.styled.map((line, i) => i === 32 ? { text: '❯ hello', spans: [
     { ...promptInk, from: 0, to: 2 },
     { ...promptInk, from: 2, to: 7, fg: null, italic: false },
   ] } : line);
-  expect(verdict(typed, { x: 7, y: 32 })).toEqual({ ready: false, reason: 'draft' });
+  expect(nudgeVerdict(hermes, { ...view, styled: typed, rows: typed.map(line => line.text),
+    cursor: { x: 7, y: 32 }, untrimmedRow: undefined })).toEqual({ ready: false, reason: 'draft' });
   expect(nudgeVerdict(hermes, await frame('busy'))).toEqual({ ready: true, queued: true });
   expect(nudgeVerdict(hermes, await frame('approval'))).toEqual({ ready: false, reason: 'prompt' });
 });
@@ -166,7 +238,7 @@ it('recognises the planning suggestion after a queued reply', async () => {
   expect(hermes?.readiness?.readyScreen?.(view.rows.join('\n'))).toBe(true);
   expect(nudgeVerdict(hermes, view)).toEqual({ ready: true });
   const styled = view.styled.map(row => ({ ...row, text: row.text.replace('Plan a feature', 'Read a feature') }));
-  expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(row => row.text) }))
+  expect(nudgeVerdict(hermes, { ...view, styled, rows: styled.map(row => row.text), untrimmedRow: undefined }))
     .toEqual({ ready: true });
 });
 
@@ -177,7 +249,7 @@ it('reads the selected denial above the compact busy footer', async () => {
   });
   expect(nudgeVerdict(hermes, view)).toEqual({ ready: false, reason: 'prompt' });
   const styled = view.styled.map(row => ({ ...row, text: row.text.replace(' · …', ' · ?') }));
-  expect(detectPrompt(styled.map(row => row.text).join('\n'), 'hermes', 37, styled)).toBeNull();
+  expect(detectPrompt(styled.map(row => row.text).join('\n'), 'hermes', 37, styled)?.selectedOption).toBe(3);
 });
 
 it('proves the full idle draft across the physical break before the right margin', async () => {
@@ -233,7 +305,7 @@ it('reads every paragraph of a long turn with a clipped grey usage footer', asyn
   expect(latestResult(styled, signature())).toMatchObject({ found: true, answer: rows.slice(12, 30) });
   expect(kept(styled)).not.toContain(1);
   const missing = styled.map((row, i) => i === 36 ? { ...row, text: row.text.slice(0, -3) } : row);
-  expect(latestResult(missing, signature()).found).toBe(false);
+  expect(latestResult(missing, signature()).found).toBe(true);
 });
 
 it.each(['approval', 'question'])('keeps the live %s, all options and the selection, and holds input', async name => {
@@ -256,6 +328,24 @@ it.each(['approval', 'question'])('keeps the live %s, all options and the select
   const wrongInk = view.styled.map((row, i) => i === 30 ? { ...row, spans: [] } : row);
   expect(detectPrompt(view.rows.join('\n'), 'hermes', 37, wrongInk)).toBeNull();
   expect(detectPrompt(view.rows.slice(0, 31).join('\n'), 'hermes', 37, view.styled.slice(0, 31))).toBeNull();
+});
+
+it('keeps a focused approval through a new status item', async () => {
+  const view = await frame('approval');
+  const styled = view.styled.map((row, i) => i === view.styled.length - 1 ? {
+    ...row, text: row.text + ' · 1 background task',
+    spans: row.spans.map((span, index) => index === row.spans.length - 1 ? {
+      ...span, to: span.to + ' · 1 background task'.length,
+    } : span),
+  } : row);
+  const rows = styled.map(row => row.text);
+  const prompt = detectPrompt(rows.join('\n'), 'hermes', view.viewportRows, styled);
+  expect(prompt?.selectedOption).toBeDefined();
+  expect(nudgeVerdict(hermes, { ...view, styled, rows })).toEqual({ ready: false, reason: 'prompt' });
+  const selected = prompt!.optionRows![prompt!.selectedOption!]!;
+  const unfocused = styled.map((row, i) => i === selected ? { ...row,
+    spans: row.spans.map(span => ({ ...span, bold: false, fg: span.fg === '#ffd700' ? null : span.fg })) } : row);
+  expect(detectPrompt(rows.join('\n'), 'hermes', view.viewportRows, unfocused)).toBeNull();
 });
 
 it('queues only a stable empty busy composer and requires the exact draft for Tab', async () => {

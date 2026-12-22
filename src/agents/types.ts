@@ -47,6 +47,9 @@ export interface ReadingContext {
   ranges: (lines: readonly StyledLine[], signature: CompiledSignature, limit: number) => [number, number][];
 }
 export interface ReadingRules {
+  /** A framed reader locates its own status row and the completion that closes the answer. */
+  composerFrame?: (lines: readonly StyledLine[]) =>
+    { top: number; first: number; bottom: number; busy: boolean; summary?: number } | undefined;
   /** Hidden row ranges for a reader that can positively identify only framed output. */
   hiddenRanges?: (lines: readonly StyledLine[], limit: number) => [number, number][];
   /** Earliest possible answer row for a completed turn with a distinct closing frame. */
@@ -110,7 +113,8 @@ export interface StallSignature {
  * that takes a submitted line while it works (queued or handed to the turn).
  */
 /** A suggestion is replaceable text in a positively identified idle composer. */
-export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown';
+export type NudgeReadiness = 'ready' | { suggestion: string } | 'busy' | 'queue' | 'draft' | 'unknown' |
+  'input-box-cursor-outside';
 
 /** Visible queue markers, the subset attached to this line, and the current editor's acknowledgement. */
 export interface QueueTranscript {

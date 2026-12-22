@@ -2,7 +2,7 @@ import type { DetectedPrompt } from '../../core/promptDetector.js';
 import { reportRegion } from '../../core/promptText.js';
 import type { StyledLine } from '../../core/renderer.js';
 import type { PromptShape } from '../types.js';
-import { colour, ink, paintedFooter } from './frame.js';
+import { colour, ink } from './frame.js';
 
 const consentFooter = '  Choice [default 2]:';
 const permission = ['Allow once', 'Allow for this session', 'Add to permanent allowlist', 'Deny'];
@@ -48,7 +48,8 @@ export function activePrompt(raw: readonly string[], styled?: readonly StyledLin
   // replaces that row while retaining the dialog and its input footer.
   if (!hintPattern.test(rows[hint] ?? '') || rows[hint - 1] !== '' || !/^╰─+╯$/u.test(rows[bottom] ?? '') ||
       !colour(styled[bottom]!, bronze) ||
-      paintedFooter(styled[foot]!, styled[foot - 1]!) !== 'busy' ||
+      !rows[foot]?.startsWith(' ☤ ') || !/^─{4,}$/u.test(rows[foot - 1] ?? '') ||
+      !colour(styled[foot - 1]!, '#8b8682') ||
       !ink(styled[foot - 2]!, 0, 3, s => s.fg === '#b8860b' && s.italic)) return null;
 
   let top = bottom - 1;

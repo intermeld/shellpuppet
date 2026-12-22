@@ -23,7 +23,7 @@ import { SessionManager, PolicyViolationError, ParentEndedDuringStart, Retryable
 import { limitConsoleHostEndCommands, pendingConsoleHostReleases, sweepConsoleHostsOnStop } from '../core/windowsConsoleHost.js';
 import { Mailbox, MailboxError, NAME_PATTERN, buildNudgeBatch } from '../core/mailbox.js';
 import type { HeldMail, MailboxEntry, ParentNoticeMetadata, ParticipantRef, SavedClaim } from '../core/mailbox.js';
-import { OCCUPIED_OWN_LINE } from '../core/nudge.js';
+import { OCCUPIED_OWN_LINE, unreadableInput, type UnreadableReason } from '../core/nudge.js';
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
@@ -694,7 +694,6 @@ async function readBootConfig(requestedHome: string) {
   }
 }
 
-type UnreadableReason = 'no-reader' | 'input-box-not-found' | 'no-viewport';
 type TypedScheduleOutcome = ScheduleOutcome & { bodyAcceptance: 'zero' | 'possible' };
 interface UnreadableEpisode {
   reason: UnreadableReason;
@@ -3567,7 +3566,7 @@ export class Daemon {
 
   private observeUnreadable(session: Session, reason: string | undefined, source: 'schedule' | 'mail' | 'observation'): void {
     const episodes = this.unreadableEpisodes ??= new Map<string, UnreadableEpisode>();
-    if (reason !== 'no-reader' && reason !== 'input-box-not-found' && reason !== 'no-viewport') {
+    if (!unreadableInput(reason)) {
       if (source === 'schedule') {
         const old = episodes.get(session.id);
         if (old) old.scheduleRuns = 0;

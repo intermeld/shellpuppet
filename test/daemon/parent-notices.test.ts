@@ -95,6 +95,16 @@ it('sends one unreadable episode with the existing reminder cadence and withdraw
   expect(f.inbox()).toEqual([]);
 });
 
+it('names a Hermes cursor outside the input box in the parent notice', () => {
+  const f = fixture(), c = f.child();
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-cursor-outside', 'schedule');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-cursor-outside', 'schedule');
+  expect(f.inbox()).toHaveLength(1);
+  expect(f.inbox()[0]!.text).toContain('cursor is outside the session input box and its idle status row');
+  f.daemon['observeUnreadable'](c.session as unknown as Session, 'input-box-cursor-outside', 'schedule');
+  expect(f.box.log().filter(message => message.notice?.kind === 'unreadable')).toHaveLength(1);
+});
+
 it('withdraws an unreadable notice after a fresh screen scan without another delivery', async () => {
   const f = fixture(), c = f.child();
   let reason = 'no-reader';

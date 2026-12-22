@@ -1,7 +1,7 @@
 import { MailboxError, MailboxByteLimitError, type HeldMail, type HeldMailRow, type ParentNoticeMetadata, type PauseKind, type ReservedBytes, type WithdrawalReason } from '../core/mailbox.js';
+import type { UnreadableReason } from '../core/nudge.js';
 
 type Kind = PauseKind | 'transfer' | 'unreadable';
-type UnreadableReason = 'no-reader' | 'no-viewport' | 'input-box-not-found';
 export interface NoticeFields {
   id: string;
   label: string | null;
@@ -42,6 +42,7 @@ const holdReasons: Record<HeldMail['reason'], string> = {
   'no-reader': 'there is no reader for this agent',
   'no-viewport': 'the screen could not be read',
   'input-box-not-found': 'the input box could not be found',
+  'input-box-cursor-outside': 'the cursor is outside the input box and its idle status row',
   'not-painted': 'the screen has not painted',
   busy: 'the agent is busy',
   draft: 'the input box contains a draft',
@@ -85,7 +86,9 @@ export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, rec
   if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
   if (fields.kind === 'unreadable') parts.push(fields.unreadableReason === 'no-reader'
     ? 'the session has no reader for its agent' : fields.unreadableReason === 'no-viewport'
-      ? 'the session screen could not be read' : 'the session input box could not be found');
+      ? 'the session screen could not be read' : fields.unreadableReason === 'input-box-cursor-outside'
+        ? 'the cursor is outside the session input box and its idle status row'
+        : 'the session input box could not be found');
   if (fields.options?.length) {
     const labels = JSON.stringify(fields.options.map(field));
     if (Buffer.byteLength(labels) <= 2048) parts.push('options ' + labels);
