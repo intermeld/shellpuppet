@@ -428,9 +428,10 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     // when the module proves that hint ink cannot be used for a person's draft.
     if (rule.anyHintInPlaceholderInk === true && region.rows.some(line => rule.placeholderInk(line))) return 'draft';
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
-    // A later copy may look like a fresh composer row. Do not select its
-    // prompt glyph and forget the earlier copy still waiting above it.
-    if (!view.proveDraft && lines.slice(0, at).some((line) =>
+    // A focused frame identifies the whole direct draft. An earlier turn
+    // can repeat it. Keep the duplicate guard for mail and scheduled delivery.
+    const direct = rule.composerFramed && !view.mailbox && view.whenBusy === undefined;
+    if (!direct && !view.proveDraft && lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
     const margin = rule.wrappedRightMargin !== undefined && region.rows.length > 1 &&
       framedByRules(lines, at, at + region.rows.length, rule) ? rule.wrappedRightMargin : undefined;

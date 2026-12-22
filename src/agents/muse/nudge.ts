@@ -47,6 +47,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     view.rows.some((row, i) => /^❯(?:[ \u00a0]|$)/u.test(row) && (row.slice(1).trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
   if (proof.span.trimmedContent) return 'draft';
+  const first = proof.span.marker.row;
   const result = readingReadiness(view, foregroundReading, {
     placeholder: PLACEHOLDER,
     placeholderInk,
@@ -56,7 +57,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     // Enter during a running turn hands the line to that turn.
     queueWhileBusy: true,
     composerFramed: true,
-    selectComposer: (_lines, current) => readMuseInput(current).span?.marker.row ?? -1,
+    selectComposer: () => first,
     // The Voice input rule above the composer and the plain rule under it.
     ruleRows: [TOP_RULE, BOTTOM_RULE],
     ruleInk,

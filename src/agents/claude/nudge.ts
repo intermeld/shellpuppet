@@ -329,8 +329,9 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
   if (proof.span.trimmedContent) return 'draft';
+  const first = proof.span.marker.row;
   if (view.expectedDraft && view.styled &&
-    editorInk(view.styled, proof.span.marker.row, proof.span.frame.bottom).some(style => style.dim)) return 'draft';
+    editorInk(view.styled, first, proof.span.frame.bottom).some(style => style.dim)) return 'draft';
   const readingView = view.cursorHidden === true ? { ...view, cursor: proof.span.cursor } : view;
   const result = readingReadiness(readingView, reading, {
     placeholder: PLACEHOLDER,
@@ -342,8 +343,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     clippedFooterOnWrappedDraft: true,
     wrappedRightMargin: 2,
     composerFramed: true,
-    // The rule above the composer may carry the session's title in the same grey.
-    selectComposer: (_lines, current) => composerRow(current),
+    selectComposer: () => first,
     ruleRows: [PLAIN_RULE, TITLED_RULE],
     ruleInk,
   });
