@@ -35,7 +35,7 @@ export function withoutSidePanel(lines: readonly StyledLine[], composer?: number
 export const readingRules: ReadingRules = {
   composer: barResultComposer,
   contentRegion(lines) {
-    const framed = barContentRegion(lines);
+    const framed = barContentRegion(lines, 'mimo');
     return framed === lines ? withoutSidePanel(lines) : framed;
   },
   busy(lines, _turnStart, chrome, signature, context) {

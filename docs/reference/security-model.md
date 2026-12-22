@@ -380,10 +380,11 @@ in the reading agent's context.
   show the whole screen. What the filter cannot promise is that every reasoning line is
   recognised: a program that draws its reasoning in a shape its signature
   does not describe, or a new version that changes the shape, shows it, and a
-  program can draw text that imitates any shape. The Claude Code, Codex,
-  OpenCode and MiMo Code signatures describe no reasoning block, because those
-  programs draw none at their default settings, so for them `hideReasoning`
-  hides nothing by construction.
+  program can draw text that imitates any shape. Claude Code and Codex draw
+  no reasoning at their default settings and their signatures describe no
+  reasoning block. OpenCode and MiMo Code leave collapsed thought labels
+  visible. Their readers need the heading of an open thought in the available
+  history to identify its contents.
 
   **Important:** A session whose model is a Claude model should **ALWAYS** pass
   `hideReasoning: true` on every call that reads a screen: `terminal_snapshot`,
