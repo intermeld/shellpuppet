@@ -41,6 +41,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
+import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
+import { withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
 import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
 import { detectPrompt } from './promptDetector.js';
@@ -794,17 +796,19 @@ export type AgentResult =
  * prompt the person typed, sit above the composer, and lie outside every
  * reasoning block; nothing else is ever returned in its place.
  */
-export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature): AgentResult {
-  lines = moduleFor(signature.name)?.readingRules?.contentRegion?.(lines) ?? lines;
+export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number): AgentResult {
+  const crop = moduleFor(signature.name)?.readingRules?.contentRegion;
+  if (crop) lines = crop === withoutClaudePanel ? withoutClaudePanel(lines, viewportRows) : crop(lines);
   const result = guarded<AgentResult>(signature, () => {
-    const composer = composerAt(lines, signature);
+    const editor = signature.builtIn && signature.name === 'claude' ? claudeEditorFrame(lines.map(l => l.text)) : undefined;
+    const composer = editor ? { line: editor.first, chrome: editor.top } : composerAt(lines, signature);
     if (composer === null) {
       const busy = moduleFor(signature.name)?.readingRules?.busyWithoutComposer === true && lines.some((line) =>
         signature.busy.some((test) => lineFits(line, test)));
       return { found: false, reason: busy ? 'busy' : 'no-composer', status: [] };
     }
     const status = lines
-      .slice(composer.line + 1)
+      .slice((editor?.bottom ?? composer.line) + 1)
       .filter((line) => !blank(line) && !(signature.frame !== undefined && lineFits(line, signature.frame)))
       .map((line) => line.text);
     let turnStart = 0;
@@ -821,7 +825,10 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     // A spinner can be drawn in the latest turn or the chrome under it;
     // a stale copy in the scrollback above says nothing.
     if (turnBusy(lines, signature, turnStart, composer.chrome)) return { found: false, reason: 'busy', status };
-    if (signature.typed !== undefined) {
+    if (editor) {
+      if (claudeEditorContent(lines, editor.first, editor.bottom) === 'draft')
+        return { found: false, reason: 'prompt-typed', status };
+    } else if (signature.typed !== undefined) {
       for (let i = composer.chrome; i <= composer.line; i++) {
         if (lineFits(lines[i]!, signature.typed)) return { found: false, reason: 'prompt-typed', status };
       }

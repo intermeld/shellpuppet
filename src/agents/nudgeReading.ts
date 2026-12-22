@@ -78,14 +78,14 @@ const GLYPH = /^\s*[❯›>]/u;
 const STRIP_GLYPH = /^\s*(?:❯[\u00a0 ]?|›[\u00a0 ]?|>[\u00a0 ]*)/u;
 
 /** Ink after the prompt glyph, or every ink cell when the row has no glyph. */
-export function bodyStyles(line: StyledLine): CellStyle[] {
+export function bodyStyles(line: StyledLine, stripMarker = true): CellStyle[] {
   const ink: CellStyle[] = [];
-  for (const span of line.spans) {
-    for (let i = span.from; i < span.to; i++) {
-      if (!/\s/u.test(line.text[i] ?? ' ')) ink.push(span);
-    }
+  for (const { segment, index } of graphemes.segment(line.text)) {
+    if (!/\S/u.test(segment)) continue;
+    const span = line.spans.find(item => item.from <= index && item.to > index);
+    if (span) ink.push(span);
   }
-  return GLYPH.test(line.text) ? ink.slice(1) : ink;
+  return stripMarker && GLYPH.test(line.text) ? ink.slice(1) : ink;
 }
 
 /** A complete composer leaves no visible output after its final footer row. */

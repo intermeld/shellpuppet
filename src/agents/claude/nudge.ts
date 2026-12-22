@@ -1,5 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
@@ -81,13 +81,20 @@ function composerRow(view: NudgeView): number {
   return fallback();
 }
 
+/** Match both rules even when printing the upper one wrapped the marker. */
+export function claudeEditorFrame(rows: readonly string[], cols?: number) {
+  const geometry = readFrameGeometry(rows, { top: claudeEditorTopRule,
+    bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, cols);
+  if ('frame' in geometry && !rows.slice(geometry.frame.bottom + 1).some(row => PROMPT.test(row)))
+    return geometry.frame;
+}
+
 /** Input rows in Claude's bottom editor, whose cursor can be left on the footer after a paste. */
 export function composerSpan(raw: readonly string[], cols?: number): [number, number] | undefined {
   const rows = raw.map(row => row.trimEnd());
-  const geometry = readFrameGeometry(rows, { top: claudeEditorTopRule,
-    bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, cols);
-  if ('reason' in geometry) return;
-  const { first, bottom } = geometry.frame;
+  const frame = claudeEditorFrame(rows, cols);
+  if (!frame) return;
+  const { first, bottom } = frame;
   const input = rows[first] ?? '';
   // An independent choice pointer or a box inside a proposed editor may be
   // a real inset prompt. Leave that drawing to the ordinary prompt readers.
@@ -98,8 +105,7 @@ export function composerSpan(raw: readonly string[], cols?: number): [number, nu
   const before = rows.slice(0, first - 1).filter(row => row.trim() && !/^ *new task\? \/clear\b/u.test(row)).at(-1);
   if (!input.startsWith('❯\u00a0') && input !== '❯' &&
       !/^[✻✽✶✢✳·*] .+ · done \d{1,2}:\d{2}$/u.test(before ?? '')) return;
-  if (rows.slice(bottom + 1).some(row => /^❯(?:[ \u00a0]|$)/u.test(row) ||
-    /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(row))) return;
+  if (rows.slice(bottom + 1).some(row => /^\s*⟩ [1-9]\d*(?:\. | {2})/u.test(row))) return;
   return [first, bottom - 1];
 }
 
@@ -113,6 +119,32 @@ const RETAINED_INVISIBLE = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
+}
+
+function editorInk(lines: readonly StyledLine[], first: number, bottom: number) {
+  return lines.slice(first, bottom).flatMap((line, row) => bodyStyles(line, row === 0));
+}
+
+/** Only the first glyph can be covered by the caret. The rest must show dim ink. */
+export function claudeEditorContent(lines: readonly StyledLine[], first: number, bottom: number) {
+  const ink = editorInk(lines, first, bottom);
+  const caret = ink[0];
+  if (!caret) return 'empty';
+  const hint = caret.inverse && !caret.bold && !caret.italic && !caret.underline &&
+    /^❯[ \u00a0]\S/u.test(lines[first]!.text) ? ink.slice(1) : ink;
+  return hint.length && hint.every(style => style.dim) ? 'suggestion' : 'draft';
+}
+
+/** A bare Enter must also wait through a partial repaint of a suggestion. */
+export function dimSuggestion(view: NudgeView): boolean {
+  if (!view.styled) return false;
+  const frame = claudeEditorFrame(view.rows);
+  if (frame) return claudeEditorContent(view.styled, frame.first, frame.bottom) === 'suggestion';
+  const first = lastMatchingRow(view.rows, PROMPT);
+  if (first < Math.max(0, view.rows.length - 8)) return false;
+  let bottom = first + 1;
+  while (bottom < view.rows.length && /^ {2,}\S/u.test(view.rows[bottom]!)) bottom++;
+  return claudeEditorContent(view.styled, first, bottom) === 'suggestion';
 }
 
 /** A changed prompt can explain a hidden editor while we wait for an inbox read. */
@@ -280,6 +312,8 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
     view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
   if (proof.span.trimmedContent) return 'draft';
+  if (view.expectedDraft && view.styled &&
+    editorInk(view.styled, proof.span.marker.row, proof.span.frame.bottom).some(style => style.dim)) return 'draft';
   const readingView = view.cursorHidden === true ? { ...view, cursor: proof.span.cursor } : view;
   const result = readingReadiness(readingView, reading, {
     placeholder: PLACEHOLDER,

@@ -4705,7 +4705,7 @@ export class Daemon {
           agent: signature.name,
           exited: session.exited,
           exitCode: session.exitCode,
-          ...latestResult(lines, signature),
+          ...latestResult(lines, signature, session.rows),
         });
         return;
       }
@@ -4821,7 +4821,7 @@ export class Daemon {
         let warning: string | undefined;
         try {
           if (key.trim().toLowerCase() === 'enter') warning = await session.writeEnter();
-          else await session.write(bytes);
+          else await session.writeBinary(Buffer.from(bytes, 'latin1'));
         } catch (error) {
           if (error instanceof PersonInputQueued) {
             const reporting = { outcome: 'withheld', reason: 'other-input-arrived', acceptedChars: error.acceptedChars };
@@ -6014,14 +6014,18 @@ export class Daemon {
     if (this.promptObservationDeferred(session)) return;
     const stallMs = this.options.promptStallMs ?? PROMPT_STALL_MS;
     const previous = this.promptStates.get(session.id);
-    if (ruleRemoved) this.clearWaitingReport(session.id);
+    // The panel hold already covers partial repaints. A settled closure is final.
+    const plan = (detected ?? previous?.prompt)?.signature === 'claude-plan-panel';
+    if (plan && session.planPanelOpen() && detected === null && previous) detected = previous.prompt;
+    const cleared = ruleRemoved || (plan && detected === null);
+    if (cleared) this.clearWaitingReport(session.id);
 
     if (detected === null) {
       this.missingWaitingReport(session);
       // A snapshot may land midway through a repaint. Keep the prompt and
       // its clock for a short wall-clock grace period, independent of the
       // scan interval; a lasting disappearance still clears it.
-      if (previous !== undefined && !ruleRemoved) {
+      if (previous !== undefined && !cleared) {
         if (previous.missingSince === null) previous.missingSince = this.now();
         const remaining = previous.missingSince + PROMPT_REPAINT_GRACE_MS - this.now();
         if (remaining > 0) {

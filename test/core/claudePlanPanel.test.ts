@@ -4,10 +4,47 @@ import { nudgeVerdict, NUDGE_QUIET_MS } from '../../src/core/nudge.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { compileSignatures, hideReasoning, latestResult } from '../../src/core/reasoning.js';
 import { BUILT_IN_SIGNATURES } from '../../src/agents/index.js';
-import { claudePanel } from '../fixtures/claudePlanPanel.js';
+import { claudePanel, claudeLivePanel } from '../fixtures/claudePlanPanel.js';
 import { claudePanel as readClaudePanel } from '../../src/agents/claude/panel.js';
 
 const signature = compileSignatures(BUILT_IN_SIGNATURES, 'built-in').signatures.find(s => s.name === 'claude')!;
+
+describe('Claude Code 2.1.353 panel geometry', () => {
+  for (const cols of [90, 120, 220] as const) {
+    it(`detects a waiting plan and reads the answer at ${cols} columns`, () => {
+      const fixture = claudeLivePanel(cols);
+      expect(readClaudePanel(fixture.rows)?.plan).toBe(true);
+      expect(detectPrompt(fixture.screen, 'claude')).toMatchObject({
+        question: 'Plan awaiting approval', signature: 'claude-plan-panel', notice: { kind: 'permission' },
+      });
+      expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
+        answer: ['● The garden note plan is ready for review.', '  It has three simple steps.'] });
+      expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: cols === 220 ? 40 : 34,
+        unchangedMs: NUDGE_QUIET_MS + 1 }))
+        .toEqual({ ready: false, reason: 'plan-panel-open' });
+    });
+    it(`holds a focused plan at ${cols} columns`, () => {
+      const fixture = claudeLivePanel(cols, 'focused');
+      expect(claude.nudge!.inputProof!(fixture.view).span).toBeUndefined();
+      expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
+        answer: ['● The garden note plan is ready for review.', '  It has three simple steps.'] });
+      expect(nudgeVerdict(claude, { ...fixture.view, viewportRows: cols === 220 ? 40 : 34,
+        unchangedMs: NUDGE_QUIET_MS + 1 }))
+        .toEqual({ ready: false, reason: 'plan-panel-open' });
+    });
+    it(`reads the answer after closure and ignores the plan footer at ${cols} columns`, () => {
+      const fixture = claudeLivePanel(cols, 'closed');
+      expect(detectPrompt(fixture.screen, 'claude')).toBeNull();
+      expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true,
+        answer: ['● The garden note plan is ready for review.', '  It has three simple steps.'] });
+    });
+    it(`treats a dim suggestion as an empty input at ${cols} columns`, () => {
+      const fixture = claudeLivePanel(cols, 'suggestion');
+      expect(latestResult(fixture.styled, signature)).toMatchObject({ found: true });
+      expect(claude.nudge!.readiness(fixture.view)).toBe('ready');
+    });
+  }
+});
 
 describe('synthetic Claude Code plan panel', () => {
   it('keeps one approval episode signature when the panel changes width', () => {

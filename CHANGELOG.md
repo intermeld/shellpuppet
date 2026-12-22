@@ -13,6 +13,8 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- The current Claude Code plan panel shows as waiting for approval at every window size. Redraws and resizes keep one waiting request, mail waits until the plan closes, and only a deliberate Enter starts the plan. A typed message still goes in while the plan is open. (Fixes #557)
+- Claude Code answers are read beside an open plan panel, without the panel's text.
 - Codex receives mail, scheduled prompts and typed prompts in its current ruled input box: when idle, after a long answer, during a turn and when the text spans several rows. Its final answer can be read again. (Fixes #524)
 - Notices below the Codex welcome text no longer hold mail. (Fixes #552)
 - Codex gets one submit key per paste, at least 1,200 ms after the text, so Enter does not add a line break. Text that was not sent is cleared before a person's reply.
