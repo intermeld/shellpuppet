@@ -4821,7 +4821,8 @@ export class Daemon {
         let warning: string | undefined;
         try {
           if (key.trim().toLowerCase() === 'enter') warning = await session.writeEnter();
-          else await session.writeBinary(Buffer.from(bytes, 'latin1'));
+          // Ctrl+J and Ctrl+M submit too, so an open plan panel must not hold them.
+          else await session.write(bytes, { humanInput: /^[\r\n]$/u.test(bytes) });
         } catch (error) {
           if (error instanceof PersonInputQueued) {
             const reporting = { outcome: 'withheld', reason: 'other-input-arrived', acceptedChars: error.acceptedChars };
