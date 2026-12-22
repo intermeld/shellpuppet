@@ -1679,7 +1679,7 @@ export class Session implements WaitTarget {
     this.lastMailBody = undefined;
     this.releasedMailBody = undefined;
     const pending = this.unconfirmedNudge;
-    if (viewer && (this.agent === 'codex' || this.agent === 'qoder')) {
+    if (viewer && (this.agent === 'codex' || this.agent === 'qoder' || this.agent === 'hermes')) {
       if (pending && (!pending.lastKey || this.agent === 'codex')) this.clearRetainedMail(pending);
       else if (this.expiredMail && !this.expiredMail.lastKey && this.expiredMail.clearOutput === undefined) {
         this.clearRetainedMail(this.expiredMail);

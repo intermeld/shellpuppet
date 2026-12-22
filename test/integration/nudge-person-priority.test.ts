@@ -56,6 +56,60 @@ describe.each(modules)('%s mailbox', agent => {
   });
 });
 
+it.each(['exact', 'edited', 'moved caret', 'missing'])('checks a late Hermes mail echo on the first viewer key (%s)', async state => {
+  const f = recordedSession('hermes', { cols: 128, rows: 24 });
+  const paint = (body: string) => f.bytes(frame('hermes', 128, 'word', body));
+  paint('');
+  await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
+  // A partial repaint leaves the mail unsubmitted when the echo wait ends.
+  f.observed.write = data => { if (data === batch.line) paint(data.slice(0, 4)); };
+  const delivery = f.deliver();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await delivery).toMatchObject({ outcome: 'wait' });
+  expect(f.writes).toEqual([batch.line]);
+  if (state !== 'missing') paint(batch.line + (state === 'edited' ? '!' : ''));
+  if (state === 'moved caret') f.bytes('\x1b[D');
+  await Promise.all([f.session.snapshot(), vi.advanceTimersByTimeAsync(10)]);
+  await f.session.writeBinary(Buffer.from('hello'));
+  await f.session.write(' world', { humanInput: true });
+  expect(f.writes).toEqual([batch.line, ...(state === 'exact' ? ['\x15'] : []), 'hello', ' world']);
+});
+
+it('rechecks Hermes mail echoed between interruption and the first viewer write', async () => {
+  const f = recordedSession('hermes', { cols: 128, rows: 24 });
+  f.bytes(frame('hermes', 128, 'word', ''));
+  await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
+  const delivery = f.deliver();
+  await vi.advanceTimersByTimeAsync(45);
+  expect(f.writes).toEqual([batch.line]);
+  // Put the delayed repaint in the queue ahead of the viewer. The viewer
+  // interrupts the paste before the repaint has even started.
+  const echo = f.session['queueInput'](async () => {
+    f.bytes(frame('hermes', 128, 'word', batch.line));
+    await f.session.snapshot();
+  });
+  const viewer = f.session.write('hello', { humanInput: true });
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all([echo, viewer]);
+  expect(await delivery).toMatchObject({ outcome: 'wait', reason: 'other-input-arrived' });
+  expect(f.writes).toEqual([batch.line, '\x15', 'hello']);
+});
+
+it('passes viewer keys immediately when Hermes has not echoed the mail', async () => {
+  const f = recordedSession('hermes', { cols: 128, rows: 24 });
+  f.bytes(frame('hermes', 128, 'word', ''));
+  await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
+  const delivery = f.deliver();
+  await vi.advanceTimersByTimeAsync(45);
+  expect(f.writes).toEqual([batch.line]);
+  await f.session.writeBinary(Buffer.from('hello'));
+  expect(await delivery).toMatchObject({ outcome: 'wait', reason: 'other-input-arrived' });
+  f.bytes(frame('hermes', 128, 'word', batch.line));
+  await Promise.all([f.session.snapshot(), vi.advanceTimersByTimeAsync(10)]);
+  await f.session.writeBinary(Buffer.from('!'));
+  expect(f.writes).toEqual([batch.line, 'hello', '!']);
+});
+
 describe.each(['mail', 'scheduled reminder'])('a late Qoder echo of unsent %s', source => {
   it.each(['exact', 'edited', 'moved caret'])('protects the viewer reply when the line is %s', async state => {
     const f = recordedSession('qoder', { cols: 128, rows: 24 });
