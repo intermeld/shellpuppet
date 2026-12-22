@@ -1,0 +1,122 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { submitOutcome } from '../../src/core/session.js';
+import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
+import { frame, modules } from '../integration/nudge-frame.js';
+import { batch, recordedSession } from '../integration/recorded-nudge.js';
+
+const draft = 'Check the seedlings';
+
+it.each(modules)('keeps typed text out of an occupied %s editor', async agent => {
+  const f = recordedSession(agent, { cols: 128, rows: 24 });
+  await f.session.write(draft, { humanInput: true });
+  f.bytes(frame(agent, 128, 'word', draft));
+  await f.session.snapshot();
+  const result = await f.session.writeWithResult('New reply', { submitMode: 'off' });
+  expect(f.writes).toEqual([draft]);
+  expect(result.inputBytes).toBe(0);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'draft' });
+});
+
+it.each([
+  ['auto', 'Review\nagain'], ['on', 'Review\nagain'], ['auto', ''], [undefined, 'Review\nagain\r'],
+] as const)('protects a draft revealed as a plan closes (%s, %#)', async (submitMode, body) => {
+  const f = recordedSession('claude');
+  Reflect.set(f.session, 'command', 'claude');
+  f.bytes('\x1b[?2004h' + claudeLivePanel(120).ansi);
+  await f.session.snapshot();
+  expect(f.session.planPanelOpen()).toBe(true);
+  f.bytes(frame('claude', 120, 'word', draft));
+  const result = await f.session.writeWithResult(body, { submitMode });
+  expect(f.writes).toEqual([]);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'draft' });
+}, 10_000);
+
+it('leaves the draft under an open plan alone before typing a single line', async () => {
+  const f = recordedSession('claude');
+  Reflect.set(f.session, 'command', 'claude');
+  f.bytes(claudeLivePanel(120, 'draft', draft).ansi);
+  await f.session.snapshot();
+  const result = await f.session.writeWithResult('New reply', { submitMode: 'auto' });
+  expect(f.writes).toEqual([]);
+  expect(result.writeWithheld).toBe('draft');
+}, 10_000);
+
+it('allows successive additions to our own unsent line until the viewer takes over', async () => {
+  const f = recordedSession('claude');
+  const paint = async (text: string) => {
+    f.bytes(frame('claude', 120, 'word', text));
+    await f.session.snapshot();
+  };
+  await paint('');
+  const type = (text: string) => f.session.writeWithResult(text, { submitMode: 'off' });
+  await type('One');
+  await paint('One');
+  await type(' two');
+  await paint('One two');
+  await type(' three');
+  await paint('One two three');
+  await f.session.writeBinary(Buffer.from('!'));
+  await paint('One two three!');
+  expect((await type(' more')).writeWithheld).toBe('draft');
+  expect(f.writes).toEqual(['One', ' two', ' three', '!']);
+});
+
+it.each(['edit', 'submit'] as const)('protects a pending mail fragment against a further %s', async mode => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = recordedSession('claude');
+  Reflect.set(f.session, 'command', 'claude');
+  const paint = (text: string) => f.bytes(frame('claude', 120, 'word', text));
+  paint('');
+  await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
+  f.observed.write = () => paint(batch.line.slice(0, 6) + (mode === 'edit' ? '!' : ''));
+  const delivery = f.deliver();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await delivery).toMatchObject({ outcome: 'wait' });
+  const result = await f.session.writeWithResult(' ', { submitMode: mode === 'edit' ? 'off' : 'auto' });
+  expect(result.writeWithheld).toBe('draft');
+  expect(f.writes).toEqual([batch.line]);
+});
+
+it('does not reclaim an identical line after viewer input', async () => {
+  const f = recordedSession('claude');
+  await f.session.writeWithResult(draft, { submitMode: 'off' });
+  await f.session.write('!', { humanInput: true });
+  await f.session.writeBinary(Buffer.from('\x7f'));
+  f.bytes(frame('claude', 120, 'word', draft));
+  await f.session.snapshot();
+  const result = await f.session.writeWithResult(' more', { submitMode: 'off' });
+  expect(result.writeWithheld).toBe('draft');
+  expect(f.writes).toEqual([draft, '!', '\x7f']);
+});
+
+it('checks the complete line after appending to our own unsent text', async () => {
+  const f = recordedSession('claude');
+  const paint = (text: string) => f.bytes(frame('claude', 120, 'word', text));
+  paint('');
+  await f.session.snapshot();
+  await f.session.writeWithResult('One', { submitMode: 'off' });
+  paint('One');
+  f.observed.write = data => paint(data === '\r' ? '' : 'One' + data);
+  await f.session.writeWithResult(' two', { submitMode: 'on' });
+  expect(f.writes).toEqual(['One', ' two', '\r']);
+});
+
+it('protects the words of a Codex placeholder in typed ink', async () => {
+  const f = recordedSession('codex');
+  f.bytes('› Ask Codex to do anything\r\n\r\n  ? for shortcuts\x1b[1;3H');
+  await f.session.snapshot();
+  const result = await f.session.writeWithResult('Fresh', { submitMode: 'off' });
+  expect(result.writeWithheld).toBe('draft');
+  expect(f.writes).toEqual([]);
+});
+
+it('allows text over dim suggestions and on an unreadable screen', async () => {
+  const f = recordedSession('claude');
+  for (const screen of [claudeLivePanel(120, 'suggestion').ansi, '\x1b[2J\x1b[H❯ Partial output']) {
+    f.bytes(screen);
+    await f.session.snapshot();
+    await f.session.writeWithResult('Fresh', { submitMode: 'off' });
+  }
+  expect(f.writes).toEqual(['Fresh', 'Fresh']);
+});

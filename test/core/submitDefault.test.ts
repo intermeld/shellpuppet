@@ -82,7 +82,7 @@ describe('marked submit policy', () => {
     const f = fixture('pwsh', 'codex', true, 'codex');
     await f.paint('PS D:\\work> ');
     await f.session.writeWithResult('codex', { submitMode: 'on' });
-    await f.paint('\x1b[2J\x1b[H› Ask Codex to do anything\r\n\r\n  ? for shortcuts\x1b[1;3H');
+    await f.paint('\x1b[2J\x1b[H› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  ? for shortcuts\x1b[1;3H');
     const auto = await f.session.writeWithResult(line, { submitMode: 'auto' });
     expect(auto.submitApplied).toBe(false);
     const explicit = await f.session.writeWithResult(line, { submitMode: 'on' });

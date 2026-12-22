@@ -164,6 +164,8 @@ export interface NudgeView {
   mailBodyUncontested?: boolean;
   /** Require a blank composer or the module's exact known placeholder. */
   exactEmpty?: boolean;
+  /** Before direct typing, only actual draft text can block the write. */
+  proveDraft?: boolean;
 }
 
 /** Internal harness data and the few detector walks not yet expressed as data. */

@@ -428,12 +428,12 @@ it('keeps a pre-existing placeholder and an edited continuation unsubmitted', as
   expect(f.session['typedDraftVisible'](line, new Set())).toBe(false);
 });
 
-it('withholds Enter when the original box already showed the requested text', async () => {
+it('leaves an identical draft in the original box untouched', async () => {
   const f = await terminal('codex', 80, codex(80, wrapped[80]!));
   f.clock(() => {});
   const result = await f.session.writeWithResult(line, { submitMode: 'on' });
-  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
-  expect(f.writes).toEqual([line]);
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'draft' });
+  expect(f.writes).toEqual([]);
 });
 
 it('withholds a multiline body when the Codex box has disabled bracketed paste', async () => {

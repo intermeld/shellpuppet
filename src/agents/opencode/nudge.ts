@@ -104,6 +104,8 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
     if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     return matchesWrappedDraft(pieces, view.expectedDraft, width, width, typedBox ? 'paths' : 'painted-words') ? 'ready' : occupied;
   }
+  // A blank bar can hold mail without proving a personal draft.
+  if (view.proveDraft && pieces.every(piece => piece === '')) return 'unknown';
   if (pieces.length !== 1) return occupied;
   const text = pieces[0]!;
   if (SUGGESTION.test(text) && inInk(view.styled?.[top + 1], inset.length, text.length, '#808080')) {
