@@ -150,7 +150,7 @@ export interface NudgeView {
   expectedDraft?: string;
   /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
   suggestionBeforePaste?: string | null;
-  /** Require an insertion point at the end of the expected mailbox draft. */
+  /** Require an insertion point at the end of the expected draft. */
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */
   whenBusy?: 'skip' | 'queue';

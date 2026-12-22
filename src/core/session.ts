@@ -1079,7 +1079,7 @@ export class Session implements WaitTarget {
    */
   private lastInputData: string | null = null;
   /** Only an uninterrupted sequence of text writes can extend the same draft. */
-  private unsentText?: { text: string; revision: number; placeholders: ReadonlySet<string> | null };
+  private unsentText?: { text: string; ends: number[]; revision: number; placeholders: ReadonlySet<string> | null };
   /** Which prompt the last input answered, and whether it has since gone. */
   private readonly stalePrompts = new StalePromptGuard();
   private exitedFlag = false;
@@ -3206,8 +3206,13 @@ export class Session implements WaitTarget {
     if (this.renderer.hasPendingWrites) return false;
     if (this.panelOpen()) return this.scheduleDraft === line && this.panelOwnDraft(line);
     const view = { ...this.nudgeView(), stall: this.getStalled(), suggestionBeforePaste: suggestionBeforePaste ?? null };
+    // Writing the suffix advances the input revision once. The combined echo
+    // must include its final insertion point before Enter or a retry.
+    const previous = this.unsentText;
+    const appended = previous && previous.revision + 1 === this.promptInputRevision &&
+      line.length > previous.text.length && line.startsWith(previous.text);
     if (nudgeVerdict(this.agentModule, { ...view, unchangedMs: 0, expectedDraft: line,
-      requireDraftEnd: this.agentModule?.name === 'opencode' || this.agentModule?.name === 'mimo', whenBusy,
+      requireDraftEnd: appended || this.agentModule?.name === 'opencode' || this.agentModule?.name === 'mimo', whenBusy,
       queueDraft: queued && this.agentModule?.nudge?.queueKey !== undefined }).ready) return true;
     // A scheduled paste can still show the original idle suggestion when
     // the submit delay expires. Its pre-paste check already established quiet.
@@ -3434,21 +3439,37 @@ export class Session implements WaitTarget {
     // until another input intervenes, even while the editor still looks empty.
     const own = typedText && this.unsentText?.revision === this.promptInputRevision ? this.unsentText : undefined;
     const prefix = own?.text ?? '';
+    const ends = own?.ends ?? [];
     const placeholders = typedText && !own && !typedSubmit && module?.input?.submit?.pastePlaceholder &&
       !this.renderer.hasPendingWrites ? this.visiblePastePlaceholders() : own?.placeholders ?? null;
     if (typedText && module?.nudge && !this.renderer.hasPendingWrites) {
       const view = this.nudgeView();
+      const reader = module.nudge;
       // A draft verdict alone can describe an incomplete frame or a quoted prompt.
-      const editor = module.input?.composerVisible?.(view) ?? !!module.nudge.inputProof?.(view).span;
-      if (editor && module.nudge.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
-        !(this.agent === 'claude' && dimSuggestion(view))) {
-        const check = { ...view, expectedDraft: prefix, requireDraftEnd: true, proveDraft: true };
-        const box = own && this.agent === 'codex' ? module.input?.submit?.matchBox?.(check, prefix, placeholders) : undefined;
-        const matches = own && (box ?? module.nudge.readiness(check) === 'ready');
-        if (!matches && (hasLineBreak || !this.pendingMailPrefix(view))) {
+      const editor = module.input?.composerVisible?.(view) ?? !!reader.inputProof?.(view).span;
+      // An unfocused frame cannot grant another edit. Unruled Codex reports
+      // an unfocused copy through its draft reader instead of a frame.
+      const lostFocus = own && !editor && (reader.inputProof?.(view).reason === 'cursor' ||
+        (this.agent === 'codex' && ends.some(end => reader.readiness({ ...view, expectedDraft: prefix.slice(0, end) }) === 'draft')));
+      if (lostFocus || (editor && reader.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
+        !(this.agent === 'claude' && dimSuggestion(view)))) {
+        // A repaint may lag by several writes. Only a complete accepted part
+        // can prove ownership, and only for an edit, never for Enter itself.
+        const appending = !hasLineBreak || (typedSubmit && data.length > 1);
+        const stage = lostFocus ? -1 : ends.findIndex(end => {
+          if (!appending && end !== prefix.length) return false;
+          const expectedDraft = prefix.slice(0, end);
+          const check = { ...view, expectedDraft, requireDraftEnd: true, proveDraft: true };
+          const box = this.agent === 'codex' ? module.input?.submit?.matchBox?.(check, expectedDraft, placeholders) : undefined;
+          return box ?? reader.readiness(check) === 'ready';
+        });
+        if (stage < 0 && (hasLineBreak || !this.pendingMailPrefix(view))) {
+          this.unsentText = undefined;
           holdInput('draft', 'The input box already contains another draft. No text was written.');
           return this.getScreen(false);
         }
+        // Once a longer echo has appeared, a shorter one is an edit.
+        if (stage > 0) ends.splice(0, stage);
       }
     }
     // Recorded BEFORE the bytes go in, when the screen still shows what this
@@ -3723,7 +3744,9 @@ export class Session implements WaitTarget {
       return screen;
     }
     if (typedText && module?.nudge && !data.endsWith('\r')) {
-      this.unsentText = { text: prefix + data, revision: this.promptInputRevision, placeholders };
+      const text = prefix + data;
+      ends.push(text.length);
+      this.unsentText = { text, ends, revision: this.promptInputRevision, placeholders };
     }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
