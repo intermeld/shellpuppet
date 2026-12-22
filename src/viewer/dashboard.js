@@ -437,8 +437,13 @@
     root.style.removeProperty('--grid-columns');
     root.style.removeProperty('--grid-rows');
     if (Number.isFinite(tracks.focusStrip)) root.style.setProperty('--strip-width', `${tracks.focusStrip}px`);
-    if (Array.isArray(tracks.columns)) root.style.setProperty('--grid-columns', tracks.columns.map((x) => `${x}fr`).join(' '));
-    if (Array.isArray(tracks.rows)) root.style.setProperty('--grid-rows', tracks.rows.map((x) => `${x}fr`).join(' '));
+    // Let Grid enforce the minimum on the actual fractional space. Scale the
+    // weights so the remaining tracks still fill it when one hits its minimum.
+    const template = (weights, minimum) => weights.map(weight =>
+      `minmax(${minimum}px, ${weight * weights.length}fr)`).join(' ');
+    const { MIN_PANE_WIDTH, MIN_PANE_HEIGHT } = ShellPuppetDashboardLayout;
+    if (Array.isArray(tracks.columns)) root.style.setProperty('--grid-columns', template(tracks.columns, MIN_PANE_WIDTH));
+    if (Array.isArray(tracks.rows)) root.style.setProperty('--grid-rows', template(tracks.rows, MIN_PANE_HEIGHT));
   }
   function clampTracks(width, height, columns, rows) {
     const { MIN_PANE_WIDTH: minWidth, MIN_PANE_HEIGHT: minHeight, MIN_STRIP_WIDTH: minStrip } = ShellPuppetDashboardLayout;
