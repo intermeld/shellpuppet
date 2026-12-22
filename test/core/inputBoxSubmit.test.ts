@@ -103,6 +103,33 @@ async function terminal(agent: string, cols: number, initial: string, rows = 24,
   return { session, writes, paint, clock };
 }
 
+it('extends a queued Codex draft before a deliberate Tab', async () => {
+  const queued = (body: string) => codex(80, [body], [], 0, ['› Previous task', '• Working (5s • esc to interrupt)']) +
+    at(23) + '  tab to queue message' + at(3, 2 + body.length);
+  const f = await terminal('codex', 80, queued(''));
+  await f.session.writeWithResult('Review', { submitMode: 'off' });
+  f.paint(queued('Review'));
+  await f.session.snapshot();
+  await f.session.writeWithResult(' tests', { submitMode: 'off' });
+  await f.session.write('\t');
+  expect(f.writes).toEqual(['Review', ' tests', '\t']);
+});
+
+it.each(['new', 'old', 'edited', 'short', 'moved', 'plain'])('checks a %s Codex paste label before appending', async state => {
+  const label = '[Pasted Content 1400 chars]';
+  const initial = codex(80, [''], [], 0, state === 'old' ? ['› ' + label, '• Done.'] : codexWelcome);
+  const f = await terminal('codex', 80, '\x1b[?2004h' + initial);
+  const body = 'a'.repeat(state === 'short' ? 1399 : 1400);
+  await f.session.writeWithResult(body, { submitMode: 'off' });
+  if (state === 'edited') await f.session.write('x', { humanInput: true });
+  const painted = codex(80, [label]) + (state === 'moved' ? '\x1b[D' : '');
+  f.paint(state === 'plain' ? painted.replace('\x1b[36m', '') : painted);
+  await f.session.snapshot();
+  const result = await f.session.writeWithResult(' again', { submitMode: 'off' });
+  expect(result.inputBytes).toBe(state === 'new' ? 6 : 0);
+  expect(f.writes.includes(' again')).toBe(state === 'new');
+});
+
 it.each([80, 120])('sends one Enter in the ruled Codex box at %i columns', async cols => {
   const f = await terminal('codex', cols, codex(cols, ['']));
   f.clock(() => f.paint(codex(cols, wrapped[cols]!)));

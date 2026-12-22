@@ -295,11 +295,18 @@ export function promptDraft(rows: readonly StyledLine[], expected: string, view:
   const tail = rows.at(-1)!.text;
   const last = at + rows.length - 1;
   const cursor = view.cursor?.y === last ? view.cursor.x : undefined;
+  if (view.proveDraft && (cursor === undefined || cursor < stringWidth(tail))) return false;
   const raw = rows.map(row => row.text);
   raw[raw.length - 1] = cursorTail(tail, cursor);
   raw[0] = raw[0]!.slice(prefix.length);
   if (rows.length === 1) return raw[0] === expected;
   const indent = ' '.repeat(stringWidth(prefix));
+  // A hard break in an unsent paste must account for a whole editor row.
+  // This comparison can permit an edit but cannot confirm a submission.
+  if (view.proveDraft && /[\r\n]/u.test(expected)) {
+    return raw.slice(1).every(piece => !piece || piece.startsWith(indent)) &&
+      raw.map((piece, i) => i ? piece.slice(indent.length) : piece).join('\n') === expected.replace(/\r\n?/gu, '\n');
+  }
   const indented = raw.slice(1).every(piece => piece.startsWith(indent));
   // A word break can hide one or more input spaces in the right padding.
   // Without ownership, a layout must also spell the line without restoring any.
@@ -423,7 +430,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
     if (rule.matchesDraft) return rule.matchesDraft(region.rows, view.expectedDraft, view, at) ? 'ready' : 'draft';
     // A later copy may look like a fresh composer row. Do not select its
     // prompt glyph and forget the earlier copy still waiting above it.
-    if (lines.slice(0, at).some((line) =>
+    if (!view.proveDraft && lines.slice(0, at).some((line) =>
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
     const margin = rule.wrappedRightMargin !== undefined && region.rows.length > 1 &&
       framedByRules(lines, at, at + region.rows.length, rule) ? rule.wrappedRightMargin : undefined;

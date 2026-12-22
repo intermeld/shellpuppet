@@ -22,7 +22,9 @@ export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<st
   if (cursor?.y !== end - 1) return false;
   const input = lines.slice(at, end);
   const first = input[0]!;
-  if (ruledDraftAction(view, proof.span.frame) !== 'idle') return false;
+  // An exact queued draft can take more text. Only an idle one can take Enter.
+  const action = ruledDraftAction(view, proof.span.frame);
+  if (!action || (!view.proveDraft && action !== 'idle')) return false;
   const ink = bodyStyles(first);
   if (ink.some(style => style.dim || style.inverse)) return false;
   const placeholder = pastePlaceholder.exec(first.text);

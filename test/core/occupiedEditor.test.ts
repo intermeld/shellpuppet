@@ -89,6 +89,66 @@ it('allows successive additions to our own unsent line until the viewer takes ov
   expect(f.writes).toEqual(['One', ' two', ' three', '!']);
 });
 
+it.each(modules)('keeps consecutive parts together before the first %s repaint', async agent => {
+  const f = recordedSession(agent, { cols: 128, rows: 24 });
+  const paint = (text: string) => f.bytes(frame(agent, 128, 'word', text));
+  paint('');
+  await f.session.snapshot();
+  await f.session.writeWithResult('One', { submitMode: 'off' });
+  await f.session.writeWithResult(' two', { submitMode: 'off' });
+  paint('One two');
+  await f.session.snapshot();
+  if (agent === 'claude') {
+    f.observed.write = data => paint(data === '\r' ? '' : 'One two' + data);
+    await f.session.writeWithResult(' three', { submitMode: 'on' });
+    expect(f.writes).toEqual(['One', ' two', ' three', '\r']);
+  } else {
+    await f.session.writeWithResult(' three', { submitMode: 'off' });
+    expect(f.writes).toEqual(['One', ' two', ' three']);
+  }
+});
+
+it('extends a combined draft when the first repaint is still pending', async () => {
+  const f = recordedSession('claude');
+  const type = (text: string) => f.session.writeWithResult(text, { submitMode: 'off' });
+  await type('One');
+  f.bytes(frame('claude', 120, 'word', 'One'));
+  await type(' two');
+  f.bytes(frame('claude', 120, 'word', 'One two'));
+  await f.session.snapshot();
+  await type(' three');
+  await f.session.writeEnter();
+  expect(f.writes).toEqual(['One', ' two', ' three', '\r']);
+});
+
+it.each(['changed', 'moved', 'edited'])('refuses a %s combined Claude draft', async change => {
+  const f = recordedSession('claude');
+  const type = (text: string) => f.session.writeWithResult(text, { submitMode: 'off' });
+  await type('One');
+  await type(' two');
+  if (change === 'edited') await f.session.write('\x1b[D', { humanInput: true });
+  f.bytes(frame('claude', 120, 'word', change === 'changed' ? 'One too' : 'One two') +
+    (change === 'moved' ? '\x1b[D' : ''));
+  await f.session.snapshot();
+  expect((await type(' three')).writeWithheld).toBe('draft');
+  expect(f.writes).not.toContain(' three');
+});
+
+it.each(['First\nsecond', 'First\r\nsecond', 'Revise'])('extends a painted Claude draft of %j', async body => {
+  const f = recordedSession('claude');
+  const type = (text: string) => f.session.writeWithResult(text, { submitMode: 'off' });
+  f.bytes('\x1b[?2004h' + frame('claude', 120, 'word', '', 'Revise'));
+  await f.session.snapshot();
+  await type(body);
+  const lines = body.split(/\r?\n/u);
+  f.bytes(frame('claude', 120, 'word', '', 'Revise')
+    .replace('❯ \r\n', '❯\u00a0' + lines.join('\r\n  ') + '\r\n') +
+    '\x1b[' + (3 + lines.length) + ';' + (3 + lines.at(-1)!.length) + 'H');
+  await f.session.snapshot();
+  await type(' three');
+  expect(f.writes).toEqual([body.includes('\n') ? '\x1b[200~' + body + '\x1b[201~' : body, ' three']);
+});
+
 it.each(['edit', 'submit'] as const)('protects a pending mail fragment against a further %s', async mode => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });

@@ -1079,7 +1079,7 @@ export class Session implements WaitTarget {
    */
   private lastInputData: string | null = null;
   /** Only an uninterrupted sequence of text writes can extend the same draft. */
-  private unsentText?: { text: string; revision: number };
+  private unsentText?: { text: string; revision: number; placeholders: ReadonlySet<string> | null };
   /** Which prompt the last input answered, and whether it has since gone. */
   private readonly stalePrompts = new StalePromptGuard();
   private exitedFlag = false;
@@ -3430,18 +3430,22 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!ready(this.renderer.snapshot().screen, 'before')) return null;
     }
-    let prefix = '';
+    // Several accepted writes can share one repaint. Keep their full text
+    // until another input intervenes, even while the editor still looks empty.
+    const own = typedText && this.unsentText?.revision === this.promptInputRevision ? this.unsentText : undefined;
+    const prefix = own?.text ?? '';
+    const placeholders = typedText && !own && !typedSubmit && module?.input?.submit?.pastePlaceholder &&
+      !this.renderer.hasPendingWrites ? this.visiblePastePlaceholders() : own?.placeholders ?? null;
     if (typedText && module?.nudge && !this.renderer.hasPendingWrites) {
       const view = this.nudgeView();
       // A draft verdict alone can describe an incomplete frame or a quoted prompt.
       const editor = module.input?.composerVisible?.(view) ?? !!module.nudge.inputProof?.(view).span;
       if (editor && module.nudge.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
         !(this.agent === 'claude' && dimSuggestion(view))) {
-        const own = this.unsentText;
-        if (own?.revision === this.promptInputRevision &&
-          module.nudge.readiness({ ...view, expectedDraft: own.text, requireDraftEnd: true }) === 'ready') {
-          prefix = own.text;
-        } else if (hasLineBreak || !this.pendingMailPrefix(view)) {
+        const check = { ...view, expectedDraft: prefix, requireDraftEnd: true, proveDraft: true };
+        const box = own && this.agent === 'codex' ? module.input?.submit?.matchBox?.(check, prefix, placeholders) : undefined;
+        const matches = own && (box ?? module.nudge.readiness(check) === 'ready');
+        if (!matches && (hasLineBreak || !this.pendingMailPrefix(view))) {
           holdInput('draft', 'The input box already contains another draft. No text was written.');
           return this.getScreen(false);
         }
@@ -3719,7 +3723,7 @@ export class Session implements WaitTarget {
       return screen;
     }
     if (typedText && module?.nudge && !data.endsWith('\r')) {
-      this.unsentText = { text: prefix + data, revision: this.promptInputRevision };
+      this.unsentText = { text: prefix + data, revision: this.promptInputRevision, placeholders };
     }
     if (!terminalReport && this.scheduleDraft !== null &&
       data.endsWith(this.nudgeSubmit())) this.pendingTurnSubmitted = true;
