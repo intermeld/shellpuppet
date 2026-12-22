@@ -1,24 +1,32 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { submitOutcome } from '../../src/core/session.js';
 import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
-import { barFrame, colours, ink } from '../fixtures/opencodeMimoFrames.js';
+import { barFrame, colours, completed, ink } from '../fixtures/opencodeMimoFrames.js';
 import { frame, modules } from '../integration/nudge-frame.js';
 import { batch, recordedSession } from '../integration/recorded-nudge.js';
 
 const draft = 'Check the seedlings';
 
 it.each([
+  { gutter: true, x: 3, submitMode: 'auto' },
   { gutter: true, x: 4, submitMode: 'auto' },
+  { gutter: true, x: 5, submitMode: 'off' },
   { gutter: false, x: 5, submitMode: 'off' },
   { gutter: false, x: 4, submitMode: 'auto' },
 ] as const)('types over a grey MiMo suggestion beside cramped controls (%#)', async ({ gutter, x, submitMode }) => {
   const f = recordedSession('mimo', { cols: 96, rows: 30 });
   Reflect.set(f.session, 'command', 'mimo');
   const footer = '   37.6K/944K (4%) · $0.01  tab switch modectrl+p          @ attach file $ subagent / commands';
+  const prior = [...Array<string>(21).fill(''), completed('mimo'), ''];
   const draw = (body: string, column: number, bodyInk = colours.typed) =>
-    barFrame('mimo', { cols: 96, body, bodyInk, x: column, footer, after: [' ', '   settings'] }).bytes;
+    barFrame('mimo', { cols: 96, body, bodyInk, x: column, prior, footer,
+      after: ['                   e              s         settings                        s'] }).bytes;
   const hint = draw('List all bugs  (Tab to accept)', x, colours.grey);
-  f.bytes(gutter ? hint : hint.replaceAll(ink(colours.gutter, '┃'), '┃'));
+  const screen = gutter ? hint : hint.replaceAll(ink(colours.gutter, '┃'), '┃');
+  const split = screen.indexOf('(Tab to accept)');
+  f.bytes(screen.slice(0, split));
+  await f.session.snapshot();
+  f.bytes(screen.slice(split));
   await f.session.snapshot();
   f.observed.write = data => f.bytes(data === '\r' ? hint : draw(data, 5 + data.length));
   await f.session.writeWithResult(draft, { submitMode });
