@@ -2,10 +2,9 @@
 import { beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { captureDashboard, dashboardDiagnosticsScript } from './dashboardCapture.js';
-import { parseDaemonConfig } from '../../src/daemon/config.js';
 import type { LaunchOpen } from '../../src/daemon/launchProfiles.js';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
-import { api, eventually, startTestDaemon } from './helpers.js';
+import { api, eventually, makeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let browser: string | null = null;
@@ -17,7 +16,7 @@ type Target = { targetId: string; url: string; type: string };
 type Child = Page & { id: string };
 type Primary = Parameters<NonNullable<Parameters<typeof captureDashboard>[0]['interact']>>[0];
 type WindowFacts = { visibility: string; visibilityChanges: { at: number; state: string }[];
-  windowCount: number | null; paneCount: number; connected: boolean };
+  windowCount: number | null; paneCount: number; connected: boolean; profileCount: number; startDisabled: boolean };
 
 const windowFacts = (evaluate: Page['evaluate']): Promise<WindowFacts> =>
   evaluate(`(() => {
@@ -27,6 +26,8 @@ const windowFacts = (evaluate: Page['evaluate']): Promise<WindowFacts> =>
       visibilityChanges: window.__dashboardDiagnostics?.visibilityChanges ?? [],
       windowCount: count ? Number(count) : null,
       paneCount: document.querySelectorAll('#panes .pane').length,
+      profileCount: document.getElementById('profile')?.options.length ?? 0,
+      startDisabled: document.getElementById('start')?.disabled === true,
       connected: document.getElementById('connection')?.textContent === 'Connected' };
   })()`) as Promise<WindowFacts>;
 
@@ -50,9 +51,10 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
   let primaryFacts: WindowFacts | null = null;
   let childFacts: WindowFacts | null = null;
   const urls: string[] = [];
-  const profiles = parseDaemonConfig({ launcher: { profiles: [{ name: 'lead', command: process.execPath,
-    args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, open }] } }).config.launcher;
-  const daemon = await startTestDaemon({ launchProfiles: profiles,
+  // A fresh read of the private configuration must keep the launch profile.
+  const home = makeTempHome('dashboard-windows-', { launcher: { profiles: [{ name: 'lead', command: process.execPath,
+    args: ['-e', 'setInterval(() => {}, 1000)'], shell: false, open }] } });
+  const daemon = await startTestDaemon({ home,
     launcher: (url) => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app' as const, browser: 'mock' }); },
     idleCheckIntervalMs: 600_000 });
   const start = async (): Promise<string> => {
@@ -83,6 +85,7 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
         const targets = async (): Promise<Target[]> => ((await primary.send('Target.getTargets', {}, true)) as
           { targetInfos: Target[] }).targetInfos.filter((target) => target.type === 'page');
         const existing = new Set((await targets()).map((target) => target.targetId));
+        let lastChild: Child | undefined;
         const connectedChild = async (targetId: string, sessionId: string, windowCount: number): Promise<Child> => {
           phase = 'child registration';
           existing.add(targetId);
@@ -103,7 +106,8 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
             return primaryFacts.windowCount === windowCount ? true : null;
           });
           phase = 'action after child registration';
-          return { id: targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
+          lastChild = { id: targetId, evaluate, send: (method, params) => primary.send(method, params, sessionId) };
+          return lastChild;
         };
         const openChild = async (useButton = false, tabForFocus = false): Promise<Child> => {
           phase = 'read window count';
@@ -130,7 +134,13 @@ async function exercise(count: number, action: (primary: Primary, openChild: (us
           return connectedChild(target.targetId, sessionId, windowCount);
         };
         phase = 'action';
-        return action(primary, openChild, start, daemon, value => { phase = value; });
+        try {
+          return await action(primary, openChild, start, daemon, value => { phase = value; });
+        } catch (error) {
+          primaryFacts = await windowFacts(primary.evaluate).catch(() => null);
+          if (lastChild) childFacts = await windowFacts(lastChild.evaluate).catch(() => null);
+          throw error;
+        }
       },
     });
     return result.probe;
@@ -325,22 +335,30 @@ it('applies a Focus reply that arrives before the first assignment', async (cont
 it.for(['feed re-registration', 'a live move', 'a live round trip'])(
   'keeps Grid when a Focus launch reply arrives after %s', { timeout: 240_000 }, async (ordering, context) => {
   if (!browser) { context.skip(); return; }
-  await exercise(0, async (primary, openChild) => {
+  await exercise(0, async (primary, openChild, _start, _daemon, setPhase) => {
     const child = await openChild();
+    setPhase('ready profile and Start button');
     const originalWindow = await primary.evaluate(`${feedEntry}.windowState.designated`);
     await eventually(async () => await primary.evaluate("document.getElementById('profile').value === 'lead' && !document.getElementById('start').disabled") === true);
     let reply: { requestId: string; responseStatusCode: number } | undefined;
     const unsubscribe = primary.onEvent('Fetch.requestPaused', params => { reply = params as typeof reply; });
     await primary.send('Fetch.enable', { patterns: [{ urlPattern: '*/v1/supervised/dashboard/launch', requestStage: 'Response' }] });
     try {
+      setPhase('pause the launch response');
       await primary.evaluate("document.getElementById('grid').click(); document.getElementById('start').click()");
       const paused = await until(() => reply ?? null);
+      setPhase('successful launch response');
       expect(paused.responseStatusCode).toBe(200);
+      setPhase('first assignment in the launching window');
       const id = await until(async () => (await ids(primary.evaluate) as string[])[0] ?? null);
+      setPhase(ordering === 'feed re-registration' ? 'close the feed' : 'intercept the drag from the launching window');
       if (ordering === 'feed re-registration') await primary.evaluate(`${feedEntry}.socket.close()`);
       else await dragPane(primary, child, id, 'h1');
+      setPhase('pane arrives in the child');
       await eventually(async () => (await ids(child.evaluate) as string[]).includes(id));
+      setPhase('pane leaves the launching window');
       await eventually(async () => (await ids(primary.evaluate) as string[]).length === 0);
+      setPhase('registration after the move');
       if (ordering === 'feed re-registration') {
         await eventually(async () => await primary.evaluate(`(() => {
           const state = ${feedEntry}.windowState;
@@ -352,17 +370,22 @@ it.for(['feed re-registration', 'a live move', 'a live round trip'])(
       }
       const roundTrip = ordering === 'a live round trip';
       if (roundTrip) {
+        setPhase('pane returns before the reply');
         await sendMove(primary, id, 1, 0);
         await eventually(async () => (await ids(primary.evaluate) as string[]).includes(id));
       }
+      setPhase('release the launch response');
       await primary.send('Fetch.continueResponse', { requestId: paused.requestId });
+      setPhase('Restart becomes available');
       const owner = roundTrip ? primary : child;
       await eventually(async () => await owner.evaluate(`document.querySelector('.pane:has([data-action=restart]:not([hidden]))')?.dataset.session`) === id);
       if (!roundTrip) {
+        setPhase('pane returns after the reply');
         if (ordering === 'feed re-registration') await sendMove(primary, id);
         else await sendMove(primary, id, 1, 0);
         await eventually(async () => (await ids(primary.evaluate) as string[]).includes(id));
       }
+      setPhase('Grid after the return');
       expect(await primary.evaluate("document.getElementById('panes').dataset.layout")).toBe('grid');
     } finally {
       unsubscribe();
