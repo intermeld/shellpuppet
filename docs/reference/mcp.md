@@ -93,6 +93,11 @@ daemon instance changes after preflight, a marked input is refused without
 replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 
+An open question or menu holds automatic Enter, even for empty or multiline
+input. The result reports `withheld` with reason `prompt-showing`. Use
+`terminal_key` to answer deliberately. A Claude Code plan keeps its separate
+editor and panel checks.
+
 For Codex, use `terminal_type` with `submit: true` to submit a draft with the
 composer checks. ShellPuppet sends Enter at most once per paste. A separate
 `terminal_key` with `key: "enter"` sends Enter

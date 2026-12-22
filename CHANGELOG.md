@@ -17,6 +17,7 @@ ShellPuppet works with the current input boxes and panels of Claude Code, Codex,
 
 ### Fixed
 
+- Automatic Enter waits while a permission question or menu is open. A deliberate Enter can still answer it.
 - OpenCode and MiMo Code receive mail and scheduled prompts when shortcuts or status lines change. Enter waits for the whole message and the cursor at its end.
 - OpenCode and MiMo Code questions stay visible through status updates. Answers leave out sidebar and tool text.
 - MiMo Code accepts input while stars move on the welcome screen, over a grey suggestion and after an interrupted turn.
