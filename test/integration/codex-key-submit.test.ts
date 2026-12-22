@@ -103,6 +103,16 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
     expect(f.writes[1]!.at - askedAt).toBeLessThan(immediateLimit);
   });
 
+it('keeps an agent key behind a message that is being submitted', async () => {
+  const f = await composer();
+  const sending = type('on');
+  await vi.waitFor(() => expect(f.writes.map(w => w.data)).toEqual([line]));
+  expect((await key('up')).body).toEqual({ ok: true, key: 'up' });
+  await sending;
+  expect(f.writes.map(w => String(w.data))).toEqual([line, '\r', '\x1b[A']);
+  expect(f.turns()).toBe(1);
+});
+
 it('writes Enter to the current field even when a picker is on screen', async () => {
   const f = await composer();
   vi.spyOn(performance, 'now').mockReturnValue(1000);
