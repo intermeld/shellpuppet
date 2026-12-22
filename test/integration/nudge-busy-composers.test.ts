@@ -28,7 +28,8 @@ function frame(agent: Agent, draft = '', queued = '', dialog = false, overlay: s
     case 'qoder':
       lines = [...(queued ? ['  Queued (press ↑ to edit):', '    ' + queued, ''] : []),
         ' ⠸ Generating... (esc to cancel, 4s)     ? for shortcuts', rule, ' Default Shift+Tab to Accept Edits',
-        greyRule, ' > ' + (draft || '\x1b[48;2;149;149;143m \x1b[0;38;2;149;149;143m Type your message or @path/to/file\x1b[0m'),
+        greyRule, ' > ' + (draft ? '\x1b[38;2;238;238;235m' + draft + '\x1b[0m' :
+          '\x1b[48;2;149;149;143m \x1b[0;38;2;149;149;143m Type your message or @path/to/file\x1b[0m'),
         greyRule, ' Example Model · High · ctx ░░░░░░░░░░ 1% · C:\\example'];
       editor = lines.length - 3; origin = 3; break;
     case 'mimo':
@@ -127,7 +128,7 @@ it('uses the queue hint while an answer streams without a work line', async () =
     if (data === batch.line) {
       f.bytes(streaming('• Still answering', data).replace('  tab to queue message', '  ? for shortcuts'));
       // The paste window expires before the TUI paints the typed queue hint.
-      setTimeout(() => f.bytes(streaming('• Still answering', data)), 450);
+      setTimeout(() => f.bytes(streaming('• Still answering', data)), 1_400);
     } else if (data === '\t') f.bytes(streaming('• Still answering', '', batch.line));
   };
   expect(await f.session.deliverMailNudge(batch, Date.now)).toMatchObject({ outcome: 'sent', queued: true });

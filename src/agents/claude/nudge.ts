@@ -156,13 +156,13 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
 
 function editorBounds(view: NudgeView) {
   const span = readClaudeInput(view).span;
-  return span ? { first: span.marker.row, bottom: span.frame.bottom } : undefined;
+  return span ? { first: span.marker.row, bottom: span.frame.bottom, trimmedContent: span.trimmedContent } : undefined;
 }
 
 /** An owned body can still occupy the editor when its caret is hidden or moved. */
 export function ownsMailDraft(view: NudgeView, line: string): boolean {
   const bounds = editorBounds(view);
-  if (!bounds || !view.styled) return false;
+  if (!bounds || bounds.trimmedContent || !view.styled) return false;
   const rows = view.styled.slice(bounds.first, bounds.bottom);
   if (rows.some(placeholderInk)) return false;
   const proof = { ...view, cursor: undefined };
@@ -204,7 +204,7 @@ function paintedEditorCaret(view: NudgeView, first: number, bottom: number) {
 export function retainedDraft(view: NudgeView, line: string, previous?: RetainedDraftEdit): RetainedDraftEdit | undefined {
   const { styled } = view;
   const bounds = editorBounds(view);
-  if (!styled || !bounds) return;
+  if (!styled || !bounds || bounds.trimmedContent) return;
   const { first, bottom } = bounds;
   const last = bottom - 1;
   const cursor = editorCaret(view, first, bottom);
@@ -279,6 +279,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
   if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
     view.rows.some((row, i) => PROMPT.test(row) && (row.replace(PROMPT, '').trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
+  if (proof.span.trimmedContent) return 'draft';
   const readingView = view.cursorHidden === true ? { ...view, cursor: proof.span.cursor } : view;
   const result = readingReadiness(readingView, reading, {
     placeholder: PLACEHOLDER,

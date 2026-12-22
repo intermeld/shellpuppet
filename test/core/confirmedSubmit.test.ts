@@ -180,7 +180,12 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
 
     it('writes the queued terminal focus report after Enter', async () => {
       let reply: Promise<string> | undefined;
-      const qoder = (s: string) => clear + rule + '\r\n > ' + s + '\r\n' + rule;
+      // This submit path now proves Qoder's painted, focused input frame.
+      const paintedRule = '\x1b[38;2;149;148;144m' + '─'.repeat(120) + '\x1b[0m';
+      const qoder = (s: string) => clear + paintedRule + '\r\n > ' + (s ?
+        '\x1b[38;2;238;238;235m' + s + '\x1b[0m' :
+        '\x1b[38;2;149;149;143m  Type your message or @path/to/file\x1b[0m') + '\r\n' + paintedRule +
+        `\x1b[2;${String(4 + s.length)}H`;
       const f = fixture('qoder', data => {
         if (data === line) {
           void f.paint(qoder(line));
@@ -191,6 +196,21 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
       await type(f.session, line + '\r', options);
       await reply;
       expect(f.writes).toEqual([line, '\r', focus]);
+    });
+
+    it.each(['missing upper rule', 'unfocused input'])('holds Qoder Enter with %s after typing', async fault => {
+      const rule = '\x1b[38;2;149;148;144m' + '─'.repeat(120) + '\x1b[0m';
+      const frame = (body: string, complete = true) => clear + (complete ? rule : 'status repaint') +
+        '\r\n > ' + (body ? '\x1b[38;2;238;238;235m' + body + '\x1b[0m' :
+          '\x1b[38;2;149;149;143m  Type your message or @path/to/file\x1b[0m') +
+        '\r\n' + rule + (fault === 'unfocused input' && body ? '\x1b[3;1H' :
+          `\x1b[2;${String(4 + body.length)}H`);
+      const f = fixture('qoder', data => {
+        if (data === line) void f.paint(frame(line, fault !== 'missing upper rule'));
+      });
+      await f.paint(frame(''));
+      await type(f.session, line + '\r', options);
+      expect(f.writes).toEqual([line]);
     });
 
     it('retries once when only an unrelated title changed at the first Enter', async () => {

@@ -9,7 +9,8 @@ import { Session } from '../../src/core/session.js';
 import { api, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 
 const line = 'x'.repeat(329);
-const windowMs = 329 * 3;
+const windowMs = 1_200;
+const immediateLimit = line.length * 3 / 2;
 const clear = '\x1b[2J\x1b[H';
 const idle = clear + '› \x1b[2mAsk Codex to do anything\x1b[0m';
 // At 80 columns Codex uses 77 cells per row, with a two-cell indent.
@@ -87,7 +88,7 @@ it('writes a late Enter immediately as an ordinary key', async () => {
   clock.mockReturnValue(1000 + windowMs);
   const askedAt = Date.now();
   const result = await key();
-  expect(f.writes[1]!.at - askedAt).toBeLessThan(windowMs / 2);
+  expect(f.writes[1]!.at - askedAt).toBeLessThan(immediateLimit);
   expect(result.body).toEqual({ ok: true, key: 'enter' });
   expect(f.turns()).toBe(1);
 });
@@ -99,7 +100,7 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
     const askedAt = Date.now();
     expect((await key(name)).body).toEqual({ ok: true, key: name });
     expect(f.writes.map(w => w.data)).toEqual([line, bytes]);
-    expect(f.writes[1]!.at - askedAt).toBeLessThan(windowMs / 2);
+    expect(f.writes[1]!.at - askedAt).toBeLessThan(immediateLimit);
   });
 
 it('writes Enter to the current field even when a picker is on screen', async () => {
@@ -115,12 +116,13 @@ it('writes Enter to the current field even when a picker is on screen', async ()
 it('keeps the longer paste window when a short suffix is appended', async () => {
   const f = await composer();
   const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
-  await type();
+  const long = 'x'.repeat(500);
+  await type('off', long);
   clock.mockReturnValue(1010);
   await type('off', 'z');
-  clock.mockReturnValue(1300);
+  clock.mockReturnValue(2300);
   expect((await key()).body).toEqual({ ok: true, key: 'enter', warning });
-  expect(f.writes.map(w => w.data)).toEqual([line, 'z', '\r']);
+  expect(f.writes.map(w => w.data)).toEqual([long, 'z', '\r']);
 });
 
 it('writes Enter in queue order with an empty input request behind it', async () => {
@@ -165,13 +167,14 @@ it('preserves the warning across a terminal focus report', async () => {
   expect(f.writes.map(w => w.data)).toEqual([line, '\x1b[I', '\r']);
 });
 
-it('keeps combined Codex submission timing and its guarded retry', async () => {
+it('keeps combined Codex submission timing without repeating Enter', async () => {
   const f = await composer('codex', 1);
   const result = await type('on');
-  expect(f.turns()).toBe(1);
-  expect(f.writes.map(w => w.data)).toEqual([line, '\r', '\r']);
+  expect(f.turns()).toBe(0);
+  expect(f.writes.map(w => w.data)).toEqual([line, '\r']);
   expect(f.writes[1]!.at - f.writes[0]!.at).toBeGreaterThanOrEqual(windowMs);
-  expect(result.body).toMatchObject({ submitted: true, submitRetried: true, outcome: 'unconfirmed' });
+  expect(result.body).toMatchObject({ bytes: line.length + 1, outcome: 'unconfirmed' });
+  expect(result.body).not.toHaveProperty('submitRetried');
 });
 
 it('returns the paste warning through both the CLI and MCP', async () => {

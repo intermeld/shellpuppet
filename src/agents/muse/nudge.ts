@@ -46,6 +46,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
     view.rows.some((row, i) => /^❯(?:[ \u00a0]|$)/u.test(row) && (row.slice(1).trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
+  if (proof.span.trimmedContent) return 'draft';
   const result = readingReadiness(view, foregroundReading, {
     placeholder: PLACEHOLDER,
     placeholderInk,

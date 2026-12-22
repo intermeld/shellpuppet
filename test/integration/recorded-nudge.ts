@@ -70,7 +70,7 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
   const sender = mailbox.claim('sender');
   const daemon = Object.create(Daemon.prototype) as Daemon;
   const scheduler = new NudgeScheduler({ now: Date.now, intervalMs: messaging.nudgeIntervalMs ?? 1, perMinute: 20,
-    checkMailDeadline: () => session.checkMailDeadline(),
+    checkMailDeadline: id => session.checkMailDeadline(() => daemon['deliverNudge'](id, undefined, true)),
     held: (id, reason) => daemon['recordNudgeHold'](id, reason),
     deliver: (id, wrote) => daemon['deliverNudge'](id, wrote) });
   const audits: { action: string; meta: unknown }[] = [];
@@ -86,8 +86,9 @@ export function recordedMailbox(session: Session, now = () => session.lastChange
     const entries = mailbox.inbox(session.id, { markRead: false });
     session.noteInboxRead(entries.map(entry => entry.id), late => { mailbox.markNudged(late); });
   });
-  const due = (whenBusy: 'skip' | 'queue' = 'skip') => daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
-    message: 'scheduled reminder', enabled: true, whenBusy, cron: '* * * * *' }, () => true);
+  const due = (whenBusy: 'skip' | 'queue' = 'skip', message = 'scheduled reminder') =>
+    daemon['deliverScheduled']({ name: 'notice', session: 'recipient', message, enabled: true, whenBusy,
+      cron: '* * * * *' }, () => true);
   return { mailbox, audits, send, due, peekInbox, queue: () => scheduler.queue(session.id), tick: () => scheduler.tick(),
     get deliveryOutcomes() {
       return audits.filter(a => a.action === 'nudge' || a.action === 'nudge-unconfirmed' || a.action === 'nudge-aborted');

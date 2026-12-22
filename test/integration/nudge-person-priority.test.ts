@@ -17,9 +17,7 @@ describe.each(modules)('%s mailbox', agent => {
     const mail = recordedMailbox(f.session);
     const id = mail.send();
     paint('');
-    const settled = f.settle();
-    await vi.advanceTimersByTimeAsync(2000);
-    await settled;
+    await Promise.all([f.settle(), vi.advanceTimersByTimeAsync(2000)]);
     let interrupt = true;
     let viewer: Promise<unknown> | undefined;
     f.observed.write = data => {

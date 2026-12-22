@@ -50,7 +50,9 @@ export interface ReadingRules {
   hiddenRanges?: (lines: readonly StyledLine[], limit: number) => [number, number][];
   /** Earliest possible answer row for a completed turn with a distinct closing frame. */
   answerFloor?: (lines: readonly StyledLine[], limit: number) => number;
-  /** Crop only independently framed adjacent UI, before any reading walk. */
+  /** Accept a closing summary immediately above an answer in a known turn. */
+  trailerBeforeAnswer?: (line: StyledLine) => boolean;
+  /** Prepare independently framed rows before reading answers or hiding reasoning. */
   contentRegion?: (lines: readonly StyledLine[]) => readonly StyledLine[];
   /** Rows owned by a live frame, even if its controls were painted on physical wraps. */
   claimPromptRows?: (lines: readonly StyledLine[], prompt: DetectedPrompt | null) => readonly [number, number] | null;
@@ -150,6 +152,8 @@ export interface NudgeView {
   queueDraft?: boolean;
   /** A mailbox submit may need a stronger turn boundary than a composer read. */
   mailbox?: boolean;
+  /** A previously observed Codex work row still belongs to the current turn. */
+  runningTurn?: boolean;
   /** Every PTY write since this mailbox body belongs to the same attempt. */
   mailBodyUncontested?: boolean;
   /** Require a blank composer or the module's exact known placeholder. */

@@ -62,7 +62,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   if (screen === null) return { ready: false, reason: 'no-viewport' };
   const panel = module.name === 'claude' ? claudePanel(screen.rows) : null;
   if (panel) return { ready: false, reason: panel.plan ? 'plan-panel-open' : 'side-panel-open' };
-  if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled)) return { ready: false, reason: 'prompt' };
+  if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled, observation.viewportCols)) return { ready: false, reason: 'prompt' };
   if (module.nudge.blocked?.({ ...observation, rows: screen.rows, styled: screen.styled })) {
     return { ready: false, reason: 'stalled' };
   }
@@ -71,7 +71,8 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
     expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,
-    whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox });
+    whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox,
+    runningTurn: observation.runningTurn });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };
     if (observation.expectedDraft !== undefined) return { ready: false, reason: 'busy' };

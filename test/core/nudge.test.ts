@@ -38,11 +38,18 @@ async function load(name: string): Promise<NudgeObservation> {
   await renderer.write(fs.readFileSync(path.join(FIXTURES, `${name}.ansi`), 'utf8'));
   const styled = renderer.styledLines({ last: 2000 }).lines;
   // These recordings omit the final input cursor move. Keep their recorded
-  // cursor so the capture alone cannot prove editor focus.
+  // cursor by default so the capture alone cannot prove editor focus.
   const cursor = renderer.cursor;
   await renderer.dispose();
   return { rows: styled.map((line) => line.text), styled, cursor, viewportRows: meta.rows,
     viewportCols: meta.cols, unchangedMs: NUDGE_QUIET_MS };
+}
+
+function syntheticFocusedAgentCapture(screen: NudgeObservation, agent: 'codex' | 'qoder'): NudgeObservation {
+  const marker = agent === 'codex' ? /^› /u : /^ > /u;
+  const at = (screen.styled ?? []).map(line => marker.test(line.text)).lastIndexOf(true);
+  if (at < 0) throw new Error('No input marker in the synthetic focus fixture.');
+  return { ...screen, cursor: { x: agent === 'codex' ? 2 : 3, y: at } };
 }
 
 /** Synthetic focus matching today's live Claude and Muse editor geometry. */
@@ -105,6 +112,15 @@ function readinessOf(module: AgentModule, observation: NudgeObservation): NudgeR
   if (nudge === undefined) throw new Error(`${module.name} has no nudge judgement`);
   return nudge.readiness(observation);
 }
+
+it.each([
+  ['codex-answered', codex], ['codex-prompt-typed', codex],
+  ['qoder-answered-first-turn', qoder], ['qoder-prompt-typed', qoder],
+] as const)('keeps the recorded cursor for %s', async (name, module) => {
+  const screen = await load(name);
+  expect(readinessOf(module, screen)).toBe('unknown');
+  expect(nudgeVerdict(module, screen)).toEqual({ ready: false, reason: 'input-box-not-found' });
+});
 
 /** Replace placeholder words on a captured composer row and keep its ink. */
 function rewriteBody(lines: readonly StyledLine[], pattern: RegExp, from: string, to: string): StyledLine[] {
@@ -382,20 +398,20 @@ describe('nudge readiness', () => {
 
   describe('Codex', () => {
     it('is ready on a captured idle screen whose composer is the dim placeholder', async () => {
-      const screen = await load('codex-answered');
+      const screen = syntheticFocusedAgentCapture(await load('codex-answered'), 'codex');
       expect(screen.rows.some((row) => row.includes('? for shortcuts'))).toBe(true);
       expect(readinessOf(codex, screen)).toBe('ready');
       expect(nudgeVerdict(codex, screen)).toEqual({ ready: true });
     });
 
     it('treats other dim words on the captured composer as a draft', async () => {
-      const screen = await load('codex-answered');
+      const screen = syntheticFocusedAgentCapture(await load('codex-answered'), 'codex');
       const styled = rewriteBody(screen.styled ?? [], /^› /u, 'Ask Codex to do anything', 'Other dim words');
       expect(readinessOf(codex, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
     it('treats the recorded placeholder in typed ink as a draft', async () => {
-      const screen = await load('codex-answered');
+      const screen = syntheticFocusedAgentCapture(await load('codex-answered'), 'codex');
       const styled = replaceComposer(screen.styled ?? [], /^› /u, '› Ask Codex to do anything', { dim: false });
       expect(readinessOf(codex, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
@@ -426,17 +442,17 @@ describe('nudge readiness', () => {
     });
 
     it('synthetic: the current footer with an agents hint still ends the composer', () => {
-      const screen = fromRows([
+      const screen = { ...fromRows([
         '› ',
         '',
         '  GPT-6-Sol high · Context 99% left · weekly 56% left · Daybreak on',
         '  ← for agents · ? for shortcuts',
-      ]);
+      ]), cursor: { x: 2, y: 0 } };
       expect(readinessOf(codex, screen)).toBe('ready');
     });
 
     it('synthetic: the shortcuts status under a blank composer is not a draft', () => {
-      const screen = fromRows(['› ', '', '  ? for shortcuts']);
+      const screen = { ...fromRows(['› ', '', '  ? for shortcuts']), cursor: { x: 2, y: 0 } };
       expect(readinessOf(codex, screen)).toBe('ready');
       expect(nudgeVerdict(codex, screen)).toEqual({ ready: true });
     });
@@ -450,8 +466,12 @@ describe('nudge readiness', () => {
         '  tool, or run: node "C:\\tools\\shellpuppet\\cli.js" inbox',
         ...footer,
       ]);
-      const check = (screen: NudgeObservation, expectedDraft: string) =>
-        nudgeVerdict(codex, { ...screen, viewportCols: 83, unchangedMs: 0, expectedDraft });
+      const check = (screen: NudgeObservation, expectedDraft: string) => {
+        const footer = screen.rows.findIndex(row => row.startsWith('  GPT-6-Sol'));
+        const last = footer - 2;
+        return nudgeVerdict(codex, { ...screen, viewportCols: 83, unchangedMs: 0, expectedDraft,
+          cursor: { y: last, x: screen.rows[last]!.length } });
+      };
       expect(check(wrapped, line)).toEqual({ ready: true });
       expect(readinessOf(codex, wrapped)).toBe('unknown');
       expect(check(wrapped, line + ' more')).toEqual({ ready: false, reason: 'draft' });
@@ -496,6 +516,9 @@ describe('nudge readiness', () => {
       const check = (expectedDraft: string, ...pieces: string[]) => nudgeVerdict(codex, {
         ...fromRows(pieces.map((piece, i) => (i === 0 ? '› ' : '  ') + piece).concat('', '  ? for shortcuts')),
         viewportCols: 20, expectedDraft,
+        // Wide and combining glyphs have no measured focused legacy layout here.
+        ...(Array.from(expectedDraft).some(character => character.codePointAt(0)! > 127) ? {} :
+          { cursor: { y: pieces.length - 1, x: 2 + pieces[pieces.length - 1]!.length } }),
       }).ready;
       expect(check('123456789 C:\\Windows', '123456789 C:', '\\Windows')).toBe(true);
       expect(check('1234 C:\\Windows', '1234 C:', '\\Windows')).toBe(false);
@@ -549,7 +572,7 @@ describe('nudge readiness', () => {
     });
 
     it('reads a captured draft as a draft', async () => {
-      const screen = await load('codex-prompt-typed');
+      const screen = syntheticFocusedAgentCapture(await load('codex-prompt-typed'), 'codex');
       expect(screen.rows.some((row) => row.length > 80)).toBe(true);
       expect(readinessOf(codex, screen)).toBe('draft');
       expect(nudgeVerdict(codex, screen)).toEqual({ ready: false, reason: 'draft' });
@@ -566,37 +589,37 @@ describe('nudge readiness', () => {
 
   describe('Qoder', () => {
     it('is ready on a captured idle screen with the grey placeholder and the shortcuts status', async () => {
-      const screen = await load('qoder-answered-first-turn');
+      const screen = syntheticFocusedAgentCapture(await load('qoder-answered-first-turn'), 'qoder');
       expect(screen.rows.some((row) => row.includes('? for shortcuts'))).toBe(true);
       expect(readinessOf(qoder, screen)).toBe('ready');
       expect(nudgeVerdict(qoder, screen)).toEqual({ ready: true });
     });
 
     it('treats other grey words on the captured composer as a draft', async () => {
-      const screen = await load('qoder-answered-first-turn');
+      const screen = syntheticFocusedAgentCapture(await load('qoder-answered-first-turn'), 'qoder');
       const styled = rewriteBody(screen.styled ?? [], /^ > /u, 'Type your message or @path/to/file', 'Other grey words');
       expect(readinessOf(qoder, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
     it('treats the recorded placeholder in typed ink as a draft', async () => {
-      const screen = await load('qoder-answered-first-turn');
+      const screen = syntheticFocusedAgentCapture(await load('qoder-answered-first-turn'), 'qoder');
       const styled = replaceComposer(screen.styled ?? [], /^ > /u, ' > Type your message or @path/to/file', { fg: null });
       expect(readinessOf(qoder, { ...screen, rows: styled.map((line) => line.text), styled })).toBe('draft');
     });
 
-    it('synthetic: an empty composer row with a draft on the following rows is a draft', () => {
+    it('synthetic: an unframed Qoder draft does not prove input ownership', () => {
       const screen = fromRows([
         ' > ',
         '  draft typed here',
         '────────────────────────────────────────────────────────────────────────────────',
         '  GLM-5.3',
       ]);
-      expect(readinessOf(qoder, screen)).toBe('draft');
-      expect(nudgeVerdict(qoder, screen)).toEqual({ ready: false, reason: 'draft' });
+      expect(readinessOf(qoder, screen)).toBe('unknown');
+      expect(nudgeVerdict(qoder, screen)).toEqual({ ready: false, reason: 'input-box-not-found' });
     });
 
     it('reads a captured draft as a draft', async () => {
-      const screen = await load('qoder-prompt-typed');
+      const screen = syntheticFocusedAgentCapture(await load('qoder-prompt-typed'), 'qoder');
       expect(readinessOf(qoder, screen)).toBe('draft');
       expect(nudgeVerdict(qoder, screen)).toEqual({ ready: false, reason: 'draft' });
     });

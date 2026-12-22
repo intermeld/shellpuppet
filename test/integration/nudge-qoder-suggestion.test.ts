@@ -14,12 +14,14 @@ const suggestion = (text: string) => caret + text[0] + reset + grey + text.slice
 const placeholder = caret + ' ' + reset + grey + ' Type your message or @path/to/file' + reset;
 
 function frame(editor: string, column = 4, { hidden = false, busy = false, extra = '', cols = size.cols } = {}) {
-  const rule = '\x1b[38;2;149;148;144m' + '─'.repeat(Math.min(110, cols)) + reset;
+  const rule = '\x1b[38;2;149;148;144m' + '─'.repeat(cols) + reset;
+  const titleLabel = ' colour quiz ';
+  const title = '─'.repeat(cols - titleLabel.length - 3) + titleLabel + '─'.repeat(3);
   return '\x1b[2J\x1b[H' + [
     ' ▪ Example reply.',
     busy ? ' ⠸ Generating... (esc to cancel, 4s)' : '     ? for shortcuts',
     rule, ' Default Shift+Tab to Accept Edits   Automatic binary update failed'.slice(0, cols),
-    '─'.repeat(Math.min(93, cols - 14)) + ' colour quiz ─', ' > ' + editor, ...(extra ? [extra] : []),
+    title, ' > ' + editor, ...(extra ? [extra] : []),
     rule, ' Example Model · High · ctx ░░░░░░░░░░ 2% · quiz'.slice(0, cols),
   ].join('\r\n') + '\x1b[6;' + column + 'H' + (hidden ? '\x1b[?25l' : '\x1b[?25h');
 }
@@ -33,18 +35,62 @@ const defaultCaret = '\x1b[39;48;2;149;149;143m';
 const placeholderFrames = [
   ['black caret, hidden cursor', placeholder, true],
   ['default-foreground caret, hidden cursor', placeholder.replace(caret, defaultCaret), true],
-  ['unpainted caret, hidden cursor', unpainted, true],
   ['unpainted caret, visible cursor', unpainted, false],
   ['black caret, visible cursor', placeholder, false],
 ] as const;
+
+it('holds Qoder Enter while the typed mail has not appeared in the focused editor', async () => {
+  const f = recordedSession('qoder', size);
+  f.bytes(frame(placeholder));
+  await f.session.snapshot();
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line]);
+});
+
+it('holds scheduled Qoder Enter while the old suggestion still occupies the editor', async () => {
+  const f = recordedSession('qoder', size);
+  f.bytes(idleSuggestion(hint));
+  await f.session.snapshot();
+  expect(f.session.nudgeReadyWithLine('scheduled reminder', false, 'skip', ' > ' + hint)).toBe(false);
+});
+
+it('holds an unpainted placeholder while the terminal cursor is hidden away from it', async () => {
+  const f = recordedSession('qoder', size);
+  f.bytes(cursorFrame(unpainted, true));
+  await f.session.snapshot();
+  await f.deliver();
+  expect(f.writes).toEqual([]);
+});
 function cursorFrame(editor: string, hidden: boolean, column = 4) {
   return frame(editor, column, { hidden }) + (hidden ? '\x1b[12;120H' : '');
 }
 
-it.each(placeholderFrames)('sends Enter when the ordinary placeholder lingers with a %s', async (_label, editor, hidden) => {
+it('reports a Qoder draft focused by its painted end caret', async () => {
+  const f = recordedSession('qoder', size);
+  f.bytes(cursorFrame(normal + 'My notes' + draftCaret + reset, true));
+  await f.session.snapshot();
+  expect(f.session.nudgeReadyWithLine('My notes')).toBe(true);
+  expect(f.session.nudgeState(f.session.lastChangeAt() + 2000).reason).toBe('draft');
+});
+
+it('sends Qoder mail from a suggestion with one wide painted grapheme', async () => {
+  const f = recordedSession('qoder', size);
+  f.bytes(cursorFrame(suggestion('列出颜色'), true));
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(cursorFrame(data === '\r' ? placeholder : normal + data + draftCaret + reset, true));
+  await f.deliver();
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it.each(placeholderFrames)('sends Enter after an exact draft replaces a %s', async (_label, editor, hidden) => {
   const f = recordedSession('qoder', size);
   f.bytes(cursorFrame(editor, hidden));
   await f.session.snapshot();
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(frame(normal + batch.line + (hidden ? draftCaret : '') + reset,
+      batch.line.length + 4, { hidden }) + (hidden ? '\x1b[12;120H' : ''));
+    else if (data === '\r') f.bytes(cursorFrame(editor, hidden));
+  };
   await f.deliver();
   expect(f.writes).toEqual([batch.line, '\r']);
 });
@@ -213,8 +259,9 @@ it.each([
   ['suggestion to a wrapped placeholder', idleSuggestion(hint),
     wrappedFrame(caret + ' ' + reset + hintRow(' Type your message'), [hintRow(' or @path/to/file')])],
 ])('holds Enter through a repaint from %s', async (_name, initial, next) => {
-  const f = recordedSession('qoder', size);
-  const parked = '\x1b[12;120H\x1b[?25l';
+  const dimensions = _name === 'wrapped suggestion to a changed continuation' ? narrow : size;
+  const f = recordedSession('qoder', dimensions);
+  const parked = `\x1b[${dimensions.rows};${dimensions.cols}H\x1b[?25l`;
   f.bytes(initial + parked);
   await f.session.snapshot();
   f.observed.write = data => { if (data === batch.line) f.bytes(next + parked); };
@@ -320,8 +367,8 @@ const fieldCaret = '\x1b[38;2;0;0;0;48;2;238;238;235m';
 it.each([
   ['placeholder', 'suggestion', suggestion(hint), '', false],
   ['suggestion', 'suggestion', suggestion(hint), '', false],
-  ['placeholder', 'placeholder', placeholder, '', true],
-  ['suggestion', 'placeholder', placeholder, '', true],
+  ['placeholder', 'placeholder', placeholder, '', false],
+  ['suggestion', 'placeholder', placeholder, '', false],
   ['suggestion', 'wrapped suggestion', suggestion(head), '   ' + hintRow(middle), false],
   ['suggestion', 'wrapped placeholder', caret + ' ' + reset + hintRow(' Type your message'), '    ' + hintRow('or @path/to/file'), false],
 ] as const)('rechecks a %s paste when a %s lingers beside a focused field', async (initial, _hint, editor, extra, enter) => {
@@ -353,7 +400,7 @@ it.each([
   const state = f.session.nudgeState(now, undefined, true);
   expect(state.ready).toBe(ready);
   await mail.tick();
-  expect(f.writes).toEqual(ready ? [batch.line, '\r'] : []);
+  expect(f.writes).toEqual(ready ? [batch.line] : []);
   if (_name === 'numbered menu') {
     expect(state.reason).toBe('prompt');
   } else if (!ready) {

@@ -48,12 +48,12 @@ agent starts, `submit: true` writes the text followed by Enter and reports
 `submitted` when both writes succeed. In an agent composer, auto and explicit
 submit type the body, wait for the exact line or a recognised paste placeholder,
 and check again immediately before sending Enter separately on the same input
-queue. Codex waits at least 3 ms per character, or
-150 ms for short lines, with up to five more seconds for paint and quiet. A
+queue. Codex waits at least 1,200 ms or 3 ms per character, whichever is
+longer, with up to five more seconds for paint and quiet. A
 placeholder must be new since this write and match the body's character count.
 If the draft is absent, a prompt opens or other input arrives, Enter is withheld
-and the legacy result reports `submitted: false`. If the draft remains after
-Enter, the existing guard permits one retry. It never retypes the line. `verify`
+and the legacy result reports `submitted: false`. Outside Codex, a draft still
+present after Enter may receive one guarded retry. The tool never retypes the line. `verify`
 checks visible text, which may already have cleared on submission.
 
 New clients send `X-ShellPuppet-Submit: auto|on|off` to a daemon advertising
@@ -94,7 +94,8 @@ replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 
 For Codex, use `terminal_type` with `submit: true` to submit a draft with the
-composer checks and one possible retry. A separate `terminal_key` with `key: "enter"` sends Enter
+composer checks. ShellPuppet sends Enter at most once per paste. A separate
+`terminal_key` with `key: "enter"` sends Enter
 immediately. If the Codex paste window is still open after typing, the tool
 warns that Codex may absorb the key.
 

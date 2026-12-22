@@ -217,8 +217,11 @@ a single coloured placeholder giving its character count. ShellPuppet waits
 for the new placeholder to settle and sends Enter once. The older unframed
 composer ends at its shortcuts hint or model status. Before sending Enter
 for a known line, ShellPuppet checks that every
-Codex composer row spells that line at the current input width. Codex 0.171.0
-leaves two cells for the prompt and one at the right edge. A Windows drive
+Codex composer row spells that line at the current input width. Codex can
+treat an early Enter as a pasted line break. ShellPuppet waits at least
+1,200 ms after typing mail, a scheduled prompt or direct input before sending
+the submit key. It checks the draft again on the current screen at that point.
+Codex 0.171.0 leaves two cells for the prompt and one at the right edge. A Windows drive
 prefix or a directory ending in a slash can finish a row when the next piece
 would overflow. Without an expected line, continuation text leaves the reader
 waiting. Mailbox delivery needs 1,500 ms of quiet in the empty composer during
@@ -242,14 +245,30 @@ the frame. A running turn, prompt or draft keeps mail waiting.
 | Qoder CLI 1.1.100 | Enter | The line appears under `Queued (press ↑ to edit):`. |
 
 The daemon waits for the matching queue entry before marking mail as nudged.
-While Codex streams an answer its work line can disappear. The focused
-placeholder and footer identify the input box during those repaints. If the
-latest turn's completion trailer appears before Tab is offered, the daemon
-submits its exact, focused draft with idle Enter and checks that the editor
-clears or a new turn starts. After Tab, only the matching queue entry confirms
-the mail.
+Codex can paint its dim `Worked for` line above a long answer. When that line
+scrolls away, an empty ruled editor alone cannot prove the turn has ended.
+Mail set to `hold` and scheduled prompts set to `skip` wait for the latest
+completion or the initial welcome. The completion can begin `▸ Worked for`
+or `  Worked for`, with or without a clock time.
+
+With the queue policy the daemon can type into the settled empty editor.
+After at least 1,200 ms it checks the complete line at the caret and checks
+again before Enter. A queue hint below the editor calls for Tab. A current
+`Working` row without the hint holds submission. When both signals are
+absent the daemon uses Enter, even if wrapping its own line pushed the
+completion or welcome off screen. Direct typing with submit withholds Enter
+while either signal is present. Each paste gets at most one submit key.
+After Tab, only the matching queue entry confirms the mail, including when
+the entry wraps onto a second row. The first scan after 30 seconds ends an
+unconfirmed attempt. If the exact draft and end caret still belong to that
+paste, the daemon clears the line with Ctrl-U and makes the messages available
+for a fresh delivery. It leaves other text alone. The same check protects a
+viewer's reply when a turn changes.
+
 Antigravity, MiMo Code and Qoder require the terminal cursor at the empty
-editor's insertion point before typing and at the end of the draft before Enter.
+editor's insertion point before typing and the complete typed line at the end
+of the draft before Enter. An unchanged Qoder placeholder or suggestion cannot
+confirm that its paste arrived.
 
 For all four harnesses, if a busy paste ends before a submit key is sent, the
 daemon waits up to two more seconds for a fresh view of the editor. It clears

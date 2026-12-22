@@ -1075,7 +1075,7 @@ export class Daemon {
         if (mode === 'channel' && this.mailbox.waitingNudges(id, 'channel').length) return this.hasTypedNudge(id) ? 'both' : mode;
         return this.hasTypedNudge(id) ? 'typed' : mode;
       },
-      checkMailDeadline: id => this.manager.get(id)?.checkMailDeadline(),
+      checkMailDeadline: id => this.manager.get(id)?.checkMailDeadline(() => this.deliverNudge(id, undefined, true)),
       held: (id, reason) => this.recordNudgeHold(id, reason),
       deliver: async (id, onWrite, channel) => {
         if (channel) return this.deliverChannelNudge(id, onWrite);
@@ -3665,6 +3665,7 @@ export class Daemon {
         }
         if (action === 'nudge-retired') this.mailbox.assignNudge(selected.ids, 'released');
         if (action === 'nudge-released') {
+          if (reason === 'retained-draft') this.mailbox.assignNudge(selected.ids, undefined);
           if (reason === UNCONFIRMED_OWN_LINE || reason === OCCUPIED_OWN_LINE || reason === 'expired-line-timeout') {
             this.mailbox.assignNudge(selected.ids, 'released');
           }
@@ -3836,11 +3837,11 @@ export class Daemon {
     if (prompt !== null) return promptOutcome;
     // Check the same region again before typing. A running turn can repaint
     // its transcript, and a separate sidebar can repaint beside an idle pane.
-    const queued = state.queued;
+    let queued = state.queued;
     const outputAt = session.lastChangeAt();
     const screenRevision = session.nudgeScreenRevision();
     let failedCheck: NudgeAbortReason = 'line-not-seen';
-    const ready = (screen: string, phase: 'before' | 'submit'): boolean => {
+    const ready = (screen: string, phase: 'before' | 'submit'): boolean | 'idle' | 'queue' => {
       if (phase === 'before' && schedule !== undefined &&
           (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed') {
         failedCheck = 'route-changed'; return false;
@@ -3866,10 +3867,18 @@ export class Daemon {
       }
       if (!session.panelOpen() && session.answerablePrompt(screen) !== null) { failedCheck = 'prompt-showing'; return false; }
       if (!currentDelivery()) { failedCheck = 'schedule-changed'; return false; }
-      if (phase === 'before' ? !current?.ready || current.queued !== queued || current.suggestion !== state.suggestion :
-        !session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {
+      if (phase === 'before') {
+        if (current?.ready && current.queued === queued && current.suggestion === state.suggestion) return true;
         failedCheck = 'line-not-seen'; return false;
       }
+      if (!session.nudgeReadyWithLine(line, queued, whenBusy, state.suggestion)) {
+        // The exact Codex draft can reveal a different key from the empty editor.
+        if (session.agent !== 'codex' || whenBusy !== 'queue' || !session.nudgeReadyWithLine(line, !queued, whenBusy)) {
+          failedCheck = 'line-not-seen'; return false;
+        }
+        queued = !queued;
+      }
+      if (session.agent === 'codex') return queued ? 'queue' : 'idle';
       return true;
     };
     const failedReason = (): NudgeAbortReason => failedCheck;
