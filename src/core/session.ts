@@ -39,7 +39,7 @@ import { POWERSHELL_PROMPT, ScreenRenderer } from './renderer.js';
 import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
 import type { PromptCellRow } from './promptText.js';
-import { detectPrompt, createPromptReader, hasNudgePrompt, StalePromptGuard } from './promptDetector.js';
+import { detectPrompt, createPromptReader, hasNudgePrompt, StalePromptGuard, supersededClaudeMenu } from './promptDetector.js';
 import { waitFor } from './waiter.js';
 import { readinessFor, trackReadiness, waitUntilReady } from './readiness.js';
 import type { Readiness } from './readiness.js';
@@ -3299,10 +3299,14 @@ export class Session implements WaitTarget {
     return submit?.delayMs !== undefined && submit.matches?.(data) === true;
   }
 
-  /** Read the settled question without advancing the prompt scanner's clock.
+  /** A question can already take Enter before the scanner reports it.
    * A plan has a separate, guarded editor for replies. */
-  private questionOpen(screen = this.getScreen(false)): boolean {
-    return this.answerablePrompt(screen, Date.now(), undefined, false) !== null && !this.planPanelOpen();
+  private questionOpen(screen = this.getScreen(false), expectedDraft?: string): boolean {
+    if (this.agent === 'muse') return detectPrompt(screen, this.agent, this.renderer.rows,
+      this.renderer.styledLines().lines, false, undefined, this.renderer.cols) !== null;
+    const prompt = this.answerablePrompt(screen, Date.now(), undefined, false);
+    if (!prompt || this.planPanelOpen()) return false;
+    return this.agent !== 'claude' || !supersededClaudeMenu(prompt, { ...this.nudgeView(), expectedDraft });
   }
 
   /** The first row of an uncontested mail paste can still be painting.
@@ -3644,7 +3648,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge);
-        if (automaticSubmit && this.questionOpen(beforeSubmitScreen)) {
+        if (automaticSubmit && this.questionOpen(beforeSubmitScreen, expected)) {
           holdInput('prompt-showing');
           return screen;
         }
@@ -3799,7 +3803,7 @@ export class Session implements WaitTarget {
       return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     }
     // A prompt or changed composer can appear while the first Enter settles.
-    if (this.writeQueueVersion !== queuedWriteVersion || this.questionOpen() ||
+    if (this.writeQueueVersion !== queuedWriteVersion || this.questionOpen(undefined, body) ||
       !this.typedDraftVisible(body, placeholdersBefore)) {
       return { submitRetried: false,
         message: 'Submit key sent; the composer changed before a retry.' };

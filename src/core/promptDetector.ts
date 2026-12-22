@@ -39,12 +39,12 @@
 import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
-import { composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
+import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
-import type { AgentModule, PromptRows } from '../agents/types.js';
+import type { AgentModule, NudgeView, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
 export { SELECTED_OPTION_MARKER };
 export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
@@ -246,7 +246,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
 
 /** A marked chooser above a running composer can still own the next input. */
 export function hasNudgePrompt(rows: readonly string[], module: AgentModule, viewportRows: number,
-  styled?: readonly StyledLine[], cols?: number): boolean {
+  styled?: readonly StyledLine[], cols?: number, editor?: NudgeView): boolean {
   if (module.name === 'claude') {
     const panel = claudePanel(rows);
     if (panel?.plan) return true;
@@ -255,8 +255,17 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
       rows = styled.map(line => line.text);
     } else styled = styled?.map(clearWrapAfterBlank);
   }
-  return detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined,
-    undefined, cols) !== null;
+  const prompt = detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined,
+    undefined, cols);
+  return prompt !== null && !(module.name === 'claude' && editor && supersededClaudeMenu(prompt, editor));
+}
+
+/** An older list can win the chooser search. Check below it for a newer question too. */
+export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView): boolean {
+  if (!prompt.optionRows) return false;
+  const end = completedBeforeEditor(view);
+  return end !== undefined && prompt.rows[1] < end && !detectPlainPrompt(view.rows.slice(end), 'claude',
+    view.viewportRows, view.styled?.slice(end).map(clearWrapAfterBlank), false, true, undefined, view.viewportCols);
 }
 
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
