@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.23** (2026-12-22). Current Claude Code plan panels, and the current Codex and Qoder input boxes, work again; one notice per waiting Grok approval; scheduled prompts through session channels.
 - **0.5.22** (2026-12-19). Dashboard layout read, change and restore, read-once wait messages, withdrawn-nudge and Grok footer fixes, and Windows start-up reliability.
 - **0.5.21** (2026-12-18). Claude Code nudges independent of the status line, Hermes nudge fixes, input credential in the audit, restart identity checks and Windows reliability fixes.
 - **0.5.20** (2026-12-16). One Enter per idle Claude Code nudge and held-mail notices to parents; one notice per unanswered prompt; session and message ids kept across restarts; safer browser captures.
