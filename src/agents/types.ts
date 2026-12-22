@@ -148,6 +148,8 @@ export interface NudgeView {
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */
   expectedDraft?: string;
+  /** A viewer key still awaited a repaint when this write began. */
+  viewerEchoPending?: boolean;
   /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
   suggestionBeforePaste?: string | null;
   /** Require an insertion point at the end of the expected draft. */
