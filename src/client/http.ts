@@ -921,8 +921,8 @@ async function provedRequest(conn: DaemonConnection, method: string, route: stri
           headers: replyHeaders, text: () => content, json: async () => JSON.parse(await content) as unknown });
       });
       req.once('error', reject);
-      if (body !== undefined) req.write(body);
-      req.end();
+      // One end call lets Node send the length instead of a chunked body.
+      req.end(body);
     });
   } catch (error) {
     agent.destroy();
