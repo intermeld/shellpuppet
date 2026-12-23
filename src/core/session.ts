@@ -1697,11 +1697,11 @@ export class Session implements WaitTarget {
     this.releasedMailBody = undefined;
     const pending = this.unconfirmedNudge;
     if (viewer && (this.agent === 'codex' || this.agent === 'qoder' || this.agent === 'hermes')) {
-      if (pending && (!pending.lastKey || this.agent === 'codex')) this.clearRetainedMail(pending);
+      if (pending && (!pending.lastKey || this.agent === 'codex')) this.clearRetainedMail(pending, true);
       else if (this.expiredMail && !this.expiredMail.lastKey && this.expiredMail.clearOutput === undefined) {
-        this.clearRetainedMail(this.expiredMail);
+        this.clearRetainedMail(this.expiredMail, true);
       }
-      this.clearUnsentSchedule();
+      this.clearUnsentSchedule(true);
     }
     this.schedulePaste = undefined;
     this.expiredMail = undefined;
@@ -2246,9 +2246,14 @@ export class Session implements WaitTarget {
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
     input: { acceptedChars: number }, onWrite?: () => void,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
-    await this.waitForViewerRedraw();
     const receipt = this.takeInboxReceipt();
     if (receipt) return receipt;
+    // A queued submit whose retained body was cleared before the viewer key
+    // can only observe its receipt. An unruled editor may have no input span.
+    if (!this.unconfirmedNudge?.receiptOnly && await this.waitForViewerRedraw() === 'draft')
+      return { outcome: 'wait', reason: 'draft' };
+    const afterWait = this.takeInboxReceipt();
+    if (afterWait) return afterWait;
     if (this.releaseMailIfDue()) return { outcome: 'wait', reason: this.occupiedMailReason() };
     // A preceding writer or a rate-limited scan may have expired this attempt.
     if (this.idleMailHold) return { outcome: 'wait', reason: UNCONFIRMED_OWN_LINE };
@@ -2729,15 +2734,40 @@ export class Session implements WaitTarget {
     } finally { clearTimeout(timer); }
   }
 
-  /** Only the editor's editable cells and caret prove a viewer edit has repainted. */
-  private viewerComposerSignature(): string | undefined {
+  /** A hidden cursor can still leave a structurally readable, occupied editor. */
+  private viewerComposer(): { signature: string; occupied: boolean; cursorless: boolean } | undefined {
     const reader = this.agentModule?.nudge;
     if (!reader?.inputProof) return undefined;
     const view = this.nudgeView();
-    const span = reader.inputProof(view).span;
+    let span = reader.inputProof(view).span;
+    let cursorless = false;
+    if (!span && view.cursorHidden && (this.agent === 'claude' || this.agent === 'agy' || this.agent === 'grok')) {
+      // Reuse the agent's full frame, ink and competing-widget checks. The
+      // substitute caret only asks where the editor is; it proves no input.
+      const column = this.agent === 'grok' ? 6 : 2;
+      let first = -1;
+      for (let row = view.rows.length - 1; row > 0; row--) {
+        if (this.agent === 'grok' ? /^ {2}│ > /u.test(view.rows[row]!) :
+          this.agent === 'agy' ? /^>(?: |$)/u.test(view.rows[row]!) :
+            /^❯(?:[ \u00a0]|$)/u.test(view.rows[row]!)) { first = row; break; }
+      }
+      if (first >= 0) {
+        span = reader.inputProof({ ...view, cursorHidden: false, cursor: { x: column, y: first } }).span;
+        cursorless = span !== undefined;
+      }
+    }
     if (!span) return undefined;
-    return JSON.stringify([span.frame, span.marker, span.cursor,
-      span.editable.map(row => view.rows[row.row]?.slice(row.from, row.to) ?? '')]);
+    const cells = span.editable.map(row => {
+      const text = view.rows[row.row]?.slice(row.from, row.to) ?? '';
+      return this.agent === 'grok' ? text.replace(/│\s*$/u, '') : text;
+    });
+    // A frame move, resize or caret move cannot prove a character's echo.
+    return { signature: cells.map(text => text.trimEnd()).join(''),
+      occupied: cells.some(text => text.trim() !== ''), cursorless };
+  }
+
+  private viewerComposerSignature(): string | undefined {
+    return this.viewerComposer()?.signature;
   }
 
   private viewerEditElapsed(edit: NonNullable<Session['viewerEdit']>): number {
@@ -2746,13 +2776,22 @@ export class Session implements WaitTarget {
     return Math.max(performance.now() - edit.at, Number(process.hrtime.bigint() - edit.realAt) / 1_000_000);
   }
 
-  private viewerEditUndrawn(): boolean {
+  private viewerEditPendingEcho(): boolean {
     return this.queuedHumanInputFrames > 0 ||
       (this.viewerEdit !== undefined && this.viewerEditElapsed(this.viewerEdit) < VIEWER_REDRAW_WAIT_MS);
   }
 
+  private viewerEditUndrawn(): boolean {
+    if (this.viewerEditPendingEcho()) return true;
+    const edit = this.viewerEdit;
+    if (!edit) return false;
+    if (!this.recentInput) return false;
+    const composer = this.viewerComposer();
+    return (!composer && !this.shellPromptBeforeAgent()) || (composer?.cursorless === true && composer.occupied);
+  }
+
   /** The serial input slot remains owned by the caller while the viewer redraw settles. */
-  private async waitForViewerRedraw(): Promise<void> {
+  private async waitForViewerRedraw(holdUnreadable = true): Promise<'draft' | undefined> {
     const guard = new AbortController();
     this.viewerRedrawWaiters.add(guard);
     try {
@@ -2770,24 +2809,36 @@ export class Session implements WaitTarget {
           const remaining = VIEWER_REDRAW_WAIT_MS - this.viewerEditElapsed(edit);
           if (remaining > 0) await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, remaining), guard.signal);
         }
-        if (this.viewerEdit === edit) this.viewerEdit = undefined;
+        if (this.viewerEdit !== edit) continue;
+        const composer = this.viewerComposer();
+        if (!this.recentInput) { this.viewerEdit = undefined; return; }
+        if (!composer) {
+          if (this.shellPromptBeforeAgent()) return;
+          if (holdUnreadable) throw new PersonInputQueued();
+          return;
+        }
+        if (composer.cursorless && composer.occupied) return 'draft';
+        return;
       }
     } finally { this.viewerRedrawWaiters.delete(guard); }
   }
 
-  private clearRetainedMail(attempt: MailAttempt): boolean {
+  private clearRetainedMail(attempt: MailAttempt, beforeViewerInput = false): boolean {
     const frame = !attempt.receiptOnly && attempt.cancelled?.clearOutput === undefined &&
       attempt.editRevision === this.promptInputRevision && attempt.ptyWriteRevision === this.ptyWriteRevision &&
       this.canInspectDraft(attempt.typedAtOutput) ? this.mailComposer(attempt) : undefined;
     const retained = !!frame && (!!frame.stagedDraft || (!attempt.lastKey && frame.exact)) &&
-      !this.viewerEditUndrawn();
-    if (retained) this.clearStagedMail(attempt);
+      (beforeViewerInput || !this.viewerEditUndrawn());
+    if (retained) this.clearStagedMail(attempt, beforeViewerInput);
     if (attempt.lastKey && attempt.queued) attempt.receiptOnly = true;
     return retained;
   }
 
-  private clearStagedMail(attempt: MailAttempt): void {
-    if (this.viewerEditUndrawn()) return;
+  private clearStagedMail(attempt: MailAttempt, beforeQueuedInput = false): void {
+    // Yielding this slot to a queued person frame clears our exact mail body
+    // before that frame reaches the PTY. Once their frame has run, the usual
+    // viewer edit guard applies.
+    if (!beforeQueuedInput && this.viewerEditUndrawn()) return;
     this.writePty('\x15', attempt);
     this.reportInputRevision++;
     attempt.report?.('nudge-clear-sent', attempt.queued, attempt.lastKey ? 'retained-draft' : 'unsubmitted-line');
@@ -2844,7 +2895,8 @@ export class Session implements WaitTarget {
         this.unconfirmedNudge = undefined;
         return { outcome: 'sent', ids: attempt.ids, queued: attempt.queued };
       }
-      if (composer.stagedDraft || (!attempt.lastKey && composer.exact)) this.clearStagedMail(attempt);
+      if (composer.stagedDraft || (!attempt.lastKey && composer.exact))
+        this.clearStagedMail(attempt, this.queuedHumanInputFrames > 0);
     }
     // A queue receipt can still confirm a key that was already written. A
     // subsequent scan must never retry it over the viewer's input.
@@ -3120,12 +3172,12 @@ export class Session implements WaitTarget {
   nudgePendingLine(): string | null { return this.scheduleDraft; }
   pendingSchedule(): string | undefined { return this.scheduleDraft === null ? undefined : this.scheduleName; }
 
-  private clearUnsentSchedule(): void {
+  private clearUnsentSchedule(beforeViewerInput = false): void {
     const paste = this.schedulePaste;
     if (!paste || !this.scheduleDraft || this.pendingTurnSubmitted ||
       paste.ptyWriteRevision !== this.ptyWriteRevision || paste.bodyInputVersion !== this.inputVersion ||
       !this.canInspectDraft(paste.outputBeforeBody)) return;
-    this.clearTypedDraft(this.scheduleDraft, true);
+    this.clearTypedDraft(this.scheduleDraft, true, false, undefined, beforeViewerInput);
   }
 
   /** Clear after an observed submitted turn or a whole quiet period of proven emptiness. */
@@ -3133,7 +3185,8 @@ export class Session implements WaitTarget {
     if (this.scheduleDraft === null || this.writingSchedule) return false;
     const line = this.scheduleDraft;
     const input = this.inputQueueVersion;
-    try { await this.waitForViewerRedraw(); }
+    // This only retires schedule bookkeeping; no PTY input is written here.
+    try { if (await this.waitForViewerRedraw(false) === 'draft') return false; }
     catch (error) {
       if (error instanceof PersonInputQueued) return false;
       throw error;
@@ -3141,7 +3194,7 @@ export class Session implements WaitTarget {
     if (this.inputQueueVersion !== input) return false;
     if (await this.flushOutputBefore(performance.now() + NUDGE_QUIET_MS, false) !== this.outputVersion) return false;
     if (this.scheduleDraft !== line || this.writingSchedule || this.inputQueueVersion !== input ||
-      this.viewerEditUndrawn()) return false;
+      this.viewerEditPendingEcho()) return false;
     const verdict = this.pendingComposerVerdict();
     if (!verdict.ready && verdict.reason === 'busy' && this.pendingTurnSubmitted) this.pendingTurnBusy = true;
     if (!verdict.ready) {
@@ -3444,7 +3497,15 @@ export class Session implements WaitTarget {
     };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
-    if (!humanInput && !terminalReport && data.length > 0) await this.waitForViewerRedraw();
+    // A bare Enter is an explicit submit key, not text to append to a viewer
+    // draft. It still waits for the bounded redraw and a visible draft check.
+    if (!humanInput && !terminalReport && data.length > 0 &&
+      await this.waitForViewerRedraw(data !== '\r' && data !== '\n') === 'draft') {
+      onNudgeAbort?.('line-not-seen');
+      onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: 'draft',
+        message: 'The input box already contains another draft. No text was written.' });
+      return this.getScreen(false);
+    }
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     let typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
@@ -3810,7 +3871,9 @@ export class Session implements WaitTarget {
         if (error instanceof PersonInputQueued) {
           const written = body.slice(0, acceptedChars);
           if (canOwnBody && written && this.inputVersion === bodyInputVersion && this.canInspectDraft(outputBeforeBody)) {
-            this.clearTypedDraft(written, nudge, key !== this.nudgeSubmit(), suggestionBeforePaste);
+            // The viewer frame has not reached the PTY yet. Clear only our exact draft before it does.
+            this.clearTypedDraft(written, nudge, key !== this.nudgeSubmit(), suggestionBeforePaste,
+              this.queuedHumanInputFrames > 0);
           }
           onNudgeAbort?.('other-input-arrived');
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
@@ -3842,8 +3905,9 @@ export class Session implements WaitTarget {
     return screen;
   }
 
-  private clearTypedDraft(written: string, nudge: boolean, queueDraft = false, suggestionBeforePaste?: string): void {
-    if (this.viewerEditUndrawn()) return;
+  private clearTypedDraft(written: string, nudge: boolean, queueDraft = false, suggestionBeforePaste?: string,
+    beforeViewerInput = false): void {
+    if (!beforeViewerInput && this.viewerEditUndrawn()) return;
     const view = this.nudgeView();
     const inspect = this.agentModule?.nudge?.stagedDraft;
     const verdict = nudgeVerdict(this.agentModule, { ...view, expectedDraft: written, unchangedMs: 0,
