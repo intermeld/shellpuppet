@@ -1154,7 +1154,8 @@ function renderedChild(f: ReturnType<typeof fixture>, agent: string, cols: numbe
   const pty = { pid: 0, cols, rows: 24, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
     write() {}, resize() {}, kill() {} };
   const live = new Session(c.session.id, { command: process.execPath, shell: false, cwd: c.session.cwd, agent,
-    cols, rows: 24, parent: f.parent.claimId, parentKind: 'claim' }, { platform: 'linux', spawn: () => pty as unknown as IPty });
+    cols, rows: 24, parent: f.parent.claimId, parentKind: 'claim' }, { platform: 'linux', spawn: () => pty as unknown as IPty,
+    onReportResize: f.daemon['manager']['sessionDeps'].onReportResize });
   f.daemon['manager']['sessions'].set(live.id, live);
   return live;
 }
@@ -1993,6 +1994,70 @@ it('does not give a changed Muse command a second grace period after an announce
   await scan(12000);
   expect(notices()).toEqual(['first', 'first']);
   expect(age()).toBe(0);
+});
+
+it.each([0, 400, 999, 1000, 5000])('uses only the time left when the first scan follows a resize by %i ms', async delay => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  f.time(11000);
+  await child.resize(80, 25);
+  f.utcOffset(-3000);
+  const replacement = omittedMusePermission(80).map(row => row.replace('13.txt', '99.txt'));
+  await scan(11000 + delay, replacement);
+  if (delay < 1000) {
+    expect(notices()).toEqual(['first']);
+    expect(age()).toBe(6000 + delay);
+    await scan(11999);
+    expect(notices()).toEqual(['first']);
+    await scan(12000);
+  }
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+  expect(f.daemon['promptGeometryGrace'].has(child.id)).toBe(false);
+});
+
+it('shares one repaint deadline across renderer resizes before the first scan', async () => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  for (const [step, cols] of ([83, 80, 83, 80] as const).entries()) {
+    f.time(11000 + step * 300);
+    await child.resize(cols, 24);
+  }
+  await scan(11999, omittedMusePermission(80).map(row => row.replace('Stage 1/2', 'Stage 2/2')));
+  expect(notices()).toEqual(['first']);
+  await scan(12000);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it('protects a later partial resize when the first deadline passed before its timer ran', async () => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  f.time(11000);
+  await child.resize(83, 25);
+  await scan(11100, omittedMusePermission(80));
+  f.time(12500);
+  await child.resize(80, 24);
+  await scan(12600, omittedMusePermission(83).map(row => row.slice(0, 80)));
+  expect(notices()).toEqual(['first']);
+  expect(age()).toBe(7600);
+  await scan(13500, omittedMusePermission(80));
+  expect(age()).toBe(8500);
+  expect(notices()).toEqual(['first']);
+});
+
+it('sends a due reminder on the first check after the resize window has elapsed', async () => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  f.daemon['notices'].configure(1);
+  f.time(60000);
+  await child.resize(80, 25);
+  f.time(65000);
+  f.tick();
+  expect(notices()).toEqual(['first', 'reminder']);
+  await scan(65000);
+  expect(age()).toBe(60000);
+  expect(notices()).toEqual(['first', 'reminder']);
 });
 
 it.each(['client', 'renderer'])('keeps the first deadline for a new Muse stage during rapid %s resizes', async source => {

@@ -682,6 +682,8 @@ function resolveExecutable(command: string, platform: NodeJS.Platform, cwd: stri
 }
 
 export interface SessionDeps {
+  /** Actual grid changes, including those parsed from terminal output. */
+  onReportResize?: (session: Session) => void;
   /** Windows console ownership probe override for isolated PTY tests. */
   powerShellInputOwner?: typeof powerShellInputOwner;
   /** Shared with the manager until each queued mail operation settles, even after session removal. */
@@ -1177,6 +1179,7 @@ export class Session implements WaitTarget {
       this.renderer.watchForeground(this.agentModule.stalls.flatMap(shape => shape.marker.fg));
     this.renderer.onResize(() => {
       this.reportResizeRevision++;
+      deps.onReportResize?.(this);
       if (this.agentModule?.stalls !== undefined) this.noteStallResize(true);
     });
 

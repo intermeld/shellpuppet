@@ -908,6 +908,24 @@ describe('detectPrompt: marker-only choosers', () => {
 `;
 
   menuPaint('claude', CLAUDE_CODE_TRUST_PROMPT);
+
+  it('distinguishes a confirmed blank wrap from optional Claude separators using cells alone', async () => {
+    const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent: 'claude' });
+    const question = 'Do you want to proceed?';
+    const blank = ' '.repeat(80);
+    const read = async (separator: string) => {
+      await renderer.write('\x1b[2J\x1b[HBash command\r\n  print example\r\n' + separator + question + '\r\n❯ 1. Yes\r\n  2. No');
+      const frame = renderer.snapshot();
+      const prompt = detectPrompt(frame.screen, 'claude', 24, undefined, true, () => frame.promptRows, 80)!;
+      return visibleDecision(prompt.options)!.fields.map(field => field.text);
+    };
+    try {
+      const plain = await read('');
+      expect(await read('\r\n')).toEqual(plain);
+      expect(await read(blank + '\r\n')).toEqual(plain);
+      expect((await read(blank)).slice(2, 4)).toEqual([blank, question]);
+    } finally { await renderer.dispose(); }
+  });
   it('keeps the complete Claude trust question across word wraps and distinguishes a new workspace', () => {
     const wide = CLAUDE_CODE_TRUST_PROMPT.replace("in\n this folder first.", 'in this folder first.');
     const signature = detectPrompt(wide, 'claude')!.signature;

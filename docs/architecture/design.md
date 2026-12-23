@@ -970,9 +970,10 @@ width. Clearing the screen and moving the cursor home can produce identical
 cells with different wrap flags and detector signatures. Those repaints keep
 one episode and its original waiting age. A height-only resize uses the same
 physical comparison. Without intervening input, a resize gives an open
-episode one second for the grid to settle. The geometry announcement starts
-this window. A scan or reminder that first observes a new renderer resize
-revision starts the same window if needed. Old rows can still fit a wider
+episode one second for the grid to settle. The daemon records the first
+resize on its monotonic clock when the renderer changes the grid. A scan
+or reminder waits only for the time left in that second. If the window has
+already passed, it reads the screen immediately. Old rows can still fit a wider
 pane or be cut short in a narrower one. During the window the daemon keeps
 the episode and leaves the stored drawing for each width untouched.
 Further resizes share the deadline. At the deadline the daemon checks the
