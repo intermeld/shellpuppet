@@ -268,7 +268,7 @@ session can always see which features are working on it.
 
 [ROADMAP.md](ROADMAP.md) says what's being worked on now, what comes next and
 what's further off, without dates. The README says what has shipped and what
-to expect from the first release.
+to expect from the current release.
 
 ## Naming
 

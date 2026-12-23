@@ -187,7 +187,7 @@ shellpuppet start --label demo --no-shell node
 shellpuppet wait s1 --quiet 1000
 
 # 3. Type as an agent would, and confirm the keystrokes landed.
-shellpuppet type s1 '6 * 7' --enter --verify
+shellpuppet type s1 "6 * 7" --enter --verify
 
 # 4. Read the screen back as plain text.
 shellpuppet snap s1
@@ -314,8 +314,8 @@ that ended its latest turn and nothing else, and `terminal_snapshot`,
 to leave out the reasoning it draws. A filtered `terminal_list` omits every
 waiting prompt's question and options, whether or not the session has a
 signature. Each CLI's screen is read by a signature: Claude Code,
-Codex, Qoder, Hermes, OpenCode, MiMo Code, Grok and Antigravity are built in. A
-session started through a shell or a launcher script says which CLI it runs
+Codex, Qoder, Hermes, OpenCode, MiMo Code, Muse Code, Grok and Antigravity are
+built in. A session started through a shell or a launcher script says which CLI it runs
 with `terminal_start`'s `agent`. Snapshot, find, wait, screenshot and
 `terminal_result` refuse a session with no signature rather than show it
 unfiltered.

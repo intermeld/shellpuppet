@@ -513,14 +513,14 @@ export function windowsBuildNumber(release: string): number {
 export const CONPTY_MINIMUM_BUILD = 18309;
 
 /**
- * A start on a Windows build with no ConPTY, which node-pty 1.2.0 cannot run
- * a terminal on (it removed the winpty fallback). A caller error, mapped to
+ * A start on a Windows build below the ConPTY floor of node-pty 1.2.0, which
+ * has no winpty fallback for older builds. A caller error, mapped to
  * 400: nothing about the daemon is wrong, and the message names the floor.
  */
 export class WindowsWithoutConPTYError extends Error {
   constructor(build: number) {
     super(
-      `This Windows build (${String(build)}) has no ConPTY, which node-pty 1.2.0 needs for every terminal: ` +
+      `This Windows build (${String(build)}) is older than the ConPTY support in node-pty 1.2.0 needs: ` +
         `Windows 10 version 1903 or later (build ${String(CONPTY_MINIMUM_BUILD)} at least) is required to start a session.`,
     );
     this.name = 'WindowsWithoutConPTYError';
