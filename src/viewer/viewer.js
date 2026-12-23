@@ -2,7 +2,8 @@
 
 /* global ShellPuppetPane */
 
-(() => {
+// The page starts the pane only once all its scripts and styles have loaded.
+window.startShellPuppetViewer = () => {
   'use strict';
 
   const params = new URLSearchParams(location.search);
@@ -86,4 +87,4 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => pane.relayout(true), 120);
   });
-})();
+};

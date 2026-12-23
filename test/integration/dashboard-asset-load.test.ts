@@ -1,7 +1,7 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
+import { failAssetRequests } from './assetRequests.js';
 import { api, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
@@ -15,25 +15,14 @@ async function openWithAssetFailure(path: string, failures: number) {
   daemon = await startTestDaemon({ idleCheckIntervalMs: 600_000,
     launcher: url => { urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app', browser: 'mock' }); },
   });
-  const server = daemon.daemon['server'];
-  const original = server.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void;
-  let requests = 0;
-  server.removeListener('request', original);
-  server.on('request', (req, res) => {
-    if (new URL(req.url!, `http://127.0.0.1:${String(daemon!.port)}`).pathname === path && ++requests <= failures) {
-      res.writeHead(503, { 'cache-control': 'no-store' });
-      res.end();
-      return;
-    }
-    original(req, res);
-  });
+  const requests = failAssetRequests(daemon, path, failures);
   const session = await api(daemon.port, daemon.token, '/sessions', { body: {
     command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: false,
     openViewer: false, cwd: process.cwd(), cols: 83, rows: 25,
   } });
   expect(session.status).toBe(200);
   expect((await api(daemon.port, daemon.token, '/dashboard/open', { body: {} })).status).toBe(200);
-  return { id: String(session.body['id']), viewerUrl: urls.at(-1)!, requests: () => requests };
+  return { id: String(session.body['id']), viewerUrl: urls.at(-1)!, requests };
 }
 
 const requiredAssets = [

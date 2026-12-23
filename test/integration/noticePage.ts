@@ -5,6 +5,7 @@ import { expect } from 'vitest';
 import type { CaptureOptions } from '../../src/daemon/screenshot.js';
 import type { FeedSummary } from '../../src/daemon/sessionFeed.js';
 import { captureViewer } from './browserCapture.js';
+import { failAssetRequests } from './assetRequests.js';
 import { api, eventually, startTestDaemon } from './helpers.js';
 import { observeNoticeStream } from './noticeStream.js';
 
@@ -73,8 +74,9 @@ interface NoticeFixture {
 
 export async function withNoticePage(browser: string, mode: string,
   interact: (page: NoticePage, ids: string[], fixture: NoticeFixture) => Promise<unknown>,
-  { count = 1, rows = 24, before = '', failureFacts, initialLower = false }: { count?: number; rows?: number; before?: string;
+  { count = 1, rows = 24, before = '', failureFacts, initialLower = false, failAssetOnce }: { count?: number; rows?: number; before?: string;
     initialLower?: boolean;
+    failAssetOnce?: string;
     failureFacts?: () => object } = {}) {
   let dashboardUrl: string | undefined;
   const td = await startTestDaemon({ promptScanIntervalMs: 100, promptStallMs: 300,
@@ -115,6 +117,7 @@ export async function withNoticePage(browser: string, mode: string,
     };
     let interactionTimeout: string | undefined;
     let connections: ReturnType<typeof observeNoticeStream>[] = [];
+    const requests = failAssetOnce && failAssetRequests(td, failAssetOnce, 1);
     const result = await captureViewer({ browser, viewerUrl: dashboardUrl!, width: 860, height: 650,
       drive: true, probeOnly: true, setupTimeoutMs: 90_000, timeoutMs: 90_000,
       beforeNavigateScript: observeNotices + ';' + before,
@@ -147,6 +150,7 @@ export async function withNoticePage(browser: string, mode: string,
         }
       },
     });
+    if (requests) expect(requests()).toBe(2);
     return result.probe;
   } finally { await td.stop(); }
 }

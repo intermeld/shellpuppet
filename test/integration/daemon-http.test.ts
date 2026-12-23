@@ -4,6 +4,7 @@
  * guarantee: two clients, one PTY.
  */
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import type * as http from 'node:http';
 import * as net from 'node:net';
@@ -1147,9 +1148,12 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     // and a real browser reported ten CSP violations per load without this.
     // Scripts stay strict; only styles are relaxed.
     expect(csp).toContain("style-src 'self' 'unsafe-inline'");
-    expect(csp).not.toContain("script-src 'unsafe-inline'");
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
+    const guard = /<script id="viewer-asset-guard">([\s\S]*?)<\/script>/.exec(html)?.[1];
+    expect(guard).toBeDefined();
+    const hash = createHash('sha256').update(guard!).digest('base64');
+    expect(csp.split('; ').find(rule => rule.startsWith('script-src'))).toBe(`script-src 'self' 'sha256-${hash}'`);
     expect(html).toContain('/viewer/pane.js');
     expect(html.indexOf('/viewer/pane.js')).toBeLessThan(html.indexOf('/viewer/viewer.js'));
     expect(html).toContain('/viewer/viewer.js');

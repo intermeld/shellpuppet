@@ -343,6 +343,7 @@ it('keeps the notice and page in place when tabbing into an oversized terminal',
   let observed: unknown = null;
   let beforeTab: unknown = null;
   const result = await withNoticePage(browser, 'viewer', async (page, ids) => {
+    expect(await page.evaluate("performance.getEntriesByType('navigation')[0]?.type")).toBe('reload');
     const cpuRate = Number(process.env['SP_NOTICE_CPU_RATE'] || '1');
     if (cpuRate > 1) await page.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
     await page.evaluate(`void Object.assign(window, parts(${JSON.stringify(ids[0])}))`);
@@ -377,7 +378,7 @@ it('keeps the notice and page in place when tabbing into an oversized terminal',
       return (observed as { textareaFocused: boolean }).textareaFocused;
     }, 15_000, 50, 'Tab into terminal');
     return { oversized, before, after: await position() };
-  }, { rows: 150, initialLower: true,
+  }, { rows: 150, initialLower: true, failAssetOnce: '/vendor/xterm.js',
     failureFacts: () => ({ phase, observed, beforeTab }) }) as { oversized: boolean; before: number[]; after: number[] };
   expect(result.oversized).toBe(true);
   expect(result.after).toEqual(result.before);
