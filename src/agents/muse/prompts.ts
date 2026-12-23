@@ -1,6 +1,7 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 import type { PromptLine as Line, PromptShape } from '../types.js';
 import { normalise, reportRegion } from '../../core/promptText.js';
+import { stringWidth } from '../../core/stringWidth.js';
 import { laterWidget, menuIsHistorical } from '../structuralInput.js';
 
 import type { StyledLine } from '../../core/renderer.js';
@@ -11,6 +12,29 @@ export const MUSE_MENU_SETTLE_MS = 1_500;
 function museQuestion(text: string): boolean {
   return /^Would .+ like to run the following command\?$/.test(text) ||
     /^Would .+ like to allow this tool action\?$/.test(text) || text === 'Do you trust this workspace?';
+}
+
+/** Only the two labelled values in a staged command have hanging indents.
+ * Keep the heading, stage, separators and choices as independent rows. */
+function commandLayout(raw: string[], first: number, stage: number, end: number) {
+  const command = raw[first] === '' ? first + 1 : first;
+  if (!raw[command]?.startsWith('  $ ')) return;
+  const last = raw[end - 1] === '' ? end - 1 : end;
+  if (stage + 1 < last && !raw[stage + 1]?.startsWith('  Current argv: [')) return;
+  const continuations = new Map<number, number>();
+  let omitted: number | undefined;
+  for (const [start, stop, indent] of [[command, stage, 4], [stage + 1, last, 16]] as const) {
+    for (let row = start + 1; row < stop; row++) {
+      if (row < stage && /^ *… [1-9]\d* command rows? omitted *$/u.test(raw[row]!)) {
+        if (omitted !== undefined) return;
+        omitted = row;
+        continue;
+      }
+      if (!raw[row]!.startsWith(' '.repeat(indent)) || raw[row]!.length === indent) return;
+      continuations.set(row, indent);
+    }
+  }
+  return { continuations, command: { first: command, last: stage - 1, omitted } };
 }
 
 /** Muse's approval and trust menus use ⟩ with numbered rows and no composer. */
@@ -70,19 +94,26 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
   // Every live plain approval sits directly under that border; a quotation
   // whose answer marker has scrolled away does not.
   if (plainDecline && (border < 0 || border !== question.index - 1)) return null;
-  const stage = approval ? raw.slice(question.index, first).find((line) => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : undefined;
+  const body = raw.slice(question.index, first);
+  const stage = approval ? body.findIndex(line => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : -1;
   const lastOption = optionRows[optionRows.length - 1]!;
   const resumedWork = raw.slice(lastOption + 1).some(line =>
     /^[◇◈◆] .*esc to interrupt\)/u.test(line) || /^└ (?:Hooks running|last event|Meta Model )/u.test(line));
   if (menuIsHistorical(raw, lastOption) || laterWidget(raw, lastOption)?.kind === 'dialog' || resumedWork) return null;
-  reportRegion(options, question.index, optionRows[optionRows.length - 1]!, 'muse');
+  const region = reportRegion(options, question.index, lastOption, 'muse');
+  if (stage >= 0) {
+    const layout = commandLayout(raw, question.index + 1, question.index + stage, first);
+    region.continuations = layout?.continuations;
+    region.command = layout?.command;
+    if (border === question.index - 1 && border >= 0 && raw[border]!.endsWith('─')) region.margin = stringWidth(raw[border]!);
+  }
   return {
     question: question.text,
     notice: { kind: 'permission' },
     options,
     selectedOption,
     optionRows,
-    signature: [question.text, stage ?? '', ...options].join(' | '),
+    signature: [question.text, body[stage] ?? '', ...options].join(' | '),
     rows: [question.index, optionRows[optionRows.length - 1]!],
     basis: 'marker',
   };

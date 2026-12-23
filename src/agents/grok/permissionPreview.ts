@@ -1,11 +1,70 @@
 import type { AgentModule } from '../types.js';
 import { actionBoxFooter } from './actionBox.js';
+import { supersedesGrokBox } from './nudge.js';
 import { reportRegion } from '../../core/promptText.js';
 import { stringWidth } from '../../core/stringWidth.js';
 
 const BAR = /^ {2}│(?: {2}| *$)/u;
 const RADIO = /^ {2}│ {2}(?:[1-9]\d*| ) \([○•●]\) \S/u;
 const TOGGLE = /^Ctrl[+-]f:(?:expand|collapse)$/iu;
+const ACTIVITY = /^ {3,}(?:♦|[|/\\-]) /u;
+const QUESTION = /^ {2}│ {2}> /u;
+const COMMAND = /^ {2}│ {2}[│:] /u;
+const FOLDED = /^ {2}│ {2}(?:(?:…|\.\.\.) (?:\+\d+ lines?(?: +Ctrl[+-]F to expand)?|more rows than fit|Ctrl[+-]F to expand)|Ctrl[+-]F to view command) *$/iu;
+
+/** The hint occupies the gap in the command. Stop before the box actions,
+ * explanation and choices, which must still agree in full. */
+function commandRows(rows: readonly string[], top: number, end: number, atMargin: (row: number) => boolean) {
+  let first = top;
+  while (first < end && !COMMAND.test(rows[first]!) && !FOLDED.test(rows[first]!)) first++;
+  if (first === end) return;
+  if (top === 0 && !BAR.test(rows[top]!)) first = top;
+  let omitted: number | undefined;
+  let last = first - 1;
+  for (let row = first; row < end; row++) {
+    const line = rows[row]!;
+    if (FOLDED.test(line)) {
+      if (omitted !== undefined) return;
+      omitted = row;
+    } else if (!COMMAND.test(line) && row !== first && (BAR.test(line) || !atMargin(row))) break;
+    last = row;
+  }
+  if (omitted === undefined && (first === 0 || rows[first]!.startsWith('  │  : '))) omitted = first - 1;
+  return { first, last, omitted };
+}
+
+function boxStart(rows: readonly string[], first: number, atMargin: (row: number) => boolean, clippedChoices: boolean): number {
+  // Blank rows can occur inside the command. A fragment on row zero has
+  // no preceding row to prove a wrap, so retain it as well.
+  let top = clippedChoices ? 0 : first;
+  while (top > 0) {
+    const line = rows[top - 1]!;
+    if (top > 1 && line.trim() && !BAR.test(line) && !atMargin(top - 1)) break;
+    top--;
+  }
+  // Full-width output can carry the walk past the activity row. Only its
+  // unbarred continuations before the command belong to the clock.
+  if (top > 0 && ACTIVITY.test(rows[top - 1]!)) top--;
+  for (let i = top; i < first; i++) {
+    const line = rows[i]!;
+    if (ACTIVITY.test(line)) {
+      top = i + 1;
+      while (top < first && atMargin(top) && !BAR.test(rows[top]!)) top++;
+      i = top - 1;
+      continue;
+    }
+    // Older drawings share the bar with thinking. Use the separator above
+    // the first question, never a later question inside the command.
+    if (COMMAND.test(line) || line.includes('$')) break;
+    if (QUESTION.test(line)) {
+      if (i > top && rows[i - 1]!.trimEnd() === '  │') top = i - 1;
+      break;
+    }
+  }
+  while (top < first && !rows[top]!.trim()) top++;
+  return top;
+}
+
 /** Use the decision inside the bars. The action clock, status and key strip are outside them. */
 export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = (rows, prompt, cells, cols) => {
   const first = prompt.optionRows?.[0];
@@ -27,29 +86,38 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
     return widths[row - 1] === margin - 1 && firstCodePoint !== undefined && stringWidth(String.fromCodePoint(firstCodePoint)) === 2;
   };
   let footerRow = rows.length - 1;
-  while (footerRow > first && atMargin(footerRow) && !actionBoxFooter.test(rows[footerRow]!) && !BAR.test(rows[footerRow]!)) footerRow--;
+  while (footerRow > first && !actionBoxFooter.test(rows[footerRow]!)) {
+    if (supersedesGrokBox(rows[footerRow]!) || BAR.test(rows[footerRow]!)) return;
+    footerRow--;
+  }
   const count = actionBoxFooter.exec(rows[footerRow] ?? '');
   if (!count) return;
-  const footer = rows.slice(footerRow).join('').trimEnd();
-  let bottom = footerRow - 1;
-  // Some builds put a single status row between the closing bar and the key strip.
-  if (/^ {2}[^\s│]/u.test(rows[bottom] ?? '')) bottom--;
-  const edge = rows[bottom]?.trimEnd();
-  if (edge !== '  │' && edge !== '') return;
+  let footerEnd = footerRow + 1;
+  while (footerEnd < rows.length && atMargin(footerEnd)) footerEnd++;
+  const footer = rows.slice(footerRow, footerEnd).join('').trimEnd();
 
-  let top = first;
-  // Retain a possibly repainted row as evidence even when its boundary cannot be joined.
-  while (top > 0 && (BAR.test(rows[top - 1]!) || atMargin(top - 1))) top--;
-  // A wrapped tail of the activity row has no marker of its own. The row above
-  // it is the clock or the spinner, indented by at least three spaces.
-  if (/^ {3,}(?:♦|[|/\\-]) /u.test(rows[top - 1] ?? '')) {
-    while (top < first && !BAR.test(rows[top]!)) top++;
+  // Follow the radios to their closing edge. Status rows on either side of
+  // the key strip can change independently, even with the title off screen.
+  let bottom = first, choices = 0;
+  for (; bottom < footerRow; bottom++) {
+    const line = rows[bottom]!.trimEnd();
+    if (line === '  │' || line === '') break;
+    if (RADIO.test(line)) choices++;
+    else if (BAR.test(line) || !atMargin(bottom)) return;
   }
-  // A clipped box can leave a wrapped command above the first visible bar.
-  if (edge === '' && rows[top - 1]?.trimEnd() !== '') return;
-  const choices = rows.slice(first, bottom).filter((line, i) => !atMargin(first + i) || BAR.test(line));
-  if (choices.length !== Number(count[1]) || !choices.every(line => RADIO.test(line))) return;
-  if (!prompt.notice && !rows.slice(top, first).some(text => text.startsWith('  │  │ '))) return;
-  reportRegion(prompt.options, top, bottom - 1, 'grok');
+  // If the pane starts amongst the choices, keep the entire visible
+  // suffix, including a partial label. The total still distinguishes menus.
+  const total = Number(count[1]);
+  const clippedChoices = choices < total && rows.slice(0, first).every(line => line.trim() && !BAR.test(line));
+  if (bottom === footerRow || (!clippedChoices && choices !== total) ||
+      rows.slice(bottom + 1, footerRow).some(line => BAR.test(line) || supersedesGrokBox(line))) return;
+
+  const top = boxStart(rows, first, atMargin, clippedChoices);
+  const region = reportRegion(prompt.options, top, bottom - 1, 'grok', clippedChoices ? count[1] : undefined);
+  const body = rows.slice(top, first);
+  if (!clippedChoices) region.command = commandRows(rows, top, first, atMargin);
+  region.incomplete = clippedChoices || (!region.command && (body.some(line => FOLDED.test(line)) ||
+    (top === 0 && rows[top]!.trimEnd() !== '  │' && !QUESTION.test(rows[top]!))));
+  if (!prompt.notice && !body.some(line => COMMAND.test(line) || QUESTION.test(line))) return;
   return { canToggle: footer.split('  │  ').some(field => TOGGLE.test(field)) };
 };

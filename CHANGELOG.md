@@ -10,6 +10,8 @@ version may change behaviour, and every such change is listed here.
 ### Fixed
 
 - The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button.
+- Shortened Muse Code and Grok approvals keep their waiting time and send one first notice through resizes when all visible details agree. (Fixes #576)
+- A waiting Muse Code approval keeps one parent notice and its original age when the command and arguments wrap at a new width. Grok approvals keep their age while activity and status rows change, even in a short pane.
 
 ## [0.5.24] - 2026-12-22
 

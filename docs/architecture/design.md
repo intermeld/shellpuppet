@@ -924,6 +924,25 @@ repaint can leave an old wrap flag, so the renderer requires forward output
 on a clean viewport before confirming a continuation. The latest observation
 supplies the wrap evidence and detector signature for the next width change.
 
+In a staged Muse Code approval the menu wraps the command and current
+argument list itself. The two labels define the continuation columns.
+A break at the right margin can split a word. A shorter row breaks at a
+space between words. The comparison removes only the continuation indent
+and keeps the two values, stage and choices separate.
+
+At a new width with no intervening input, a shortened Muse command or a
+folded or clipped Grok command keeps its age if all visible evidence agrees.
+The shorter beginning must be a prefix of the longer beginning, and the
+shorter ending a suffix of the longer ending. Both must fit any complete
+command seen during the wait. The daemon retains the longest evidence from
+each end. An omission count may change, while the signature, stage, visible
+arguments, choices and every other decision field must agree.
+
+A replacement confined to hidden rows can go undetected, just as it can
+at a fixed width. Input rules out this comparison across widths. The
+reminder remains due on the original clock and the parent reads the live
+screen before answering.
+
 At a width already seen in the open episode, the daemon compares the displayed
 decision one physical row at a time against the last accepted drawing at that
 width. Clearing the screen and moving the cursor home can produce identical
@@ -954,10 +973,14 @@ and the waiting age starts again (#322).
 
 A recognised permission carries the fixed notice kind `permission`. Other
 answerable prompts carry `prompt`. Grok uses the box bars and the painted
-right margin to locate radio labels that spill onto another row. The label
-continuation stays inside the decision and the activity clock stays outside.
-A fold or reveal that changes the visible
-Grok command starts a new episode, including after Ctrl+F or resize. Each
+right margin to locate radio labels that spill onto another row. The number
+of choices on the key strip confirms the group ending at a closing bar or
+blank row. Activity above the box and status below it stay outside the
+decision, even when the title has scrolled away. A visible command fragment
+at the top of the pane and every choice continuation still count. When the
+first choice is clipped, the visible labels and the total on the key strip
+still identify repeated scans at that width. A fold or reveal that changes
+the visible Grok command at the same width or after Ctrl+F starts a new episode. Each
 episode's parent notice and waiting age start together.
 An arrow key that moves focus within a chooser keeps its age. Other accepted
 keyboard, paste or mouse input starts a new age at the next observation, so
