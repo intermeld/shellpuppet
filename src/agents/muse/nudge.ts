@@ -1,14 +1,10 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { isSlashDraft } from '../input.js';
-import { bodyStyles, readingReadiness } from '../nudgeReading.js';
-import { paintedCaret, readFramedInput } from '../structuralInput.js';
+import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { matchingRuleInk, paintedCaret, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { BOTTOM_RULE, commandList, TOP_RULE, voiceFrame } from './input.js';
+import { BOTTOM_RULE, commandList, foreground, TOP_RULE, voiceFrame } from './input.js';
 import { reading } from './reading.js';
-
-/** The dim Voice rules use true colour in 1.4 and palette grey in 1.5.1. */
-const RULE_INK = new Set(['#676c74', 'p242']);
-const TYPED_INK = '#ccd3db';
 
 /** Grey hint recorded on an idle Muse Code 1.4.14 composer. */
 const PLACEHOLDER = 'Start a message with ! to run a shell command yourself';
@@ -17,17 +13,13 @@ const foregroundReading = { ...reading, busy: reading.busy?.slice(0, 1) };
 
 function ruleInk(line: StyledLine): boolean {
   const titleEnd = TOP_RULE.test(line.text) ? line.text.search(/─+$/u) : 0;
+  const ink = foreground(line, 0);
   for (let index = 0; index < line.text.length; index++) {
     const span = line.spans.find(item => item.from <= index && item.to > index);
     if (!span || (index < 3 || index >= titleEnd) &&
-      (!span.dim || !span.fg || !RULE_INK.has(span.fg) || span.inverse)) return false;
+      (span.fg !== ink || (!span.dim && ink !== null) || span.inverse)) return false;
   }
-  return line.text.length > 0 && !line.spans.some(span => span.fg === TYPED_INK);
-}
-
-function placeholderInk(line: StyledLine): boolean {
-  const body = bodyStyles(line);
-  return body.length > 0 && body.every((style) => style.fg === '#676c74');
+  return line.text.length > 0;
 }
 
 /** Only the first row is editable when Muse puts choices inside the rules.
@@ -41,11 +33,13 @@ function editor(view: NudgeView) {
 }
 
 function readEditor(view: NudgeView) {
+  const matching = matchingRuleInk();
+  const draft = foreground(view.styled?.[lastMatchingRow(view.rows, TOP_RULE) + 1], 2);
   return readFramedInput(view, {
-    ...voiceFrame, markerWidth: 1, ink: ruleInk,
+    ...voiceFrame, markerWidth: 1, ink: line => ruleInk(line) && matching(line),
     busy: text => /^[◇◈◆].*esc to interrupt\)/u.test(text),
     continuation: line => (/^ {2,}\S/u.test(line.text) || line.wrapped === true) &&
-      (line.spans.length === 0 || bodyStyles(line).every(style => style.fg === TYPED_INK)),
+      (line.spans.length === 0 || bodyStyles(line).every(style => style.fg === draft)),
     caret: (current, first, bottom) => current.cursorHidden === true
       ? paintedCaret(current, first, bottom) : current.cursor,
   });
@@ -70,11 +64,17 @@ export function readiness(screen: NudgeView): NudgeReadiness {
   if (expected === '/' && !view.proveDraft) return 'draft';
   const input = expected && isSlashDraft(expected)
     ? { ...view, cursor: proof.span.cursor, requireDraftEnd: true } : view;
+  const rule = foreground(view.styled?.[first - 1], 0);
+  const atStart = proof.span.cursor.y === first && proof.span.cursor.x === 2;
   const result = readingReadiness(input, foregroundReading, {
     placeholder: PLACEHOLDER,
-    placeholderInk,
-    // Muse Code 1.4.23 rotates grey tips in the empty composer (for example a
-    // /resume tip); typed text is always drawn in TYPED_INK, never in this grey.
+    // Rotating hints use the rule ink and leave the caret at the start.
+    // A colourless draft or a visible completion must never become a hint.
+    placeholderInk: line => {
+      if (!rule || !atStart || list) return false;
+      const body = bodyStyles(line);
+      return body.length > 0 && body.every(style => style.fg === rule);
+    },
     anyHintInPlaceholderInk: true,
     // Enter during a running turn hands the line to that turn.
     queueWhileBusy: true,

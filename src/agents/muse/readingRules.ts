@@ -1,6 +1,6 @@
 import type { ReadingRules } from '../types.js';
 import { laterWidget } from '../structuralInput.js';
-import { commandList } from './input.js';
+import { commandList, foreground } from './input.js';
 
 export const readingRules: ReadingRules = {
   busyWithoutComposer: true,
@@ -21,10 +21,11 @@ export const readingRules: ReadingRules = {
     }
     const hasVoice = /^── Voice input \(Alt\+V to start\)/u.test(lines[i - 1]?.text ?? '');
     const bottom = lines.findIndex((line, row) => row > i && /^[─━]{10,}$/u.test(line.text));
+    const draft = foreground(candidate, 2);
     if (hasVoice && bottom >= 0) {
       if (laterWidget(lines.map(line => line.text), bottom)) return false;
       return lines.slice(i + 1, bottom).every(line => line.text.trim() === '' ||
-        /^ {2}\S/u.test(line.text) && context.ink(line).every(style => style.fg === '#ccd3db'));
+        /^ {2}\S/u.test(line.text) && context.ink(line).every(style => style.fg === draft));
     }
     // Result attribution is read-only. Older captures swallow either rule or
     // both; the missing frame still cannot authorise input through readMuseInput.
@@ -34,7 +35,7 @@ export const readingRules: ReadingRules = {
       if (/^[─━]{10,}$/u.test(line.text)) { inComposerBody = false; return true; }
       if (/· Launch overrides\s*$/u.test(line.text)) return true;
       return inComposerBody && /^ {2}\S/u.test(line.text) &&
-        context.ink(line).every(style => style.fg === '#ccd3db');
+        context.ink(line).every(style => style.fg === draft);
     });
   },
   busy: (lines, turnStart, chrome, signature, context) => {

@@ -1182,9 +1182,12 @@ selection as the draft settles, using the agent's usual delay and quiet
 period. Muse keeps its 400 ms minimum. Losing the draft restarts the
 quiet period. Once a list appears, its disappearance cannot authorise
 Enter. A repaint during the final drain invalidates the earlier check.
-When the list sits above the Voice rule, use its aligned columns and
-palette to separate completions from the transcript. Keep the choices
-visible when hiding reasoning and keep the draft occupied for mail.
+When the list sits above the Voice rule, recognise its aligned columns
+before comparing the colours with the current editor. A single plain
+line in ordinary text ink can belong to the transcript when the editor
+colours are distinct. An unfamiliar or monochrome list still needs one
+clear mark on the exact command. Keep the choices visible when hiding
+reasoning and keep the draft occupied for mail.
 Report `submitted` if the composer clears or the
 command opens its own panel. A busy indicator or transcript echo alone
 cannot confirm a command. Other agent text keeps the legacy screen inference
