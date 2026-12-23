@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.25] - 2026-12-23
+
+A waiting question is reported once and seen at every window size: Grok approvals beside the side panel, and Muse Code and Grok approvals while a window is resized (#576, #580). A person's keys in the viewer come first, and automatic text no longer joins a draft that a person has typed there (#573). Mail to Claude Code is confirmed when its queue hint changes (#579), and the single-session viewer recovers when a file fails to load (#578). Clients check that they are talking to the ShellPuppet daemon before they sign in to it.
+
 ### Fixed
 
 - Grok approvals keep one waiting notice as the side panel opens or closes. ShellPuppet can also read answers, hide reasoning and deliver mail beside the panel. (Fixes #580)
