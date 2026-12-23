@@ -56,6 +56,8 @@ export interface SessionOptions {
    */
   hold?: boolean;
   label?: string;
+  /** True when the label was requested explicitly rather than taken from the program or profile default. */
+  labelExplicit?: boolean;
   /**
    * What this session is FOR, in a sentence, shown to the human watching it.
    * A label names the session; a purpose explains why it exists, and

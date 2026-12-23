@@ -1,5 +1,7 @@
 /** Chair's Chromium test: real documents across a daemon restart, with Node sessions. */
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import { captureDashboard } from './dashboardCapture.js';
@@ -96,3 +98,59 @@ it('reopens three dashboards on a fresh origin, restores relaunch order and clos
     expect(restored.probe).toEqual([[expect.stringMatching(/^s\d+$/), expect.stringMatching(/^s\d+$/)], [expect.stringMatching(/^s\d+$/)]]);
   } finally { await td.stop(); }
 }, 420_000);
+
+it('wraps long relaunch names at 504 by 284 and lets the keyboard dismiss the whole list', async context => {
+  const browser = await findBrowser();
+  if (!browser) { context.skip(); return; }
+  const home = makeTempHome('shellpuppet-recovery-browser-');
+  const source = randomUUID();
+  const labels = ['<b>literal</b>' + 'q'.repeat(360), ...Array.from({ length: 69 }, (_, i) => 'worker-' + String(i) + '-abcdefghij')];
+  const entries = labels.map((label, i) => ({
+    previousSessionId: 's' + String(i + 1), fromInstanceId: source, name: null, label, wasLive: false,
+    profile: null, agent: 'generic', folder: home, resumeId: null, labelExplicit: true,
+  }));
+  writeFileSync(join(home, 'dashboard-layout.json'), JSON.stringify({
+    version: 1, outgoingInstanceId: source, savedAt: new Date().toISOString(), restorePending: true, parked: [],
+    newSessionsWindow: 'w-one', windows: [{ id: 'w-one', entries, placement: null }],
+  }));
+  const urls: string[] = [];
+  const td = await startTestDaemon({ home, launcher: url => {
+    urls.push(url); return Promise.resolve({ launched: true, mode: 'isolated-app' as const });
+  } });
+  try {
+    await eventually(() => urls.length === 1);
+    let phase = 'measure the relaunch list';
+    await captureDashboard({ browser, viewerUrl: urls[0]!, width: 504, height: 284, drive: true, timeoutMs: 120_000,
+      probeOnly: true, probe: `document.getElementById('dismiss-recovery')?.hidden === false`,
+      failureFacts: () => ({ phase }),
+      interact: async page => {
+        await page.send('Emulation.setDeviceMetricsOverride', { width: 504, height: 284, deviceScaleFactor: 1, mobile: false });
+        expect(await page.evaluate(`(() => {
+          const text = document.getElementById('layout-recovery');
+          const box = document.getElementById('dismiss-recovery').getBoundingClientRect();
+          text.focus();
+          text.scrollTop = text.scrollHeight;
+          return { literal: !text.children.length && text.textContent.includes('<b>literal</b>'),
+            wraps: text.scrollWidth <= text.clientWidth, scrolls: text.scrollTop > 0,
+            visible: box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0 && box.right <= 504 && box.bottom <= 284 };
+        })()`)).toEqual({ literal: true, wraps: true, scrolls: true, visible: true });
+        const press = async (key: string, windowsVirtualKeyCode: number, text = '') => {
+          const details = { key, code: key, windowsVirtualKeyCode };
+          await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...details, text });
+          await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...details });
+        };
+        phase = 'focus Dismiss with Tab';
+        await press('Tab', 9);
+        expect(await page.evaluate('document.activeElement.id')).toBe('dismiss-recovery');
+        phase = 'activate Dismiss with Enter';
+        await page.evaluate("document.activeElement.addEventListener('click', () => { window.dismissClicked = true; })");
+        await press('Enter', 13, '\r');
+        expect(await page.evaluate('window.dismissClicked')).toBe(true);
+        phase = 'wait for every dismissal to reach the page';
+        await eventually(async () => !!await page.evaluate("document.getElementById('layout-recovery-row').hidden"));
+        return true;
+      },
+    });
+    expect((await layout(td)).windows[0]).toMatchObject({ entries: labels.map(label => ({ label })), awaitingRelaunch: [] });
+  } finally { await td.stop(); }
+}, 180_000);

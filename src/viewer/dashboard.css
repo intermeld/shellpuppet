@@ -96,7 +96,11 @@ button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
 #recent-folders button { padding: 2px 5px; text-align: start; }
 #launcher[hidden], #folder-field[hidden], #bounded-folder[hidden], #any-folder[hidden], #watch-only[hidden], #profile-problems[hidden] { display: none; }
 select { font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
-#profile-problems { margin: 0; padding: 4px 12px; background: #3d2f14; color: #e8b85f; }
+#profile-problems { margin: 0; padding: 4px 12px; max-height: 15vh; overflow: auto; background: #3d2f14; color: #e8b85f; }
+#layout-recovery-row { display: flex; flex: none; align-items: center; gap: 8px; padding: 4px 12px; }
+#layout-recovery-row[hidden], #dismiss-recovery[hidden] { display: none; }
+#layout-recovery { margin: 0; min-width: 0; max-height: 20vh; overflow-y: auto; overflow-wrap: anywhere; }
+#dismiss-recovery { flex: none; padding: 1px 6px; font-size: 11px; }
 .pane-menu { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 5px; min-height: 0; max-height: min(50%, calc(100% - 38px)); padding: 4px 7px; overflow-y: auto; overscroll-behavior: contain; background: #101820; border-bottom: 1px solid #303b4a; }
 .pane-menu[hidden] { display: none; }
 .pane-menu-status { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; color: #e8b85f; }
