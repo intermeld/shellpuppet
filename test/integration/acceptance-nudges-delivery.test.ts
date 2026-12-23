@@ -101,15 +101,23 @@ it.each([
 it('5. queues each new ID once with Tab during one busy Hermes turn (#274)', async () => {
   const s = await station('busy-resized');
   await s.paint({ echoBeforeSubmit: true });
+  // The paste replaces the busy hint. Let the fixture restore it after each
+  // Tab before the daemon can read the old draft as a failed submission.
+  const repainted = () => !s.recipient.hasPendingScreenWrites && s.recipient.getScreen(false).includes('Tab queues it');
+  s.holdSubmitUntil(() => !s.recipient['unconfirmedNudge']?.lastKey || repainted(), 12_000);
+  const queued = async (id: string, bytes: string) => {
+    await expect.poll(() => ({ bytes: s.bytes(), repainted: repainted() }),
+      { timeout: 12_000, interval: 40 }).toEqual({ bytes, repainted: true });
+    await expect.poll(() => s.state(id)).toBe('nudged');
+  };
   const first = await s.accepted('first');
-  await s.typed(line(first) + '\t');
-  await expect.poll(() => s.state(first)).toBe('nudged');
+  await queued(first, line(first) + '\t');
   // Leave the first message unread and the same busy screen up. An inbox
   // read here would release the historical hold and hide the regression.
   const second = await s.accepted('second');
   const both = line(first) + '\t' + line(second) + '\t';
-  await s.typed(both);
-  await expect.poll(() => s.state(second)).toBe('nudged');
+  await queued(second, both);
   await s.scan(2200);
   expect(s.bytes()).toBe(both);
+  expect(s.audits('nudge-retried')).toEqual([]);
 });

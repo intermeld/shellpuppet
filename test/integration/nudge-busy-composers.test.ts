@@ -46,22 +46,29 @@ function frame(agent: Agent, draft = '', queued = '', dialog = false, overlay: s
 
 it.each(['agy', 'codex'] as const)('%s does not retype a submitted batch after a prompt hides its receipt', async agent => {
   const f = recordedSession(agent, size);
-  const mail = recordedMailbox(f.session);
-  const id = mail.send();
   const key = agent === 'codex' ? '\t' : '\r';
   f.bytes(frame(agent));
   await f.session.snapshot();
   f.session.nudgeState(f.session.lastChangeAt(), undefined, true);
   f.observed.write = data => f.bytes(data === key ? frame(agent, '', '', true) : frame(agent, data));
-  {
-    await mail.tick();
+  // Run the paste delay and the submit deadline on one clock. The prompt
+  // must arrive in response to the key, after the paste has been submitted.
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const advance = async <T>(operation: Promise<T>, ms = 2000) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    return operation;
+  };
+  try {
+    const mail = recordedMailbox(f.session);
+    const id = mail.send();
+    await advance(mail.tick());
     expect(f.writes).toEqual([expect.stringContaining(id), key]);
     expect(f.session['unconfirmedNudge']?.lastKey).toBeDefined();
     f.bytes(frame(agent, '', '', true));
-    await f.session.snapshot();
+    await advance(f.session.snapshot(), 5);
     f.session['expireMail']('confirmation-timeout');
     for (let i = 0; i < 3; i++) {
-      await mail.tick();
+      await advance(mail.tick());
     }
     expect(f.writes).toEqual([expect.stringContaining(id), key]);
     if (agent === 'codex') {
@@ -69,30 +76,26 @@ it.each(['agy', 'codex'] as const)('%s does not retype a submitted batch after a
       expect(f.session.hasPendingMailOperation).toBe(false);
       expect(mail.mailbox.waitingNudges(f.session.id, 'typed')).toEqual([]);
       f.bytes(frame(agent));
-      await f.session.snapshot();
-      await mail.tick();
+      await advance(f.session.snapshot(), 5);
+      await advance(mail.tick());
       expect(mail.mailbox.log()).toMatchObject([{ id, state: 'waiting' }]);
       expect(f.writes).toEqual([expect.stringContaining(id), key]);
       return;
     }
     // The approval has hidden the Antigravity receipt for over ten minutes.
-    const hold = f.session['busyMailHold'];
-    expect(hold).toBeDefined();
-    hold!.since = performance.now() - 11 * 60_000;
-    await mail.tick();
+    expect(f.session['busyMailHold']).toBeDefined();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await advance(mail.tick());
     f.bytes(frame(agent));
-    await f.session.snapshot();
-    let result: Awaited<ReturnType<typeof f.session.deliverMailNudge>> | undefined;
-    for (let i = 0; i < 3; i++) {
-      result = await f.session.deliverMailNudge({ ids: [id], line: f.writes[0]! },
-        () => f.session.lastChangeAt() + 2000, undefined,
-        ids => { mail.mailbox.markNudged(ids); });
-      if (result.outcome === 'sent') break;
-    }
+    await advance(f.session.snapshot(), 5);
+    const result = await advance(f.session.deliverMailNudge({ ids: [id], line: f.writes[0]! },
+      () => f.session.lastChangeAt() + 2000, undefined,
+      ids => { mail.mailbox.markNudged(ids); }));
     expect(result).toMatchObject({ outcome: 'sent', queued: true });
-    await mail.tick();
+    await advance(mail.tick());
+    expect(mail.mailbox.log()).toMatchObject([{ id, state: 'nudged' }]);
     expect(f.writes).toEqual([expect.stringContaining(id), key]);
-  }
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(['empty', 'receipt', 'redraw'] as const)('preserves submitted Antigravity mail after approval with %s', async outcome => {
