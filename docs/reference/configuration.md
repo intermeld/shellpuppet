@@ -71,9 +71,10 @@ A running session keeps its command, role, agent identity, parent and environmen
 
 Dashboard launch profiles (`launcher.profiles`, decided in
 [ADR-009](../decisions/ADR-009-dashboard-and-sessions-you-start-yourself.md))
-are the only programs the dashboard may start. They are optional: no
-`launcher` section means a watch-only dashboard. They are described below,
-with worked examples.
+are the only programs the dashboard may start. They are optional: with
+no `launcher` section the dashboard cannot start a session, and a person can
+still type into the sessions it shows. They are described below, with worked
+examples.
 
 ## Parent notices
 
@@ -464,8 +465,8 @@ decides which start succeeds.
 `terminal_screenshot` with `hideReasoning`,
 and `terminal_result`, read an agent CLI's screen by a **signature**: how that
 program draws its reasoning, its answer, its busy line, its composer and the
-chrome around it. Claude Code, Codex, Qoder, Hermes, OpenCode, MiMo Code, Grok and
-Antigravity are built in, each measured on the version `agent-profiles.md`
+chrome around it. Claude Code, Codex, Qoder, Hermes, OpenCode, MiMo Code,
+Muse Code, Grok and Antigravity are built in, each measured on the version `agent-profiles.md`
 names. A
 session uses the signature named by `terminal_start`'s `agent` (CLI
 `--agent`), or else the one whose `programs` include its start command's

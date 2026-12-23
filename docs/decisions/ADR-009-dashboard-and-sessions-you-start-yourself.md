@@ -72,7 +72,8 @@ client token must remain outside the browser.
   append; attention marks a pane without moving it. A configurable
   `Ctrl+Shift+A` prefix enters navigation and is consumed by the page.
   Pin and reorder are deliberate gestures. The dashboard remembers mode,
-  order and pin in its isolated browser profile.
+  order and pin in its isolated browser profile. (Order moved to the daemon:
+  see the amendment of 18 December 2026.)
 - **Resize visible tracks.** A pointer drag or keyboard arrow moves the Focus
   boundary or a Grid row or column boundary. Home resets that direction.
   The boundary stops at the readable pane minimum or the strip minimum.
