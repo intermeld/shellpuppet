@@ -755,7 +755,9 @@ message whom, and a clock.
   scan. Intervening editing input ends the daemon's association with the body.
   Claude Code can clear the observed draft or replace it with its queued
   hint. To confirm from the hint, the daemon requires its recorded ink and
-  a new queue marker immediately below the complete echoed line. Only blank
+  a new queue marker immediately below the complete echoed line. The marker
+  keeps its gutter and `Queued ·` label. The shortcuts in both `to send now`
+  and `Press ... to edit queued messages` can change. Only blank
   rows, the running spinner and its optional effort row can separate the
   marker from the upper editor rule. Both the visible marker count and the
   count attached to this line must increase from the frame before Enter.

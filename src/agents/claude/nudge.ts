@@ -121,7 +121,7 @@ export function completedBeforeEditor(view: NudgeView, startingEdit = false): nu
   if (!span || busy || span.trimmedContent) return;
   // A suggestion can be replaced by a new edit. It cannot prove an echo or
   // authorise Enter on its own, even when the words happen to match.
-  const suggestion = startingEdit && view.styled && view.rows[span.marker.row] !== QUEUED_HINT &&
+  const suggestion = startingEdit && view.styled && !QUEUED_HINT.test(view.rows[span.marker.row]!) &&
     claudeEditorContent(view.styled, span.marker.row, span.frame.bottom) === 'suggestion';
   if (span.occupied && !suggestion) {
     if (!view.expectedDraft || span.cursor.y !== span.frame.bottom - 1 ||
@@ -132,8 +132,9 @@ export function completedBeforeEditor(view: NudgeView, startingEdit = false): nu
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
 const PLACEHOLDER = 'Try "write a test for <filepath>"';
-const QUEUED_HINT = '❯\u00a0Press up to edit queued messages';
-const QUEUED_MARKER = '  ⎿  Queued · ctrl+x ctrl+s to send now';
+// Both shortcuts can change, including the number of keys in a sequence.
+const QUEUED_HINT = /^❯\u00a0Press \S+(?: \S+)* to edit queued messages$/u;
+const QUEUED_MARKER = /^ {2}⎿ {2}Queued · \S+(?: \S+)* to send now$/u;
 // eslint-disable-next-line no-control-regex -- a retained control byte can occupy zero cells.
 const RETAINED_INVISIBLE = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\x7f-\x9f]$/u;
 
@@ -187,7 +188,7 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
   let lastMatch = -1;
   for (let i = 0; i < rows.length; i++) {
     if (rows[i]!.startsWith('❯ ')) echo = i;
-    if (rows[i] !== QUEUED_MARKER) continue;
+    if (!QUEUED_MARKER.test(rows[i]!)) continue;
     result.markers++;
     if (styled && echo >= 0 && promptDraft(styled.slice(echo, i), line, { ...view, cursor: undefined }, echo, 2)) {
       result.matching++;
@@ -197,7 +198,7 @@ export function queueTranscript(view: NudgeView, line: string): QueueTranscript 
   }
   if (lastMatch < 0) return result;
   const hint = bounds && styled?.[bounds.first];
-  if (!bounds || hint?.text !== QUEUED_HINT || lastMatch >= bounds.first - 1) return result;
+  if (!bounds || !hint || !QUEUED_HINT.test(hint.text) || lastMatch >= bounds.first - 1) return result;
   const status = rows.slice(lastMatch + 1, bounds.first - 1).filter(row => row.trim());
   if (status.length < 1 || status.length > 2 || !busyLine.test(status[0]!) ||
     (status.length === 2 && !/^\s*◐ \S+ · \/effort$/u.test(status[1]!))) return result;
@@ -341,7 +342,7 @@ function readComposer(view: NudgeView, confirmingQueue = false): NudgeReadiness 
   const readingView = view.cursorHidden === true ? { ...view, cursor: proof.span.cursor } : view;
   const result = readingReadiness(readingView, reading, {
     placeholder: PLACEHOLDER,
-    placeholderInk: line => line.text === QUEUED_HINT ? confirmingQueue : placeholderInk(line),
+    placeholderInk: line => QUEUED_HINT.test(line.text) ? confirmingQueue : placeholderInk(line),
     // Claude Code also offers a suggested next prompt in the same dim ink; typed text is never dim.
     anyHintInPlaceholderInk: true,
     // Enter during a running turn queues the line; the turn reads it at its next step.

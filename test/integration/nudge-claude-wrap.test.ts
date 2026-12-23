@@ -398,6 +398,58 @@ it('holds a later exact busy draft when a queue marker appeared since Enter', as
   expect(f.writes).toEqual([reviewed.line, '\r']);
 });
 
+const queueMarker = '  ⎿  Queued · ctrl+enter to send now';
+const oldQueueMarker = '  ⎿  Queued · ctrl+x ctrl+s to send now';
+
+it.each([
+  ['idle paste, busy at Enter', 150, 1, true],
+  ['two rows', 80, 2, true],
+  ['three rows', 50, 3, true],
+  ['second queued message', 80, 2, true],
+  ['different shortcuts', 80, 2, true],
+  ['different message', 80, 2, false],
+  ['incomplete echo', 80, 2, false],
+  ['quoted receipt', 80, 2, false],
+  ['changed shortcut on an old receipt', 80, 2, false],
+  ['wrong gutter', 80, 2, false],
+  ['missing shortcut', 80, 2, false],
+  ['different hint', 80, 2, false],
+] as const)('checks the message and the queue at the editor (%s)', async (kind, cols, height, confirmed) => {
+  const f = recordedSession('claude', { cols, rows: 26 });
+  const pieces = wordRows(reviewed.line, cols);
+  expect(pieces).toHaveLength(height);
+  const echo = pieces.map((row, i) => (i ? '  ' : '❯ ') + row);
+  const prior = kind === 'second queued message' ? ['❯ another request', oldQueueMarker] :
+    kind === 'changed shortcut on an old receipt' ? [...echo, oldQueueMarker] : [];
+  f.bytes(frame(cols, [''], kind !== 'idle paste, busy at Enter', prior));
+  await advance(f.settle());
+  const marker = kind === 'different shortcuts' ? '  ⎿  Queued · alt+k shift+s to send now' :
+    kind === 'wrong gutter' ? queueMarker.trimStart() :
+    kind === 'missing shortcut' ? '  ⎿  Queued ·  to send now' : queueMarker;
+  const transcript = kind === 'second queued message' ? [...prior] : [];
+  if (kind === 'incomplete echo') echo.pop();
+  transcript.push(...echo);
+  if (kind === 'different message') transcript.push('❯ another request');
+  transcript.push(marker);
+  if (kind === 'quoted receipt') transcript.push('❯ Press up to edit queued messages', '● End of example');
+  const hint = kind === 'different shortcuts' ? 'Press ↑ to edit queued messages' :
+    kind === 'different hint' ? 'Press up to edit a draft' : 'Press up to edit queued messages';
+  f.observed.write = data => {
+    if (data !== '\r') f.bytes(frame(cols, pieces, true, prior));
+    else f.bytes(queuedFrame(cols, transcript, '\x1b[7mP\x1b[0;2m' + hint.slice(1) + '\x1b[0m'));
+  };
+  const result = await advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
+  expect(result).toMatchObject(confirmed ? { outcome: 'sent', queued: true, ids: reviewed.ids } : { outcome: 'wait' });
+  expect(f.writes).toEqual([reviewed.line, '\r']);
+});
+
+function queuedFrame(cols: number, transcript: string[], hint: string) {
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
+  return '\x1b[2J\x1b[H' + [...transcript, '', '✻ Thinking… (3s)', '   ◐ medium · /effort',
+    rule, '❯\u00a0' + hint, rule, model, '  ? for shortcuts'].join('\r\n') +
+    `\x1b[${transcript.length + 5};3H`;
+}
+
 it.each([
   ['new', true], ['new after historical receipt', true], ['already visible', false],
   ['old marker moved', false], ['another line', false], ['later answer', false], ['unpainted hint', false],
@@ -405,7 +457,7 @@ it.each([
 ] as const)('checks the queue receipt against the pre-key transcript and editor (%s)', async (kind, confirmed) => {
   const cols = 80;
   const f = recordedSession('claude', { cols, rows: 26 });
-  const marker = '  ⎿  Queued · ctrl+x ctrl+s to send now';
+  const marker = oldQueueMarker;
   const echo = wordRows(reviewed.line, cols).map((row, i) => (i ? '  ' : '❯ ') + row);
   const own = [...echo, marker];
   const other = ['❯ another request', marker];
@@ -415,14 +467,11 @@ it.each([
   if (kind === 'later answer') transcript.push('● A subsequent answer');
   f.bytes(frame(cols, [''], true, prior));
   await advance(f.settle());
-  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
   const hint = kind === 'unpainted hint' ? 'Press up to edit queued messages' : kind === 'dim hint' ?
     '\x1b[2mPress up to edit queued messages\x1b[0m' : '\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m';
   f.observed.write = data => {
     if (data !== '\r') f.bytes(frame(cols, wordRows(data, cols), true, prior));
-    else f.bytes('\x1b[2J\x1b[H' + [...transcript, '', '✻ Thinking… (3s)', '   ◐ medium · /effort',
-      rule, '❯\u00a0' + hint, rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') +
-      `\x1b[${transcript.length + 5};3H`);
+    else f.bytes(queuedFrame(cols, transcript, hint));
   };
   const scan = () => advance(f.session.deliverMailNudge(reviewed, () => f.session.lastChangeAt() + 2000));
   expect((await scan()).outcome).toBe(confirmed ? 'sent' : 'wait');
