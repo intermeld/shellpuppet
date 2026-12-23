@@ -62,7 +62,7 @@ export function readiness(screen: NudgeView): NudgeReadiness {
   // composer for mail, or part of the text being checked for an edit.
   if (list && (!expected || (!view.proveDraft && list.selected !== expected))) return 'draft';
   if (expected === '/' && !view.proveDraft) return 'draft';
-  const input = expected && isSlashDraft(expected)
+  const input = expected && (isSlashDraft(expected) || view.requireDraftEnd)
     ? { ...view, cursor: proof.span.cursor, requireDraftEnd: true } : view;
   const rule = foreground(view.styled?.[first - 1], 0);
   const atStart = proof.span.cursor.y === first && proof.span.cursor.x === 2;

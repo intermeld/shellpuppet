@@ -14,6 +14,7 @@ export const hermes: AgentModule = {
   },
   input: { composerVisible: view => { const { span, busy } = inputProof(view); return busy || !!span; },
     submit: { key: '\r', auto: true, delayMs: 150, matches: data => submittingText(data) || /^ +\r$/u.test(data) } },
-  nudge: { readiness, inputProof, composerBlock, confirmQueued, idleMailRetryRows, queueKey: '\t', queueKeyMayRetainDraft: true },
+  nudge: { readiness, inputProof, composerBlock, confirmQueued, idleMailRetryRows, requireIdleMailEcho: true,
+    queueKey: '\t', queueKeyMayRetainDraft: true },
   readiness: { readyScreen: (screen, view) => view ? readiness(view()) === 'ready' : readyScreen(screen) },
 };

@@ -537,6 +537,9 @@ A person can see the session and type as soon as it starts.
   after the echo in the recordings. Muse keeps the usual 400 ms minimum,
   including for a command without suggestions. If a list disappears,
   Enter still needs a matching selection. Mail waits behind the draft.
+  For an idle mail delivery Muse must show the whole line with the caret
+  at its end before the daemon sends Enter. An unchanged hint cannot
+  confirm the paste.
   Answer shell approvals one stage at a time with `Allow this stage once`.
   Between stages Muse ignores keys for about a second. If a staged menu is
   still on screen after an answer, answer it again. Never choose

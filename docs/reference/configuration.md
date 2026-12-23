@@ -728,7 +728,8 @@ another can be typed (default 30,000 milliseconds). An open channel can receive
 a notification on each scan. `nudgesPerMinute` caps mailbox nudges across the
 daemon in a rolling minute (default 20). Both must be positive integers.
 Each scan that writes a body or retries a submit key uses one allowance under
-both limits. The immediate key retry shares the original scan's allowance.
+both limits. The first submit key and any immediate key retry share the
+original scan's allowance, even when the draft takes longer to appear.
 `claimIdleMinutes` sets how long an outside claim may be idle (a positive
 number, default 30). Each authenticated outside use, including a profile launch,
 restarts the timer. A request marked as coming from inside a session leaves the
@@ -786,13 +787,18 @@ empty composer. Both choices respect open prompts, dialogs and recent input.
 Shells and unrecognised programs have no busy delivery path.
 A person's draft waits for them to submit or clear it. The daemon types the
 line, waits for the agent's paste window and sends its submit key. Further
-typing and clicks follow the submit. Once the agent confirms delivery, a
-later nudge names only new mail, even during the same turn.
+typing and clicks take priority. If an idle paste is still waiting for its
+first Enter, the daemon checks new output for up to 30 seconds. It can finish
+that paste as soon as the exact draft appears in the idle editor. A question,
+an edit or a change of ownership prevents this Enter. Codex has separate
+recovery rules for a late draft so that a person can reply without including
+unsent mail. Once the agent confirms delivery, a later nudge names only new
+mail, even during the same turn.
 
 If the exact line stays in the composer, the daemon tries the key again and
 records `nudge-unconfirmed` once if it still sees the line. Later scans can
-submit that same line until a person edits it. At an idle Hermes composer,
-the exact draft must repaint after Enter before the daemon can retry.
+submit that same line until a person edits it. An idle Hermes composer must
+show the complete draft before Enter and repaint it before a retry.
 After 30 seconds without confirmation, the daemon expires the idle Hermes
 attempt and leaves the draft for the recipient to submit or clear. The
 existing held-mail notice applies while the draft remains.
