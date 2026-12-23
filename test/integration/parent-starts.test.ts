@@ -160,7 +160,10 @@ it('keeps a failed claim recovery intact and withdraws its unread reminder on re
   expect(td.daemon['waitingReports'].get(child)?.serial).toBe(serial);
   clockOffsetMs += 900000; td.daemon['notices']?.tick();
   const reminder = await api(td.port, td.token, '/messages/inbox?markRead=false', { headers });
-  expect(reminder.body.messages).toMatchObject([{ notice: { phase: 'reminder' } }]);
+  expect(reminder.body.messages).toMatchObject([{ notice: { phase: 'reminder', episode: serial } }]);
+  // The clock jump passed the resize deadline. Settle its scan in this test.
+  await td.daemon['scanPromptSession'](live);
+  expect(td.daemon['waitingReports'].get(child)?.serial).toBe(serial);
   const reminderId = (reminder.body.messages as { id: string }[])[0]!.id;
   const recovery = () => api(td.port, td.token, '/messages/claims', { body: { name, replace: true } });
   const fault = vi.spyOn(td.daemon['audit'], 'recordRequired').mockImplementation(() => { throw Error('generated audit fault'); });
@@ -364,30 +367,38 @@ it('reconciles live permission and interval edits and reports the effective inte
     const next = await td.daemon['mailbox'].waitForMessage(parent, { from: id, timeoutMs: 30_000 });
     return next?.notice;
   };
-  const screen = vi.spyOn(session, 'getScreen').mockReturnValue('Generated choice? [y/n]');
+  const renderer = session['renderer'];
   const pending = vi.spyOn(session, 'noticeObservationPending', 'get');
+  const editWhilePending = (minutes: number) => pending.withImplementation(() => true, async () => {
+    await apply(['parent-child'], minutes);
+    // Another session's resize grace timer can scan every child before delivery.
+    await td.daemon['scanForPromptStalls']();
+    expect(inbox()).toEqual([]);
+  });
   try {
     await apply([], 15);
-    await session.snapshot();
-    td.daemon['updatePromptState'](session, session.answerablePrompt(session.getScreen()));
+    // The scanner takes a snapshot, while notice admission reads getScreen().
+    await renderer.write('Generated choice? [y/n]');
+    await td.daemon['scanPromptSession'](session);
+    const episode = td.daemon['waitingReports'].get(id)?.serial;
+    expect(episode).toBeDefined();
     expect(inbox()).toEqual([]);
-    // A repaint can still be pending when either edit reschedules the notice.
-    await pending.withImplementation(() => true, () => apply(['parent-child'], 15));
-    expect((await readNotice())?.phase).toBe('first');
+    await editWhilePending(15);
+    expect(await readNotice()).toMatchObject({ phase: 'first', episode });
     clockOffsetMs += 60000;
-    await pending.withImplementation(() => true, () => apply(['parent-child'], 1));
-    expect((await readNotice())?.phase).toBe('reminder');
+    await editWhilePending(1);
+    expect(await readNotice()).toMatchObject({ phase: 'reminder', episode });
     const report = await api(td.port, td.token, '/environment?include=config');
     expect(report.body.supervision).toEqual({ reminderMinutes: 1 });
 
-    screen.mockReturnValue('Generated approval\nAllow    Decline');
+    await renderer.write('\x1b[2J\x1b[HGenerated approval\r\nAllow    Decline');
     await apply([], 1, [{ name: 'generated', title: '^Generated approval$', choices: '^Allow +Decline$' }]);
     expect(td.daemon['waitingReports'].get(id)).toBeDefined();
     expect(inbox()).toEqual([]);
     await apply(['parent-child'], 1);
     expect(inbox()).toEqual([]);
     expect(td.daemon['waitingReports'].has(id)).toBe(false);
-  } finally { pending.mockRestore(); screen.mockRestore(); await apply(['parent-child'], 15); }
+  } finally { pending.mockRestore(); await apply(['parent-child'], 15); }
 }, 90000);
 
 it('refuses an earlier parent after restart with either the old or the current instance', async () => {
