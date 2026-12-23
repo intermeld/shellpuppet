@@ -284,6 +284,13 @@ interface ParticipantRecord {
   digest?: string;
 }
 
+type Route = 'typed' | 'channel';
+interface ReminderDue {
+  at: number;
+  final: boolean;
+  route: Route;
+}
+
 interface StoredMessage {
   /** The representative child's own view excludes other children's holds. */
   senderText?: string;
@@ -331,6 +338,7 @@ export class Mailbox extends EventEmitter {
   private readonly pendingNames = new Map<string, string>();
   private readonly byName = new Map<string, string>();
   private messages: StoredMessage[] = [];
+  private readonly reminders = new WeakMap<StoredMessage, ReminderDue>();
   private readonly waiters = new Set<Waiter>();
   private order = 0n;
   private allocateId?: () => string;
@@ -948,6 +956,9 @@ export class Mailbox extends EventEmitter {
       for (const message of listed) {
         if (message.state !== 'waiting') continue;
         message.state = 'nudged';
+        if ((!message.notice || message.notice.kind === 'mail-held') && message.nudgeOwner !== 'released') {
+          this.reminders.set(message, { at: this.elapsed() + 120_000, final: false, route: message.nudgeOwner ?? 'typed' });
+        }
         this.clearSettledHold(message.toId);
         confirmed.push(message.id);
         this.emit('state', { id: message.id, state: 'nudged' });
@@ -960,6 +971,58 @@ export class Mailbox extends EventEmitter {
     for (const message of this.messages) {
       if (message.state === 'waiting' && ids.includes(message.id)) message.nudgeOwner = owner;
     }
+  }
+
+  private elapsed(): number { return this.deps.monotonicNow?.() ?? performance.now(); }
+
+  /** One pass in send order. Include recipients still waiting for their first deadline so
+   * they can start the idle clock. A line has a single stage and names every selected ID. */
+  unreadReminders() {
+    const now = this.elapsed();
+    const groups = new Map<string, StoredMessage[]>();
+    for (const message of this.messages) {
+      const due = this.reminders.get(message);
+      if (!due || message.state !== 'nudged' || this.participants.get(message.toId)?.kind !== 'session') continue;
+      let group = groups.get(message.toId);
+      if (!group) groups.set(message.toId, group = []);
+      if (now >= due.at && group.length < NUDGE_LIST_CAP &&
+        (!group.length || this.reminders.get(group[0]!)!.final === due.final)) group.push(message);
+    }
+    return groups;
+  }
+
+  /** Keep the objects themselves across reads, withdrawal and ID reuse. A held-mail notice
+   * may change representative or membership without leaving the inbox. */
+  reminderBatch(messages: StoredMessage[], route: Route) {
+    const entries = messages.map(message => {
+      const reader = this.participants.get(message.toId)!;
+      const group = reader.heldMail;
+      const members = group?.open === message ? [...group.members.values()] : undefined;
+      const sender = message.from.id;
+      const count = message.notice?.heldCount;
+      const current = () => message.state === 'nudged' && message.from.id === sender && message.notice?.heldCount === count &&
+        (!members || (group?.open === message && members.length === group.members.size &&
+          members.every(member => group.members.get(member.child.id) === member && this.policy(member.child, reader))));
+      return { message, current, due: this.reminders.get(message)! };
+    });
+    const final = entries[0]!.due.final;
+    const ids = messages.map(message => message.id);
+    const line = nudgeLine(messages, messages.length, final ? 'Final reminder. ' : 'Reminder. ');
+    const changedRouteIds = entries.filter(entry => entry.due.route !== route).map(entry => entry.message.id);
+    const current = () => this.enabled && entries.every(entry => entry.current());
+    // Spend an attempt even on failure. A failed offer cannot change the last successful route.
+    const spend = () => {
+      const at = this.elapsed() + 900_000;
+      for (const { message, due } of entries) {
+        if (final) this.reminders.delete(message);
+        else { due.at = at; due.final = true; }
+      }
+    };
+    const offered = () => {
+      for (const { due } of entries) due.route = route;
+      return { messageIds: ids, count: ids.length, route, ...(changedRouteIds.length && { changedRouteIds }) };
+    };
+    return { ids, line, current, spend, offered };
   }
 
   /** Fresh channel offers, ordinary typed delivery, or service of an existing typed batch. */
@@ -1324,7 +1387,7 @@ function nudgeGroup(count: number, noun: string, items: string[]): string {
   return label + (count === 1 ? ' ' : ': ') + items.join(', ');
 }
 
-function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): string {
+function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number, prefix = ''): string {
   if (!entries.length) return '';
   const listed = entries.slice(0, NUDGE_LIST_CAP).map(entry => ({
     id: shown(entry?.id, '?'),
@@ -1334,7 +1397,7 @@ function nudgeLine(entries: readonly NudgeMessage[], messageOnlyCount: number): 
   }));
   const first = listed[0]!;
   const from = listed.map(({ id, name }) => `${id} from ${name}`).join(', ');
-  const line = (summary: string) => `[ShellPuppet] ${summary}. Read ${listed.length === 1 ? 'it' : 'them'} with the session_inbox tool.`;
+  const line = (summary: string) => `[ShellPuppet] ${prefix}${summary}. Read ${listed.length === 1 ? 'it' : 'them'} with the session_inbox tool.`;
   const notices = entries.filter(entry => entry?.notice).length;
   if (!notices) return line(messageOnlyCount === 1 ? `Message ${from} is waiting` :
     `${messageOnlyCount} messages are waiting: ${from}${countMore(messageOnlyCount, listed.length)}`);

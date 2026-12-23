@@ -181,6 +181,13 @@ An open channel can receive another notification on the next scan. The
 per-recipient interval applies to typed nudges. Both delivery methods share
 the daemon's rolling per-minute limit. A channel dispatch reserves one
 allowance immediately. Only a definite failure before handoff returns it.
+Unless `messaging.announceUnreadAgain` is false, a managed session can
+receive up to two reminders for announced mail that stays unread. Each
+line names up to three due messages. Both routes wait for an idle session.
+A channel can take over after a typed announcement, and the daemon can
+type after channel grace expires. A reminder needs no receipt and leaves
+the message unread. Held-mail notices qualify. Other parent notices have
+their own reminders.
 
 A managed channel profile waits up to 30 seconds from launch for its first
 feed. A managed session also waits up to 30 seconds when its registered

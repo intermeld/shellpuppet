@@ -147,6 +147,7 @@ function fields(candidate: ConfigCandidate, defaultViewer: ViewerLaunchMode) {
       nudgeIntervalMs: c.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       nudgeWhenBusy: c.messaging?.nudgeWhenBusy ?? 'queue',
       nudgesPerMinute: c.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
+      announceUnreadAgain: c.messaging?.announceUnreadAgain !== false,
     } satisfies MessagingConfig,
   };
 }

@@ -255,6 +255,7 @@ again as a fallback. A definite channel non-delivery can use typed fallback.
     "nudgeIntervalMs": 30000,
     "nudgeWhenBusy": "queue",
     "nudgesPerMinute": 20,
+    "announceUnreadAgain": true,
     "allow": [
       "parent-child",
       { "group": "chairs", "roles": ["chair"], "members": ["outside-chair"] }
@@ -779,6 +780,18 @@ a supported session receives a line naming the waiting mail and the
 `[ShellPuppet] Notice m328: c3_launcher3 needs approval. Read it with the session_inbox tool.`
 The nudge lists up to three entries, includes notice kinds, counts messages
 and notices separately, and reports how many more are waiting. Some agents can queue the line during a running turn.
+
+`announceUnreadAgain` defaults to `true`. Unread mail can receive a reminder
+after two minutes and a final reminder fifteen minutes after the first
+attempt. Each line names up to three due messages. Both routes wait for
+60 seconds of observed idle time, with a readable, empty editor, no recent
+typing, no open question or panel and no running turn. The daemon uses an
+open channel even if it typed the first announcement. It can type after
+channel grace expires. Failed attempts count towards the limit of two.
+Fresh announcements go first and keep at least a quarter of the allowance.
+Held-mail notices qualify. Other parent notices keep their own reminders.
+Set the value to `false` to stop reminders, including any pending Enter.
+Enabling it starts a new idle wait.
 
 `nudgeWhenBusy` defaults to `"queue"`. The daemon submits the nudge as soon
 as the agent's empty input box has settled, including during a running turn.
