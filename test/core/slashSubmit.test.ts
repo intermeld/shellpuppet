@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { commandList } from '../../src/agents/muse/input.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { hideReasoning, latestResult, signatureFor } from '../../src/core/reasoning.js';
 import { submitOutcome } from '../../src/core/session.js';
-import { museSlash } from '../fixtures/museSlash.js';
+import { museCompletion, museSlash } from '../fixtures/museSlash.js';
 import { frame } from '../integration/nudge-frame.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
 
@@ -49,6 +50,75 @@ function afterTurn(draft: string, list = false, cols = 80, rows = 24) {
 }
 
 const seven = ['/sandpile', '/silk', '/sable', '/sample', command, '/soon', '/sandboxes'];
+
+for (const mode of ['rgb', 'palette', 'ansi', 'mono', 'shared'] as const) {
+  it('reads the whole seven-row list and the marked command in ' + mode, async () => {
+    const f = await editor('muse');
+    f.bytes(museCompletion('/s', mode, true, seven));
+    const { screen } = await f.session.snapshot();
+    const view = f.session['nudgeView']();
+    expect(view.cursor).toEqual({ x: 4, y: 20 });
+    expect(view.styled.slice(12, 22).map(row => !!row.wrapped))
+      .toEqual([false, true, false, true, false, false, false, false, true, false]);
+    if (mode === 'rgb') {
+      expect(view.styled[15]!.spans.slice(2)).toMatchObject([
+        { from: 14, to: 24, fg: '#8a9098' }, { from: 24, to: 25, fg: '#5aa0ff' }, { from: 25, to: 35, fg: '#8a9098' },
+      ]);
+    }
+    expect(commandList(view.rows, view.styled, 80)).toMatchObject({ start: 12, end: 19, first: 20, selected: seven[0] });
+    expect(f.session.answerablePrompt(screen)).toBeNull();
+    expect(latestResult(view.styled, signatureFor('muse')!)).toMatchObject({ found: false, reason: 'prompt-typed' });
+    expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+    expect(f.writes).toEqual([]);
+  });
+
+  it('holds Enter on a list with no selection in ' + mode, async () => {
+    const f = await editor('muse');
+    expect(await f.submit(museCompletion(command, mode, true, [command], -1)))
+      .toEqual({ writes: [command], outcome: 'withheld', reason: 'line-not-seen' });
+  });
+
+  for (const position of ['above', 'inside']) {
+    it.each(['/s', '/st', '/sta', command])('checks %s ' + position + ' Voice in ' + mode, async draft => {
+      const f = await editor('muse');
+      const commands = draft === '/s' ? seven : draft === '/st' ? [command, '/stop'] : [command];
+      const empty = museCompletion('', mode, position === 'above', []);
+      f.bytes(empty);
+      await f.session.snapshot();
+      const echo = museCompletion(draft, mode, position === 'above', commands);
+      const result = await f.submit(echo, empty, draft);
+      expect(result).toEqual(draft === command
+        ? { writes: [draft, '\r'], outcome: 'submitted' }
+        : { writes: [draft], outcome: 'withheld', reason: 'line-not-seen' });
+    });
+  }
+}
+
+it.each([24, 25, 26])('checks the RGB list above Voice at 80x%i after the echo', async rows => {
+  const f = await editor('muse', 80, rows);
+  const draw = (commands: string[]) => museCompletion('/s', 'rgb', true, commands, 0, rows);
+  f.paintAt(95, draw(seven));
+  expect(await f.submit(draw([]), f.draw(''), '/s')).toEqual({
+    writes: ['/s'], outcome: 'withheld', reason: 'line-not-seen',
+  });
+});
+
+it.each(['mono', 'shared', 'rgb'] as const)('accepts a clear mark among seven choices in %s', async mode => {
+  const f = await editor('muse');
+  expect(await f.submit(museCompletion(command, mode, true, seven, 4)))
+    .toEqual({ writes: [command, '\r'], outcome: 'submitted' });
+});
+
+it.each([
+  ['unfamiliar ink', '\x1b[35m  /status  Unknown row', 'withheld'],
+  ['ordinary text ink', '\x1b[38;2;204;211;219m  /status  Quoted example', 'submitted'],
+] as const)('distinguishes an aligned row in %s above Voice', async (_name, row, outcome) => {
+  const f = await editor('muse');
+  const echo = museCompletion('/sta', 'rgb', true, []) + '\x1b7\x1b[19;1H' + row + '\x1b8';
+  expect(await f.submit(echo, f.draw(''), '/sta')).toMatchObject({
+    writes: outcome === 'submitted' ? ['/sta', '\r'] : ['/sta'], outcome,
+  });
+});
 
 function above(draft: string, busy: boolean, commands: string[]) {
   const turn = busy ? '◇ Running (esc to interrupt)' : '\x1b[1;38;2;204;211;219m◆ Example reply\x1b[0m';

@@ -527,10 +527,12 @@ A person can see the session and type as soon as it starts.
   matches it. Muse Code 1.5.1 marks the selected command in bold in the
   prompt's colour. With room below, the list sits inside the Voice input
   rules. At 80x24 during or after a turn it can sit directly above the
-  upper rule. There, commands start after two grey cells (palette 242)
-  and descriptions align in grey (246). The selected token uses bold
-  prompt ink (75) and the other commands use plain ink (252). Ordinary
-  slash text in the conversation lacks these runs. Missing or conflicting
+  upper rule. Commands start after two cells in the rule's ink. Their
+  descriptions align in the ink of the words `Voice input`, sometimes
+  with a cell or two in another colour. The selected token uses bold
+  prompt ink and the other commands use the draft's ink. If colours
+  coincide or are absent, the columns still identify a possible list
+  and a single clear mark is required. Missing or conflicting
   marks and an incomplete frame hold Enter. The list appeared 15 to 95 ms
   after the echo in the recordings. Muse keeps the usual 400 ms minimum,
   including for a command without suggestions. If a list disappears,
