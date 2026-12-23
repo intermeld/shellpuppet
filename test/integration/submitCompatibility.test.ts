@@ -188,11 +188,11 @@ it('refuses a daemon replacement after marked preflight before writing input', a
   expect(writes).toEqual([]);
 });
 
-it.each(['pointer', 'bold'])('reports a Muse slash command through MCP with a %s selection and accepts later text', async style => {
+it.each(['pointer', 'bold', 'above'])('reports a Muse slash command through MCP with a %s selection and accepts later text', async style => {
   if (legacy) return;
   const f = recordedSession('muse', { cols: 80, rows: 24 });
   const draw = (draft: string) => {
-    if (style === 'bold') return museSlash(draft, { commands: draft === '/status' ? [draft] : [] });
+    if (style !== 'pointer') return museSlash(draft, { commands: draft === '/status' ? [draft] : [], above: style === 'above' });
     const editor = frame('muse', 80, 'word', draft);
     return draft === '/status'
       ? editor.replace('\r\n\x1b[2;38;', '\r\n⟩ /status   Inspect\r\n\x1b[2;38;') : editor;
@@ -211,10 +211,10 @@ it.each(['pointer', 'bold'])('reports a Muse slash command through MCP with a %s
   } finally { session = previous; }
 });
 
-it('withholds MCP Enter when Muse draws a conflicting completion 700 ms after the echo', async () => {
+it('withholds MCP Enter when Muse draws a conflicting completion above Voice after the echo', async () => {
   if (legacy) return;
   const f = recordedSession('muse', { cols: 80, rows: 24 });
-  const draw = (draft: string, commands: string[] = []) => museSlash(draft, { commands })
+  const draw = (draft: string, commands: string[] = []) => museSlash(draft, { commands, above: true })
     .replace('\x1b[2J', '\x1b[2J\x1b[H❯ Say hello\r\n◆ Hello');
   f.bytes(draw(''));
   await f.session.snapshot();
@@ -222,7 +222,7 @@ it('withholds MCP Enter when Muse draws a conflicting completion 700 ms after th
   f.observed.write = data => {
     if (data === '\r') return f.bytes(draw(''));
     f.bytes(draw(data));
-    timer = setTimeout(() => f.bytes(draw(data, ['/status'])), 700);
+    timer = setTimeout(() => f.bytes(draw(data, ['/status'])), 95);
   };
   const previous = session;
   session = f.session;

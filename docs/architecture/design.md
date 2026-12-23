@@ -1177,11 +1177,14 @@ A changed composer, prompt or later input prevents a retry. For an exact
 slash command in Muse Code, Claude Code, Codex, Grok or Hermes, send Enter
 once. Muse requires the caret at the end and any completion list to mark
 the typed command. The list belongs to the occupied editor and cannot
-raise a waiting notice. A command echo can precede its list. Wait for the
-matching selection to settle or, if no list appears, for 850 ms of
-continuous exact echo. This uses the existing deadline. Losing the draft
-restarts the quiet period. Once a list appears, its disappearance cannot
-authorise Enter. Ordinary text retains its usual delay.
+raise a waiting notice. A command echo can precede its list. Check the
+selection as the draft settles, using the agent's usual delay and quiet
+period. Muse keeps its 400 ms minimum. Losing the draft restarts the
+quiet period. Once a list appears, its disappearance cannot authorise
+Enter. A repaint during the final drain invalidates the earlier check.
+When the list sits above the Voice rule, use its aligned columns and
+palette to separate completions from the transcript. Keep the choices
+visible when hiding reasoning and keep the draft occupied for mail.
 Report `submitted` if the composer clears or the
 command opens its own panel. A busy indicator or transcript echo alone
 cannot confirm a command. Other agent text keeps the legacy screen inference

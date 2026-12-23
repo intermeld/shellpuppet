@@ -11,10 +11,6 @@ export function slashCommand(agent: string, body: string): string | undefined {
   return /^(\/[\w-]+(?:[.:][\w-]+)*)(?: +\S[^\r\n]*)?$/u.exec(body)?.[1];
 }
 
-/** A list can follow the echo by 700 ms in the delayed-paint fixtures.
- * Allow one further ordinary 150 ms settle interval within the input deadline. */
-export const NO_COMPLETION_QUIET_MS = 850;
-
 /** Read a choice attached to the current input. Undefined means that no
  * list is visible. A list without one safe selection returns null. */
 export function slashSelection(agent: string, view: NudgeView): string | null | undefined {
@@ -27,6 +23,13 @@ export function slashSelection(agent: string, view: NudgeView): string | null | 
     const footer = lastMatchingRow(rows, /^ ☤ /u);
     const line = styled?.[footer - 1];
     return line && commandCompletion(line);
+  }
+  if (agent === 'grok' && view.cursor) {
+    // A second box with a slash choice below the focused input takes
+    // precedence over the draft. Its disappearance cannot prove a match.
+    const input = view.cursor.y;
+    if (rows[input]?.startsWith('  │ > /') && rows.slice(input + 1).some(row => row.startsWith('  │ > /'))) return null;
+    return;
   }
   let last: number;
   if (agent === 'claude') {
@@ -54,7 +57,7 @@ export function slashSelection(agent: string, view: NudgeView): string | null | 
 }
 
 /** Before the idle hint returns, a bare marker alone is ambiguous. Check
- * the focused Hermes frame or the unruled Codex input and its footer.
+ * the focused frame or the unruled Codex input and its footer.
  * This evidence is only for a command we have just seen and submitted. */
 export function clearedCommand(module: AgentModule, view: NudgeView): boolean {
   const { cursor, rows } = view;
@@ -64,7 +67,7 @@ export function clearedCommand(module: AgentModule, view: NudgeView): boolean {
       rows[row + 2]?.trim() && rows.slice(row + 3).every(line => !line.trim())) {
     return module.input?.composerVisible?.(view) === true;
   }
-  if (module.name !== 'hermes' || rows[row] !== '❯') return false;
+  if ((module.name !== 'hermes' && module.name !== 'muse') || rows[row] !== '❯') return false;
   const span = module.nudge?.inputProof?.(view).span;
   return span?.marker.row === row && span.frame.bottom === row + 1 && !span.occupied;
 }

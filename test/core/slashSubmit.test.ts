@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { detectPrompt } from '../../src/core/promptDetector.js';
-import { latestResult, signatureFor } from '../../src/core/reasoning.js';
+import { hideReasoning, latestResult, signatureFor } from '../../src/core/reasoning.js';
 import { submitOutcome } from '../../src/core/session.js';
 import { museSlash } from '../fixtures/museSlash.js';
 import { frame } from '../integration/nudge-frame.js';
@@ -48,8 +48,100 @@ function afterTurn(draft: string, list = false, cols = 80, rows = 24) {
     .replace('\x1b[2J', '\x1b[2J\x1b[H❯ Say hello\r\n◆ Hello');
 }
 
+const seven = ['/sandpile', '/silk', '/sable', '/sample', command, '/soon', '/sandboxes'];
+
+function above(draft: string, busy: boolean, commands: string[]) {
+  const turn = busy ? '◇ Running (esc to interrupt)' : '\x1b[1;38;2;204;211;219m◆ Example reply\x1b[0m';
+  return museSlash(draft, { above: true, commands })
+    .replace('\x1b[2J', '\x1b[2J\x1b[H❯ Example request\r\n' + turn);
+}
+
+for (const busy of [false, true]) {
+  it.each([['/sta', [command]], [command, [command]], ['/s', seven]] as const)(
+    'checks %s above Voice at 80x24 ' + (busy ? 'during' : 'after') + ' a turn', async (draft, commands) => {
+      const f = await editor('muse');
+      const empty = above('', busy, []);
+      f.bytes(empty);
+      await f.session.snapshot();
+      f.paintAt(commands.length === 1 ? 31 : 92, above(draft, busy, [...commands]));
+      const result = await f.submit(above(draft, busy, []), empty, draft, 'on');
+      if (draft === command) {
+        expect(result).toEqual({ writes: [draft, '\r'], outcome: 'submitted' });
+        expect(f.enterAt()).toBe(400);
+      } else {
+        expect(result).toEqual({ writes: [draft], outcome: 'withheld', reason: 'line-not-seen' });
+      }
+    });
+}
+
+it('reads the selected token above Voice even when it is not the first row', async () => {
+  const f = await editor('muse');
+  f.bytes(museSlash('/s', { above: true, commands: seven }));
+  await f.session.snapshot();
+  const view = f.session['nudgeView']();
+  expect(view.cursor).toEqual({ x: 4, y: 21 });
+  expect(view.styled[13]!.wrapped).toBeFalsy();
+  expect(view.styled.slice(14).every(line => line.wrapped)).toBe(true);
+  expect(view.untrimmedRow(13)?.spans).toMatchObject([
+    { from: 0, to: 2, fg: 'p242' }, { from: 2, to: 11, fg: 'p75', bold: true },
+    { from: 11, to: 14, fg: 'p242' }, { from: 14, to: 80, fg: 'p246' },
+  ]);
+  expect(view.untrimmedRow(14)?.spans).toMatchObject([
+    { from: 0, to: 2, fg: 'p242' }, { from: 2, to: 14, fg: 'p252', bold: false }, { from: 14, to: 80, fg: 'p246' },
+  ]);
+  f.bytes(f.draw(''));
+  await f.session.snapshot();
+  expect(await f.submit(museSlash(command, { above: true, commands: seven, selected: 4 })))
+    .toEqual({ writes: [command, '\r'], outcome: 'submitted' });
+});
+
+it.each([
+  ['unmarked', museSlash(command, { above: true, selected: -1 })],
+  ['partly drawn token', museSlash(command, { above: true, commands: ['/'] })],
+  ['another selection', museSlash(command, { above: true, commands: seven })],
+  ['two marks', museSlash(command, { above: true, commands: [command, '/start'] })
+    .replace('[38;5;252m/start', '[1;38;5;75m/start')],
+  ['wrong ink', museSlash(command, { above: true }).replace('[1;38;5;75m', '[1;38;5;246m')],
+  ['misaligned descriptions', museSlash(command, { above: true, commands: [command, '/start'] })
+    .replace('/start   ', '/start  ').replace(/(\/start.*?)Inspect/u, '$1Inspect!')],
+  ['conflicting lists', museSlash(command, { above: true }) + '\x1b7\x1b[24;1H⟩ /start\x1b[K\x1b8'],
+  ['caret in the middle', museSlash(command, { above: true }) + '\x1b[22;5H'],
+])('holds Enter for %s above Voice', async (_case, echo) => {
+  const f = await editor('muse');
+  expect(await f.submit(echo)).toEqual({ writes: [command], outcome: 'withheld', reason: 'line-not-seen' });
+});
+
+it.each(['/start a conversation', '  /start   A quoted example', '❯ /start'])(
+  'keeps ordinary conversation above Voice neutral (%s)', async text => {
+    const f = await editor('muse');
+    const echo = above(command, false, []) + '\x1b7\x1b[20;1H' + text + '\x1b8';
+    expect(await f.submit(echo)).toEqual({ writes: [command, '\r'], outcome: 'submitted' });
+  });
+
+it('keeps wrapped choices above Voice visible while hiding reasoning, ignoring prompts and holding mail', async () => {
+  const f = await editor('muse');
+  const echo = museSlash('/sta', { above: true, description: 'Continue? [y/n]' })
+    .replace(' '.repeat(160), '\x1b[38;2;103;108;116m' + '◆ Private example'.padEnd(160));
+  f.bytes(echo);
+  const { screen } = await f.session.snapshot();
+  const view = f.session['nudgeView']();
+  expect(view.cursor).toEqual({ x: 6, y: 21 });
+  expect(view.styled.slice(18).every(line => line.wrapped)).toBe(true);
+  expect(f.session.answerablePrompt(screen)).toBeNull();
+  expect(detectPrompt(screen, 'muse')).toBeNull();
+  expect(latestResult(view.styled, signatureFor('muse')!))
+    .toEqual({ found: false, reason: 'prompt-typed', status: ['Example footer'] });
+  const visible = hideReasoning(view.styled, signatureFor('muse')!)?.lines.join('\n');
+  expect(visible).not.toContain('Private example');
+  expect(visible).toContain('/status  Continue? [y/n]');
+  expect(visible).toContain('❯ /sta');
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  expect(await f.session.writeWithResult('later', { submitMode: 'auto' })).toMatchObject({ writeWithheld: 'draft' });
+  expect(f.writes).toEqual([]);
+});
+
 for (const [cols, rows] of [[80, 24], [120, 40]] as const) {
-  it.each([20, 100, 300, 700])('holds /sta after a finished Muse turn with the list %i ms late at ' + cols, async delay => {
+  it.each([15, 95, 300, 400])('holds /sta after a finished Muse turn with the list %i ms late at ' + cols, async delay => {
     const f = await editor('muse', cols, rows);
     const draw = (draft: string, list = false) => afterTurn(draft, list, cols, rows);
     f.bytes(draw(''));
@@ -62,11 +154,11 @@ for (const [cols, rows] of [[80, 24], [120, 40]] as const) {
   });
 }
 
-it.each([20, 100, 300, 700])('waits for a matching Muse selection %i ms after the echo', async delay => {
+it.each([15, 95, 300, 400])('checks a matching Muse selection %i ms after the echo', async delay => {
   const f = await editor('muse');
   f.paintAt(delay, afterTurn(command, true));
   expect(await f.submit(afterTurn(command))).toEqual({ writes: [command, '\r'], outcome: 'submitted' });
-  expect(f.enterAt()).toBe(Math.max(400, delay + 150));
+  expect(f.enterAt()).toBe(400);
 });
 
 it('times a list-free Muse command from the echo, including when the echo itself is late', async () => {
@@ -74,31 +166,46 @@ it('times a list-free Muse command from the echo, including when the echo itself
   const body = '/unknown-command';
   f.paintAt(500, afterTurn(body));
   expect(await f.submit(afterTurn(''), afterTurn(''), body)).toEqual({ writes: [body, '\r'], outcome: 'submitted' });
-  expect(f.enterAt()).toBe(1350);
+  expect(f.enterAt()).toBe(650);
 });
 
 it('submits an unknown Muse command once after a quiet echo', async () => {
   const f = await editor('muse');
   const body = '/unknown-command';
   expect(await f.submit(afterTurn(body), afterTurn(''), body)).toEqual({ writes: [body, '\r'], outcome: 'submitted' });
-  expect(f.enterAt()).toBe(850);
-  expect(f.elapsed()).toBe(1150);
+  expect(f.enterAt()).toBe(400);
+  expect(f.elapsed()).toBe(700);
 });
 
 it('does not treat a vanishing conflicting selection as a list-free Muse echo', async () => {
   const f = await editor('muse');
-  f.paintAt(300, afterTurn('/sta', true));
-  f.paintAt(600, afterTurn('/sta'));
+  f.paintAt(50, above('/sta', false, [command]));
+  f.paintAt(150, above('/sta', false, []));
   expect(await f.submit(afterTurn('/sta'), afterTurn(''), '/sta')).toEqual({
     writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
   });
 });
 
+it('requires a matching list to remain present through the last drain', async () => {
+  const f = await editor('muse');
+  const renderer = f.session['renderer'];
+  const flush = renderer.flush.bind(renderer);
+  let drains = 0;
+  vi.spyOn(renderer, 'flush').mockImplementation(() => {
+    if (f.elapsed() === 400 && ++drains === 2) f.bytes(above(command, false, []));
+    return flush();
+  });
+  expect(await f.submit(above(command, false, [command]))).toEqual({
+    writes: [command], outcome: 'withheld', reason: 'line-not-seen',
+  });
+  expect(drains).toBeGreaterThanOrEqual(2);
+});
+
 it('restarts the quiet period when a Muse slash draft disappears', async () => {
   const f = await editor('muse');
-  f.paintAt(500, afterTurn(''));
-  f.paintAt(600, afterTurn('/sta'));
-  f.paintAt(1300, afterTurn('/sta', true));
+  f.paintAt(300, afterTurn(''));
+  f.paintAt(350, afterTurn('/sta'));
+  f.paintAt(440, afterTurn('/sta', true));
   expect(await f.submit(afterTurn('/sta'), afterTurn(''), '/sta')).toEqual({
     writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
   });
@@ -106,7 +213,7 @@ it('restarts the quiet period when a Muse slash draft disappears', async () => {
 
 it('does not extend the Muse submit deadline for a late slash echo', async () => {
   const f = await editor('muse');
-  f.paintAt(1800, afterTurn('/sta'));
+  f.paintAt(2300, afterTurn('/sta'));
   expect(await f.submit(afterTurn(''), afterTurn(''), '/sta')).toEqual({
     writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
   });
@@ -131,7 +238,8 @@ it.each(['claude', 'codex', 'grok', 'hermes'] as const)('checks a late competing
     grok: echo + '\x1b7\x1b[6;1H  ┌───────────────────┐\r\n  │ > /status         │\r\n  └───────────────────┘\x1b8',
     hermes: echo.replace('\r\n\x1b[38;2;192;', '\r\n\x1b[48;2;51;51;85;38;2;255;215;0m /status  Inspect\x1b[0m\r\n\x1b[38;2;192;'),
   };
-  f.paintAt(700, choice[agent]);
+  f.paintAt(100, choice[agent]);
+  f.paintAt(150, echo);
   const result = await f.submit(echo, f.draw(''), body);
   expect({ ...result, enterAt: f.enterAt() }).toMatchObject({ writes: [body], outcome: 'withheld', enterAt: undefined });
 });
@@ -139,6 +247,7 @@ it.each(['claude', 'codex', 'grok', 'hermes'] as const)('checks a late competing
 it.each(agents)('reports a submitted %s command when the exact draft clears', async agent => {
   const f = await editor(agent);
   expect(await f.submit(f.draw(command))).toEqual({ writes: [command, '\r'], outcome: 'submitted' });
+  expect(f.enterAt()).toBe(agent === 'muse' ? 400 : agent === 'codex' ? 1200 : 150);
 });
 
 it.each(['codex', 'hermes'] as const)('recognises a cleared %s editor before its hint returns', async agent => {
@@ -240,7 +349,7 @@ it.each([
   ['two bold commands', command, museSlash(command, { commands: [command, '/start'] })
     .replace('[38;5;252m/start', '[1;38;5;75m/start')],
   ['clipped lower edge', command, museSlash(command, { commands: [command, '/start'], clipped: true })],
-  ['bold description only', command, museSlash(command, { selected: -1 }).replace('Show', '\x1b[1;38;5;75mShow')],
+  ['bold description only', command, museSlash(command, { selected: -1 }).replace('Inspect', '\x1b[1;38;5;75mInspect')],
   ['wrong bold colour', command, museSlash(command).replace('[1;38;5;75m', '[1;38;5;246m')],
   ['misplaced caret', command, museSlash(command) + '\x1b[21;5H'],
 ])('holds Enter on the Muse 1.5.1 list with %s', async (_case, body, echo) => {

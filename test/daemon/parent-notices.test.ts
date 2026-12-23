@@ -1865,15 +1865,16 @@ it('keeps the Muse command list out of waiting reports and parent notices', asyn
   expect(f.history()).toEqual([]);
 });
 
-it('keeps a margin-filled Muse list quiet while its bottom edge is drawn', async () => {
+it('keeps margin-filled Muse lists quiet inside and above the Voice rules', async () => {
   const f = fixture(), child = renderedChild(f, 'muse', 80);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
   cleanups.push(() => { void child['renderer'].dispose(); });
-  for (const clipped of [true, false]) {
+  for (const [i, position] of ['clipped', 'inside', 'above'].entries()) {
     await child['renderer'].write(museSlash('/status', {
-      commands: ['/start', '/status'], selected: 1, description: 'Continue? [y/n]', clipped,
+      commands: ['/start', '/status'], selected: 1, description: 'Continue? [y/n]',
+      clipped: position === 'clipped', above: position === 'above',
     }));
-    f.time(clipped ? 5000 : 10000);
+    f.time(5000 + i * 5000);
     await f.daemon['scanForPromptStalls']();
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt).toBeUndefined();
     expect(child.nudgeState(child.lastChangeAt() + 2000).reason).toBe('draft');

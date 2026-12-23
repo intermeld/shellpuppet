@@ -525,11 +525,16 @@ A person can see the session and type as soon as it starts.
   before pressing Enter again. For a slash command the daemon sends one
   Enter only when the caret follows the exact draft and any marked choice
   matches it. Muse Code 1.5.1 marks the selected command in bold in the
-  prompt's colour. Its list sits inside the Voice input rules. A clipped
-  list holds Enter until the lower rule appears. When no list appears,
-  the exact command must stay visible for 850 ms before Enter. A conflicting
-  selection still holds Enter if the list disappears. Mail waits behind
-  the draft.
+  prompt's colour. With room below, the list sits inside the Voice input
+  rules. At 80x24 during or after a turn it can sit directly above the
+  upper rule. There, commands start after two grey cells (palette 242)
+  and descriptions align in grey (246). The selected token uses bold
+  prompt ink (75) and the other commands use plain ink (252). Ordinary
+  slash text in the conversation lacks these runs. Missing or conflicting
+  marks and an incomplete frame hold Enter. The list appeared 15 to 95 ms
+  after the echo in the recordings. Muse keeps the usual 400 ms minimum,
+  including for a command without suggestions. If a list disappears,
+  Enter still needs a matching selection. Mail waits behind the draft.
   Answer shell approvals one stage at a time with `Allow this stage once`.
   Between stages Muse ignores keys for about a second. If a staged menu is
   still on screen after an answer, answer it again. Never choose

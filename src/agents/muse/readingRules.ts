@@ -17,7 +17,7 @@ export const readingRules: ReadingRules = {
       const rows = lines.map(line => line.text);
       const list = commandList(rows, lines);
       if (list && i >= list.start && i < list.end) return false;
-      if (list?.first === i) return !laterWidget(rows, list.end - 1);
+      if (list?.first === i) return !laterWidget(rows, list.after - 1);
     }
     const hasVoice = /^── Voice input \(Alt\+V to start\)/u.test(lines[i - 1]?.text ?? '');
     const bottom = lines.findIndex((line, row) => row > i && /^[─━]{10,}$/u.test(line.text));
