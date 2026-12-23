@@ -6,8 +6,8 @@ import type { NudgeReadiness, NudgeView } from '../types.js';
 import { BOTTOM_RULE, commandList, TOP_RULE, voiceFrame } from './input.js';
 import { reading } from './reading.js';
 
-/** Muse Code draws its rules dim in this grey; typed draft text is drawn in TYPED_INK. */
-const RULE_INK = '#676c74';
+/** The dim Voice rules use true colour in 1.4 and palette grey in 1.5.1. */
+const RULE_INK = new Set(['#676c74', 'p242']);
 const TYPED_INK = '#ccd3db';
 
 /** Grey hint recorded on an idle Muse Code 1.4.14 composer. */
@@ -19,7 +19,8 @@ function ruleInk(line: StyledLine): boolean {
   const titleEnd = TOP_RULE.test(line.text) ? line.text.search(/─+$/u) : 0;
   for (let index = 0; index < line.text.length; index++) {
     const span = line.spans.find(item => item.from <= index && item.to > index);
-    if (!span || (index < 3 || index >= titleEnd) && (!span.dim || span.fg !== RULE_INK || span.inverse)) return false;
+    if (!span || (index < 3 || index >= titleEnd) &&
+      (!span.dim || !span.fg || !RULE_INK.has(span.fg) || span.inverse)) return false;
   }
   return line.text.length > 0 && !line.spans.some(span => span.fg === TYPED_INK);
 }

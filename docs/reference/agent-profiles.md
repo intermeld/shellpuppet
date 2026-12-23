@@ -524,7 +524,9 @@ A person can see the session and type as soon as it starts.
   remains in the composer. Check the input and any selected completion
   before pressing Enter again. For a slash command the daemon sends one
   Enter only when the caret follows the exact draft and any marked choice
-  matches it. A completion list leaves mail waiting behind the draft.
+  matches it. Muse Code 1.5.1 marks the selected command in bold in the
+  prompt's colour. Its list sits inside the Voice input rules. A clipped
+  list holds Enter until the lower rule appears. Mail waits behind the draft.
   Answer shell approvals one stage at a time with `Allow this stage once`.
   Between stages Muse ignores keys for about a second. If a staged menu is
   still on screen after an answer, answer it again. Never choose

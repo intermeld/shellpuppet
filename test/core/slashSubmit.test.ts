@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { latestResult, signatureFor } from '../../src/core/reasoning.js';
 import { submitOutcome } from '../../src/core/session.js';
+import { museSlash } from '../fixtures/museSlash.js';
 import { frame } from '../integration/nudge-frame.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
 
@@ -10,9 +11,8 @@ const command = '/status';
 
 afterEach(() => vi.restoreAllMocks());
 
-async function editor(agent: typeof agents[number]) {
-  const cols = agent === 'hermes' ? 105 : 80;
-  const f = recordedSession(agent, { cols, rows: 24 });
+async function editor(agent: typeof agents[number], cols = agent === 'hermes' ? 105 : 80, rows = 24) {
+  const f = recordedSession(agent, { cols, rows });
   Reflect.set(f.session, 'command', agent);
   const draw = (draft: string) => frame(agent, cols, 'word', draft);
   f.bytes(draw(''));
@@ -84,6 +84,64 @@ it('submits the exact marked Muse command under the input', async () => {
   const f = await editor('muse');
   expect(await f.submit(choices(command, '  /start    Start', '⟩ /status   Inspect'))).toEqual({
     writes: [command, '\r'], outcome: 'submitted',
+  });
+});
+
+it.each(['/sta', command])('replays the Muse 1.5.1 cells and keeps %s occupied', async draft => {
+  const f = await editor('muse');
+  f.bytes(museSlash(draft));
+  const { screen } = await f.session.snapshot();
+  const view = f.session['nudgeView']();
+  expect(view.cursor).toEqual({ x: draft.length + 2, y: 20 });
+  expect(view.cursorHidden).toBe(false);
+  expect(view.styled.slice(19).map(row => !!row.wrapped)).toEqual([false, true, false, true]);
+  expect(view.styled[19]!.spans).toMatchObject([
+    { from: 0, to: 3, fg: 'p242', dim: true }, { from: 3, to: 31, fg: 'p246', dim: false },
+    { from: 31, to: 80, fg: 'p242', dim: true },
+  ]);
+  expect(view.styled[20]!.spans).toMatchObject([
+    { fg: 'p75' }, { fg: null }, { fg: draft === command ? 'p75' : 'p252' },
+  ]);
+  expect(view.untrimmedRow(21)?.spans).toMatchObject([
+    { from: 0, to: 2, fg: 'p242' }, { from: 2, to: 9, fg: 'p75', bold: true, inverse: false },
+    { from: 9, to: 11, fg: 'p242' }, { from: 11, to: 80, fg: 'p246' },
+  ]);
+  expect(view.styled[22]!.spans).toMatchObject([{ from: 0, to: 80, fg: 'p242', dim: true }]);
+  expect(f.session.answerablePrompt(screen)).toBeNull();
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+  expect(f.writes).toEqual([]);
+  expect(latestResult(view.styled, signatureFor('muse')!)).toEqual({ found: false, reason: 'prompt-typed', status: [] });
+});
+
+it.each([[80, 24], [120, 40]])('submits once with the Muse 1.5.1 list at %ix%i', async (cols, rows) => {
+  const f = await editor('muse', cols, rows);
+  const empty = museSlash('', { cols, rows, commands: [] });
+  expect(await f.submit(museSlash(command, { cols, rows }), empty, command, 'on')).toEqual({
+    writes: [command, '\r'], outcome: 'submitted',
+  });
+});
+
+it('selects the only bold command among several margin-filled Muse rows', async () => {
+  const f = await editor('muse');
+  const body = '/sample';
+  const echo = museSlash(body, { commands: ['/same', body, '/samples'], selected: 1 });
+  expect(await f.submit(echo, f.draw(''), body)).toEqual({ writes: [body, '\r'], outcome: 'submitted' });
+});
+
+it.each([
+  ['prefix', '/sta', museSlash('/sta')],
+  ['short echo', command, museSlash('/sta')],
+  ['other selection', command, museSlash(command, { commands: [command, '/start'], selected: 1 })],
+  ['two bold commands', command, museSlash(command, { commands: [command, '/start'] })
+    .replace('[38;5;252m/start', '[1;38;5;75m/start')],
+  ['clipped lower edge', command, museSlash(command, { commands: [command, '/start'], clipped: true })],
+  ['bold description only', command, museSlash(command, { selected: -1 }).replace('Show', '\x1b[1;38;5;75mShow')],
+  ['wrong bold colour', command, museSlash(command).replace('[1;38;5;75m', '[1;38;5;246m')],
+  ['misplaced caret', command, museSlash(command) + '\x1b[21;5H'],
+])('holds Enter on the Muse 1.5.1 list with %s', async (_case, body, echo) => {
+  const f = await editor('muse');
+  expect(await f.submit(echo, f.draw(''), body)).toEqual({
+    writes: [body], outcome: 'withheld', reason: 'line-not-seen',
   });
 });
 
