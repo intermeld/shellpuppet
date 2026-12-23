@@ -16,7 +16,7 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
-import { clearedCommand, commandPanelOpened, slashCommand } from '../agents/slashCommand.js';
+import { clearedCommand, commandPanelOpened, NO_COMPLETION_QUIET_MS, slashCommand, slashSelection } from '../agents/slashCommand.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
@@ -3384,7 +3384,7 @@ export class Session implements WaitTarget {
     return visible;
   }
 
-  /** Slash-prefixed input keeps the ordinary composer, paste framing and guarded retry. */
+  /** Slash-prefixed input keeps the ordinary composer and paste framing. */
   private plainTextBoxReader(body: string) {
     return isSlashDraft(body) ? undefined : this.agentModule?.input?.submit?.matchBox;
   }
@@ -3429,9 +3429,12 @@ export class Session implements WaitTarget {
 
   /** A paste is ready only after its draft has appeared and output has settled. */
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
-    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true): Promise<boolean> {
+    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true):
+    Promise<boolean | { command: string; revision: number }> {
     const submit = this.agentModule?.input?.submit;
     const quietMs = submit?.quietMs ?? 150;
+    const command = direct && body.startsWith('/') && slashCommand(this.agent, body);
+    let sawList = false;
     const deadline = startedAt + minimumMs +
       (submit?.maxWaitMs ?? TYPED_SUBMIT_WAIT_MS);
     let visibleSince: number | null = null;
@@ -3440,11 +3443,21 @@ export class Session implements WaitTarget {
       if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
       if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
       const visible = this.typedDraftVisible(body, placeholdersBefore, direct);
+      const selected = command ? slashSelection(this.agent, this.nudgeView()) : undefined;
+      // The first echo can precede the list. Once a list has appeared,
+      // only a matching choice can authorise Enter, even across a redraw.
+      if (!sawList && selected !== undefined) {
+        sawList = true;
+        visibleSince = null;
+      }
       const now = performance.now();
       // A status footer or transcript can repaint indefinitely while the exact
       // composer draft stays put. Only loss of that draft restarts its settle time.
-      visibleSince = visible ? (visibleSince ?? now) : null;
-      if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) return true;
+      visibleSince = visible && (!sawList || selected === command) ? (visibleSince ?? now) : null;
+      const settle = command && !sawList ? Math.max(quietMs, NO_COMPLETION_QUIET_MS) : quietMs;
+      if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= settle) {
+        return command ? { command, revision: drained } : true;
+      }
       if (now >= deadline) return false;
       await this.pauseSubmit(NUDGE_SUBMIT_POLL_MS);
     }
@@ -3783,9 +3796,12 @@ export class Session implements WaitTarget {
           readableComposer = true;
         }
         let typedDraftSeen = false;
+        let slash: { command: string; revision: number } | undefined;
         if (readableComposer) {
-          typedDraftSeen = await this.waitForTypedDraft(expected, placeholdersBefore, bodyWrittenAt,
+          const seen = await this.waitForTypedDraft(expected, placeholdersBefore, bodyWrittenAt,
             delayMs, bodyInputVersion, queuedInputVersion, !nudge);
+          typedDraftSeen = !!seen;
+          if (typeof seen === 'object') slash = seen;
         } else {
           await this.pauseSubmit(delayMs);
         }
@@ -3829,7 +3845,10 @@ export class Session implements WaitTarget {
         }
         if ((readableComposer && typedDraftSeen) || (automaticSubmit && !readableComposer && this.renderer.hasPendingWrites)) {
           const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
-          typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites;
+          // A new list can arrive during this last drain. Never carry a
+          // settled slash decision across a different terminal repaint.
+          typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites &&
+            (!slash || slash.revision === drained);
           if (!readableComposer && !typedDraftSeen) {
             holdInput('line-not-seen');
             return screen;
@@ -3865,7 +3884,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         // A paste placeholder can authorise the key but cannot identify a command.
-        const command = !nudge && proof === true ? slashCommand(this.agent, expected) : undefined;
+        const command = proof === true ? slash?.command : undefined;
         const exactCommand = command && module?.nudge?.readiness({
           ...this.nudgeView(), expectedDraft: expected, requireDraftEnd: true,
         }) === 'ready' ? command : undefined;

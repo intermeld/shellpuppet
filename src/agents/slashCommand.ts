@@ -1,10 +1,56 @@
 import type { AgentModule, NudgeView } from './types.js';
+import { claudeEditorFrame } from './claude/nudge.js';
+import { commandCompletion } from './hermes/frame.js';
+import { commandList } from './muse/input.js';
+import { lastMatchingRow } from './nudgeReading.js';
 
 /** Only these editors can prove a slash command before and after Enter.
  * Paths, indented text and a bare slash keep their ordinary treatment. */
 export function slashCommand(agent: string, body: string): string | undefined {
   if (!['muse', 'claude', 'codex', 'grok', 'hermes'].includes(agent)) return;
   return /^(\/[\w-]+(?:[.:][\w-]+)*)(?: +\S[^\r\n]*)?$/u.exec(body)?.[1];
+}
+
+/** A list can follow the echo by 700 ms in the delayed-paint fixtures.
+ * Allow one further ordinary 150 ms settle interval within the input deadline. */
+export const NO_COMPLETION_QUIET_MS = 850;
+
+/** Read a choice attached to the current input. Undefined means that no
+ * list is visible. A list without one safe selection returns null. */
+export function slashSelection(agent: string, view: NudgeView): string | null | undefined {
+  const { rows, styled } = view;
+  if (agent === 'muse') {
+    const list = commandList(rows, styled, view.viewportCols);
+    return list ? list.selected ?? null : undefined;
+  }
+  if (agent === 'hermes') {
+    const footer = lastMatchingRow(rows, /^ ☤ /u);
+    const line = styled?.[footer - 1];
+    return line && commandCompletion(line);
+  }
+  let last: number;
+  if (agent === 'claude') {
+    const frame = claudeEditorFrame(rows, view.viewportCols);
+    if (!frame) return;
+    // Claude's pointer and unmarked commands align above the upper rule.
+    last = frame.top - 1;
+  } else if (agent === 'codex' && view.cursor) {
+    // Unruled Codex leaves a blank line between its popup and the input.
+    const input = view.cursor.y;
+    if (!rows[input]?.startsWith('› /') || rows[input - 1] !== '') return;
+    last = input - 2;
+  } else return;
+  let selected: string | undefined;
+  for (let i = last; i >= 0; i--) {
+    const row = /^([›> ] )(\/[\w.:-]+)(?: |$)/u.exec(rows[i]!);
+    if (!row) break;
+    const marked = agent === 'claude' ? row[1] === '> ' :
+      row[1] === '› ' && styled?.[i]?.spans.some(s => s.inverse && s.from <= 2 && s.to >= 2 + row[2]!.length);
+    if (!marked) continue;
+    if (selected) return null;
+    selected = row[2];
+  }
+  return selected;
 }
 
 /** Before the idle hint returns, a bare marker alone is ambiguous. Check

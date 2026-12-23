@@ -18,18 +18,123 @@ async function editor(agent: typeof agents[number], cols = agent === 'hermes' ? 
   f.bytes(draw(''));
   await f.session.snapshot();
   let now = 0;
+  let enterAt: number | undefined;
+  const paints: { at: number; screen: string }[] = [];
+  const paintAt = (at: number, screen: string) => paints.push({ at, screen });
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(f.session, 'pauseSubmit').mockImplementation(ms => {
-    now += ms;
+    const end = now + ms;
+    while (paints.length && paints[0]!.at <= end) {
+      const paint = paints.shift()!;
+      now = paint.at;
+      f.bytes(paint.screen);
+    }
+    now = end;
     return Promise.resolve();
   });
   const submit = async (echo: string, after = draw(''), body = command, submitMode: 'on' | 'auto' = 'auto') => {
-    f.observed.write = data => f.bytes(data === '\r' ? after : echo);
+    f.observed.write = data => {
+      if (data === '\r') enterAt = now;
+      f.bytes(data === '\r' ? after : echo);
+    };
     const result = await f.session.writeWithResult(body, { submitMode });
     return { writes: f.writes, ...submitOutcome(result, true) };
   };
-  return { ...f, draw, submit };
+  return { ...f, draw, submit, paintAt, enterAt: () => enterAt, elapsed: () => now };
 }
+
+function afterTurn(draft: string, list = false, cols = 80, rows = 24) {
+  return museSlash(draft, { cols, rows, commands: list ? [command] : [] })
+    .replace('\x1b[2J', '\x1b[2J\x1b[H❯ Say hello\r\n◆ Hello');
+}
+
+for (const [cols, rows] of [[80, 24], [120, 40]] as const) {
+  it.each([20, 100, 300, 700])('holds /sta after a finished Muse turn with the list %i ms late at ' + cols, async delay => {
+    const f = await editor('muse', cols, rows);
+    const draw = (draft: string, list = false) => afterTurn(draft, list, cols, rows);
+    f.bytes(draw(''));
+    await f.session.snapshot();
+    f.paintAt(delay, draw('/sta', true));
+    const result = await f.submit(draw('/sta'), draw(''), '/sta', cols === 80 ? 'on' : 'auto');
+    expect({ ...result, enterAt: f.enterAt() }).toEqual({
+      writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen', enterAt: undefined,
+    });
+  });
+}
+
+it.each([20, 100, 300, 700])('waits for a matching Muse selection %i ms after the echo', async delay => {
+  const f = await editor('muse');
+  f.paintAt(delay, afterTurn(command, true));
+  expect(await f.submit(afterTurn(command))).toEqual({ writes: [command, '\r'], outcome: 'submitted' });
+  expect(f.enterAt()).toBe(Math.max(400, delay + 150));
+});
+
+it('times a list-free Muse command from the echo, including when the echo itself is late', async () => {
+  const f = await editor('muse');
+  const body = '/unknown-command';
+  f.paintAt(500, afterTurn(body));
+  expect(await f.submit(afterTurn(''), afterTurn(''), body)).toEqual({ writes: [body, '\r'], outcome: 'submitted' });
+  expect(f.enterAt()).toBe(1350);
+});
+
+it('submits an unknown Muse command once after a quiet echo', async () => {
+  const f = await editor('muse');
+  const body = '/unknown-command';
+  expect(await f.submit(afterTurn(body), afterTurn(''), body)).toEqual({ writes: [body, '\r'], outcome: 'submitted' });
+  expect(f.enterAt()).toBe(850);
+  expect(f.elapsed()).toBe(1150);
+});
+
+it('does not treat a vanishing conflicting selection as a list-free Muse echo', async () => {
+  const f = await editor('muse');
+  f.paintAt(300, afterTurn('/sta', true));
+  f.paintAt(600, afterTurn('/sta'));
+  expect(await f.submit(afterTurn('/sta'), afterTurn(''), '/sta')).toEqual({
+    writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
+  });
+});
+
+it('restarts the quiet period when a Muse slash draft disappears', async () => {
+  const f = await editor('muse');
+  f.paintAt(500, afterTurn(''));
+  f.paintAt(600, afterTurn('/sta'));
+  f.paintAt(1300, afterTurn('/sta', true));
+  expect(await f.submit(afterTurn('/sta'), afterTurn(''), '/sta')).toEqual({
+    writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
+  });
+});
+
+it('does not extend the Muse submit deadline for a late slash echo', async () => {
+  const f = await editor('muse');
+  f.paintAt(1800, afterTurn('/sta'));
+  expect(await f.submit(afterTurn(''), afterTurn(''), '/sta')).toEqual({
+    writes: ['/sta'], outcome: 'withheld', reason: 'line-not-seen',
+  });
+  expect(f.elapsed()).toBe(2400);
+});
+
+it.each(agents)('leaves the ordinary %s Enter delay unchanged', async agent => {
+  const f = await editor(agent);
+  await f.submit(f.draw('hello'), f.draw(''), 'hello');
+  expect(f.enterAt()).toBe(agent === 'muse' ? 400 : agent === 'codex' ? 1200 : 150);
+});
+
+it.each(['claude', 'codex', 'grok', 'hermes'] as const)('checks a late competing choice before %s Enter', async agent => {
+  const f = await editor(agent);
+  const body = '/sta';
+  const echo = f.draw(body);
+  const choice = {
+    claude: echo.replace('\x1b[H', '\x1b[H> /status   Inspect\r\n  /start    Start\r\n')
+      .replace('\x1b[2;7H', '\x1b[4;7H'),
+    codex: '\x1b[2J\x1b[H\x1b[7m› /status   Inspect\x1b[0m\r\n\r\n' +
+      echo.slice(echo.indexOf('› ')).replace('\x1b[2;7H', '\x1b[3;7H'),
+    grok: echo + '\x1b7\x1b[6;1H  ┌───────────────────┐\r\n  │ > /status         │\r\n  └───────────────────┘\x1b8',
+    hermes: echo.replace('\r\n\x1b[38;2;192;', '\r\n\x1b[48;2;51;51;85;38;2;255;215;0m /status  Inspect\x1b[0m\r\n\x1b[38;2;192;'),
+  };
+  f.paintAt(700, choice[agent]);
+  const result = await f.submit(echo, f.draw(''), body);
+  expect({ ...result, enterAt: f.enterAt() }).toMatchObject({ writes: [body], outcome: 'withheld', enterAt: undefined });
+});
 
 it.each(agents)('reports a submitted %s command when the exact draft clears', async agent => {
   const f = await editor(agent);
