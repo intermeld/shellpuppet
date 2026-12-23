@@ -761,7 +761,11 @@ function filterLines(lines: readonly StyledLine[], signature: CompiledSignature,
     // a spinner there can carry the model's words about what it is thinking.
     const framed = signature.builtIn && moduleFor(signature.name)?.readingRules?.composerFrame;
     const composer = framed ? null : composerAt(lines, signature);
-    const limit = composer?.line ?? lines.length;
+    // Above Voice the choices can carry the wrap flag of a preceding
+    // reasoning line. Stop before the first physical choice in that case.
+    const list = composer && signature.builtIn && signature.name === 'muse'
+      ? museCommandList(lines.map(line => line.text), lines) : undefined;
+    const limit = list && list.first === composer?.line ? Math.min(list.start, list.first) : composer?.line ?? lines.length;
     const ranges = reasoningRanges(lines, signature, limit, claimed);
     const out: FilteredLines = { lines: [], rows: [], markers: [], hiddenLines: 0, hiddenBlocks: 0 };
     const keep = (i: number): void => {

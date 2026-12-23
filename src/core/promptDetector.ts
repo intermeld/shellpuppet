@@ -289,21 +289,24 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
-  const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols) : undefined;
+  const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols, styled) : undefined;
   const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
-    list ? [list.first, list.end - 1] :
+    list ? [Math.min(list.first, list.start), Math.max(list.first, list.end - 1)] :
     agent === 'claude' ? claudeComposerSpan(raw, cols) :
     moduleFor(agent)?.readingRules?.composerSpan?.(raw);
   if (bar) {
     raw.fill('  ┃', bar.first, bar.last + 1);
+  } else if (list) {
+    // Choices can precede the input. Keep its marker and both rules in place.
+    raw[list.first] = '❯';
+    raw.fill('  …', list.start, list.end);
   } else if (ownedComposer) {
     const [first, last] = ownedComposer;
     // Retain the input marker, occupied rows and coordinates for menus and
     // dialogs drawn around the editor. The person's text cannot supply a
     // question, option or control to any of the shared shapes.
-    raw[first] = agent === 'claude' || list ? '❯' : agent === 'agy' ? '>' : '  │ >';
+    raw[first] = agent === 'claude' ? '❯' : agent === 'agy' ? '>' : '  │ >';
     for (let row = first + 1; row <= last; row++) {
-      if (list && row < list.start) continue;
       if (raw[row]!.trim()) raw[row] = '  …';
     }
   }

@@ -16,7 +16,7 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
-import { clearedCommand, commandPanelOpened, NO_COMPLETION_QUIET_MS, slashCommand, slashSelection } from '../agents/slashCommand.js';
+import { clearedCommand, commandPanelOpened, slashCommand, slashSelection } from '../agents/slashCommand.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
@@ -3446,16 +3446,12 @@ export class Session implements WaitTarget {
       const selected = command ? slashSelection(this.agent, this.nudgeView()) : undefined;
       // The first echo can precede the list. Once a list has appeared,
       // only a matching choice can authorise Enter, even across a redraw.
-      if (!sawList && selected !== undefined) {
-        sawList = true;
-        visibleSince = null;
-      }
+      if (selected !== undefined) sawList = true;
       const now = performance.now();
       // A status footer or transcript can repaint indefinitely while the exact
       // composer draft stays put. Only loss of that draft restarts its settle time.
       visibleSince = visible && (!sawList || selected === command) ? (visibleSince ?? now) : null;
-      const settle = command && !sawList ? Math.max(quietMs, NO_COMPLETION_QUIET_MS) : quietMs;
-      if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= settle) {
+      if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) {
         return command ? { command, revision: drained } : true;
       }
       if (now >= deadline) return false;
@@ -4020,8 +4016,11 @@ export class Session implements WaitTarget {
       // A second Enter could select an item in the command's new panel.
       // Busy output and transcript echoes alone cannot identify its effect.
       const verdict = this.pendingComposerVerdict();
+      // Muse can clear its focused input during a turn, before the
+      // composer has been quiet long enough to accept queued mail.
       if (verdict.ready ||
-          (verdict.reason === 'input-box-not-found' && clearedCommand(this.agentModule, this.nudgeView())) ||
+          (verdict.reason === (this.agent === 'muse' ? 'quiet' : 'input-box-not-found') &&
+            clearedCommand(this.agentModule, this.nudgeView())) ||
           (commandPanelOpened(command, beforeSubmitScreen, this.renderer.snapshot().screen) &&
             !this.agentModule.input?.composerVisible?.(this.nudgeView()))) {
         return { submitted: true, commandSubmitted: true, submitRetried: false };
