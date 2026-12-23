@@ -89,6 +89,7 @@ import {
   viewerCookie,
 } from './auth.js';
 import { AuditHistory, createAuditor, NULL_AUDITOR } from './audit.js';
+import { clientProof, validClientNonce } from './clientProof.js';
 import { findBrowser, launchDashboard, launchViewer } from './viewerLauncher.js';
 import type { ViewerLaunchResult } from './viewerLauncher.js';
 import {
@@ -1377,6 +1378,7 @@ export class Daemon {
       version: this.version,
       startedAt: new Date().toISOString(),
       instanceId: this.instanceId,
+      clientProof: 1,
       startedWrapped: this.options.startedWrapped ?? false,
     };
 
@@ -3113,10 +3115,24 @@ export class Daemon {
     }
     const segments = url.pathname.split('/').filter((s) => s !== '');
 
+    if (req.method === 'GET' && url.pathname === '/client-proof') {
+      const nonce = url.searchParams.get('nonce');
+      if (!validClientNonce(nonce) || [...url.searchParams.keys()].some(key => key !== 'nonce')) {
+        json(res, 400, { error: 'Invalid client proof request.' });
+        return;
+      }
+      const digest = clientProof(this.tokens.token, nonce, this.portValue!, this.instanceId).toString('hex');
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '64', 'cache-control': 'no-store' });
+      res.end(digest);
+      return;
+    }
+
     // Unauthenticated by design (§4.1): clients must be able to poll before
     // the token file settles. The instance id is an identity, not a secret.
     if (req.method === 'GET' && url.pathname === '/health') {
-      json(res, 200, { ok: true, version: this.version, pid: process.pid, instanceId: this.instanceId, inputSubmitMode: 1 });
+      const nonce = url.searchParams.get('nonce');
+      json(res, 200, { ok: true, version: this.version, pid: process.pid, instanceId: this.instanceId, inputSubmitMode: 1,
+        ...(validClientNonce(nonce) ? { proof: clientProof(this.tokens.token, nonce, this.portValue!, this.instanceId).toString('hex') } : {}) });
       return;
     }
 

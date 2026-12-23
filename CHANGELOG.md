@@ -39,6 +39,7 @@ Every supported agent receives mail, scheduled prompts and typed text in its cur
 - A finished Claude Code answer that shows an old menu or numbered list no longer holds typed text.
 - A slash command or prompt typed to Claude Code is submitted even when an earlier copy is still on screen. (Fixes #569)
 - Dashboard panes keep their minimum size after a divider is dragged and the window has a fractional width.
+- Clients check that they are talking to the ShellPuppet daemon before they sign in to it.
 
 ## [0.5.23] - 2026-12-22
 

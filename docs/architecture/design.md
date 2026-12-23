@@ -133,6 +133,8 @@ The coordinator retains responsibility for discovery cleanup as the old listener
 closes and the replacement publishes its record. A peer uses the current
 record's token only after checking health on its recorded port and matching the
 reply's PID and instance ID. The instance must differ from the outgoing daemon's.
+For a record with `clientProof: 1`, the peer also checks an authenticated
+listener proof before accepting the replacement.
 
 Windows timeout messages name the client's last observable stage: its home
 permission check, waiting to spawn, or waiting for health. The daemon logs
@@ -1868,10 +1870,23 @@ Token-based, following the Jupyter / SSH-agent model, with **five credentials**:
   A verified caller is retained for connection and later input audits. Node
   clients can set these upgrade headers; browser WebSocket APIs cannot. Viewer
   and dashboard cookie upgrades use their existing rules.
-- **`GET /health` is deliberately unauthenticated** and returns only `{ ok, version,
+- **Ordinary `GET /health` is deliberately unauthenticated** and returns only `{ ok, version,
   pid, instanceId }`, including the daemon instance id. Clients must be able to poll it
   before the token file settles (§2.2), and it
   reveals nothing sensitive.
+- **Client listener proof.** A daemon publishing `clientProof: 1` answers
+  `GET /client-proof?nonce=<64 lower-case hex digits>` with a hex HMAC-SHA256
+  under its client token. The signed input is `shellpuppet-client-proof-v1`, a
+  NUL, the nonce, a NUL, the daemon's bound port, a NUL and its instance ID.
+  A client checks this against the private discovery record using a constant
+  time comparison. A health request with a fresh `nonce` query includes the
+  same digest in its JSON response, so discovery and startup need no extra
+  round trip. Every bearer request and client-token socket upgrade first
+  obtains a fresh proof on the same TCP connection. If that socket closes,
+  the credential cannot be sent on another connection without a new proof.
+  A record without the field retains the 0.5.23 flow so mixed versions can
+  operate during upgrade. A public version claim never disables a required
+  proof. Older clients keep their previous listener check until upgraded.
 
 **Windows file-permission reality:** `fs.chmod(0o600)` is a near-no-op on Windows. Harden
 both new and existing homes. Verify an explicit protected ACL granting the current user full

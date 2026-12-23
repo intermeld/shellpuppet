@@ -1,5 +1,6 @@
 import { WebSocket } from 'ws';
 import type { DaemonConnection } from '../client/http.js';
+import { openProvedSocket } from '../client/proof.js';
 
 export const channelCapabilities = (enabled: boolean) =>
   enabled ? { experimental: { 'claude/channel': {} } } : {};
@@ -18,7 +19,8 @@ export class MailboxFeed {
     const url = new URL('/events', `ws://127.0.0.1:${connection.port}`);
     url.searchParams.set('token', connection.token);
     url.searchParams.set('mailbox', channel ? 'channel' : 'hold');
-    const ws = new WebSocket(url, { handshakeTimeout: 3000, headers: session && {
+    const socket = connection.clientProof === 1 ? await openProvedSocket(connection) : undefined;
+    const ws = new WebSocket(url, { handshakeTimeout: 3000, ...(socket ? { createConnection: () => socket } : {}), headers: session && {
       'x-shellpuppet-session': session.id, 'x-shellpuppet-session-token': session.token,
       'x-shellpuppet-inside-session': '1',
     } });

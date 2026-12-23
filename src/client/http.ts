@@ -18,7 +18,8 @@
 
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import * as http from 'node:http';
 import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -48,6 +49,10 @@ import { agentResumeIds, moduleFor } from '../agents/index.js';
 import { childEnv, envValue, setEnvValue } from '../core/environment.js';
 import { removeClaimCredentials, validResumeId, NULL_LOGGER, START_PARENT_REFUSAL } from '../core/types.js';
 import { taskkillTrees } from '../core/session.js';
+import { DaemonPortOccupiedError, DaemonProofNotAnsweringError, openProvedSocket } from './proof.js';
+import { DaemonNotAnsweringError } from './notAnswering.js';
+export { DaemonNotAnsweringError } from './notAnswering.js';
+import { clientProof, matchesClientProof } from '../daemon/clientProof.js';
 import type { Logger } from '../core/types.js';
 
 const AUTO_START_TIMEOUT_MS = 10_000;
@@ -86,32 +91,10 @@ export interface DaemonConnection {
   version: string;
   /** Identity returned by the daemon's own health response. */
   instanceId?: string;
+  clientProof?: 1;
   inputSubmitMode?: number;
   /** Human-readable warnings (e.g. version mismatch), which adapters surface. */
   warnings: string[];
-}
-
-/**
- * The daemon named in the state file is running but did not answer its health
- * check in time. It holds its sessions still, so it is neither cleared nor
- * replaced; the caller is told instead.
- */
-export class DaemonNotAnsweringError extends Error {
-  constructor(
-    readonly pid: number,
-    readonly port: number,
-    readonly statePath: string,
-  ) {
-    // The pid could, rarely, have been reused by another program since the
-    // record was written, so the way out never says to end it unchecked.
-    super(
-      `The ShellPuppet daemon (pid ${String(pid)}, port ${String(port)}) is running but did ` +
-        `not answer in time; it may be busy. Its sessions are still there: try again ` +
-        `shortly. If it stays unresponsive, check that pid ${String(pid)} is a ShellPuppet ` +
-        'daemon before ending it. If no ShellPuppet daemon is running, delete daemon.json in the ShellPuppet home.',
-    );
-    this.name = 'DaemonNotAnsweringError';
-  }
 }
 
 export interface ClientOptions {
@@ -170,25 +153,44 @@ interface HealthResponse {
   pid: number;
   instanceId?: string;
   inputSubmitMode?: number;
+  proof?: string;
+  proved?: true;
 }
 
-async function health(port: number, timeoutMs = HEALTH_TIMEOUT_MS): Promise<HealthResponse | null> {
+async function health(port: number, timeoutMs = HEALTH_TIMEOUT_MS, state?: DaemonState): Promise<HealthResponse | null> {
+  const proofState = state?.clientProof === 1 ? state : undefined;
+  const nonce = proofState === undefined ? undefined : randomBytes(32).toString('hex');
   try {
-    const response = await fetch(`http://127.0.0.1:${String(port)}/health`, {
+    const response = await fetch(`http://127.0.0.1:${String(port)}/health${nonce === undefined ? '' : `?nonce=${nonce}`}`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return null;
-    const body: unknown = await response.json();
+    if (!response.ok) {
+      return null;
+    }
+    let body: unknown;
+    try { body = await response.json(); }
+    catch {
+      return null;
+    }
     if (
       typeof body === 'object' &&
       body !== null &&
       (body as HealthResponse).ok === true &&
       typeof (body as HealthResponse).version === 'string'
     ) {
-      return body as HealthResponse;
+      const answer = body as HealthResponse;
+      if (nonce !== undefined && proofState !== undefined) {
+        if (answer.pid !== proofState.pid || answer.instanceId !== proofState.instanceId ||
+            !matchesClientProof(clientProof(proofState.token, nonce, port, proofState.instanceId ?? ''), answer.proof ?? '')) {
+          throw new DaemonPortOccupiedError();
+        }
+        return { ...answer, proved: true };
+      }
+      return answer;
     }
     return null;
-  } catch {
+  } catch (error) {
+    if (error instanceof DaemonPortOccupiedError) throw error;
     return null;
   }
 }
@@ -499,7 +501,13 @@ async function waitForHeldDaemon(options: ClientOptions, home: string, deadline:
     // the old listener closed or the replacement is still starting.
     const state = readDaemonState(home);
     const remaining = deadline - Date.now();
-    const alive = state !== null && remaining > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, remaining)) : null;
+    let alive: HealthResponse | null;
+    try { alive = state !== null && remaining > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, remaining), state) : null; }
+    catch (error) {
+      if (!(error instanceof DaemonPortOccupiedError) || state === null || await daemonRunning(state)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
+      continue;
+    }
     const currentHold = readRestartHold(home, options.logger ?? NULL_LOGGER);
     if (currentHold === null) return null;
     if (alive !== null && state !== null && Date.now() < deadline) {
@@ -509,7 +517,10 @@ async function waitForHeldDaemon(options: ClientOptions, home: string, deadline:
       if (current !== null && current.port === state.port && current.pid === alive.pid &&
           typeof current.instanceId === 'string' && current.instanceId.length > 0 &&
           current.instanceId === alive.instanceId && current.instanceId !== currentHold.replacing?.instanceId) {
-        return daemonConnection(current, alive);
+        try { return await verifiedDaemonConnection(current, alive); }
+        catch (error) {
+          if (!(error instanceof DaemonPortOccupiedError) || await daemonRunning(current)) throw error;
+        }
       }
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(AUTO_START_POLL_MS, Math.max(1, deadline - Date.now()))));
@@ -565,9 +576,21 @@ function daemonConnection(state: DaemonState, alive: HealthResponse): DaemonConn
     pid: state.pid,
     version: alive.version,
     instanceId: alive.instanceId,
+    clientProof: state.clientProof,
     inputSubmitMode: alive.inputSubmitMode,
     warnings: versionWarnings(alive.version),
   };
+}
+
+async function verifiedDaemonConnection(state: DaemonState, alive: HealthResponse): Promise<DaemonConnection> {
+  if (state.clientProof === 1) {
+    if (alive.pid !== state.pid || alive.instanceId !== state.instanceId) throw new DaemonPortOccupiedError();
+    if (alive.proved !== true) {
+      const socket = await openProvedSocket(state);
+      socket.destroy();
+    }
+  }
+  return daemonConnection(state, alive);
 }
 
 /**
@@ -595,23 +618,32 @@ export async function discoverDaemon(options: ClientOptions = {}, deadline?: num
     }
     return true;
   };
-  const firstHealthTimeout = remaining();
-  let alive = firstHealthTimeout > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, firstHealthTimeout)) : null;
-  if (alive === null) {
-    if (await clearedAsGone()) return null;
-    for (const timeoutMs of PATIENT_HEALTH_TIMEOUTS_MS) {
-      const left = remaining();
-      if (left <= 0) break;
-      alive = await health(state.port, Math.min(timeoutMs, left));
-      if (alive !== null) break;
-    }
+  try {
+    const firstHealthTimeout = remaining();
+    let alive = firstHealthTimeout > 0 ? await health(state.port, Math.min(HEALTH_TIMEOUT_MS, firstHealthTimeout), state) : null;
     if (alive === null) {
-      // It may have gone while it was given longer to answer.
+      if (await clearedAsGone()) return null;
+      for (const timeoutMs of PATIENT_HEALTH_TIMEOUTS_MS) {
+        const left = remaining();
+        if (left <= 0) break;
+        alive = await health(state.port, Math.min(timeoutMs, left), state);
+        if (alive !== null) break;
+      }
+      if (alive === null) {
+        // It may have gone while it was given longer to answer.
+        if (await clearedAsGone()) return null;
+        throw new DaemonNotAnsweringError(state.pid, state.port, daemonStatePath(home));
+      }
+    }
+    return await verifiedDaemonConnection(state, alive);
+  } catch (error) {
+    if (error instanceof DaemonPortOccupiedError && await clearedAsGone()) return null;
+    if (error instanceof DaemonProofNotAnsweringError) {
       if (await clearedAsGone()) return null;
       throw new DaemonNotAnsweringError(state.pid, state.port, daemonStatePath(home));
     }
+    throw error;
   }
-  return daemonConnection(state, alive);
 }
 
 /**
@@ -777,18 +809,16 @@ async function ensureDaemonUntil(options: ClientOptions, heldLock: Exclude<Start
     while (Date.now() < deadline) {
       const state = readDaemonState(home);
       if (state !== null) {
-        const alive = await health(state.port, Math.min(HEALTH_TIMEOUT_MS, Math.max(1, deadline - Date.now())));
+        let alive: HealthResponse | null;
+        try { alive = await health(state.port, Math.min(HEALTH_TIMEOUT_MS, Math.max(1, deadline - Date.now())), state); }
+        catch (error) {
+          if (!(error instanceof DaemonPortOccupiedError) || await daemonRunning(state)) throw error;
+          alive = null;
+        }
         if (alive !== null) {
+          const connection = await verifiedDaemonConnection(state, alive);
           healthy = true;
-          return {
-            port: state.port,
-            token: state.token,
-            pid: state.pid,
-            version: alive.version,
-            instanceId: alive.instanceId,
-            inputSubmitMode: alive.inputSubmitMode,
-            warnings: versionWarnings(alive.version),
-          };
+          return connection;
         }
       }
       if (cleanupRefused()) break;
@@ -859,6 +889,48 @@ export class EncodedJson {
   constructor(readonly text: string) {}
 }
 
+type ClientHttpResponse = Pick<Response, 'ok' | 'status' | 'headers' | 'json' | 'text'>;
+
+async function provedRequest(conn: DaemonConnection, method: string, route: string,
+  headers: Record<string, string>, body: string | undefined, signal: AbortSignal | undefined): Promise<ClientHttpResponse> {
+  const socket = await openProvedSocket(conn, signal);
+  const agent = new http.Agent({ keepAlive: false, maxSockets: 1 });
+  let attached = false;
+  agent.createConnection = () => {
+    if (attached) throw new DaemonPortOccupiedError();
+    attached = true;
+    return socket;
+  };
+  try {
+    return await new Promise<ClientHttpResponse>((resolve, reject) => {
+      const req = http.request({ hostname: '127.0.0.1', port: conn.port, path: route, method,
+        headers, agent, signal }, res => {
+        const chunks: Buffer[] = [];
+        const content = new Promise<string>((resolveBody, rejectBody) => {
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.once('end', () => { agent.destroy(); resolveBody(Buffer.concat(chunks).toString('utf8')); });
+          res.once('error', rejectBody);
+          res.once('aborted', () => rejectBody(new Error('Daemon response ended early.')));
+        });
+        const replyHeaders = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (typeof value === 'string') replyHeaders.set(name, value);
+          else if (Array.isArray(value)) replyHeaders.set(name, value.join(', '));
+        }
+        resolve({ status: res.statusCode ?? 0, ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
+          headers: replyHeaders, text: () => content, json: async () => JSON.parse(await content) as unknown });
+      });
+      req.once('error', reject);
+      if (body !== undefined) req.write(body);
+      req.end();
+    });
+  } catch (error) {
+    agent.destroy();
+    socket.destroy();
+    throw error;
+  }
+}
+
 /**
  * One authenticated JSON request. If the daemon has gone since discovery
  * (stale state), re-ensure once and retry, because one-shot clients meet this
@@ -906,10 +978,7 @@ export async function request(
     }
     const route = supervised ? '/v1/supervised' + path : path;
     const expectedInstanceId = options.expectedInstanceId ?? selectionInstance ?? (supervised ? sessionInstance ?? conn.instanceId : undefined);
-    const response = await fetch(`http://127.0.0.1:${String(conn.port)}${route}`, {
-      method,
-      signal: options.signal,
-      headers: {
+    const headers = {
         authorization: `Bearer ${conn.token}`,
         ...(options.observeStopUntil !== undefined ? { 'x-shellpuppet-stop-deadline': String(options.observeStopUntil) } : {}),
         ...(marked ? { 'x-shellpuppet-inside-session': '1' } : {}),
@@ -927,9 +996,13 @@ export async function request(
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(options.submitMode !== undefined ? { 'x-shellpuppet-submit': options.submitMode } : {}),
         ...(expectedInstanceId !== undefined ? { 'x-shellpuppet-expected-instance': expectedInstanceId } : {}),
-      },
-      ...(body !== undefined ? { body: body instanceof EncodedJson ? body.text : JSON.stringify(body) } : {}),
-    });
+      };
+    const requestBody = body === undefined ? undefined : body instanceof EncodedJson ? body.text : JSON.stringify(body);
+    const response = conn.clientProof === 1
+      ? await provedRequest(conn, method, route, headers, requestBody, options.signal)
+      : await fetch(`http://127.0.0.1:${String(conn.port)}${route}`, {
+        method, signal: options.signal, headers, ...(requestBody === undefined ? {} : { body: requestBody }),
+      });
     const stopInfo = options.observeStopUntil === undefined ? null : response.headers.get('x-shellpuppet-stop-info');
     if (stopInfo !== null && response.ok) {
       // Keep this preflight connected during watcher setup. The caller aborts
@@ -950,10 +1023,18 @@ export async function request(
   } catch (error) {
     // Cancellation belongs to this call, not to daemon discovery or retry.
     if (options.signal?.aborted === true) throw error;
-    // Only a refused connection proves that the old daemon never received the start.
+    // A failed proof precedes every authenticated byte, so every request can recover.
     const refused = error instanceof TypeError && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNREFUSED';
-    if (supervised || (starting && !refused) || options.submitMode !== undefined) throw error;
-    if (await daemonRunning(connection)) {
+    const beforeRequest = connection.clientProof === 1 && (refused || error instanceof DaemonProofNotAnsweringError ||
+      (error instanceof DaemonPortOccupiedError && error.beforeRequest));
+    if (!beforeRequest && (supervised || (starting && !refused) || options.submitMode !== undefined)) throw error;
+    const running = await daemonRunning(connection);
+    if (error instanceof DaemonPortOccupiedError && running) throw error;
+    if (error instanceof DaemonProofNotAnsweringError && running) {
+      throw new DaemonNotAnsweringError(connection.pid, connection.port,
+        daemonStatePath(options.home ?? shellpuppetHome()));
+    }
+    if (running) {
       const pid = String(connection.pid);
       throw new Error(
         `The ShellPuppet daemon (pid ${pid}, port ${String(connection.port)}) did not complete ` +
@@ -974,6 +1055,7 @@ export async function request(
     connection.pid = fresh.pid;
     connection.version = fresh.version;
     connection.instanceId = fresh.instanceId;
+    connection.clientProof = fresh.clientProof;
     connection.inputSubmitMode = fresh.inputSubmitMode;
     return attempt(fresh);
   }
