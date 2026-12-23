@@ -640,6 +640,12 @@ message whom, and a clock.
   prompt. It releases the writer to the viewer, records the hold as
   `other-input-arrived`, and leaves the IDs waiting for the next eligible scan.
   Scheduled prompts and typed submissions yield to the viewer in the same way.
+  An agent can draw an idle paste after the first check has ended. Until the
+  30-second deadline each repaint checks the line again, inside the input queue,
+  and sends the one Enter when the exact draft fills the idle editor. A person's
+  input, a question, a withdrawn or read message, or a change of ownership ends
+  this wait. It types no body, uses no further allowance and does not apply to
+  Codex, which has its own recovery for a retained draft.
   When a submit key leaves the exact line in place, the daemon records
   `nudge-unconfirmed` once per attempt. An idle Claude Code attempt sends
   one Enter and waits for the recipient's inbox read. Busy Claude Code
