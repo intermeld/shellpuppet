@@ -69,8 +69,8 @@ safe-harbour commitment, and it applies here in full.
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes |
-| 0.0.1 (placeholder) | No |
+| The latest release | Yes |
+| Any earlier release | No |
 
 Before 1.0, security fixes go into the latest release only: upgrade to
 receive them.

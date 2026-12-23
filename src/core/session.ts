@@ -506,9 +506,9 @@ export function windowsBuildNumber(release: string): number {
 }
 
 /**
- * The first Windows build with ConPTY, as node-pty's own README states:
- * Windows 10 version 1809, build 18309. node-pty 1.2.0 removed its winpty
- * fallback, so a session cannot start on a build below this.
+ * The first Windows build node-pty 1.2.0 supports, as its own README states.
+ * The first Windows release above it is Windows 10 version 1903. node-pty
+ * 1.2.0 removed its winpty fallback, so a session cannot start below this.
  */
 export const CONPTY_MINIMUM_BUILD = 18309;
 
@@ -521,7 +521,7 @@ export class WindowsWithoutConPTYError extends Error {
   constructor(build: number) {
     super(
       `This Windows build (${String(build)}) has no ConPTY, which node-pty 1.2.0 needs for every terminal: ` +
-        `Windows 10 version 1809 (build ${String(CONPTY_MINIMUM_BUILD)}) or later is required to start a session.`,
+        `Windows 10 version 1903 or later (build ${String(CONPTY_MINIMUM_BUILD)} at least) is required to start a session.`,
     );
     this.name = 'WindowsWithoutConPTYError';
   }

@@ -8,8 +8,8 @@
 **Supervised terminal sessions for AI agents.** An agent drives a real terminal
 while a human watches, and types into, the same live session from a
 browser. The terminal runs whatever you point it at: an agent CLI such as
-Claude Code, Codex, Antigravity, Hermes, OpenCode, MiMo Code, Qoder, Goose or Grok,
-or any other TUI.
+Claude Code, Codex, Antigravity, Grok, Hermes, OpenCode, MiMo Code, Muse Code or
+Qoder, or any other TUI.
 
 ShellPuppet is to the terminal what Playwright is to the browser. Playwright
 gives a program a real browser: the program clicks, reads the page, waits and
@@ -66,7 +66,9 @@ this repository runs on your machine and needs nothing we operate.
   it comes, stays off until you switch it on, carries no session content and no
   identifiers, and writes every payload to a local file before it leaves. That
   rule, nothing leaves unless you send it or switch it on, is a permanent
-  property of the tool rather than a default. [VISION.md](VISION.md) and
+  property of the tool rather than a default. It is about ShellPuppet itself:
+  the programs you run in a session, agent CLIs included, talk to their own
+  providers as they always do. [VISION.md](VISION.md) and
   [SECURITY.md](SECURITY.md) say why.
 
 ## Quickstart
@@ -74,8 +76,8 @@ this repository runs on your machine and needs nothing we operate.
 Install, then wire it into your agent and ask it for something; or run the
 five commands under *Check the install from any shell*.
 
-You need Node.js 22 or later. On Windows you need Windows 10 version 1809
-(build 18309) or later: the sessions run on ConPTY, which node-pty 1.2.0
+You need Node.js 22 or later. On Windows you need Windows 10 version 1903
+or later, or Windows 11: the sessions run on ConPTY, which node-pty 1.2.0
 requires (it removed its winpty fallback); a start on an older build is
 refused with the minimum named. `node-pty` ships prebuilt binaries for
 Windows and macOS and, in the 1.2.0 beta ShellPuppet pins, for mainstream
@@ -195,7 +197,9 @@ shellpuppet kill s1
 ```
 
 Step 2 prints the REPL banner and prompt, step 3 says `typed 6 bytes (verified
-on screen).` and step 4 shows `42` under your input. That exercises daemon
+on screen).` and step 4 shows `42` under your input. Step 3 also says `Submit
+outcome: unconfirmed.`: a Node prompt has no input box that ShellPuppet can
+read, so that is normal here. The five steps exercise daemon
 auto-start, the PTY, the renderer, waiting, input verification and tree-kill.
 
 **No window?** By default a session start opens the dashboard in ShellPuppet's
@@ -536,13 +540,12 @@ follows it.
 
 ## Day one
 
-ShellPuppet 0.2.0 adds the dashboard. Here is what to expect from it, as of
-November 2026. The [roadmap](ROADMAP.md) says what comes next, and your ideas
+Here is what to expect from ShellPuppet today. The [roadmap](ROADMAP.md) says what comes next, and your ideas
 shape it: tell us what you'd like, and where it trips you up, in
 [Discussions](https://github.com/intermeld/shellpuppet/discussions), and
 report bugs in the [issues](https://github.com/intermeld/shellpuppet/issues).
 
-- **The dashboard is new.** It holds every session as a pane, across more
+- **The dashboard is young.** It holds every session as a pane, across more
   than one screen, and fits the panes to the window. Its layout has been
   driven hard on Windows with real agent CLIs; tell us where it lets you
   down on your screens.
@@ -579,7 +582,7 @@ report bugs in the [issues](https://github.com/intermeld/shellpuppet/issues).
 | [`docs/reference/security-model.md`](docs/reference/security-model.md) | What running this grants, the token model, the limits that remain and the recorded prompt-injection drill. |
 | [`docs/reference/configuration.md`](docs/reference/configuration.md) | Every `config.json` option: command policy, environment hygiene, audit, viewer launch. |
 | [`docs/reference/agent-profiles.md`](docs/reference/agent-profiles.md) | Measured agent-CLI behaviour, ready-text regexes, timeout budgets, recipes. |
-| [`docs/decisions/`](docs/decisions/) | Decision records: [ADR-001 naming](docs/decisions/ADR-001-two-brand-open-core-naming.md), [ADR-002 licence](docs/decisions/ADR-002-apache-2-licence.md), [ADR-003 TypeScript](docs/decisions/ADR-003-typescript-implementation.md), [ADR-004 contribution policy](docs/decisions/ADR-004-contribution-policy.md), [ADR-005 diagnostics and feedback](docs/decisions/ADR-005-diagnostics-and-feedback.md), [ADR-006 agent modules](docs/decisions/ADR-006-per-agent-modules.md), [ADR-007 connected features](docs/decisions/ADR-007-connected-features.md), [ADR-008 clean session environment](docs/decisions/ADR-008-clean-session-environment-by-default.md), [ADR-009 dashboard](docs/decisions/ADR-009-dashboard-and-sessions-you-start-yourself.md). |
+| [`docs/decisions/`](docs/decisions/) | Decision records: [ADR-001 naming](docs/decisions/ADR-001-two-brand-open-core-naming.md), [ADR-002 licence](docs/decisions/ADR-002-apache-2-licence.md), [ADR-003 TypeScript](docs/decisions/ADR-003-typescript-implementation.md), [ADR-004 contribution policy](docs/decisions/ADR-004-contribution-policy.md), [ADR-005 diagnostics and feedback](docs/decisions/ADR-005-diagnostics-and-feedback.md), [ADR-006 agent modules](docs/decisions/ADR-006-per-agent-modules.md), [ADR-007 connected features](docs/decisions/ADR-007-connected-features.md), [ADR-008 clean session environment](docs/decisions/ADR-008-clean-session-environment-by-default.md), [ADR-009 dashboard](docs/decisions/ADR-009-dashboard-and-sessions-you-start-yourself.md), [ADR-010 messages](docs/decisions/ADR-010-messages-between-sessions.md), [ADR-011 session launch permission](docs/decisions/ADR-011-session-launch-permission.md), [ADR-012 scheduled prompts](docs/decisions/ADR-012-scheduled-prompts.md). |
 | [SECURITY.md](SECURITY.md) · [SUPPORT.md](SUPPORT.md) · [CONTRIBUTING.md](CONTRIBUTING.md) | Reporting a vulnerability · getting help · building, testing and sending changes. |
 
 ## Contributing

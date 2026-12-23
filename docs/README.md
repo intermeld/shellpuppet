@@ -9,7 +9,7 @@
 | [`reference/agent-profiles.md`](reference/agent-profiles.md) | Measured behaviour of the agent CLIs, readiness and idleness regexes, recipes and the manual smoke checklist. |
 | [`reference/mcp.md`](reference/mcp.md) | Opt-in readiness on `terminal_start` and its HTTP response. |
 | [`reference/cli.md`](reference/cli.md) | Start flags, readiness outcomes and exit codes. |
-| [`decisions/`](decisions/) | Decision records ADR-001 to ADR-008. |
+| [`decisions/`](decisions/) | Decision records, one file each. |
 
 What the project is for, its principles and the open-core boundary are in
 [`VISION.md`](../VISION.md) at the repository root, alongside

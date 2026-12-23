@@ -46,7 +46,7 @@ sessions and why a human can join any of them.
 ## Who it's for
 
 - **People who delegate to agent CLIs** (Claude Code, Codex, Antigravity,
-  Gemini CLI, Goose, Qoder, Grok and others) and want to watch the delegate
+  Grok, Hermes, OpenCode, MiMo Code, Muse Code, Qoder and others) and want to watch the delegate
   work, answer its prompts and step in without killing it.
 - **Agents that need interactive programs**: anything with a prompt, a menu,
   a form to fill in or a screen that redraws.
