@@ -15,7 +15,7 @@ export const muse: AgentModule = {
         lines.slice(hint + 2).some(line => /^[─━]{10,}$/u.test(line));
     },
   },
-  nudge: { readiness: nudgeReadiness, inputProof: readMuseInput },
+  nudge: { readiness: nudgeReadiness, inputProof: readMuseInput, requireIdleMailEcho: 'at-caret' },
   input: { composerVisible: view => readMuseInput(view).span !== undefined,
     submit: { key: '\r', auto: true, delayMs: MUSE_SUBMIT_DELAY_MS, matches: museSubmittingText }, resizeBehindSubmit: true },
   createPromptSettler: () => new MusePromptSettler(),

@@ -241,36 +241,47 @@ it('withholds Enter while idle Codex has not echoed the paste', async () => {
   expect(f.writes).toEqual([batch.line]);
 });
 
-it.each([
-  ['codex', 'reasoning/codex-answered'],
-  ['hermes', 'hermes/welcome'],
-] as const)('keeps the original bytes on idle %s delivery without a receipt', async (agent, frame) => {
-  const f = recordedSession(agent);
+it('keeps idle Hermes mail pending until the draft paints and then waits for a receipt', async () => {
+  const f = recordedSession('hermes');
+  await f.prepare('hermes/welcome');
+  controlTime();
+  expect((await advance(f.deliver(), 1200)).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line]);
+  expect((await advance(f.deliver(), 1200)).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line]);
+
+  f.bytes('\x1b[35;3H\x1b[0m\x1b[K' + batch.line);
+  expect((await advance(f.deliver(), 1200)).outcome).toBe('wait');
+  expect(f.writes).toEqual([batch.line, '\r']);
+  await advance(f.session.deliverMailNudge(null, Date.now), 5);
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
+
+it('keeps the original bytes on idle Codex delivery without a receipt', async () => {
+  const f = recordedSession('codex');
+  const frame = 'reasoning/codex-answered';
   f.paint(frame);
-  if (agent === 'codex') {
-    f.bytes(codexInput);
-    f.observed.write = data => {
-      if (data === batch.line) f.bytes(codexInput + '\x1b[0m\x1b[K' + data);
-      // A redraw ending on the footer gives no proof of acceptance.
-      if (data === '\r') f.paint(frame);
-    };
-  }
+  f.bytes(codexInput);
+  f.observed.write = data => {
+    if (data === batch.line) f.bytes(codexInput + '\x1b[0m\x1b[K' + data);
+    // A redraw ending on the footer gives no proof of acceptance.
+    if (data === '\r') f.paint(frame);
+  };
   await f.settle();
   controlTime();
-  const wait = agent === 'codex' ? 2200 : 1200;
+  const wait = 2200;
   expect(await advance(f.deliver(), wait)).toEqual({ outcome: 'wait' });
   expect(f.writes).toEqual([batch.line, '\r']);
-  if (agent === 'codex') {
-    expect(f.session.hasUnconfirmedMail).toBe(true);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await advance(f.session.deliverMailNudge(null, Date.now), 1);
-    expect(f.session.hasUnconfirmedMail).toBe(false);
-    f.bytes(codexInput);
-    expect((await advance(f.session.snapshot(), 5)).cursor).toEqual({ x: 2, y: 97 });
-  }
+  expect(f.session.hasUnconfirmedMail).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await advance(f.session.deliverMailNudge(null, Date.now), 1);
+  expect(f.session.hasUnconfirmedMail).toBe(false);
+  f.bytes(codexInput);
+  expect((await advance(f.session.snapshot(), 5)).cursor).toEqual({ x: 2, y: 97 });
   expect(await advance(f.deliver(), wait)).toEqual({ outcome: 'wait' });
   expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
-  if (agent === 'codex') await vi.advanceTimersByTimeAsync(30_000);
+  await vi.advanceTimersByTimeAsync(30_000);
   await advance(f.session.deliverMailNudge(null, Date.now), 1);
   expect(f.session.hasUnconfirmedMail).toBe(false);
   expect(f.writes).toEqual([batch.line, '\r', batch.line, '\r']);
