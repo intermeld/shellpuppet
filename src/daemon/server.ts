@@ -1022,6 +1022,7 @@ export class Daemon {
           }
         } else if (e.kind !== 'unreadable' && meta.phase !== 'handover' && (e.lastSent !== undefined || e.outcome !== undefined)) {
           this.refreshWaitingReport(child);
+          if (this.promptObservationDeferred(child)) return 'screen-pending';
           const report = this.waitingReports.get(child.id);
           if (report?.serial !== e.serial || report.missing) return false;
         }
@@ -5826,7 +5827,12 @@ export class Daemon {
 
     grace.cols = cols;
     if (change === 'restore' || now < grace.deadline) {
-      grace.until = now + REPORT_REPAINT_GRACE_MS;
+      // Further resizes of an unanswered question share the first window.
+      // A lasting replacement must surface even while the grid keeps moving.
+      const waiting = this.waitingReports.get(session.id);
+      const pending = change === 'external' && grace.restoredOutput === undefined && now < grace.until &&
+        waiting && waiting.input === session.reportInputRevision;
+      if (!pending) grace.until = now + REPORT_REPAINT_GRACE_MS;
       if (change === 'restore') grace.restoredOutput = session.reportOutputRevision;
       else delete grace.restoredOutput;
     }
@@ -5839,11 +5845,25 @@ export class Daemon {
   }
 
   private promptObservationDeferred(session: Session): boolean {
-    return this.promptGeometryGrace.has(session.id);
+    // A reminder can run at the deadline before the scheduled scan. Only
+    // temporary grids and their restoration need the scanner's extra checks.
+    const grace = this.promptGeometryGrace.get(session.id);
+    return grace !== undefined && (this.monotonic() < grace.until || this.widerReads.has(session.id) ||
+      grace.restoredOutput !== undefined);
+  }
+
+  /** A renderer resize need not come through announceGeometry. The first
+   * scan or reminder can still see the old rows on the new grid. Even a
+   * match would cache those rows as the exact drawing for the new width. */
+  private observeReportResize(session: Session): void {
+    const report = this.waitingReports.get(session.id);
+    if (!report || report.resize === session.reportResizeRevision || report.input !== session.reportInputRevision) return;
+    if (!this.promptGeometryGrace.has(session.id)) this.deferPromptGeometry(session, 'external');
   }
 
   private promptScanDeferred(session: Session): boolean {
     if (this.widerReads.get(session.id)?.isTemporary()) return true;
+    this.observeReportResize(session);
     const grace = this.promptGeometryGrace.get(session.id);
     if (grace === undefined) return false;
     const remaining = Math.min(grace.until, grace.deadline) - this.monotonic();
@@ -5949,6 +5969,8 @@ export class Daemon {
   }
 
   private refreshWaitingReport(child: Session): void {
+    if (this.widerReads.get(child.id)?.isTemporary()) return;
+    this.observeReportResize(child);
     if (this.promptObservationDeferred(child)) return;
     const reconcile = () => {
       const input = child.reportInputRevision;
@@ -6017,6 +6039,9 @@ export class Daemon {
   private missingWaitingReport(session: Session): void {
     const report = this.waitingReports.get(session.id);
     if (report) {
+      // The resize window has already elapsed. A missing prompt has
+      // its own deadline and must not start another resize window.
+      report.resize = session.reportResizeRevision;
       if (!report.missing) {
         report.carryUntil = this.monotonic() + REPORT_REPAINT_GRACE_MS;
       }

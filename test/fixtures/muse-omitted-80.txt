@@ -1,0 +1,21 @@
+── Voice input (Alt+V to start) ────────────────────────────────────────────────
+Would you like to run the following command?
+  … 13 command rows omitted                             ctrl+o view full command
+  Stage 1/2
+  Current argv: ["Remove-Item",".\\nothing-here-number-1.txt,",".\\nothing-here-
+                number-2.txt,",".\\nothing-here-number-3.txt,",".\\nothing-here-
+                number-4.txt,",".\\nothing-here-number-5.txt,",".\\nothing-here-
+                number-6.txt,",".\\nothing-here-number-7.txt,",".\\nothing-here-
+                number-8.txt,",".\\nothing-here-number-9.txt,",".\\nothing-here-
+                number-10.txt,",".\\nothing-here-number-11.txt,",".\\nothing-her
+                e-number-12.txt,",".\\nothing-here-number-13.txt,",".\\nothing-h
+                ere-number-14.txt,",".\\nothing-here-number-15.txt,",".\\nothing
+                -here-number-16.txt,",".\\nothing-here-number-17.txt,",".\\nothi
+                ng-here-number-18.txt,",".\\nothing-here-number-19.txt,",".\\not
+                hing-here-number-20.txt,",".\\nothing-here-number-21.txt,",".\\n
+                othing-here-number-22.txt,",".\\nothing-here-number-23.txt,",".\
+                \nothing-here-number-24.txt","-ErrorAction","SilentlyContinue"]
+⟩ 1. Allow this stage once (y)
+  2. Always allow in this workspace: Remove-Item ... (p)
+  3. Abort the entire command (esc)
+────────────────────────────────────────────────────────────────────────────────

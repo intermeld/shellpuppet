@@ -10,7 +10,7 @@ const TOGGLE = /^Ctrl[+-]f:(?:expand|collapse)$/iu;
 const ACTIVITY = /^ {3,}(?:♦|[|/\\-]) /u;
 const QUESTION = /^ {2}│ {2}> /u;
 const COMMAND = /^ {2}│ {2}[│:] /u;
-const FOLDED = /^ {2}│ {2}(?:(?:…|\.\.\.) (?:\+\d+ lines?(?: +Ctrl[+-]F to expand)?|more rows than fit|Ctrl[+-]F to expand)|Ctrl[+-]F to view command) *$/iu;
+const FOLDED = /^ {2}│ {2}(?:(?:…|\.\.\.) (?:\+\d+ lines?|more rows than fit)(?: +\S+ to expand)?|(?:…|\.\.\.) \S+ to expand|\S+ to view command) *$/iu;
 
 /** The hint occupies the gap in the command. Stop before the box actions,
  * explanation and choices, which must still agree in full. */
@@ -118,6 +118,6 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
   if (!clippedChoices) region.command = commandRows(rows, top, first, atMargin);
   region.incomplete = clippedChoices || (!region.command && (body.some(line => FOLDED.test(line)) ||
     (top === 0 && rows[top]!.trimEnd() !== '  │' && !QUESTION.test(rows[top]!))));
-  if (!prompt.notice && !body.some(line => COMMAND.test(line) || QUESTION.test(line))) return;
+  if (!prompt.notice && !region.command && !body.some(line => QUESTION.test(line))) return;
   return { canToggle: footer.split('  │  ').some(field => TOGGLE.test(field)) };
 };

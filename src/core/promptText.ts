@@ -148,6 +148,11 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   let previousPhysical = false;
   const fields: Field[] = [];
   const span = region?.command;
+  const stagedMuse = drawing === 'muse' && span !== undefined;
+  const optionalSeparators = drawing === 'muse' || ((drawing === 'pointer' || drawing === 'chooser') &&
+    ['agy', 'claude', 'codex', 'qoder'].includes(agent));
+  const edgePadding = optionalSeparators || drawing === 'grok' || drawing === 'hermes' || drawing === 'panel' ||
+    (drawing === 'buttons' && (agent === 'opencode' || agent === 'mimo'));
   const command: Command | undefined = span && { head: '', tail: span.omitted === undefined ? undefined : '' };
   const physicalRows: string[] = [];
   for (let row = first; row <= last; row++) {
@@ -173,6 +178,22 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     // A style-only count cannot distinguish ASCII spaces from other written
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
+    if (edgePadding && (text === '' || text.endsWith(' '))) {
+      // Keep the actual spaces before a terminal wrap or another Muse
+      // argument slice. Only the command can break early between words.
+      const sliced = span && row > span.last && region?.continuations?.has(row + 1);
+      const wrapsNext = row < last && confirmedBreak(row + 1, first, rows, wraps, cells);
+      if (!sliced && !wrapsNext) {
+        // Muse also pads the last argument row short of the margin.
+        if (stagedMuse || (physical && stringWidth(physical.text) === cols)) text = text.replace(/ +$/u, '');
+        // A blank inside a boxed command still belongs to that command.
+        const beforeChoices = (drawing === 'grok' || drawing === 'buttons') && row + 1 === prompt.optionRows?.[0];
+        if ((optionalSeparators || beforeChoices) && !choice && !soft && text === '') {
+          previousPhysical = false;
+          continue;
+        }
+      }
+    }
     physicalRows.push(text);
     const indent = region?.continuations?.get(row);
     const inCommand = span && row >= span.first && row <= span.last;
@@ -180,10 +201,10 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     if (inCommand && row === span.omitted) continue;
     let join = soft ? '' : '\n';
     if (!soft && indent !== undefined && previous && !choice && text.startsWith(' '.repeat(indent))) {
-      // A full row can split a word. A shorter row ends before the space
-      // between words. Only remove the reserved columns, keeping any extra spaces.
-      const full = stringWidth(physicalRows.at(-2)!) === (cols ?? region?.margin);
-      join = full ? '' : ' ';
+      // Muse can break a command between words. Its argument list is
+      // sliced by column, so only remove the reserved continuation indent.
+      const prior = physicalRows.at(-2)!;
+      join = inCommand && !prior.endsWith(' ') && stringWidth(prior) !== (cols ?? region?.margin) ? ' ' : '';
       text = text.slice(indent);
     }
     if (inCommand && command) {
