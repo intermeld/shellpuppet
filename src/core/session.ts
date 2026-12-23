@@ -1018,8 +1018,8 @@ export class Session implements WaitTarget {
   private outputVersion = 0;
   private outputAtViewerInput?: number;
   private viewerEchoPending = false;
-  /** The last viewer edit, until its input box redraws or its short deadline passes. */
-  private viewerEdit?: { at: number; realAt: bigint; output: number; composer: string | undefined };
+  /** The last viewer edit, retained while its draft remains visible. */
+  private viewerEdit?: { at: number; realAt: bigint; output: number; composer: string | undefined; submitted: boolean };
   private readonly viewerRedrawWaiters = new Set<AbortController>();
   private lastPanelHold?: 'plan-panel-open' | 'side-panel-open';
   private outputBeforeClear?: number;
@@ -1666,7 +1666,7 @@ export class Session implements WaitTarget {
     if (viewer) {
       this.outputAtViewerInput = this.outputVersion;
       this.viewerEdit = { at: performance.now(), realAt: process.hrtime.bigint(), output: this.outputVersion,
-        composer: this.viewerComposerSignature() };
+        composer: this.viewerComposerSignature(), submitted: /[\r\n]/u.test(data.toString()) };
     }
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
@@ -2739,7 +2739,8 @@ export class Session implements WaitTarget {
     const reader = this.agentModule?.nudge;
     if (!reader?.inputProof) return undefined;
     const view = this.nudgeView();
-    let span = reader.inputProof(view).span;
+    let proofView = view;
+    let span = reader.inputProof(proofView).span;
     let cursorless = false;
     if (!span && view.cursorHidden && (this.agent === 'claude' || this.agent === 'agy' || this.agent === 'grok')) {
       // Reuse the agent's full frame, ink and competing-widget checks. The
@@ -2752,7 +2753,8 @@ export class Session implements WaitTarget {
             /^❯(?:[ \u00a0]|$)/u.test(view.rows[row]!)) { first = row; break; }
       }
       if (first >= 0) {
-        span = reader.inputProof({ ...view, cursorHidden: false, cursor: { x: column, y: first } }).span;
+        proofView = { ...view, cursorHidden: false, cursor: { x: column, y: first } };
+        span = reader.inputProof(proofView).span;
         cursorless = span !== undefined;
       }
     }
@@ -2761,13 +2763,24 @@ export class Session implements WaitTarget {
       const text = view.rows[row.row]?.slice(row.from, row.to) ?? '';
       return this.agent === 'grok' ? text.replace(/│\s*$/u, '') : text;
     });
+    // A painted placeholder or suggestion has text, but the agent's own
+    // styled reader recognises it as an empty editor.
+    const state = span.occupied ? reader.readiness(proofView) : undefined;
     // A frame move, resize or caret move cannot prove a character's echo.
     return { signature: cells.map(text => text.trimEnd()).join(''),
-      occupied: cells.some(text => text.trim() !== ''), cursorless };
+      occupied: span.occupied && state !== 'ready' && state !== 'queue', cursorless };
   }
 
   private viewerComposerSignature(): string | undefined {
     return this.viewerComposer()?.signature;
+  }
+
+  private viewerCodexDraft(): boolean {
+    // Codex's unruled editor can be readable without a framed input span.
+    if (this.agent !== 'codex') return false;
+    const view = this.nudgeView();
+    return this.agentModule?.input?.composerVisible?.(view) === true &&
+      this.agentModule?.nudge?.readiness(view) === 'draft';
   }
 
   private viewerEditElapsed(edit: NonNullable<Session['viewerEdit']>): number {
@@ -2785,9 +2798,9 @@ export class Session implements WaitTarget {
     if (this.viewerEditPendingEcho()) return true;
     const edit = this.viewerEdit;
     if (!edit) return false;
-    if (!this.recentInput) return false;
     const composer = this.viewerComposer();
-    return (!composer && !this.shellPromptBeforeAgent()) || (composer?.cursorless === true && composer.occupied);
+    if (composer?.cursorless && composer.occupied) return true;
+    return this.recentInput && !composer && !this.shellPromptBeforeAgent();
   }
 
   /** The serial input slot remains owned by the caller while the viewer redraw settles. */
@@ -2811,13 +2824,14 @@ export class Session implements WaitTarget {
         }
         if (this.viewerEdit !== edit) continue;
         const composer = this.viewerComposer();
+        if ((composer?.occupied && (composer.cursorless || this.agent === 'codex')) ||
+          (!composer && this.viewerCodexDraft())) return 'draft';
         if (!this.recentInput) { this.viewerEdit = undefined; return; }
         if (!composer) {
           if (this.shellPromptBeforeAgent()) return;
           if (holdUnreadable) throw new PersonInputQueued();
           return;
         }
-        if (composer.cursorless && composer.occupied) return 'draft';
         return;
       }
     } finally { this.viewerRedrawWaiters.delete(guard); }
@@ -3306,21 +3320,24 @@ export class Session implements WaitTarget {
     });
   }
 
-  /**
-   * Positive evidence that the agent has not started yet: its module cannot read a composer and the
-   * text before the cursor is a shell prompt (PowerShell, cmd.exe, or a POSIX `user@host:dir$`).
-   * An agent screen the module cannot read for a moment (a clipped frame, a status timeout) is
-   * not a shell prompt, so its typed text still waits for composer proof.
-   */
+  /** A shell prompt at the caret can resume input after the viewer submits a line. */
   shellPromptBeforeAgent(): boolean {
     const verdict = this.pendingComposerVerdict();
-    if (verdict.ready || !unreadableInput(verdict.reason)) return false;
+    if (verdict.ready) return false;
     const view = this.nudgeView();
     // A wrapped continuation belongs to whatever row above it began, such as an agent draft.
     if (view.styled[view.cursor.y]?.wrapped === true) return false;
     const row = view.rows[view.cursor.y] ?? '';
     const before = row.slice(0, view.cursor.x).replace(/\s+$/u, '');
-    return SHELL_PROMPTS.some((pattern) => pattern.test(before));
+    const edit = this.viewerEdit;
+    const fresh = !!edit?.submitted && this.outputVersion > edit.output && !row.slice(view.cursor.x).trim();
+    const knownPrompt = SHELL_PROMPTS.some((pattern) => pattern.test(before));
+    const customPowerShellPrompt = fresh && POWERSHELL_PROGRAMS.has(programName(this.command)) && /^\S[^>]*>$/u.test(before);
+    if (!knownPrompt && !customPowerShellPrompt) return false;
+    if (knownPrompt && unreadableInput(verdict.reason)) return true;
+    return fresh &&
+      this.agentModule?.nudge?.inputProof?.(view).span === undefined &&
+      this.agentModule?.input?.composerVisible?.(view) !== true;
   }
 
   nudgeSubmit(queued = false): string {
@@ -3498,9 +3515,13 @@ export class Session implements WaitTarget {
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
     // A bare Enter is an explicit submit key, not text to append to a viewer
-    // draft. It still waits for the bounded redraw and a visible draft check.
-    if (!humanInput && !terminalReport && data.length > 0 &&
-      await this.waitForViewerRedraw(data !== '\r' && data !== '\n') === 'draft') {
+    // draft. It still waits for the bounded redraw; automatic submits stay held.
+    const bareEnter = (data === '\r' || data === '\n') && !automaticSubmit && !nudge;
+    const viewerHold = !humanInput && !terminalReport && data.length > 0
+      ? await this.waitForViewerRedraw(!bareEnter) : undefined;
+    // A direct Enter can submit a visible Codex reply. Hidden drafts retain
+    // the recent-input guard before the caller's explicit key goes through.
+    if (viewerHold === 'draft' && !(bareEnter && (this.agent === 'codex' || !this.recentInput))) {
       onNudgeAbort?.('line-not-seen');
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: 'draft',
         message: 'The input box already contains another draft. No text was written.' });

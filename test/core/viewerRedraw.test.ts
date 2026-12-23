@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { recordedSession } from '../integration/recorded-nudge.js';
+import { frame } from '../integration/nudge-frame.js';
 import { barFrame } from '../fixtures/opencodeMimoFrames.js';
 
 const agents = ['claude', 'codex', 'agy', 'qoder', 'muse', 'hermes', 'opencode', 'mimo', 'grok'] as const;
@@ -217,4 +218,183 @@ it.each(['reply', 'mouse'] as const)('does not treat a viewer %s report as a per
   const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
   expect(result.inputBytes).toBe(9);
   expect(f.writes).toEqual([report, 'automatic']);
+}, 10_000);
+
+function hiddenEditor(agent: 'agy' | 'grok') {
+  const f = recordedSession(agent, { cols: 129, rows: 16 });
+  f.paint(agent === 'agy' ? 'nudge/agy-after-empty' : 'nudge/grok-after-empty');
+  f.bytes(agent === 'agy' ? '\x1b[14;3H' : '\x1b[12;7H');
+  return f;
+}
+
+async function viewerDraft(agent: 'agy' | 'grok') {
+  const f = hiddenEditor(agent);
+  await f.session.snapshot();
+  const span = f.session['agentModule']?.nudge?.inputProof?.(f.session['nudgeView']()).span;
+  expect(span).toBeDefined();
+  await f.session.write('x', { humanInput: true });
+  const row = span!.editable[0]!;
+  f.bytes(`\x1b[?25l\x1b[${row.row + 1};${row.from + 1}H${agent === 'agy' ? '\x1b[K' : ''}x`);
+  await f.session.snapshot();
+  return { f, row };
+}
+
+async function afterRecentInput<T>(run: () => Promise<T>): Promise<T> {
+  const now = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 10_001);
+  try { return await run(); }
+  finally { clock.mockRestore(); }
+}
+
+it.each(['agy', 'grok'] as const)('keeps a visible %s viewer draft after recent input ends', async agent => {
+  const { f } = await viewerDraft(agent);
+  await afterRecentInput(async () => {
+    const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+    expect(result).toMatchObject({ inputBytes: 0, writeWithheld: 'draft' });
+    expect(f.writes).toEqual(['x']);
+  });
+}, 10_000);
+
+it('keeps mail and a schedule behind a visible viewer draft after recent input ends', async () => {
+  const mail = (await viewerDraft('agy')).f;
+  vi.spyOn(mail.session, 'nudgeState').mockReturnValue({ ready: true, queued: false, paneQuiet: true, regionKey: '' });
+  const schedule = (await viewerDraft('agy')).f;
+  await afterRecentInput(async () => {
+    expect(await mail.deliver()).toMatchObject({ outcome: 'wait', reason: 'draft' });
+    expect(await schedule.session.writeNudgeWithReason('automatic\r', () => true)).toEqual({
+      outcome: 'aborted', reason: 'line-not-seen',
+    });
+    expect(mail.writes).toEqual(['x']);
+    expect(schedule.writes).toEqual(['x']);
+  });
+}, 10_000);
+
+it.each(['claude', 'agy', 'grok'] as const)(
+  'lets automatic text through a hidden empty %s box during and after recent input', async agent => {
+    for (const later of [false, true]) {
+      const f = agent === 'claude' ? recordedSession('claude') : hiddenEditor(agent);
+      if (agent === 'claude') f.paint('reasoning/claude-answered');
+      await f.session.snapshot();
+      await f.session.write('x', { humanInput: true });
+      f.bytes('\x1b[?25l');
+      await f.session.snapshot();
+      const run = async () => {
+        const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+        expect(result.inputBytes).toBe(9);
+        expect(f.writes).toEqual(['x', 'automatic']);
+      };
+      if (later) await afterRecentInput(run);
+      else await run();
+    }
+  }, 10_000);
+
+it('releases the hidden draft as soon as its text is cleared', async () => {
+  const { f, row } = await viewerDraft('agy');
+  await afterRecentInput(async () => {
+    expect((await f.session.writeWithResult('automatic', { submitMode: 'off' })).writeWithheld).toBe('draft');
+    f.bytes(`\x1b[${row.row + 1};${row.from + 1}H\x1b[K`);
+    await f.session.snapshot();
+    expect((await f.session.writeWithResult('automatic', { submitMode: 'off' })).inputBytes).toBe(9);
+    expect(f.writes).toEqual(['x', 'automatic']);
+  });
+}, 10_000);
+
+it('treats the Antigravity placeholder in its captured ink as an empty hidden box', async () => {
+  for (const later of [false, true]) {
+    const f = hiddenEditor('agy');
+    await f.session.snapshot();
+    await f.session.write('x', { humanInput: true });
+    f.paint('nudge/agy-empty');
+    f.bytes('\x1b[?25l');
+    await f.session.snapshot();
+    const composer = f.session['viewerComposer']();
+    expect(composer).toMatchObject({ occupied: false, cursorless: true });
+    const run = async () => {
+      expect((await f.session.writeWithResult('automatic', { submitMode: 'off' })).inputBytes).toBe(9);
+      expect(f.writes).toEqual(['x', 'automatic']);
+    };
+    if (later) await afterRecentInput(run);
+    else await run();
+  }
+}, 10_000);
+
+it('releases a sent viewer draft when the captured editor returns empty', async () => {
+  const { f } = await viewerDraft('grok');
+  await f.session.write('\r', { humanInput: true });
+  f.paint('nudge/grok-after-empty');
+  f.bytes('\x1b[?25l');
+  await f.session.snapshot();
+  await afterRecentInput(async () => {
+    expect((await f.session.writeWithResult('automatic', { submitMode: 'off' })).inputBytes).toBe(9);
+    expect(f.writes).toEqual(['x', '\r', 'automatic']);
+  });
+}, 10_000);
+
+it.each([true, false])('uses Claude suggestion ink to decide whether a hidden box is empty (%s)', async dim => {
+  const f = recordedSession('claude');
+  f.paint('reasoning/claude-answered');
+  await f.session.snapshot();
+  await f.session.write('x', { humanInput: true });
+  f.bytes(`\x1b[31;3H\x1b[0m${dim ? '\x1b[2m' : ''}Try "write a test for <filepath>"\x1b[0m\x1b[K\x1b[?25l`);
+  await f.session.snapshot();
+  expect(f.session['viewerComposer']()).toMatchObject({ occupied: !dim });
+  await afterRecentInput(async () => {
+    const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+    expect(result.inputBytes ?? 0).toBe(dim ? 9 : 0);
+    expect(f.writes).toEqual(dim ? ['x', 'automatic'] : ['x']);
+  });
+}, 10_000);
+
+it('writes automatic text promptly when no viewer key was typed', async () => {
+  const f = recordedSession('generic');
+  const started = performance.now();
+  const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+  expect(result.inputBytes).toBe(9);
+  expect(f.writes).toEqual(['automatic']);
+  expect(performance.now() - started).toBeLessThan(200);
+}, 10_000);
+
+it('sends an explicitly requested bare Enter when no viewer key was typed', async () => {
+  const f = recordedSession('claude');
+  f.paint('reasoning/claude-answered');
+  await f.session.snapshot();
+  await f.session.write('\r');
+  expect(f.writes).toEqual(['\r']);
+}, 10_000);
+
+it('lets a person submit a visible Codex reply with an explicit bare Enter', async () => {
+  const f = recordedSession('codex', { cols: 128, rows: 24 });
+  await f.session.write('my reply', { humanInput: true });
+  f.bytes(frame('codex', 128, 'word', 'my reply'));
+  await f.session.snapshot();
+  await f.session.write('\r');
+  expect(f.writes).toEqual(['my reply', '\r']);
+}, 10_000);
+
+it('holds an automatic submit but keeps explicit Enter after a hidden draft outlives recent input', async () => {
+  const { f } = await viewerDraft('agy');
+  await afterRecentInput(async () => {
+    const automatic = await f.session.writeWithResult('automatic', { submitMode: 'auto' });
+    expect(automatic).toMatchObject({ inputBytes: 0, writeWithheld: 'draft' });
+    const explicit = await f.session.writeWithResult('\r');
+    expect(explicit.inputBytes).toBe(1);
+    expect(f.writes).toEqual(['x', '\r']);
+  });
+}, 10_000);
+
+it.each([
+  ['PowerShell', 'generic', 'pwsh', 'review> '],
+  ['cmd', 'generic', 'cmd', 'D:\\work> '],
+  ['bash', 'generic', 'bash', 'user@host:~/work$ '],
+  ['agent shell mode', 'codex', 'bash', 'user@host:~/work$ '],
+] as const)('resumes at a fresh %s prompt after the viewer submits a line', async (_name, agent, command, prompt) => {
+  const f = recordedSession(agent);
+  Reflect.set(f.session, 'command', command);
+  await f.session.write('viewer text\r', { humanInput: true });
+  f.bytes(`\x1b[2J\x1b[H${prompt}viewer text\r\n${prompt}\x1b[2;${prompt.length + 1}H`);
+  await f.session.snapshot();
+  expect(f.session.shellPromptBeforeAgent()).toBe(true);
+  const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+  expect(result.inputBytes).toBe(9);
+  expect(f.writes).toEqual(['viewer text\r', 'automatic']);
 }, 10_000);
