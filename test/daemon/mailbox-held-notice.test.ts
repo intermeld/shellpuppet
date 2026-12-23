@@ -170,6 +170,56 @@ it.each(['parent', 'oldest sender'] as const)('reports an unconfirmed idle Enter
   expect(deliveryIds()).toEqual(new Set());
 });
 
+it('confirms queued Claude mail once and lets later mail through during the same turn', async () => {
+  vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = fixture(), pty = recordedSession('claude', { cols: 170, rows: 24 });
+  const parent = f.session('parent'), sender = f.session('sender');
+  const child = f.session(pty.session.id, parent);
+  pty.session.parent = parent;
+  f.daemon['manager']['sessions'].set(child, pty.session);
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(170) + '\x1b[0m';
+  const hint = '\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m';
+  const paint = (draft: string, queued?: string) => {
+    const transcript = queued ? ['❯ ' + queued, '  ⎿  Queued · ctrl+enter to send now'] : [];
+    pty.bytes('\x1b[2J\x1b[H' + [...transcript, '✻ Thinking… (5s)', rule, '❯\u00a0' + (queued ? hint : draft),
+      rule, '  Haiku 4.5 ░░░░░░░░░░ 0%', '  ? for shortcuts'].join('\r\n') +
+      `\x1b[${transcript.length + 3};${draft.length + 3}H`);
+  };
+  const scanAfter = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    const tick = f.tickNudges(Date.now());
+    await vi.advanceTimersByTimeAsync(2000);
+    await tick;
+  };
+  paint('');
+  const ready = pty.settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await ready;
+  pty.observed.write = data => {
+    if (data === '\r') paint('', pty.writes.at(-2));
+    else paint(data);
+  };
+  const first = f.send(sender, child);
+  await scanAfter(0);
+  await scanAfter(31_000);
+  await scanAfter(fiveMinutes);
+  expect(pty.writes).toEqual([expect.stringContaining(first), '\r']);
+  expect.soft(f.audit.mock.calls.filter(([, action]) => action === 'nudge').map(([, , , meta]) => meta))
+    .toEqual([{ messageIds: [first], count: 1, queued: true }]);
+  expect.soft(f.audit.mock.calls.filter(([, action]) => action === 'nudge-expired').map(([, , , meta]) => meta)).toEqual([]);
+  expect.soft(pty.session.hasUnconfirmedMail).toBe(false);
+  expect.soft(f.decisions(child)).toEqual([]);
+  expect(f.notices(parent)).toEqual([]);
+
+  // Claude takes the queued line and the running turn offers an empty editor again.
+  paint('');
+  const later = f.send(sender, child);
+  await scanAfter(2000);
+  expect(pty.writes).toEqual([expect.stringContaining(first), '\r', expect.stringContaining(later), '\r']);
+  expect(f.box.inbox(child, { markRead: false }).map(m => [m.id, m.state])).toEqual([[first, 'nudged'], [later, 'nudged']]);
+});
+
 it.each(['parent', 'oldest sender'] as const)('reports a stranded busy nudge to the %s and retires its batch', async route => {
   vi.useFakeTimers({ now: 60_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
