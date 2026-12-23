@@ -228,7 +228,10 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
     }
     styled = styled?.map(clearWrapAfterBlank);
     const read = readCells;
-    if (read) readCells = () => read()?.map(clearWrapAfterBlank);
+    if (read) readCells = () => read()?.map((line, row, lines) => {
+      const logical = clearWrapAfterBlank(line, row, lines);
+      return line.confirmedWrap && logical !== line ? { ...logical, afterBlankWrap: true } : logical;
+    });
   }
   const plain = original.map(line => line.replace(/^⟦SP:selected⟧ /u, ''));
   let captured: readonly PromptCellRow[] | undefined;

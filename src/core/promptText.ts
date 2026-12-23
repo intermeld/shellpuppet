@@ -10,6 +10,8 @@ export interface PromptCellRow {
   wrapped: boolean;
   /** The row was drawn by forward output on a clean viewport. */
   confirmedWrap?: boolean;
+  /** The preceding blank filled the row but this row starts its own text. */
+  afterBlankWrap?: boolean;
 }
 
 type Region = readonly [number, number];
@@ -214,7 +216,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
       // Keep the actual spaces before a terminal wrap or another Muse
       // argument slice. Only the command can break early between words.
       const sliced = span && row > span.last && region?.continuations?.has(row + 1);
-      const wrapsNext = row < last && confirmedBreak(row + 1, first, rows, wraps, cells);
+      const wrapsNext = row < last && (cells?.[row + 1]?.afterBlankWrap || confirmedBreak(row + 1, first, rows, wraps, cells));
       if (!sliced && !wrapsNext) {
         // Muse also pads the last argument row short of the margin.
         if (stagedMuse || (physical && stringWidth(physical.text) === cols)) text = text.replace(/ +$/u, '');

@@ -737,7 +737,7 @@ export class Daemon {
   private serial = 0;
   private readonly waitingReports = new Map<string, {
     serial: number; signature: string; decision?: VisibleDecision; cols: number; preview?: PermissionPreview; kind: PauseKind; since: number; originalTime: number;
-    input: number; resize: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
+    input: number; resize: number; resizedAt?: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
     decisionsByWidth: Map<number, string>;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
@@ -962,6 +962,7 @@ export class Daemon {
     this.cliPath = fileURLToPath(new URL('../../dist/cli/index.js', import.meta.url));
     this.compiledPolicy = compilePolicy(options.policy);
     this.manager = new SessionManager(this.compiledPolicy, this.logger, {
+      onReportResize: session => this.recordReportResize(session),
       sessionEnv: this.sessionEnv,
       omitInheritedNoColor: this.omitInheritedNoColor,
       identity: { token: '', instanceId: this.instanceId, cliPath: this.cliPath, home: () => this.configPermissions!.homePath },
@@ -5820,10 +5821,23 @@ export class Daemon {
     this.promptGraceTimers.set(id, timer);
   }
 
+  /** Several resizes can land before the first scan or reminder. Only the
+   * first one in a repaint window starts the clock for the open question. */
+  private recordReportResize(session: Session): void {
+    const report = this.waitingReports.get(session.id);
+    if (!report || report.input !== session.reportInputRevision || this.widerReads.has(session.id)) return;
+    const now = this.monotonic();
+    if (report.resizedAt === undefined || now >= report.resizedAt + REPORT_REPAINT_GRACE_MS) report.resizedAt = now;
+  }
+
   private deferPromptGeometry(session: Session, change: 'read' | 'restore' | 'external', cols = session.cols): void {
     const now = this.monotonic();
+    const waiting = this.waitingReports.get(session.id);
+    const start = change === 'external' && waiting && waiting.input === session.reportInputRevision
+      ? waiting.resizedAt ?? now : now;
+    if (now >= start + REPORT_REPAINT_GRACE_MS) return;
     const grace = this.promptGeometryGrace.get(session.id) ?? {
-      cols, deadline: now + MAX_PROMPT_GEOMETRY_DEFERRAL_MS, until: now,
+      cols, deadline: start + MAX_PROMPT_GEOMETRY_DEFERRAL_MS, until: start,
     };
     this.promptGeometryGrace.set(session.id, grace);
     if (change === 'read') return;
@@ -5832,10 +5846,9 @@ export class Daemon {
     if (change === 'restore' || now < grace.deadline) {
       // Further resizes of an unanswered question share the first window.
       // A lasting replacement must surface even while the grid keeps moving.
-      const waiting = this.waitingReports.get(session.id);
       const pending = change === 'external' && grace.restoredOutput === undefined && now < grace.until &&
         waiting && waiting.input === session.reportInputRevision;
-      if (!pending) grace.until = now + REPORT_REPAINT_GRACE_MS;
+      if (!pending) grace.until = start + REPORT_REPAINT_GRACE_MS;
       if (change === 'restore') grace.restoredOutput = session.reportOutputRevision;
       else delete grace.restoredOutput;
     }
@@ -5860,8 +5873,11 @@ export class Daemon {
    * match would cache those rows as the exact drawing for the new width. */
   private observeReportResize(session: Session): void {
     const report = this.waitingReports.get(session.id);
-    if (!report || report.resize === session.reportResizeRevision || report.input !== session.reportInputRevision) return;
-    if (!this.promptGeometryGrace.has(session.id)) this.deferPromptGeometry(session, 'external');
+    if (report?.resizedAt === undefined || report.resize === session.reportResizeRevision ||
+      report.input !== session.reportInputRevision) return;
+    const grace = this.promptGeometryGrace.get(session.id);
+    // A previous timer may still be queued when another resize starts.
+    if (!grace || report.resizedAt >= grace.until) this.deferPromptGeometry(session, 'external');
   }
 
   private promptScanDeferred(session: Session): boolean {
@@ -6018,6 +6034,7 @@ export class Daemon {
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
       old.resize = resize;
+      delete old.resizedAt;
       old.input = input;
       // Comparisons at new widths use the evidence from the most recent repaint.
       old.decision = matched || decision;
@@ -6045,6 +6062,7 @@ export class Daemon {
       // The resize window has already elapsed. A missing prompt has
       // its own deadline and must not start another resize window.
       report.resize = session.reportResizeRevision;
+      delete report.resizedAt;
       if (!report.missing) {
         report.carryUntil = this.monotonic() + REPORT_REPAINT_GRACE_MS;
       }
