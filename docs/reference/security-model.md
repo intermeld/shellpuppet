@@ -56,14 +56,14 @@ ADR-005 and ADR-007.
 
 This page describes ShellPuppet as it stands in this repository. The dashboard
 decided in [ADR-009](../decisions/ADR-009-dashboard-and-sessions-you-start-yourself.md)
-is being built ([ROADMAP.md](../../ROADMAP.md)): its access credential, the
+has shipped ([ROADMAP.md](../../ROADMAP.md)), with its access credential, the
 `shellpuppet dashboard` command that opens its window and its launch profiles,
-below, are in place and not yet released. Its page watches the session
+below. Its page watches the session
 feed and opens panes. From that page a person can type, move between panes,
 start a configured profile, kill a session, pop a pane out, restart a
-profile the page started, and copy a session id. Layout memory stays in the
-browser. Several screens are specified in the
-[design](../architecture/design.md) for a later step.
+profile the page started, and copy a session id. The daemon keeps which
+session is in which window. The view mode, pins, Auto fit and text size stay
+in the browser. The [design](../architecture/design.md) describes both.
 
 The daemon owns real terminals. Anything that can reach its API can run
 commands as you. The protections below narrow *who* can reach it. They do not
@@ -712,8 +712,8 @@ record the command line.
     and the pid may have been given out. The host check runs asynchronously,
     so the daemon keeps answering while it runs. There is no winpty path any more: node-pty 1.2.0 removed it, so
     every Windows session runs on ConPTY and the list-nothing wrapper covers
-    every kill. A Windows build below the ConPTY floor (Windows 10 version
-    1809, build 18309) cannot start a session at all (the start is refused
+    every kill. A Windows build below the ConPTY floor (build 18309, so
+    any release before Windows 10 version 1903) cannot start a session at all (the start is refused
     with the minimum named), so no unwrapped console kill exists there
     either.
 - A screenshot starts a headless browser with a DevTools port on loopback for

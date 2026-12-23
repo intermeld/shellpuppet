@@ -499,8 +499,8 @@ the mutex that stops a Windows daemon crash, microsoft/node-pty#922, in since
 1.2.0-beta.13) · `@xterm/headless` 6 · `@xterm/xterm` 6 ·
 `@xterm/addon-fit` · `@xterm/addon-serialize` · `ws` 8 · `@modelcontextprotocol/sdk` ·
 `zod` · `chrome-launcher`. node-pty 1.2.0 is ConPTY-only on Windows, so a
-session needs Windows 10 version 1809 (build 18309) or later; an older build
-is refused at the start with the minimum named (`WindowsWithoutConPTYError`).
+session needs build 18309 or later, which means Windows 10 version 1903 or
+later, or Windows 11; an older build is refused at the start with the minimum named (`WindowsWithoutConPTYError`).
 `node-pty` installs from prebuilt binaries on Windows
 and macOS, so no compiler is needed there; since 1.2.0-beta it ships Linux
 prebuilds too (glibc, x64 and arm64), and only where none matches (another

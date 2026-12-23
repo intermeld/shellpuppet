@@ -59,15 +59,16 @@ describe('windowsBuildNumber', () => {
 
 describe('a start on a Windows build below the ConPTY floor', () => {
   it(`is refused with the floor named (build < ${String(CONPTY_MINIMUM_BUILD)})`, () => {
-    // Windows 10 version 1809, build 17763: the release the floor's build
-    // number belongs to the middle of.
+    // Windows 10 version 1809 is build 17763, below the floor. The message
+    // must name a release that is accepted: version 1903, build 18362.
     expect(() => sessionWith('10.0.17763')).toThrow(WindowsWithoutConPTYError);
     expect(() => sessionWith('10.0.17763')).toThrow(/ConPTY/);
-    expect(() => sessionWith('10.0.17763')).toThrow(/1809/);
+    expect(() => sessionWith('10.0.17763')).toThrow(/version 1903/);
     expect(() => sessionWith('10.0.17763')).toThrow(new RegExp(String(CONPTY_MINIMUM_BUILD)));
   });
 
   it('starts as usual on a build at or above the floor', () => {
+    expect(() => sessionWith('10.0.18362')).not.toThrow();
     expect(() => sessionWith('10.0.19045')).not.toThrow();
     expect(() => sessionWith(`10.0.${String(CONPTY_MINIMUM_BUILD)}`)).not.toThrow();
   });
