@@ -937,6 +937,8 @@ function consoleHostLogger(logger: Logger, window: SpawnWindow): QueuedConsoleHo
 export class Session implements WaitTarget {
   readonly id: string;
   label: string;
+  /** False while the label is only the command or profile default. */
+  labelExplicit: boolean;
   readonly role: 'chair' | 'delegate';
   /** What this session is for, for the human watching it. */
   readonly purpose: string;
@@ -1129,6 +1131,7 @@ export class Session implements WaitTarget {
     this.args = options.args ?? [];
     this.cwd = path.resolve(options.cwd ?? '.');
     this.label = options.label ?? options.command;
+    this.labelExplicit = options.labelExplicit ?? options.label !== undefined;
     this.launchProfile = options.launchProfile;
     this.role = (options.parent === undefined || options.launchProfile !== undefined) && options.role === 'chair' ? 'chair' : 'delegate';
     this.purpose = options.purpose ?? '';

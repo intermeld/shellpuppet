@@ -396,6 +396,10 @@ async function main(): Promise<void> {
     try {
       await permissions.secureHome();
       const saved = readSavedDashboardLayout(permissions);
+      for (const place of [...saved.windows.flatMap(window => window.entries), ...saved.parked]) {
+        delete place.labelExplicit;
+        delete place.labelGenerated;
+      }
       printJson(wantJson ? saved : publicSavedDashboardLayout(saved));
     } finally { permissions.close(); }
     return;

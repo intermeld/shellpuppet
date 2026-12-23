@@ -379,6 +379,8 @@ export interface DaemonOptions {
    * `Date.now`. A request cannot choose a grant's lifetime.
    */
   now?: () => number;
+  /** Grace period for a dashboard document to register again after a reload. */
+  dashboardReconnectMs?: number;
   monotonicNow?: () => number;
   /**
    * The named programs the dashboard may start (`launcher.profiles`, design
@@ -2720,6 +2722,7 @@ export class Daemon {
       label: body['name'] === undefined
         ? (profile.label !== undefined ? expandProfileText(profile.label, profile.name, folderLabel) : profile.name)
         : requestedName,
+      labelExplicit: body['name'] !== undefined,
       launchProfile: { profile: profile.name, folder: resolved.cwd,
         folderChoice: freeCwd !== undefined ? { folderPath: freeCwd } : typeof folderName === 'string'
           ? { folder: folderName, ...(typeof rootIndex === 'number' ? { rootIndex } : {}) } : {},
@@ -3005,9 +3008,11 @@ export class Daemon {
     }
     const oldLabel = session.label;
     session.label = body['name'];
+    session.labelExplicit = true;
     this.autoSuffixedSessionNames.delete(session);
     this.audit.record('dashboard', 'rename', id, { oldName: previous, newName: body['name'], oldLabel });
     this.updateFeedSession(id);
+    this.publishDashboardWindows();
     json(res, 200, { id, name: body['name'], label: session.label });
   }
 
@@ -3948,7 +3953,10 @@ export class Daemon {
     this.mailbox.register({ kind: 'session', id: session.id, name, role: session.role });
     if (autoSuffixed) this.autoSuffixedSessionNames.add(session);
     if (NAME_PATTERN.test(session.label)) session.label = name;
-    session.onExit(() => this.endMailboxParticipant(session.id));
+    session.onExit(() => {
+      this.endMailboxParticipant(session.id);
+      if (!this.stopping && this.layoutReady) this.publishDashboardWindows();
+    });
     if (session.exited) this.endMailboxParticipant(session.id);
   }
 
@@ -6462,10 +6470,17 @@ export class Daemon {
     const session = this.manager.get(id);
     if (!session) return undefined;
     const name = this.mailbox.participant(id)?.name;
+    const generated = this.autoSuffixedSessionNames.has(session);
     return { previousSessionId: id, fromInstanceId: this.instanceId,
-      name: name && name !== id && !this.autoSuffixedSessionNames.has(session) ? name : null,
-      label: session.label.slice(0, 4096), profile: session.launchProfile?.profile ?? null, agent: session.agent,
+      name: name && name !== id && !generated ? name : null,
+      labelGenerated: generated,
+      label: session.label.slice(0, 4096), labelExplicit: session.labelExplicit,
+      profile: session.launchProfile?.profile ?? null, agent: session.agent,
       folder: session.cwd, resumeId: session.resumeId, wasLive: !session.exited };
+  }
+
+  private readDashboardLayout(includeKeys = false) {
+    return this.dashboardLayout.read(id => this.dashboardPredecessor(id), includeKeys);
   }
 
   private assignDashboardSession(session: Session, window?: string, explicit?: { id: string; instance: string }, mayMatch = true): boolean {
@@ -6534,7 +6549,7 @@ export class Daemon {
     const caller = this.callerContext.getStore() ?? claim.id;
     const refuse = (status: number, reason: string, error: string): void => {
       this.audit.record(actor, 'refuse', undefined, { path: '/dashboard/layout', reason }, caller, credential);
-      json(res, status, { error, layout: status === 409 ? this.dashboardLayout.read() : undefined });
+      json(res, status, { error, layout: status === 409 ? this.readDashboardLayout() : undefined });
     };
     if (claim.refused) { refuse(403, 'invalid-claim', 'Session claim was not recognised.'); return; }
     if (!this.layoutReady || this.stopping) { refuse(503, 'unavailable', 'Dashboard layout is unavailable.'); return; }
@@ -6546,7 +6561,7 @@ export class Daemon {
       if (id !== null && !operation) { refuse(404, 'operation-missing', 'No such dashboard operation.'); return; }
       this.audit.record(actor, 'dashboard-layout-read', undefined, { revision: this.dashboardLayout.revision }, caller, credential);
       json(res, 200, operation ? { operationId: id, outcome: operation.outcome, reason: operation.reason, window: operation.window,
-        layout: this.dashboardLayout.read() } : this.dashboardLayout.read());
+        layout: this.readDashboardLayout() } : this.readDashboardLayout());
       return;
     }
     let raw: unknown;
@@ -6560,7 +6575,7 @@ export class Daemon {
     if (prior) {
       if (!isDeepStrictEqual(prior.change, change)) { refuse(409, 'operation-reused', 'Operation id was already used.'); return; }
       json(res, prior.outcome === 'pending' ? 202 : 200, { operationId: change.operationId, outcome: prior.outcome,
-        window: prior.window, reason: prior.reason, layout: this.dashboardLayout.read() });
+        window: prior.window, reason: prior.reason, layout: this.readDashboardLayout() });
       return;
     }
     if (change.daemonInstanceId !== this.instanceId || change.expectedRevision !== this.dashboardLayout.revision) {
@@ -6627,7 +6642,7 @@ export class Daemon {
     }
     const result = this.layoutOperations.get(change.operationId)!;
     json(res, result.outcome === 'pending' ? 202 : 200, { operationId: change.operationId, outcome: result.outcome,
-      window: result.window, reason: result.reason, layout: this.dashboardLayout.read() });
+      window: result.window, reason: result.reason, layout: this.readDashboardLayout() });
   }
 
   private async reopenDashboardLayout(generation: number): Promise<void> {
@@ -6727,7 +6742,7 @@ export class Daemon {
     this.dashboardDesignated = windows.find(window => window.id === this.dashboardLayout.designated)?.pair ?? null;
     const frame = JSON.stringify({ type: 'window-state', designated: this.dashboardDesignated,
       windows: roster, assignments: Object.fromEntries(this.dashboardAssignments),
-      revision: this.dashboardLayout.revision, layout: this.dashboardLayout.read(),
+      revision: this.dashboardLayout.revision, layout: this.readDashboardLayout(true),
       gestures: Object.fromEntries(windows.map(window => [window.pair, this.dashboardWindowIds.get(window.socket)!.gesture])),
       ...(move === undefined ? {} : { move }) });
     for (const window of windows) window.socket.send(frame);
@@ -6814,7 +6829,7 @@ export class Daemon {
       if (typeof frame !== 'object' || frame === null) return;
       const claim = frame as { type?: unknown; id?: unknown; instance?: unknown; focusedAt?: unknown;
         target?: unknown; source?: unknown; session?: unknown; before?: unknown; continuity?: unknown;
-        gesture?: unknown; placement?: unknown; operationId?: unknown; outcome?: unknown };
+        gesture?: unknown; placement?: unknown; operationId?: unknown; outcome?: unknown; slots?: unknown };
       const current = this.dashboardWindowIds.get(ws);
       if (current !== undefined) {
         const pair = this.dashboardPair(current);
@@ -6848,6 +6863,16 @@ export class Daemon {
           } else {
             this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-dismiss', window: current.id }, undefined, 'dashboard');
           }
+        } else if (claim.type === 'window-dismiss-recovery') {
+          const dismissed = Array.isArray(claim.slots) && claim.slots.every(key => typeof key === 'string')
+            ? this.dashboardLayout.dismissRecovery(current.id, claim.slots, id => this.dashboardPredecessor(id)) : 0;
+          if (dismissed > 0) {
+            this.audit.record('dashboard', 'dashboard-dismiss-recovery', undefined,
+              { window: current.id, count: dismissed, revision: this.dashboardLayout.revision }, undefined, 'dashboard');
+          } else {
+            this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-recovery-dismiss', window: current.id }, undefined, 'dashboard');
+          }
+          this.publishDashboardWindows();
         } else if (claim.type === 'window-placement') {
           const placement = placementSchema.safeParse(claim.placement);
           if (placement.success) {
@@ -6959,7 +6984,8 @@ export class Daemon {
         } else if (windowClaim.continuity && !closing?.[1].acknowledged && this.tokens.verifyDashboardToken(this.dashboardSocketCredential.get(ws))) {
           this.cancelLayoutOperations('dashboard-disconnected');
           this.dashboardLayout.disconnect(windowClaim.id);
-          this.layoutDisconnects.set(windowClaim.id, { timer: setTimeout(finish, 3_000).unref(), credential: this.dashboardSocketCredential.get(ws)! });
+          this.layoutDisconnects.set(windowClaim.id, { timer: setTimeout(finish, this.options.dashboardReconnectMs ?? 3_000).unref(),
+            credential: this.dashboardSocketCredential.get(ws)! });
         } else finish();
         this.publishDashboardWindows();
       }

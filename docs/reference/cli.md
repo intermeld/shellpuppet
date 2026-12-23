@@ -170,9 +170,11 @@ the profile's requested layout. **New window** opens an empty window. Drag panes
 windows or use **Pop out** to open a window for one pane.
 
 `shellpuppet dashboard layout [--json]` reads the daemon's window IDs, ordered
-session IDs, designation, pending predecessor slots and observed placement.
-The daemon's revision and instance identify the layout you read. Changes use
-the same authenticated client connection as other CLI commands.
+session IDs, designation, pending predecessor slots, observed placement and
+each window's `awaitingRelaunch` names. An empty list appears as `[]`.
+The dashboard hides the row when there are no names or warnings. The
+daemon's revision and instance identify the layout you read. Changes use the
+same authenticated client connection as other CLI commands.
 
 ```text
 shellpuppet dashboard open
@@ -377,16 +379,23 @@ To reopen the recorded dashboard windows, use
 `shellpuppet daemon restart --force --reopen-dashboards`. The switch is also
 accepted on `daemon stop`, including `daemon stop --force --hold --reopen-dashboards`.
 The next start reopens the recorded windows empty, in creation order with the
-same designation. As sessions relaunch, unique predecessor identities fill
-their saved places. Without the switch, a clean stop still records the layout
-and the subsequent start opens no saved windows. `viewer.launchMode` retains
-its role in opening a viewer for a newly started session.
+same designation. An exact previous instance and session ID selects a place.
+Otherwise the daemon checks live places, then ended places, trying a
+compatible resume ID before a name in the same profile, agent and folder.
+For ended places a chosen label is a last resort, and those of the outgoing
+instance are tried before older ones. A profile default requires just one saved
+place in that scope and instance. Generated suffixes do not count. Ties use
+normal assignment.
+
+**Dismiss** hides only that window's displayed names. The choice follows
+each place across moves and restarts. Without the switch a clean stop saves
+the layout and the next start opens no saved windows.
 
 The private `dashboard-layout.json` in the ShellPuppet home can be read with
 `shellpuppet dashboard layout --saved` while the daemon is stopped. The default
 output omits private predecessor identity details, as the live layout does.
-With `--json`, the owner reads the private saved record including resume IDs,
-folders and agent identities. Treat that output as private.
+With `--json`, the owner also sees resume IDs, folders and agent identities.
+The label origin stays private. Treat the output as sensitive.
 This command does not start a daemon. Edit the JSON file between a completed
 stop and start. Keep unique window IDs, order each window's `entries` array,
 and set `newSessionsWindow` to one of those IDs (or null with zero windows).

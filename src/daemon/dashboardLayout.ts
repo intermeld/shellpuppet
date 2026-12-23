@@ -27,12 +27,17 @@ const predecessorSchema = z.object({
   name: z.string().max(100).nullable(), label: z.string().max(4096),
   profile: z.string().max(100).nullable(), agent: z.string().max(100).nullable(),
   folder: z.string().max(32768).nullable(), resumeId: z.string().max(128).nullable(), wasLive: z.boolean(),
+  labelExplicit: z.boolean().optional(), labelGenerated: z.boolean().optional(), dismissed: z.literal(true).optional(),
 }).strict();
 export type DashboardPredecessor = z.infer<typeof predecessorSchema>;
-type Entry = { sessionId: string } | DashboardPredecessor;
+type Entry = { sessionId: string; filledFrom?: string } | DashboardPredecessor;
+
+function slotKey(slot: { previousSessionId: string; fromInstanceId: string }): string {
+  return `${slot.fromInstanceId}/${slot.previousSessionId}`;
+}
 
 function publicEntry(entry: Entry) {
-  return 'sessionId' in entry ? entry : {
+  return 'sessionId' in entry ? { sessionId: entry.sessionId } : {
     previousSessionId: entry.previousSessionId, fromInstanceId: entry.fromInstanceId,
     name: entry.name, label: entry.label, profile: entry.profile, wasLive: entry.wasLive,
   };
@@ -64,13 +69,70 @@ const savedSchema = z.object({
 });
 export type SavedDashboardLayout = z.infer<typeof savedSchema>;
 
+type Place = DashboardPredecessor;
+
+function compatible(a: string | null, b: string | null): boolean {
+  return a === null || b === null || a === b;
+}
+
+function sameScope(a: Place, b: Place): boolean {
+  return a.profile === b.profile && a.agent === b.agent && a.folder === b.folder;
+}
+
+// The 0.5.25 matcher chooses the resume path before testing compatibility.
+// A refusal or tie must leave every live place available for later launches.
+function matchLive(places: Place[], start: Place): Place | undefined {
+  const live = places.filter(place => place.wasLive);
+  const resumed = live.filter(place => start.resumeId !== null && place.agent === start.agent && place.resumeId === start.resumeId);
+  const matches = resumed.length
+    ? resumed.filter(p => compatible(p.profile, start.profile) && compatible(p.folder, start.folder) && compatible(p.name, start.name))
+    : live.filter(p => start.name !== null && p.name === start.name && sameScope(p, start) && compatible(p.resumeId, start.resumeId));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function generatedLabel(place: Place): boolean {
+  // Old profile records did not distinguish a generated suffix from a chosen one after exit.
+  return place.labelGenerated ?? (place.name === null && place.profile !== null && /-(?:[2-9]|[1-9][0-9]{1,3})$/.test(place.label));
+}
+
+function scopeKey(place: Place): string {
+  return JSON.stringify([place.fromInstanceId, place.profile, place.agent, place.folder]);
+}
+
+function legacyChosenLabel(place: Place): boolean {
+  return place.labelExplicit === undefined && place.label !== place.profile && place.label !== place.agent &&
+    !generatedLabel(place);
+}
+
+function cleanSavedLayout(saved: SavedDashboardLayout): SavedDashboardLayout {
+  const groups = new Map<string, Place[]>();
+  for (const place of [...saved.windows.flatMap(w => w.entries), ...saved.parked]) {
+    if (place.wasLive || (place.name === null && place.resumeId === null)) continue;
+    const key = JSON.stringify([place.profile, place.agent, place.folder, place.name, place.resumeId,
+      place.name === null ? place.label : null]);
+    const group = groups.get(key) ?? [];
+    group.push(place);
+    groups.set(key, group);
+  }
+  const copies = new Set<Place>();
+  for (const group of groups.values()) {
+    // Only the outgoing generation is known to be newer. Two places in one generation are distinct.
+    if (group.length < 2 || new Set(group.map(p => p.fromInstanceId)).size !== group.length) continue;
+    const newest = group.find(p => p.fromInstanceId === saved.outgoingInstanceId);
+    if (newest) for (const place of group) if (place !== newest) copies.add(place);
+  }
+  for (const window of saved.windows) window.entries = window.entries.filter(p => !copies.has(p));
+  saved.parked = saved.parked.filter(p => !copies.has(p));
+  return saved;
+}
+
 export function publicSavedDashboardLayout(saved: SavedDashboardLayout) {
   return { ...saved, windows: saved.windows.map(window => ({ ...window, entries: window.entries.map(publicEntry) })),
     parked: saved.parked.map(publicEntry) };
 }
 export function parseDashboardLayout(text: string): SavedDashboardLayout {
   if (Buffer.byteLength(text) > MAX_LAYOUT_BYTES) throw new Error('Dashboard layout record is too large.');
-  return savedSchema.parse(JSON.parse(text));
+  return cleanSavedLayout(savedSchema.parse(JSON.parse(text)));
 }
 
 export function readSavedDashboardLayout(home: VerifiedHome): SavedDashboardLayout {
@@ -112,6 +174,8 @@ export class DashboardLayout {
   designated: string | null = null;
   revision = 0;
   readonly warnings: string[] = [];
+  private newestInstanceId: string | undefined;
+  private readonly uniqueScopes = new Set<string>();
 
   constructor(readonly instanceId: string) {}
 
@@ -119,12 +183,61 @@ export class DashboardLayout {
 
   personChanged(): void { this.changed(); }
 
-  read() {
+  private matchesLabel(place: Place, start: Place): boolean {
+    if (place.label !== start.label || !place.label.trim() || generatedLabel(place) || generatedLabel(start) ||
+        !sameScope(place, start) || !compatible(place.name, start.name) || !compatible(place.resumeId, start.resumeId)) return false;
+    if (legacyChosenLabel(place) || (place.labelExplicit && start.labelExplicit)) return true;
+    // Profiles may configure a default different from the profile name.
+    return place.profile !== null && (place.labelExplicit === false || start.labelExplicit === false ||
+      place.label === place.profile) && this.uniqueScopes.has(scopeKey(place));
+  }
+
+  private hidesOpenPlace(place: Place, open: Place): boolean {
+    if (sameScope(place, open) && place.name !== null && place.name === open.name &&
+        compatible(place.resumeId, open.resumeId)) return true;
+    if (place.agent !== open.agent || place.folder !== open.folder || place.label !== open.label ||
+        !place.label.trim() || !compatible(place.name, open.name)) return false;
+    if (place.resumeId !== null && place.resumeId === open.resumeId) return true;
+    if (place.resumeId === open.resumeId && place.labelExplicit && !generatedLabel(place) && !generatedLabel(open)) {
+      return sameScope(place, open);
+    }
+    if (place.resumeId !== open.resumeId && (place.labelExplicit || open.labelExplicit)) return false;
+    return this.matchesLabel(place, open);
+  }
+
+  private hiddenPlaces(identityOf?: (id: string) => Place | undefined): Set<Place> {
+    const hidden = new Set<Place>();
+    if (!identityOf) return hidden;
+    const places = this.places();
+    for (const entry of this.lists().flat()) {
+      if (!('sessionId' in entry)) continue;
+      const open = identityOf(entry.sessionId);
+      if (!open?.wasLive) continue;
+      const matches = new Map<string, Place | null>();
+      for (const place of places) {
+        const generation = place.fromInstanceId;
+        if (generation === entry.filledFrom || !this.hidesOpenPlace(place, open)) continue;
+        matches.set(generation, matches.has(generation) ? null : place);
+      }
+      for (const place of matches.values()) if (place) hidden.add(place);
+    }
+    return hidden;
+  }
+
+  private visible(window: LayoutWindow, hidden: Set<Place>): Place[] {
+    return window.entries.filter((entry): entry is Place => 'previousSessionId' in entry && !entry.dismissed && !hidden.has(entry));
+  }
+
+  read(identityOf?: (id: string) => Place | undefined, includeKeys = false) {
+    const hidden = this.hiddenPlaces(identityOf);
     return { version: 1, daemonInstanceId: this.instanceId, revision: this.revision, newSessionsWindow: this.designated,
-      windows: [...this.windows.values()].map(window => ({ id: window.id, state: window.state,
-        entries: window.entries.map(publicEntry), sessions: currentIds(window.entries), placement: window.placement,
-        placementObservedAt: window.placementObservedAt })),
-      parked: this.parked.map(publicEntry), restoreWarnings: [...this.warnings] };
+      windows: [...this.windows.values()].map(window => {
+        const visible = this.visible(window, hidden);
+        return { id: window.id, state: window.state, entries: window.entries.map(publicEntry),
+          sessions: currentIds(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
+          awaitingRelaunch: visible.map(p => p.name || p.label || p.previousSessionId),
+          ...(includeKeys ? { awaitingRelaunchKeys: visible.map(slotKey) } : {}) };
+      }), parked: this.parked.map(publicEntry), restoreWarnings: [...this.warnings] };
   }
 
   entries(id: string): string[] { return currentIds(this.windows.get(id)?.entries ?? []); }
@@ -189,7 +302,8 @@ export class DashboardLayout {
       const open = remaining.filter(item => item.state === 'open');
       this.designated = (open.length ? open : remaining).sort((a, b) => b.focused - a.focused)[0]?.id ?? null;
     }
-    const receiver = this.designated === null ? this.parked : this.windows.get(this.designated)!.entries;
+    const receiverWindow = this.designated === null ? undefined : this.windows.get(this.designated);
+    const receiver = receiverWindow?.entries ?? this.parked;
     receiver.push(...window.entries);
     if (this.designated !== null && this.windows.get(this.designated)?.state === 'open' && this.parked.length) {
       receiver.push(...this.parked);
@@ -260,35 +374,63 @@ export class DashboardLayout {
     this.changed();
   }
 
-  private slots(): { list: Entry[]; slot: DashboardPredecessor }[] {
-    return this.lists().flatMap(list => list.flatMap(slot => 'sessionId' in slot ? [] : [{ list, slot }]));
+  private places(): Place[] {
+    return this.lists().flat().filter((entry): entry is Place => 'previousSessionId' in entry);
   }
 
-  match(sessionId: string, identity: DashboardPredecessor, explicit?: { id: string; instance: string }): DashboardPredecessor | undefined {
-    const slots = this.slots().filter(({ slot }) => slot.wasLive);
-    let matches = explicit ? slots.filter(({ slot }) => slot.previousSessionId === explicit.id && slot.fromInstanceId === explicit.instance) :
-      slots.filter(({ slot }) => identity.resumeId !== null && slot.resumeId === identity.resumeId && slot.agent === identity.agent);
-    const resumeMatch = matches.length > 0;
-    if (!explicit && resumeMatch) matches = matches.filter(({ slot }) =>
-      (['profile', 'folder', 'name'] as const).every(field =>
-        slot[field] === null || identity[field] === null || slot[field] === identity[field]));
-    if (!explicit && !resumeMatch) matches = slots.filter(({ slot }) => identity.name !== null && slot.name === identity.name &&
-      slot.profile === identity.profile && slot.agent === identity.agent && slot.folder === identity.folder &&
-      !(slot.resumeId !== null && identity.resumeId !== null && slot.resumeId !== identity.resumeId));
-    if (matches.length !== 1) return undefined;
-    const { list, slot } = matches[0]!;
-    list[list.indexOf(slot)] = { sessionId };
+  private findPlace(start: Place, explicit?: { id: string; instance: string }): Place | undefined {
+    const places = this.places();
+    if (explicit) return places.find(p => p.previousSessionId === explicit.id && p.fromInstanceId === explicit.instance);
+    const live = matchLive(places, start);
+    if (live) return live;
+
+    const ended = places.filter(place => !place.wasLive);
+    // Older instance IDs give no ordering, so search those generations together.
+    const outgoing = ended.filter(p => p.fromInstanceId === this.newestInstanceId);
+    const older = ended.filter(p => p.fromInstanceId !== this.newestInstanceId);
+    for (const pool of [outgoing, older]) {
+      let candidates = pool.filter(p => start.resumeId !== null && p.resumeId === start.resumeId && p.agent === start.agent &&
+        compatible(p.profile, start.profile) && compatible(p.folder, start.folder) && compatible(p.name, start.name));
+      if (candidates.length === 1) return candidates[0];
+      if (start.name !== null) {
+        const named = candidates.length ? candidates.filter(p => p.name === start.name) :
+          pool.filter(p => p.name === start.name && sameScope(p, start) && compatible(p.resumeId, start.resumeId));
+        if (named.length) candidates = named;
+      }
+      if (candidates.length === 1) return candidates[0];
+      const labelled = (candidates.length ? candidates : pool).filter(p => this.matchesLabel(p, start));
+      if (labelled.length === 1) return labelled[0];
+      if (candidates.length || labelled.length) return undefined;
+    }
+    return undefined;
+  }
+
+  match(sessionId: string, identity: Place, explicit?: { id: string; instance: string }): Place | undefined {
+    const place = this.findPlace(identity, explicit);
+    if (!place) return undefined;
+    const list = this.lists().find(entries => entries.includes(place))!;
+    list[list.indexOf(place)] = { sessionId, filledFrom: place.fromInstanceId };
     this.changed();
-    return slot;
+    return place;
+  }
+
+  dismissRecovery(windowId: string, keys: readonly string[], identityOf?: (id: string) => Place | undefined): number {
+    const window = this.windows.get(windowId);
+    if (!window) return 0;
+    const shown = this.visible(window, this.hiddenPlaces(identityOf)).filter(p => keys.includes(slotKey(p)));
+    for (const place of shown) window.entries[window.entries.indexOf(place)] = { ...place, dismissed: true };
+    if (shown.length) this.changed();
+    return shown.length;
   }
 
   replaceSlot(session: string, window: string, previous: string, instance: string): boolean {
     const destination = this.windows.get(window)?.entries;
-    const slot = destination?.find(entry => 'previousSessionId' in entry && entry.previousSessionId === previous && entry.fromInstanceId === instance);
+    const slot = destination?.find((entry): entry is DashboardPredecessor =>
+      'previousSessionId' in entry && entry.previousSessionId === previous && entry.fromInstanceId === instance);
     const source = this.lists().find(list => currentIds(list).includes(session));
     if (!destination || !slot || !source) return false;
     source.splice(source.findIndex(entry => 'sessionId' in entry && entry.sessionId === session), 1);
-    destination[destination.indexOf(slot)] = { sessionId: session };
+    destination[destination.indexOf(slot)] = { sessionId: session, filledFrom: slot.fromInstanceId };
     this.changed();
     return true;
   }
@@ -299,14 +441,30 @@ export class DashboardLayout {
       return slot ? [slot] : [];
     });
     return { version: 1, outgoingInstanceId: this.instanceId, savedAt: new Date(now).toISOString(), restorePending: reopen,
-      newSessionsWindow: this.designated, windows: [...this.windows.values()].map(window => ({ id: window.id,
-        entries: convert(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt })), parked: convert(this.parked) };
+      newSessionsWindow: this.designated, windows: [...this.windows.values()].map(window => ({
+        id: window.id, entries: convert(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
+      })), parked: convert(this.parked) };
   }
 
   restore(saved: SavedDashboardLayout): void {
-    for (const window of saved.windows) this.windows.set(window.id, { ...window, entries: [...window.entries], state: 'opening', focused: 0 });
+    for (const window of saved.windows) {
+      this.windows.set(window.id, {
+        id: window.id, state: 'opening', entries: [...window.entries], placement: window.placement,
+        ...(window.placementObservedAt === undefined ? {} : { placementObservedAt: window.placementObservedAt }),
+        focused: 0,
+      });
+    }
     this.parked = [...saved.parked];
+    // Filling one place must not make another place's default label unique.
+    const seen = new Set<string>();
+    for (const place of this.places()) {
+      const key = scopeKey(place);
+      if (seen.has(key)) this.uniqueScopes.delete(key);
+      else this.uniqueScopes.add(key);
+      seen.add(key);
+    }
     this.designated = saved.newSessionsWindow;
+    this.newestInstanceId = saved.outgoingInstanceId;
     this.changed();
   }
 }

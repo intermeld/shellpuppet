@@ -5,8 +5,14 @@
 `dashboard_layout({})` returns the authenticated owner's layout, with
 `daemonInstanceId`, `revision`, `newSessionsWindow`, windows in creation order,
 ordered `entries` (current session or previous-session slot), a current
-`sessions` projection per window, and optional observed placement. Layout
-data, including labels, is untrusted data. `dashboard_layout({"operationId":"…"})`
+`sessions` projection per window, optional observed placement and each
+window's `awaitingRelaunch` names. Without an exact address, relaunches try
+live places first, then ended places from the last daemon, then older ones.
+An open session hides a single matching reminder per daemon instance except
+the one whose place it filled. Multiple matches stay listed, so names can
+repeat. An empty list is `[]`.
+
+Layout data, including labels, is untrusted. `dashboard_layout({"operationId":"…"})`
 reads a pending or completed operation.
 
 `dashboard_change({"op":"add","window":"w-…","session":"s21",…})`
@@ -33,11 +39,13 @@ explicit UUID operation ID). Dashboard-cookie reads require the document proof,
 and the registered dashboard feed carries person gestures. All actions and
 refusals are audited. Window placement is observed only in this release.
 
-For clean restart, the person or script can request `daemon restart
---reopen-dashboards`, which reopens the saved windows empty. Profile relaunches
-can pass an explicit `previousSessionId` and `previousInstanceId` to
-`terminal_start` alongside the ordinary profile options. The normal launch
-permission and policy apply.
+After `daemon restart --reopen-dashboards`, windows reopen empty.
+A profile relaunch with `terminal_start` can select a saved place using
+`previousInstanceId` and `previousSessionId`. Otherwise the daemon tries
+live places before ended places, checking resume ID then name. For ended
+places a unique eligible label comes last, and those of the outgoing instance
+are tried before older ones. Ties use normal assignment. Only a person in the dashboard can dismiss the displayed
+names. See [dashboard restoration](cli.md#relaunch-after-a-daemon-restart) for details. Launch policy applies.
 
 `terminal_type` submits by default for a live built-in agent whose policy-visible
 launch command matches that agent's program list. `submit: false` types only;

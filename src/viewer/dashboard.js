@@ -353,6 +353,7 @@
   }
   let gestureSequence = 0;
   const pendingGestures = new Map();
+  let recoveryKeys = [];
   let stopped = false;
   let lastPlacement = '';
   let screenDetails = null;
@@ -1493,11 +1494,16 @@
       for (const intent of pendingGestures.values()) if (intent.type === 'window-move') ids = projectMove(ids, intent);
       applyAssignment(ids, frame.assignments);
       arrange('window state');
+      const recoveryRow = document.getElementById('layout-recovery-row');
       const recovery = document.getElementById('layout-recovery');
-      const slots = frame.layout?.windows?.find(window => window.id === windowId)?.entries?.filter(entry => entry.previousSessionId) ?? [];
+      const recoveryDismiss = document.getElementById('dismiss-recovery');
+      const ownWindow = frame.layout?.windows?.find(window => window.id === windowId);
+      const awaiting = ownWindow?.awaitingRelaunch ?? [];
+      recoveryKeys = ownWindow?.awaitingRelaunchKeys ?? [];
       const warnings = frame.layout?.restoreWarnings ?? [];
-      recovery.textContent = [slots.length ? `Previous sessions awaiting relaunch (${slots.map(slot => slot.name || slot.label || slot.previousSessionId).join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
-      recovery.hidden = recovery.textContent === '';
+      recovery.textContent = [awaiting.length ? `Previous sessions awaiting relaunch (${awaiting.join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
+      recoveryDismiss.hidden = awaiting.length === 0;
+      recoveryRow.hidden = recovery.textContent === '';
       reportPlacement();
       for (const id of [...pendingOpen.keys()]) enactOpen(id);
       for (const [id, session] of pendingWindowMoves) {
@@ -1962,6 +1968,13 @@
     }
   });
   document.getElementById('new-window').addEventListener('click', () => { openScreen(); });
+  document.getElementById('dismiss-recovery').addEventListener('click', () => {
+    if (feed?.readyState !== WebSocket.OPEN) return;
+    // Six UUID/session pairs fit the 1024-byte control frame even at maximum length.
+    for (let i = 0; i < recoveryKeys.length; i += 6) {
+      feed.send(JSON.stringify({ type: 'window-dismiss-recovery', slots: recoveryKeys.slice(i, i + 6) }));
+    }
+  });
   window.addEventListener('focus', (event) => {
     if (!event.isTrusted) return;
     lastFocusedAt = window.performance.timeOrigin + event.timeStamp;
@@ -2017,6 +2030,7 @@
   function cancelCloseForPerson(event) {
     if (pendingCloseCommand === null || !event.isTrusted) return;
     pendingCloseCommand = null;
+    if (event.target.closest?.('#layout-recovery-row')) return;
     personGesture({ type: 'window-person' });
   }
   document.addEventListener('pointerdown', cancelCloseForPerson, true);
