@@ -59,5 +59,48 @@
 <script src="/vendor/addon-fit.js"></script>
 <script src="/viewer/pane.js"></script>
 <script src="/viewer/viewer.js"></script>
+<script id="viewer-asset-guard">
+(() => {
+  'use strict';
+  const key = 'shellpuppet.viewer.asset-retry';
+  const stylesheetLoaded = (href) => {
+    try { return document.querySelector(`link[href="${href}"]`)?.sheet?.cssRules.length > 0; }
+    catch { return false; }
+  };
+  if (typeof window.Terminal === 'function' &&
+      typeof window.FitAddon?.FitAddon === 'function' &&
+      typeof window.ShellPuppetPane?.create === 'function' &&
+      typeof window.startShellPuppetViewer === 'function' &&
+      stylesheetLoaded('/vendor/xterm.css') &&
+      stylesheetLoaded('/viewer/viewer.css')) {
+    try { sessionStorage.removeItem(key); } catch { /* Storage may be unavailable. */ }
+    window.startShellPuppetViewer();
+    return;
+  }
+
+  // The first request exchanged the grant for a cookie. Even if viewer.js
+  // failed, drop the spent grant and keep the session and capture options.
+  const url = new URL(location.href);
+  url.searchParams.delete('vt');
+  history.replaceState(null, '', url);
+  try {
+    if (sessionStorage.getItem(key) !== '1') {
+      sessionStorage.setItem(key, '1');
+      location.reload();
+      return;
+    }
+  } catch { /* Without a retry marker, only reload on request. */ }
+
+  const banner = document.getElementById('banner');
+  banner.setAttribute('role', 'alert');
+  banner.textContent = 'The viewer could not load a required file. ';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Reload viewer';
+  button.addEventListener('click', () => location.reload());
+  banner.append(button);
+  banner.hidden = false;
+})();
+</script>
 </body>
 </html>

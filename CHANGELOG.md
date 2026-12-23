@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button.
+
 ## [0.5.24] - 2026-12-22
 
 Every supported agent receives mail, scheduled prompts and typed text in its current input box again, including Hermes, OpenCode, MiMo Code, Antigravity and Grok (#548, #555). Typing is safer: text no longer joins a draft that is already in the input box, and automatic Enter waits while a question or menu is open. A repeated prompt or slash command goes in when an earlier copy is still on screen (#569). The first answers of a new OpenCode or MiMo Code session can be read, and hiding reasoning works when Grok fills every row.

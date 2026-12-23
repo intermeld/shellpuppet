@@ -305,9 +305,17 @@ const viewerHtmlPath = path.join(viewerDir, 'index.html');
 const dashboardHtmlPath = path.join(viewerDir, 'dashboard.html');
 /**
  * Shared by the viewer page and the dashboard page. Inline styles are what
- * xterm uses to size itself. The dashboard adds a hash for its asset guard.
+ * xterm uses to size itself. Each page allows just its own inline asset guard.
  */
 const PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
+
+function pageCsp(html: string): string {
+  const guard = /<script id="(?:viewer|dashboard)-asset-guard">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  if (guard === undefined) throw new Error('Page asset guard is missing.');
+  const hash = createHash('sha256').update(guard).digest('base64');
+  return `${PAGE_CSP}; script-src 'self' 'sha256-${hash}'`;
+}
+
 const SOCKET_HEARTBEAT_INTERVAL_MS = 15_000;
 const SOCKET_HEARTBEAT_TIMEOUT_MS = 10_000;
 const DASHBOARD_PROOF_META = '<meta name="sp-csrf" content="">';
@@ -1974,15 +1982,11 @@ export class Daemon {
     // Read and validate the requested document before sending success headers.
     // An unreadable dashboard file affects this request, not daemon startup.
     const html = fs.readFileSync(dashboardHtmlPath, 'utf8');
-    const assetGuard = /<script id="dashboard-asset-guard">([\s\S]*?)<\/script>/.exec(html)?.[1];
-    if (assetGuard === undefined) throw new Error('Dashboard asset guard is missing.');
-    const csp = `${PAGE_CSP}; script-src 'self' 'sha256-${createHash('sha256')
-      .update(assetGuard).digest('base64')}'`;
     const document = head ? '' : this.dashboardDocument(html, proof);
     const headers: Record<string, string> = {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': csp,
+      'content-security-policy': pageCsp(html),
     };
     res.writeHead(200, headers);
     res.end(document);
@@ -3128,16 +3132,15 @@ export class Daemon {
     // is NOT an error here: the page loads and then reports that it could not
     // connect, which keeps this route's silence about session ids intact.
     if (req.method === 'GET' && segments[0] === 'view') {
+      const html = fs.readFileSync(viewerHtmlPath, 'utf8');
       const headers: Record<string, string | string[]> = {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
         // `style-src 'unsafe-inline'` is required: xterm.js sizes
         // rows, the cursor and its character-measurement element with inline
         // styles, and a real browser reported ten CSP violations per load
-        // without it. Scripts stay strict under `default-src 'self'`: inline
-        // styles cannot execute code, and terminal output never reaches the
-        // DOM as markup (xterm renders it as text).
-        'content-security-policy': PAGE_CSP,
+        // without it. Scripts stay restricted to local files and the guard.
+        'content-security-policy': pageCsp(html),
       };
       const redeemed = this.tokens.redeemViewerGrant(url.searchParams.get('vt'));
       if (redeemed !== null) {
@@ -3157,7 +3160,6 @@ export class Daemon {
           return;
         }
       }
-      const html = fs.readFileSync(viewerHtmlPath);
       res.writeHead(200, headers);
       res.end(html);
       return;
