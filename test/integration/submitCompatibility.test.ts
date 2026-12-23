@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
+import { frame } from './nudge-frame.js';
+import { recordedSession } from './recorded-nudge.js';
 
 const exec = promisify(execFile);
 let td: TestDaemon;
@@ -183,6 +185,26 @@ it('refuses a daemon replacement after marked preflight before writing input', a
   expect(result.status).toBe(409);
   expect(result.body).toEqual({ error: 'The daemon changed after submit preflight.' });
   expect(writes).toEqual([]);
+});
+
+it('reports a Muse slash command through MCP and leaves the editor ready for later text', async () => {
+  if (legacy) return;
+  const f = recordedSession('muse', { cols: 80, rows: 24 });
+  const draw = (draft: string) => frame('muse', 80, 'word', draft);
+  f.bytes(draw(''));
+  await f.session.snapshot();
+  f.observed.write = data => f.bytes(data === '/status'
+    ? draw(data).replace('\r\n\x1b[2;38;', '\r\n⟩ /status   Inspect\r\n\x1b[2;38;')
+    : draw(data === '\r' ? '' : data));
+  const previous = session;
+  session = f.session;
+  try {
+    const result = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: '/status', submit: true } });
+    expect(result.structuredContent).toEqual({ ok: true, bytes: 8, submitted: true, outcome: 'submitted' });
+    const next = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: 'later', submit: false } });
+    expect(next.structuredContent).toEqual({ ok: true, bytes: 5, outcome: 'not-requested' });
+    expect(f.writes).toEqual(['/status', '\r', 'later']);
+  } finally { session = previous; }
 });
 
 it('keeps the legacy positive field but reports marked acceptance as unconfirmed', async () => {

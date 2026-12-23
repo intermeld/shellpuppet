@@ -61,10 +61,11 @@ New clients send `X-ShellPuppet-Submit: auto|on|off` to a daemon advertising
 with one serialisation and the same 1,000,000-byte limit. `auto` resolves in the
 session queue. Marked replies include `outcome` in the text and structured
 result. `withheld` carries a fixed reason; `not-requested` means policy chose
-off. In an agent composer, `submitted` requires an agent-owned event correlated
-to this input and turn. Current modules report `unconfirmed` even when the
-legacy `submitted` field is true. An empty composer, busy hint,
-transcript echo or title change does not prove acceptance. Check the session
+off. Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` for
+an exact slash command when the composer clears or a new panel identifies
+the command. The daemon sends Enter once for these commands. Other agent
+input can report `unconfirmed` even when the legacy `submitted` field is true.
+A busy hint or transcript echo alone cannot confirm a command. Check the session
 before resending an unconfirmed line. `verified` describes text visibility.
 
 When viewer input interrupts `terminal_type` before the full request reaches

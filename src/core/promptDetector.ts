@@ -40,6 +40,7 @@ import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
+import { commandList as museCommandList } from '../agents/muse/input.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
@@ -288,7 +289,9 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
+  const list = agent === 'muse' ? museCommandList(raw, styled, cols) : undefined;
   const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
+    list ? [list.first, list.end - 1] :
     agent === 'claude' ? claudeComposerSpan(raw, cols) :
     moduleFor(agent)?.readingRules?.composerSpan?.(raw);
   if (bar) {
@@ -298,8 +301,9 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
     // Retain the input marker, occupied rows and coordinates for menus and
     // dialogs drawn around the editor. The person's text cannot supply a
     // question, option or control to any of the shared shapes.
-    raw[first] = agent === 'claude' ? '❯' : agent === 'agy' ? '>' : '  │ >';
+    raw[first] = agent === 'claude' || list ? '❯' : agent === 'agy' ? '>' : '  │ >';
     for (let row = first + 1; row <= last; row++) {
+      if (list && row < list.start) continue;
       if (raw[row]!.trim()) raw[row] = '  …';
     }
   }

@@ -1173,11 +1173,14 @@ on the ordered input chain. Muse keeps its own delay and the full-screen quiet
 clock for typed submit, so a repainting task footer delays both auto and explicit
 Enter. After Enter, the exact
 remaining draft can receive one further Enter, subject to the same checks.
-A changed composer, prompt or later input prevents a retry. An empty composer,
-new busy indicator or transcript echo may set the legacy `submitted` field,
-but the marked outcome stays `unconfirmed` after a written Enter unless an
-agent-owned event identifies this exact input and turn. No current module has
-that event. A module
+A changed composer, prompt or later input prevents a retry. For an exact
+slash command in Muse Code, Claude Code, Codex, Grok or Hermes, send Enter
+once. Muse requires the caret at the end and any completion list to mark
+the typed command. The list belongs to the occupied editor and cannot
+raise a waiting notice. Report `submitted` if the composer clears or the
+command opens its own panel. A busy indicator or transcript echo alone
+cannot confirm a command. Other agent text keeps the legacy screen inference
+and a marked outcome of `unconfirmed` after Enter. A module
 without a readable composer sends Enter after its delay and reports that
 submission cannot be confirmed.
 | `terminal_key` | Press a semantic key | `session`, `key` |
@@ -1500,8 +1503,8 @@ during that window, with no error. Mitigations, all of which are in the first re
   `condition-met` is affirmative.
 - New clients mark input as auto, on or off in a header and use the same
   guarded submit path for auto and explicit on. A refusal before Enter gives
-  `withheld` with its reason. A written Enter gives `unconfirmed` without a
-  correlated agent acceptance event, even when the legacy field says
+  `withheld` with its reason. When the screen cannot confirm a slash command,
+  a written Enter in the composer gives `unconfirmed` even when the legacy field says
   `submitted: true`. `not-requested` means policy selected off. Verification
   describes whether the text appeared. Older daemons refuse auto before
   writing; explicit on keeps the legacy encoded body and marker fallback.

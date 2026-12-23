@@ -1,5 +1,6 @@
 import type { ReadingRules } from '../types.js';
 import { laterWidget } from '../structuralInput.js';
+import { commandList } from './input.js';
 
 export const readingRules: ReadingRules = {
   busyWithoutComposer: true,
@@ -12,6 +13,12 @@ export const readingRules: ReadingRules = {
       signature.composer.text?.test(candidate.text) === true &&
       lines.slice(Math.max(0, i - 2), i).some((line) => /^── Voice input \(Alt\+V to start\)/.test(line.text));
     if (!context.matches(candidate, signature.composer) && !wrappedMuseComposer) return false;
+    if (/^❯ \//u.test(candidate.text)) {
+      const rows = lines.map(line => line.text);
+      const list = commandList(rows, lines);
+      if (list && i >= list.start && i < list.end) return false;
+      if (list?.first === i) return !laterWidget(rows, list.end - 1);
+    }
     const hasVoice = /^── Voice input \(Alt\+V to start\)/u.test(lines[i - 1]?.text ?? '');
     const bottom = lines.findIndex((line, row) => row > i && /^[─━]{10,}$/u.test(line.text));
     if (hasVoice && bottom >= 0) {

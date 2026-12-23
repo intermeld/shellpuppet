@@ -621,8 +621,9 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       title: 'Type text into the session',
       description:
         'Type text into the PTY. Known agents submit by default. With submit:true, send text and Enter separately after the ' +
-        'agent\'s submit pause. If the same text remains in a readable composer, one Enter ' +
-        'retry is reported. The outcome is withheld with a reason, not-requested, or unconfirmed until an agent proves acceptance. Set verify:true to check ' +
+        'agent\'s submit pause. A draft may receive one guarded retry. Muse Code, Claude Code, Codex, Grok and Hermes ' +
+        'take one Enter for an exact slash command and report submitted when the box clears or its panel opens. ' +
+        'Check the session before resending an unconfirmed line. Set verify:true to check ' +
         'the text actually appeared on screen: TUIs silently swallow input while loading MCP ' +
         'servers and when a suggestion panel has stolen focus. Verify waits longer for longer ' +
         'text (up to 15 s), since some TUIs draw a long line seconds after it arrives. ' +

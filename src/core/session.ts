@@ -16,6 +16,7 @@
 
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
+import { clearedCommand, commandPanelOpened, slashCommand } from '../agents/slashCommand.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
@@ -376,6 +377,7 @@ export interface TypedWriteResult {
   /** Internal accounting for a marked request. */
   submitApplied?: boolean;
   plainSubmitSent?: boolean;
+  commandSubmitted?: boolean;
   /** Accepted input in UTF-16 code units, including any submit keys actually written. */
   inputBytes?: number;
   /** A viewer edit or a screen check stopped the write before it reached the PTY in full. */
@@ -398,7 +400,7 @@ const otherInputArrived = 'Other input arrived after the typed text; Enter was n
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
 export function submitOutcome(written: TypedWriteResult, honest = false) {
   if (written.writeWithheld) return { outcome: 'withheld', reason: written.writeWithheld } as const;
-  if (written.plainSubmitSent) return { outcome: 'submitted' } as const;
+  if (written.plainSubmitSent || written.commandSubmitted) return { outcome: 'submitted' } as const;
   // The legacy positive field is a screen inference, not a correlated acceptance event.
   if (!honest && written.submitted === true) return { outcome: 'submitted' } as const;
   if (written.submitted === false && !written.submitRetried) {
@@ -3862,6 +3864,11 @@ export class Session implements WaitTarget {
           holdInput(submitPanelHold);
           return screen;
         }
+        // A paste placeholder can authorise the key but cannot identify a command.
+        const command = !nudge && proof === true ? slashCommand(this.agent, expected) : undefined;
+        const exactCommand = command && module?.nudge?.readiness({
+          ...this.nudgeView(), expectedDraft: expected, requireDraftEnd: true,
+        }) === 'ready' ? command : undefined;
         this.writePty(key);
         if (this.agent === 'codex' && key === '\r' && (proof === 'box' || nudge)) this.codexRunningTurn = false;
         onAccepted(key);
@@ -3869,7 +3876,7 @@ export class Session implements WaitTarget {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(expected, key, queuedWriteVersion,
-              proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted)
+              proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted, exactCommand)
             : { submitRetried: false,
               message: "Submit key sent; the agent's composer was not on screen when the text was typed." });
         }
@@ -3973,14 +3980,14 @@ export class Session implements WaitTarget {
 
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
     draftSeen: boolean | 'box', beforeSubmitScreen: string, wasBusy: boolean,
-    placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void):
+    placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void, command?: string):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
       return { submitRetried: false,
         message: 'Submit key sent; this programme has no readable composer.' };
     }
     const panelHold = this.panelHoldReason(body, true);
-    if (panelHold) {
+    if (panelHold && !command) {
       return { submitRetried: false, message: panelHold };
     }
     const settleMs = this.agentModule.input?.submit?.settleMs ?? TYPED_SUBMIT_SETTLE_MS;
@@ -3990,6 +3997,18 @@ export class Session implements WaitTarget {
         message: 'Submit key sent; later input arrived before the composer check.' };
     }
     if (!repainted) return { submitRetried: false, message: 'Submit key sent; the composer repaint timed out.' };
+    if (command) {
+      // A second Enter could select an item in the command's new panel.
+      // Busy output and transcript echoes alone cannot identify its effect.
+      const verdict = this.pendingComposerVerdict();
+      if (verdict.ready ||
+          (verdict.reason === 'input-box-not-found' && clearedCommand(this.agentModule, this.nudgeView())) ||
+          (commandPanelOpened(command, beforeSubmitScreen, this.renderer.snapshot().screen) &&
+            !this.agentModule.input?.composerVisible?.(this.nudgeView()))) {
+        return { submitted: true, commandSubmitted: true, submitRetried: false };
+      }
+      return { submitRetried: false, message: 'Submit key sent. The screen did not confirm the command.' };
+    }
     if (!this.typedDraftVisible(body, placeholdersBefore)) {
       const verdict = this.pendingComposerVerdict();
       if ((draftSeen && verdict.ready) || (!wasBusy && !verdict.ready && verdict.reason === 'busy') ||
