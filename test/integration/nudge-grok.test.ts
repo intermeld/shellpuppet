@@ -1,6 +1,20 @@
 import { expect, it } from 'vitest';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { eventually } from './helpers.js';
+import { besidePanel, sideTurn } from '../fixtures/grokPanel.js';
+
+it('delivers one nudge beside a changing Grok panel after seeing the exact draft', async () => {
+  const f = recordedSession('grok', { cols: 160, rows: 14 });
+  const paint = (draft: string) => {
+    const rows = besidePanel(sideTurn(120, draft), 40, draft ? 'New activity' : 'Idle');
+    f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') + '\x1b[10;' + (47 + draft.length) + 'H');
+  };
+  paint('');
+  await f.settle();
+  f.observed.write = data => paint(data === '\r' ? '' : data);
+  await f.expectSent();
+  expect(f.writes).toEqual([batch.line, '\r']);
+});
 
 it('delivers mail through the empty unified-channel Grok composer', async () => {
   const cols = 112;

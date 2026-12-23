@@ -43,6 +43,7 @@ import { readingContext as daemonReadings } from './readingContext.js';
 import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgent } from '../agents/index.js';
 import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
 import { withoutClaudePanel } from '../agents/claude/panel.js';
+import { grokPanel } from '../agents/grok/panel.js';
 import { barFrame, barPrompt, barText } from '../agents/barNudge.js';
 import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
@@ -713,6 +714,22 @@ function contentRegion(lines: readonly StyledLine[], signature: CompiledSignatur
   return signature.builtIn && crop ? crop(lines) : lines;
 }
 
+/** Only the physical viewport can prove a split. Scrollback above it can
+ * come from a different layout, and a short tail may omit the editor. */
+function transcript(lines: readonly StyledLine[], signature: CompiledSignature, first: number) {
+  const panel = signature.name === 'grok' && grokPanel(lines.map(line => line.text), first);
+  return panel ? { lines: lines.map(panel.styled), left: panel.width } : { lines, left: 0 };
+}
+
+/** Source styles, cursor offset and filtered text for the same drawing. */
+export function filteredView(view: { lines: readonly StyledLine[]; firstVisible: number },
+  signature: CompiledSignature, viewportRows?: number) {
+  const { firstVisible } = view;
+  const first = viewportRows === undefined ? firstVisible : Math.max(0, view.lines.length - viewportRows);
+  const pane = transcript(view.lines, signature, first);
+  return { ...pane, firstVisible, filtered: filterLines(pane.lines, signature, firstVisible) };
+}
+
 /**
  * The lines from `firstVisible` on, with every reasoning block above the
  * composer replaced by one marker line. The lines before `firstVisible` are
@@ -726,6 +743,10 @@ export function hideReasoning(
   signature: CompiledSignature,
   firstVisible = 0,
 ): FilteredLines | null {
+  return filteredView({ lines, firstVisible }, signature).filtered;
+}
+
+function filterLines(lines: readonly StyledLine[], signature: CompiledSignature, firstVisible: number): FilteredLines | null {
   lines = contentRegion(lines, signature);
   // Outside the signature's budget, so the two never nest. A signature with
   // no reasoning rules can hide nothing, so the detector is not run. Dialog
@@ -817,6 +838,7 @@ export type AgentResult =
  */
 export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number): AgentResult {
   const rules = moduleFor(signature.name)?.readingRules;
+  lines = transcript(lines, signature, Math.max(0, lines.length - (viewportRows ?? lines.length))).lines;
   lines = contentRegion(lines, signature, viewportRows);
   const result = guarded<AgentResult>(signature, () => {
     const tidy = (text: string): string =>

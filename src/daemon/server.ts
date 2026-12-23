@@ -63,7 +63,7 @@ import { ParentTransfers } from './parentTransfers.js';
 import type { PauseKind } from '../core/mailbox.js';
 import type { DetectedPrompt } from '../core/promptDetector.js';
 import { WaitConditionError } from '../core/waiter.js';
-import { agentNames, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
+import { agentNames, filteredView, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
 import type { CompiledSignature, FilteredLines } from '../core/reasoning.js';
 import type { Session } from '../core/session.js';
 import { START_PARENT_REFUSAL, validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
@@ -583,15 +583,15 @@ function overBudgetMessage(signature: CompiledSignature): string {
 function filteredWaitScreen(session: Session, signature: CompiledSignature, prompt: boolean): {
   screen: string; filtered: FilteredLines; styled?: StyledLine[];
 } {
-  const view = session.styledScreenNow(REASONING_CONTEXT_LINES);
-  const filtered = hideReasoning(view.lines, signature, view.firstVisible);
+  const view = filteredView(session.styledScreenNow(REASONING_CONTEXT_LINES), signature);
+  const { filtered } = view;
   if (filtered === null) throw new WaitConditionError(overBudgetMessage(signature));
   const styled = prompt ? filteredPromptStyles(filtered, view) : undefined;
   return { screen: markFilteredSelectedOption(filtered.lines, view.lines, session.agent).join('\n'), filtered, styled };
 }
 
 /** Wrap flags and padding must describe exactly the rows the wait can read. */
-function filteredPromptStyles(filtered: FilteredLines, view: { lines: StyledLine[]; firstVisible: number }): StyledLine[] {
+function filteredPromptStyles(filtered: FilteredLines, view: { lines: readonly StyledLine[]; firstVisible: number }): StyledLine[] {
   return filtered.rows.map((row, i) => filtered.markers[i]
     ? { text: filtered.lines[i]!, spans: [] } : view.lines[view.firstVisible + row]!);
 }
@@ -625,14 +625,14 @@ const BAD_HIDE_REASONING = 'hideReasoning must be true or false (or 1 or 0).';
  * The cursor among the lines a filtered screen returns: on its own row when
  * that row is kept, on the marker of the block that hid it otherwise.
  */
-function filteredCursor(cursor: { x: number; y: number }, filtered: FilteredLines): { x: number; y: number } {
+function filteredCursor(cursor: { x: number; y: number }, filtered: FilteredLines, left: number): { x: number; y: number } {
   let y = 0;
   for (let k = 0; k < filtered.rows.length; k++) {
     if (filtered.rows[k]! <= cursor.y) y = k;
     else break;
   }
   const kept = filtered.rows[y] === cursor.y && filtered.markers[y] !== true;
-  return { x: kept ? cursor.x : 0, y };
+  return { x: kept ? Math.max(0, cursor.x - left) : 0, y };
 }
 
 function startShapeError(body: JsonBody): string | null {
@@ -4558,18 +4558,20 @@ export class Daemon {
           const tailSource = count === undefined ? undefined : await session.styledTail(count, REASONING_CONTEXT_LINES);
           const signature = this.readerFor(session, res);
           if (signature === null) return null;
-          const screen = hideReasoning(view.lines, signature, view.firstVisible);
-          const tail = tailSource === undefined ? undefined : hideReasoning(tailSource.lines, signature, tailSource.firstVisible);
+          const pane = filteredView(view, signature);
+          const screen = pane.filtered;
+          const tailView = tailSource && filteredView(tailSource, signature, session.rows);
+          const tail = tailView?.filtered;
           if (screen === null || tail === null) {
             json(res, 400, { error: overBudgetMessage(signature) });
             return null;
           }
           return {
             ...snapshot,
-            screen: markFilteredSelectedOption(screen.lines, view.lines, session.agent).join('\n'),
-            cursor: filteredCursor(snapshot.cursor, screen),
-            ...(tail !== undefined && tailSource !== undefined
-              ? { lastLines: markFilteredSelectedOption(tail.lines, tailSource.lines, session.agent) }
+            screen: markFilteredSelectedOption(screen.lines, pane.lines, session.agent).join('\n'),
+            cursor: filteredCursor(snapshot.cursor, screen, pane.left),
+            ...(tail !== undefined && tailView !== undefined
+              ? { lastLines: markFilteredSelectedOption(tail.lines, tailView.lines, session.agent) }
               : {}),
             reasoning: {
               agent: signature.name,
@@ -4956,16 +4958,17 @@ export class Daemon {
           const view = await session.styledScreen(REASONING_CONTEXT_LINES);
           const current = this.readerFor(session, res);
           if (!current) return;
-          const filtered = hideReasoning(view.lines, current, view.firstVisible);
+          const pane = filteredView(view, current);
+          const { filtered } = pane;
           if (filtered === null) {
             json(res, 400, { error: overBudgetMessage(reader) });
             return;
           }
-          const marked = markFilteredSelectedOption(filtered.lines, view.lines, session.agent);
+          const marked = markFilteredSelectedOption(filtered.lines, pane.lines, session.agent);
           const visiblePrompt = result.prompt === undefined
             ? null
             : detectPrompt(marked.join('\n'), session.agent, undefined,
-                filteredPromptStyles(filtered, view));
+                filteredPromptStyles(filtered, pane));
           const prompt = visiblePrompt !== null && visiblePrompt.signature === result.prompt?.signature
             ? {
                 question: visiblePrompt.question,

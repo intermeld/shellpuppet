@@ -53,9 +53,10 @@ function selectedOption(lines: readonly StyledLine[], detected?: DetectedPrompt 
 }
 
 /** Preserve all original text unless one recognised menu row has unique emphasis. */
-export function markSelectedOption(lines: readonly StyledLine[], prompt?: DetectedPrompt | null): string[] {
+export function markSelectedOption(lines: readonly StyledLine[], prompt?: DetectedPrompt | null,
+  menu: readonly StyledLine[] = lines): string[] {
   const output = lines.map((line) => line.text);
-  const selected = selectedOption(lines, prompt);
+  const selected = selectedOption(menu, prompt);
   if (selected !== null) output[selected.row] = mark(output[selected.row]!, selected.column);
   return output;
 }

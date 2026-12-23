@@ -19,6 +19,7 @@ import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { buildNudge, MailboxError, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
 import { musePermission, omittedMusePermission, paintedMusePermission } from '../fixtures/musePermission.js';
+import { besidePanel, paintedApproval, sideApproval, sideTurn } from '../fixtures/grokPanel.js';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.restoreAllMocks(); });
@@ -1780,6 +1781,70 @@ async function resizeBeforeScan(f: ReturnType<typeof fixture>, child: Session, t
   }
   f.time(time);
 }
+
+it('keeps one Grok approval and age when the left panel opens, changes and closes', async () => {
+  const { f, child, scan, age } = grokApproval(112);
+  const draw = async (time: number, cols: number, left: number, command?: string, last?: string) => {
+    await resizeBeforeScan(f, child, time, cols, 24);
+    const rows = besidePanel(sideApproval(command, last), left, 'Work ' + time);
+    await scan(time, rows);
+    const waiting = f.daemon['listWithPrompts']()[0]?.waitingOnPrompt;
+    expect(waiting?.options).toContain('2 (•) Yes, proceed');
+    expect(waiting?.question).not.toContain('Work ');
+    expect(child.nudgeState(time + 2000).reason).toBe('prompt');
+  };
+  const sizes = [[112, 0], [140, 40], [140, 40], [160, 44], [112, 0], [130, 36], [112, 0]];
+  for (const [i, size] of sizes.entries()) {
+    await draw(5000 + i * 5000, size[0]!, size[1]!);
+    expect(f.history().map(message => message.notice?.phase)).toEqual(['first']);
+    expect(age()).toBe(i * 5000);
+  }
+  await draw(40000, 160, 44, 'inspect other');
+  expect(age()).toBe(0);
+  await draw(45000, 112, 0, 'inspect other');
+  expect(age()).toBe(5000);
+  await draw(50000, 140, 40, 'inspect other', 'Always allow');
+  expect(age()).toBe(0);
+  expect(f.history().map(message => message.notice?.phase)).toEqual(['first', 'first', 'first']);
+});
+
+it('starts wide and keeps a fully painted Grok approval when the panel closes and reopens', async () => {
+  const { f, child, scan, age } = grokApproval(140);
+  const draw = async (time: number, cols: number, left: number, command?: string) => {
+    await resizeBeforeScan(f, child, time, cols, 24);
+    await scan(time, [paintedApproval(cols, left, command)]);
+  };
+  await draw(5000, 140, 40);
+  expect(age()).toBe(0);
+  await draw(10000, 112, 0);
+  expect(age()).toBe(5000);
+  await draw(15000, 160, 44);
+  expect(age()).toBe(10000);
+  await draw(20000, 112, 0, 'inspect  sample');
+  expect(age()).toBe(0);
+  expect(f.history().map(message => message.notice?.phase)).toEqual(['first', 'first']);
+});
+
+it('holds Grok mail for a draft and releases it for an empty editor across panel resizes', async () => {
+  const { f, child, scan } = grokApproval(112);
+  let time = 5000;
+  for (const [cols, left] of [[112, 0], [160, 40], [140, 40], [112, 0]] as const) {
+    await resizeBeforeScan(f, child, time, cols, 24);
+    for (const draft of ['unfinished', '']) {
+      const rows = besidePanel(sideTurn(cols - left, draft), left);
+      const input = rows.findIndex(row => row.includes('│ > '));
+      rows.push('\x1b[' + (input + 1) + ';' + (left + 7 + draft.length) + 'H');
+      await scan(time, rows);
+      time += 5000;
+      const state = child.nudgeState(child.lastChangeAt() + 2000, undefined, true);
+      expect(state.ready).toBe(!draft);
+      if (draft) {
+        expect(state.reason).toBe('draft');
+        expect(child.nudgeReadyWithLine(draft)).toBe(true);
+      }
+    }
+  }
+});
 
 it('keeps one first notice and age as Muse redraws a staged command at different widths', async () => {
   const f = fixture(), child = renderedChild(f, 'muse', 80);

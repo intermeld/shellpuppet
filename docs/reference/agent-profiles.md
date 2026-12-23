@@ -447,6 +447,11 @@ and padding to recognise separate rows. A long prompt or reply that runs
 on to the next row stays together in the result. A filtered screen keeps
 the physical row positions so the same text is hidden in screenshots.
 
+On wide screens Grok can draw a panel to the left of the conversation.
+ShellPuppet follows the vertical divider through every row to the controls
+and reads the approval or input box on its right. Opening or closing the
+panel leaves a waiting approval's notice and waiting time unchanged.
+
 Grok can fill every row to the right edge, even blank rows. When the terminal
 marks the top border, input row and bottom border as continuations, ShellPuppet
 reads each row of that drawing separately. A permission box can replace the

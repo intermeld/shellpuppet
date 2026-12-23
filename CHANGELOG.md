@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Grok approvals keep one waiting notice as the side panel opens or closes. ShellPuppet can also read answers, hide reasoning and deliver mail beside the panel. (Fixes #580)
 - A waiting Muse Code or Grok approval sends one first notice to its parent and keeps its waiting time while the pane is resized or redrawn, including when a long command is shortened or hidden. (Fixes #576)
 - Claude Code mail counts as delivered when the queue shows the complete nudge, even if the send or edit shortcut has changed. (Fixes #579)
 - The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button. (Fixes #578)

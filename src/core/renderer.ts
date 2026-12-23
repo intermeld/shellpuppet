@@ -29,6 +29,7 @@ import { promptShapesFor } from '../agents/index.js';
 import { hasClippedQuestionShape } from '../agents/opencode/prompts.js';
 import { hasPromptFooter } from '../agents/hermes/prompts.js';
 import { hasActionBoxFooter } from '../agents/grok/actionBox.js';
+import { grokPanel } from '../agents/grok/panel.js';
 import { countdownStart } from '../agents/claude/prompts.js';
 
 const { Terminal } = xterm;
@@ -717,9 +718,15 @@ export class ScreenRenderer {
 
   /** Cell styles and soft wraps for menus whose text alone is ambiguous. */
   promptStyles(lines: readonly string[]): StyledLine[] | undefined {
+    if (this.agent === 'grok') lines = grokPanel(lines)?.rows ?? lines;
     return hasClippedQuestionShape(lines, this.rows) || hasActionBoxFooter(lines) || hasPromptFooter(lines) ||
       (this.agent === 'claude' && lines.some(line => countdownStart.test(line)))
       ? this.styledLines().lines : undefined;
+  }
+
+  private markMenu(lines: StyledLine[], prompt: ReturnType<typeof detectPrompt>): string[] {
+    const panel = this.agent === 'grok' && prompt?.optionRows && grokPanel(lines.map(line => line.text));
+    return markSelectedOption(lines, prompt, panel ? lines.map(panel.styled) : lines);
   }
 
   /** Xterm trims unused cells while preserving written spaces, including at a soft wrap. */
@@ -750,7 +757,7 @@ export class ScreenRenderer {
     const styledHeading = promptShapesFor(this.agent).some(shape => shape.kind === 'rows' && shape.styledHeading !== undefined && lines.some(line => shape.styledHeading!.test(line)));
     const marked = prompt?.optionRows === undefined && !styledHeading
       ? lines
-      : markSelectedOption(styled ?? this.styledLines().lines, prompt).slice(0, lines.length);
+      : this.markMenu(styled ?? this.styledLines().lines, prompt).slice(0, lines.length);
     return {
       cols: this.term.cols,
       rows: this.term.rows,
@@ -789,7 +796,7 @@ export class ScreenRenderer {
       lines.push(line ? line.translateToString(true) : '');
     }
     const styled = this.styledLines({ last: Math.max(count, 20) }).lines;
-    return markSelectedOption(styled, detectPrompt(styled.map(line => line.text).join('\n'), this.agent, undefined, styled)).slice(-lines.length);
+    return this.markMenu(styled, detectPrompt(styled.map(line => line.text).join('\n'), this.agent, undefined, styled)).slice(-lines.length);
   }
 
   /**

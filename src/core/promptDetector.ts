@@ -41,6 +41,7 @@ import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
+import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
@@ -206,7 +207,15 @@ function isYesNo(text: string): boolean {
  */
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
   readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null {
-  const original = screen.split('\n');
+  let original = screen.split('\n');
+  const panel = agent === 'grok' ? grokPanel(original) : undefined;
+  if (panel) {
+    original = panel.rows;
+    styled = styled?.map(panel.styled);
+    const read = readCells;
+    if (read) readCells = () => read()?.map(panel.cell);
+    if (cols !== undefined) cols -= panel.width;
+  }
   if (agent === 'claude') {
     const panel = claudePanel(original);
     if (panel?.plan) return { question: 'Plan awaiting approval',
@@ -236,7 +245,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
       identifyPermissionPreview(prompt.options, preview);
     }
     const countdown = styled && module?.permissionCountdown?.(original, prompt, readRows, styled);
-    identifyVisibleDecision(prompt, original, styled, cells, agent, countdown, cols);
+    identifyVisibleDecision(prompt, original, styled, cells, agent, countdown, cols, !!panel);
   }
   if (prompt?.optionRows === undefined) return prompt;
   const selected = prompt.optionRows.flatMap((row, index) =>
@@ -247,6 +256,9 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
 /** A marked chooser above a running composer can still own the next input. */
 export function hasNudgePrompt(rows: readonly string[], module: AgentModule, viewportRows: number,
   styled?: readonly StyledLine[], cols?: number, editor?: NudgeView): boolean {
+  if (module.name === 'grok') {
+    ({ rows, styled, viewportCols: cols } = grokView({ rows, styled, viewportCols: cols }));
+  }
   if (module.name === 'claude') {
     const panel = claudePanel(rows);
     if (panel?.plan) return true;
