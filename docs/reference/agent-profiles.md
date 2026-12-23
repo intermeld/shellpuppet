@@ -526,7 +526,10 @@ A person can see the session and type as soon as it starts.
   Enter only when the caret follows the exact draft and any marked choice
   matches it. Muse Code 1.5.1 marks the selected command in bold in the
   prompt's colour. Its list sits inside the Voice input rules. A clipped
-  list holds Enter until the lower rule appears. Mail waits behind the draft.
+  list holds Enter until the lower rule appears. When no list appears,
+  the exact command must stay visible for 850 ms before Enter. A conflicting
+  selection still holds Enter if the list disappears. Mail waits behind
+  the draft.
   Answer shell approvals one stage at a time with `Allow this stage once`.
   Between stages Muse ignores keys for about a second. If a staged menu is
   still on screen after an answer, answer it again. Never choose

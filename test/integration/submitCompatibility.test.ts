@@ -211,6 +211,34 @@ it.each(['pointer', 'bold'])('reports a Muse slash command through MCP with a %s
   } finally { session = previous; }
 });
 
+it('withholds MCP Enter when Muse draws a conflicting completion 700 ms after the echo', async () => {
+  if (legacy) return;
+  const f = recordedSession('muse', { cols: 80, rows: 24 });
+  const draw = (draft: string, commands: string[] = []) => museSlash(draft, { commands })
+    .replace('\x1b[2J', '\x1b[2J\x1b[H❯ Say hello\r\n◆ Hello');
+  f.bytes(draw(''));
+  await f.session.snapshot();
+  let timer: NodeJS.Timeout | undefined;
+  f.observed.write = data => {
+    if (data === '\r') return f.bytes(draw(''));
+    f.bytes(draw(data));
+    timer = setTimeout(() => f.bytes(draw(data, ['/status'])), 700);
+  };
+  const previous = session;
+  session = f.session;
+  try {
+    const result = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: '/sta', submit: true } });
+    expect(result.structuredContent).toMatchObject({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual(['/sta']);
+    expect(f.session.getScreen()).toContain('/status');
+    expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+    expect(f.writes).toEqual(['/sta']);
+  } finally {
+    clearTimeout(timer);
+    session = previous;
+  }
+});
+
 it('keeps the legacy positive field but reports marked acceptance as unconfirmed', async () => {
   const write = vi.spyOn(session, 'writeWithResult').mockResolvedValue({ before: '', submitted: true,
     submitRetried: false, submitApplied: true, inputBytes: 2 });

@@ -1169,15 +1169,20 @@ placeholder more than a second late, with exactly this body's size and no screen
 change in between, would be mistaken for it. Programs paint a paste within
 milliseconds, so this is accepted as a limitation. If this check fails, no Enter is sent and the result
 reports `submitted: false`. The submit key is otherwise written separately
-on the ordered input chain. Muse keeps its own delay and the full-screen quiet
-clock for typed submit, so a repainting task footer delays both auto and explicit
-Enter. After Enter, the exact
-remaining draft can receive one further Enter, subject to the same checks.
+on the ordered input chain. Muse keeps its 400 ms minimum delay for both
+automatic and explicit Enter. A repaint outside the editor leaves a stable
+draft's quiet period intact. After Enter, an ordinary draft that remains
+unchanged can receive one further Enter, subject to the same checks.
 A changed composer, prompt or later input prevents a retry. For an exact
 slash command in Muse Code, Claude Code, Codex, Grok or Hermes, send Enter
 once. Muse requires the caret at the end and any completion list to mark
 the typed command. The list belongs to the occupied editor and cannot
-raise a waiting notice. Report `submitted` if the composer clears or the
+raise a waiting notice. A command echo can precede its list. Wait for the
+matching selection to settle or, if no list appears, for 850 ms of
+continuous exact echo. This uses the existing deadline. Losing the draft
+restarts the quiet period. Once a list appears, its disappearance cannot
+authorise Enter. Ordinary text retains its usual delay.
+Report `submitted` if the composer clears or the
 command opens its own panel. A busy indicator or transcript echo alone
 cannot confirm a command. Other agent text keeps the legacy screen inference
 and a marked outcome of `unconfirmed` after Enter. A module

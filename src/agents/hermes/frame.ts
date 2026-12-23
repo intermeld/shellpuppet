@@ -121,7 +121,7 @@ function paintedFooter(footer: StyledLine, edge: StyledLine) {
 
 /** A single slash completion can sit between the lower rule and usage row.
  * Only the exact command in the normal or selected menu colours can bridge that gap. */
-function commandCompletion(line: StyledLine): string | undefined {
+export function commandCompletion(line: StyledLine): string | undefined {
   const command = /^ (\/[\w-]+)(?: |$)/u.exec(line.text)?.[1];
   if (!command || line.wrapped) return;
   if (ink(line, 1, 1 + command.length, s => !s.dim && !s.inverse && !s.italic &&
