@@ -32,6 +32,8 @@ export interface DaemonState extends RestartHandoff {
   startedAt: string;
   /** Random identity for this daemon process, independent of pid and wall time. */
   instanceId?: string;
+  /** Authenticated listener proof is required before sending client credentials. */
+  clientProof?: 1;
   /** Set by the daemon entry from the client's internal start marker. */
   startedWrapped?: boolean;
 }
