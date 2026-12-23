@@ -18,6 +18,7 @@ import { NULL_LOGGER, type StallState } from '../../src/core/types.js';
 import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { buildNudge, MailboxError, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
+import { musePermission } from '../fixtures/musePermission.js';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.restoreAllMocks(); });
@@ -1771,6 +1772,151 @@ it.each(['command', 'command beneath the question', 'quoted example'])('preserve
   expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
 });
 
+it('keeps one first notice and age as Muse redraws a staged command at different widths', async () => {
+  const f = fixture(), child = renderedChild(f, 'muse', 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const scan = async (time: number, cols: number, rows = musePermission(cols)) => {
+    f.time(time);
+    await child.resize(cols, cols === 80 ? 24 : 25);
+    rows[0] = '\x1b[1m' + rows[0] + '\x1b[0m';
+    await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    await f.daemon['scanForPromptStalls']();
+  };
+  const age = () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs;
+  for (const [i, cols] of [80, 83, 80, 83, 80, 120].entries()) await scan(5000 + i * 5000, cols);
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+  expect(age()).toBe(25000);
+  for (const [i, [from, to]] of ([['quick', 'slow'], ['file', 'item'], ['1/2', '2/2'],
+    ['Always allow', 'Always refuse']] as const).entries()) {
+    await scan(35000 + i * 10000, 80, musePermission(80).map(line => line.replace(from, to)));
+    expect(age()).toBe(0);
+    await scan(40000 + i * 10000, 83);
+    expect(age()).toBe(0);
+  }
+  expect(f.history().map(m => m.notice?.phase)).toEqual(Array(9).fill('first'));
+});
+
+function resizedApproval(agent: 'muse' | 'grok') {
+  const f = fixture(), child = renderedChild(f, agent, 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const draw = async (time: number, cols: number, edit?: readonly [string, string]) => {
+    f.time(time);
+    await child.resize(cols, 24);
+    const omitted = cols === 80 ? 3 : cols === 83 ? 2 : 0;
+    const head = cols === 80 ? 'inspect src' : 'inspect src/files';
+    const tail = cols === 80 ? 'report.txt' : '--out report.txt';
+    const complete = 'inspect src/files --mode safe --out report.txt';
+    let rows: string[];
+    if (agent === 'muse') {
+      rows = musePermission(cols, omitted ? head : complete);
+      if (omitted) rows.splice(3, 0, '    … ' + omitted + ' command rows omitted', '    ' + tail);
+      rows[0] = '\x1b[1m' + rows[0] + '\x1b[0m';
+    } else {
+      rows = ['  │', '  │  >  Check the report?', '  │  │ ' + (omitted ? head : complete),
+        ...(omitted ? ['  │  … +' + omitted + ' lines  Ctrl+F to expand', '  │  : ' + tail] : []),
+        '  │  e edit pattern', '  │', '  │  1 (•) Allow once', '  │  2 (○) Always allow', '  │',
+        '  1/2:select  │  e:edit pattern  │  Ctrl+f:' + (omitted ? 'expand' : 'collapse')];
+    }
+    const text = rows.join('\r\n');
+    if (edit) expect(text).toContain(edit[0]);
+    await child['renderer'].write('\x1b[2J\x1b[H' + (edit ? text.replace(...edit) : text));
+    await f.daemon['scanForPromptStalls']();
+  };
+  return { draw, child, notices: () => f.history().map(m => m.notice?.phase),
+    age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
+}
+
+it.each(['muse', 'grok'] as const)('keeps one %s age over eight resizes with different amounts of the command visible', async agent => {
+  const { draw, age, notices } = resizedApproval(agent);
+  for (const [i, cols] of [80, 83, 80, 120, 83, 120, 80, 83, 80].entries()) {
+    await draw(5000 + i * 5000, cols);
+    expect(notices()).toEqual(['first']);
+    expect(age()).toBe(i * 5000);
+  }
+});
+
+it.each(['muse', 'grok'] as const)('retains earlier %s evidence when a narrow pane hides a later edit', async agent => {
+  const { draw, age, notices } = resizedApproval(agent);
+  await draw(5000, 120);
+  await draw(10000, 80);
+  await draw(15000, 80);
+  await draw(20000, 83);
+  expect(notices()).toEqual(['first']);
+  await draw(25000, 130, ['safe', 'fast']);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it.each(['muse', 'grok'] as const)('compares every visible part of a shortened %s request at a new width', async agent => {
+  const edits: [string, string][] = [['inspect', 'rewrite'], ['report.txt', 'log.txt'], ['Always allow', 'Always deny']];
+  if (agent === 'muse') edits.push(['1/2', '2/2'], ['file"]', 'data"]']);
+  else edits.push(['Check the report?', 'Send the report?'], ['edit pattern', 'edit request']);
+  for (const edit of edits) {
+    const { draw, notices, age } = resizedApproval(agent);
+    await draw(5000, 80);
+    await draw(10000, 83, edit);
+    expect(notices()).toEqual(['first', 'first']);
+    expect(age()).toBe(0);
+  }
+});
+
+it.each(['muse', 'grok'] as const)('does not use a %s preview to bridge input or a same-width change', async agent => {
+  const { draw, child, notices } = resizedApproval(agent);
+  await draw(5000, 80);
+  await draw(10000, 80, ['3 ', '4 ']);
+  await child.write('\r', { humanInput: true });
+  await draw(15000, 83);
+  expect(notices()).toEqual(['first', 'first', 'first']);
+});
+
+it('starts a new Grok wait after a disclosure key even when returning to the original width', async () => {
+  const { draw, child, notices, age } = resizedApproval('grok');
+  await draw(5000, 120);
+  await draw(10000, 80);
+  expect(notices()).toEqual(['first']);
+  await child.write('\x06', { humanInput: true });
+  await draw(15000, 120);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it('keeps a clipped Grok command waiting until a visible ending contradicts it', async () => {
+  const { f, child, scan, age } = grokApproval(80);
+  const show = async (time: number, cols: number, command: string) => {
+    await child.resize(cols, 24);
+    await scan(time, [command, '  │  e edit pattern', '  │', '  │  1 (•) Allow once', '  │  2 (○) Deny', '  │',
+      '  1/2:select  │  e:edit pattern  │  Ctrl+f:expand']);
+  };
+  await show(5000, 80, '  │  : result.txt');
+  await show(10000, 83, '  │  : --out result.txt');
+  await show(15000, 120, '  │  │ inspect src --out result.txt');
+  expect(age()).toBe(10000);
+  await show(20000, 85, '  │  : --out other.txt');
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it.each(['  │', ''])('keeps a clipped Grok box with edge %j waiting through ten activity scans', async edge => {
+  const { f, child, scan, age } = grokApproval(112);
+  const frame = (time: number, target = 'summary') => [
+    '   ♦ Running checks… ' + time + 's', '  │  : --report ' + target, '  │  e edit pattern', '  │',
+    '  │  1 (○) Always allow', '  │  2 (•) Yes, proceed', '  │  3 (○) Cancel', edge,
+    '  Waiting ' + time + 's', '  2/3:select  │  e:edit pattern  │  Ctrl+f:expand',
+  ];
+  for (let i = 1; i <= 10; i++) {
+    if (i === 1 || i === 6) await child.resize(112, i === 1 ? 40 : 25);
+    await scan(i * 5000, frame(i * 5));
+  }
+  expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
+  expect(age()).toBe(45000);
+  await child.resize(100, 25);
+  await scan(55000, frame(55, 'detail'));
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
 it('counts one first notice while a Grok activity row ticks and another when the command changes', async () => {
   const f = fixture(), child = renderedChild(f, 'grok', 120);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
@@ -1927,7 +2073,8 @@ it.each([
   ['Ctrl+F', ['inspect file', 'remove secrets']],
   ['Ctrl+F', ['inspect another file', 'remove secrets']],
   ['Ctrl+F on the previous scan', ['inspect file', 'remove secrets']],
-  ['resize', ['inspect file', 'remove secrets']],
+  ['resize', ['inspect other', 'remove secrets']],
+  ['Ctrl+F and resize', ['inspect file', 'remove secrets']],
 ] as const)('opens a new report for the exposed Grok decision after %s with %j', async (change, command) => {
   const { f, child, frame, scan, age } = grokApproval();
   const folded = frame(5, ['inspect file'], true);
@@ -1935,7 +2082,7 @@ it.each([
   const first = f.inbox()[0]!;
   if (change.startsWith('Ctrl+F')) await child.write('\x06', { humanInput: true });
   if (change === 'Ctrl+F on the previous scan') await scan(7000, folded);
-  if (change === 'resize') await child.resize(90, 25);
+  if (change.endsWith('resize')) await child.resize(90, 25);
   await scan(10000, frame(10, [...command]));
   const history = f.history();
   expect(history.map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'waiting']]);

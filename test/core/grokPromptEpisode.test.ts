@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { detectPrompt } from '../../src/core/promptDetector.js';
-import { decisionForReport } from '../../src/core/promptText.js';
+import { decisionAtNewWidth, decisionForReport, visibleDecision } from '../../src/core/promptText.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
 import { actionBox } from '../../src/agents/grok/actionBox.js';
 
@@ -138,4 +138,71 @@ it('keeps a blank-edged Grok box stable as the activity clock changes', () => {
   for (const seconds of [18, 23, 28]) expect(blankEdgedDecision(seconds)).toBe(before);
   expect(blankEdgedDecision(28, 'Remove-Item sample.txt')).not.toBe(before);
   expect(blankEdgedDecision(28, 'Set-Content sample.txt', 'Always allow this command')).not.toBe(before);
+});
+
+const controls = ['  │  1 (○) Always allow', '  │  2 (•) Yes, proceed', '  │  3 (○) Cancel'];
+
+it.each([
+  ['a continuation at the top', ['  │  : target.txt', '  │  e edit pattern', '  │']],
+  ['a cropped title', ['  │  │ inspect target.txt', '  │']],
+  ['an unmarked first row', ['target.txt', '  │  │ compare totals', '  │']],
+])('keeps changing status outside a Grok box with %s', (_name, body) => {
+  const frame = (time: number) => [...body, ...controls, '  │', '  Waiting ' + time + 's',
+    '  2/3:select  │  e:edit pattern  │  Ctrl+f:expand', '  Elapsed ' + time + 's'].join('\n');
+  const first = decision(frame(5));
+  expect(decision(frame(10))).toBe(first);
+  expect(decision(frame(15).replace('target.txt', 'other.txt'))).not.toBe(first);
+});
+
+it('keeps thinking above the opening bar out of a Grok question', () => {
+  const frame = (time: number) => ['  │  ♦ Thinking…', '  │', '  │  Checking for ' + time + 's', '  │',
+    '  │  >  Allow the checks?', '  │  │ inspect target.txt', '  │', ...controls, '  │', '  2/3:select'].join('\n');
+  expect(decision(frame(10))).toBe(decision(frame(5)));
+  expect(decision(frame(10).replace('target.txt', 'other.txt'))).not.toBe(decision(frame(5)));
+});
+
+it('keeps a changing command above a second question-shaped Grok operand', () => {
+  const frame = ['  │', '  │  >  Allow this command?', '  │  │ inspect target.txt', '  │',
+    '  │  >  redirect here?', '  │', ...controls, '  │', '  2/3:select'].join('\n');
+  expect(decision(frame.replace('target.txt', 'other.txt'))).not.toBe(decision(frame));
+});
+
+it('keeps the Grok clock out when even the preceding output fills the margin', () => {
+  const frame = (time: number) => ['  │  ♦ Thinking…', '  │  Earlier output', '   ♦ Checking… ' + time + 's',
+    '  │', '  │  │ inspect sample.txt', '  │', ...controls, '  │', '  2/3:select']
+    .map(row => row.padEnd(112)).join('\n');
+  expect(decision(frame(5), 'grok', 112)).toBe(decision(frame(10), 'grok', 112));
+});
+
+it('keeps the whole Grok command across a blank row inside the box', () => {
+  const frame = ['  │  >  Run checks?', '  │  │ inspect first', '', '  │  │ inspect second', '  │',
+    ...controls, '  │', '  2/3:select'].join('\n');
+  expect(decision(frame.replace('first', 'third'))).not.toBe(decision(frame));
+});
+
+it('matches a clipped Grok continuation only against an agreeing command ending', () => {
+  const read = (cols: number, command: string) => {
+    const frame = [command, '  │  e edit pattern', '  │', ...controls, '  │',
+      '  2/3:select  │  e:edit pattern  │  Ctrl+f:expand'].join('\n');
+    return visibleDecision(detectPrompt(frame, 'grok', 24, undefined, true, undefined, cols)!.options)!;
+  };
+  const before = read(80, '  │  : --report target');
+  for (const text of ['  │  : --report target', '  │  : inspect --report target', '  │  │ inspect --report target']) {
+    expect(decisionAtNewWidth(before, read(120, text))).toBeDefined();
+  }
+  expect(decisionAtNewWidth(before, read(120, '  │  │ inspect --report other'))).toBeUndefined();
+});
+
+it('keeps the visible part of a clipped Grok choice and excludes the status below the box', () => {
+  const read = (time: number, tail = 'folder') => {
+    const frame = [tail, ...controls.slice(1), '  │', '  Waiting ' + time + 's', '  2/3:select'];
+    const prompt = detectPrompt(frame.join('\n'), 'grok', frame.length)!;
+    expect(prompt.options).toHaveLength(2);
+    return visibleDecision(prompt.options)!;
+  };
+  const first = read(5);
+  expect(read(10).exact).toBe(first.exact);
+  expect(read(10, 'file').exact).not.toBe(first.exact);
+  expect(read(10, '   ♦ Checking… 10s').exact).toBe(read(5, '   ♦ Checking… 5s').exact);
+  expect(decisionAtNewWidth(first, read(10))).toBeUndefined();
 });

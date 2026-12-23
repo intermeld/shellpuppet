@@ -1,4 +1,5 @@
 import type { DetectedPrompt } from './promptDetector.js';
+import { stringWidth } from './stringWidth.js';
 
 export const REPORT_REPAINT_GRACE_MS = 1000;
 export const SELECTED_OPTION_MARKER = '⟦SP:selected⟧ ';
@@ -20,6 +21,13 @@ interface DecisionRegion {
   bounds: Region;
   drawing: Drawing;
   rule?: string;
+  /** Continuations drawn by the application, with the label column left empty. */
+  continuations?: Map<number, number>;
+  /** A full-width rule can establish the margin for a text-only reader. */
+  margin?: number;
+  /** The omission row separates the visible ends. A clipped start puts it just above the pane. */
+  command?: { first: number; last: number; omitted?: number };
+  incomplete?: boolean;
 }
 const regions = new WeakMap<readonly string[], DecisionRegion>();
 
@@ -34,15 +42,23 @@ export function previewForReport(options: readonly string[]): PermissionPreview 
 
 /** Rows and controls that belong to the decision, excluding surrounding chrome. */
 export function reportRegion(options: readonly string[], first: number, last: number, drawing: Drawing = 'rows',
-  rule?: string): void {
-  regions.set(options, { bounds: [first, last], drawing, rule });
+  rule?: string): DecisionRegion {
+  const region = { bounds: [first, last] as const, drawing, rule };
+  regions.set(options, region);
+  return region;
 }
 
-interface Field { kind: 'data' | 'choice'; text: string }
+interface Field { kind: 'data' | 'choice' | 'command'; text: string }
+/** An absent tail means the head is the complete command. */
+interface Command { head: string; tail?: string }
 export interface VisibleDecision {
   family: string;
   exact: string;
   fields: Field[];
+  command?: Command;
+  /** Earlier widths can show more of the command than the current drawing. */
+  evidence?: Command;
+  incomplete?: boolean;
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
 
@@ -112,7 +128,7 @@ export function logicalPromptRows(rows: readonly string[], first: number, last: 
 }
 
 export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly string[],
-  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic', countdown?: Region): void {
+  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic', countdown?: Region, cols?: number): void {
   const { options } = prompt;
   const region = regions.get(options);
   const [first, end] = region?.bounds ?? prompt.rows;
@@ -131,6 +147,8 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   const radioCursor = (drawing === 'grok' || (drawing === 'chooser' && agent === 'grok')) && hasRadioCursor(rows, choices);
   let previousPhysical = false;
   const fields: Field[] = [];
+  const span = region?.command;
+  const command: Command | undefined = span && { head: '', tail: span.omitted === undefined ? undefined : '' };
   const physicalRows: string[] = [];
   for (let row = first; row <= last; row++) {
     if (drawing === 'chooser' && countdown && row === countdown[0]) {
@@ -156,12 +174,32 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
     physicalRows.push(text);
-    if (soft && previous) previous.text += text;
+    const indent = region?.continuations?.get(row);
+    const inCommand = span && row >= span.first && row <= span.last;
+    if (inCommand && row === span.first) fields.push({ kind: 'command', text: '' });
+    if (inCommand && row === span.omitted) continue;
+    let join = soft ? '' : '\n';
+    if (!soft && indent !== undefined && previous && !choice && text.startsWith(' '.repeat(indent))) {
+      // A full row can split a word. A shorter row ends before the space
+      // between words. Only remove the reserved columns, keeping any extra spaces.
+      const full = stringWidth(physicalRows.at(-2)!) === (cols ?? region?.margin);
+      join = full ? '' : ' ';
+      text = text.slice(indent);
+    }
+    if (inCommand && command) {
+      const part = span.omitted !== undefined && row > span.omitted ? 'tail' : 'head';
+      if (drawing === 'grok' && /^ {2}│ {2}[│:] /u.test(text)) {
+        if (text[5] === ':') join = '';
+        text = text.slice(7);
+      }
+      const start = row === span.first || (span.omitted !== undefined && row === span.omitted + 1);
+      command[part] += (start ? '' : join) + text;
+    } else if (join !== '\n' && previous && previous.kind !== 'command') previous.text += join + text;
     else fields.push({ kind: choice ? 'choice' : 'data', text });
   }
   // An all-empty answer group must stay distinct from a normalised cursor.
   const family = JSON.stringify([agent, drawing, region?.rule, radioCursor]);
-  decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields });
+  decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields, command, incomplete: region?.incomplete });
 }
 
 export function visibleDecision(options: readonly string[]): VisibleDecision | undefined {
@@ -170,9 +208,33 @@ export function visibleDecision(options: readonly string[]): VisibleDecision | u
 export function decisionForReport(options: readonly string[]): string | undefined {
   return decisions.get(options)?.exact;
 }
+
+/** Retain the strongest evidence across a series of widths. A shorter
+ * preview must not hide a contradiction with a previously visible row. */
+function commonCommand(a: Command, b: Command): Command | undefined {
+  if (a.tail === undefined && b.tail === undefined) return a.head === b.head ? b : undefined;
+  if (a.tail === undefined || b.tail === undefined) {
+    const [full, short] = a.tail === undefined ? [a, b] : [b, a];
+    if (full.head.startsWith(short.head) && full.head.endsWith(short.tail!)) return full;
+    return;
+  }
+  const head = a.head.length > b.head.length ? a.head : b.head;
+  const tail = a.tail.length > b.tail.length ? a.tail : b.tail;
+  if (head.startsWith(a.head) && head.startsWith(b.head) && tail.endsWith(a.tail) && tail.endsWith(b.tail)) return { head, tail };
+}
+
 export function decisionAtNewWidth(old: VisibleDecision, next: VisibleDecision): VisibleDecision | undefined {
-  if (old.family !== next.family || old.fields.length !== next.fields.length) return;
-  if (old.fields.every((field, i) => field.kind === next.fields[i]!.kind && field.text === next.fields[i]!.text)) return next;
+  if (old.incomplete || next.incomplete || old.family !== next.family || old.fields.length !== next.fields.length) return;
+  if (!old.fields.every((field, i) => field.kind === next.fields[i]!.kind && field.text === next.fields[i]!.text)) return;
+  if (!old.command && !next.command) return next;
+  if (!old.command || !next.command) return;
+  const evidence = commonCommand(old.evidence ?? old.command, next.command);
+  if (evidence) return next.command.tail === undefined ? next : { ...next, evidence };
+}
+
+export function decisionAtKnownWidth(old: VisibleDecision, next: VisibleDecision, exact: string): VisibleDecision | undefined {
+  if (next.exact !== exact) return;
+  return next.command?.tail === undefined ? next : { ...next, evidence: old.evidence ?? old.command };
 }
 
 export function matchingButtonReflow(before: readonly string[], oldCols: number, after: readonly string[], cols: number): boolean {

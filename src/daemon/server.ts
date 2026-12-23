@@ -55,7 +55,7 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
-import { visibleDecision, decisionAtNewWidth, previewForReport, REPORT_REPAINT_GRACE_MS, type PermissionPreview, type VisibleDecision } from '../core/promptText.js';
+import { visibleDecision, decisionAtKnownWidth, decisionAtNewWidth, previewForReport, REPORT_REPAINT_GRACE_MS, type PermissionPreview, type VisibleDecision } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, heldMailNoticeBody, heldMailSummary, noticeBody } from './parentNotices.js';
@@ -5961,12 +5961,17 @@ export class Daemon {
     const now = this.monotonic();
     const viewInput = old?.preview?.canToggle && preview?.canToggle && old.input !== input &&
       session.onlyReportViewInput?.(old.input, input);
-    const sameInput = old && (old.input === input || viewInput ||
-      (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)));
+    // A disclosure key can reveal a drawing already cached at another
+    // width. Only bridge a shortened command across widths without input.
+    const shortened = old?.decision?.command?.tail !== undefined || decision?.command?.tail !== undefined;
+    const sameInput = old && (old.input === input || ((!shortened || old.cols === cols) &&
+      (viewInput || (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)))));
     const previousAtWidth = old?.decisionsByWidth.get(cols);
-    const sameDecision = old?.decision && decision && (previousAtWidth !== undefined
-      ? previousAtWidth === decision.exact
-      : old.cols > 0 && cols > 0 && old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision)) ||
+    const matched = old?.decision && decision && (previousAtWidth !== undefined
+      ? decisionAtKnownWidth(old.decision, decision, previousAtWidth)
+      : old.cols > 0 && cols > 0 && old.signature === prompt.signature &&
+        decisionAtNewWidth(old.decision, decision));
+    const sameDecision = matched ||
       (kind === 'permission' && prompt.signature === 'claude-plan-panel' &&
         old?.signature === prompt.signature && old?.decision === undefined && decision === undefined);
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
@@ -5974,7 +5979,7 @@ export class Daemon {
       old.resize = resize;
       old.input = input;
       // Comparisons at new widths use the evidence from the most recent repaint.
-      old.decision = decision;
+      old.decision = matched || decision;
       if (decision) old.decisionsByWidth.set(cols, decision.exact);
       old.signature = prompt.signature;
       old.preview = preview;
