@@ -87,8 +87,17 @@ it.each([
   const body = line(id);
   const composer = () => s.recipient.getScreen().split('\n').filter(row => row.startsWith('❯')).at(-1)?.slice(1).trim();
   await s.typed(body);
-  if (echoed) await expect.poll(composer).toBe(body);
-  else expect(s.recipient.getScreen()).not.toContain(body);
+  if (echoed) {
+    // The text can paint before the lower rule or the caret. Interrupt
+    // the active paste only once the editor proves the whole owned line.
+    const session = s.recipient;
+    await expect.poll(() => {
+      const attempt = session['unconfirmedNudge'];
+      return attempt?.line === body && !attempt.lastKey && session['submitGuard']?.signal.aborted === false &&
+        attempt.editRevision === session.promptInputVersion() && attempt.ptyWriteRevision === session['ptyWriteRevision'] &&
+        session['canInspectDraft'](attempt.typedAtOutput) && session['mailComposer'](attempt).exact;
+    }).toBe(true);
+  } else expect(s.recipient.getScreen()).not.toContain(body);
   viewer.send('x');
 
   const expectedBytes = body + (echoed ? '\x15' : '') + 'x';
