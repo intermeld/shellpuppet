@@ -26,7 +26,7 @@ const relations = {
 describe('parseDaemonConfig: the messaging section', () => {
   it('warns when messaging is enabled without allow rules', () => {
     const result = parseDaemonConfig({ messaging: { enabled: true } });
-    expect(result.config.messaging).toEqual({ enabled: true, allow: [], nudgeIntervalMs: 30_000, nudgesPerMinute: 20, claimIdleMinutes: 30 });
+    expect(result.config.messaging).toEqual({ enabled: true, allow: [], nudgeIntervalMs: 30_000, nudgesPerMinute: 20, claimIdleMinutes: 30, announceUnreadAgain: true });
     expect(result.problems.join(' ')).toContain('without allow rules');
   });
 
@@ -62,13 +62,21 @@ describe('parseDaemonConfig: the messaging section', () => {
       nudgeIntervalMs: 30_000,
       nudgesPerMinute: 20,
       claimIdleMinutes: 30,
+      announceUnreadAgain: true,
     });
   });
 
   it('enabled is false when the key is missing: off until it is switched on', () => {
     const { config, problems } = parseDaemonConfig({ messaging: { allow: ['parent-child'] } });
     expect(problems).toEqual([]);
-    expect(config.messaging).toEqual({ enabled: false, allow: ['parent-child'], nudgeIntervalMs: 30_000, nudgesPerMinute: 20, claimIdleMinutes: 30 });
+    expect(config.messaging).toEqual({ enabled: false, allow: ['parent-child'], nudgeIntervalMs: 30_000, nudgesPerMinute: 20, claimIdleMinutes: 30, announceUnreadAgain: true });
+  });
+
+  it('accepts announceUnreadAgain and rejects a non-boolean', () => {
+    expect(parseDaemonConfig({ messaging: { announceUnreadAgain: false } }).config.messaging?.announceUnreadAgain).toBe(false);
+    const invalid = parseDaemonConfig({ messaging: { announceUnreadAgain: 'yes' } });
+    expect(invalid.config.messaging).toBeUndefined();
+    expect(invalid.problems.join(' ')).toContain('announceUnreadAgain');
   });
 
   it('accepts both busy policies and rejects an unrecognised value', () => {

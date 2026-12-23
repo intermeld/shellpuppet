@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- Idle sessions can receive up to two reminders for unread mail, with up to three messages per line. Reminders use the available channel or typed input. Set `messaging.announceUnreadAgain` to `false` to switch them off.
+
 ### Fixed
 
 - ShellPuppet now returns a finished screenshot even when Windows is slow to confirm that the browser has closed. (Fixes #590)

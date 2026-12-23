@@ -22,6 +22,7 @@ import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { dimSuggestion } from '../agents/claude/nudge.js';
 import { reportingChunks } from './terminalReports.js';
+import { MailReminder } from './mailReminder.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
 import { powerShellInputOwner } from './powerShellInputOwner.js';
 import { acquireProcessNameReader } from './windowsProcessName.js';
@@ -1363,6 +1364,7 @@ export class Session implements WaitTarget {
         : mail?.queued === false && (nudge?.idleMailEditor !== undefined || nudge?.idleMailRetryRows !== undefined);
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
+      if (this.mailReminder.watching) void rendered.then(() => this.mailReminder.repaint());
       mail?.onPaint?.();
       if (this.agentModule?.stalls !== undefined) {
         void rendered.then(() => {
@@ -1682,6 +1684,7 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer, viewer: boolean): MailAttempt | undefined {
+    if (this.mailReminder.watching) this.mailReminder.beforeInput();
     if (viewer) {
       this.outputAtViewerInput = this.outputVersion;
       this.viewerEdit = { at: performance.now(), realAt: process.hrtime.bigint(), output: this.outputVersion,
@@ -3369,6 +3372,52 @@ export class Session implements WaitTarget {
     return { ...verdict, queued, paneQuiet: pane !== undefined, regionKey: key };
   }
 
+  /** Reminder bodies are bounded single lines. Check the editor and write in one input slot. */
+  readonly mailReminder = new MailReminder({
+    screen: () => JSON.stringify([this.cols, this.rows, this.renderer.cursor, this.renderer.styledLines().lines]),
+    queue: write => this.queueInput(write),
+    revision: () => this.ptyWriteRevision,
+    editor: expectedDraft => {
+      if (this.exited || this.isKilled || this.programEnded || this.inputFailed || !this.painted || !this.agentModule?.input?.submit ||
+        this.recentInput || this.queuedHumanInputFrames || this.viewerEditUndrawn() || this.submissionsQueued ||
+        this.hasPendingMailOperation || this.scheduleDraft !== null) return 'blocked';
+      if (this.renderer.hasPendingWrites) return 'painting';
+      const view = this.nudgeView();
+      const proof = this.agentModule.nudge?.inputProof?.(view);
+      if (this.panelHoldReason() || this.questionOpen({ expectedDraft }) || proof?.busy) return 'blocked';
+      const verdict = nudgeVerdict(this.agentModule, { ...view, stall: this.getStalled(), mailbox: true,
+        unchangedMs: NUDGE_QUIET_MS, whenBusy: 'skip', expectedDraft, requireDraftEnd: true });
+      if (verdict.ready) return 'ready';
+      if (!expectedDraft || verdict.reason !== 'draft') return 'blocked';
+      const marker = proof?.span?.marker;
+      const first = marker && view.rows[marker.row]?.slice(marker.column);
+      return !first || expectedDraft.startsWith(first) ? 'painting' : 'blocked';
+    },
+    paste: line => {
+      const { screen, lines, promptRows } = this.renderer.snapshot();
+      this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
+      this.writePty(line);
+      this.lastInputAt = Date.now();
+      this.lastInputData = line;
+      this.inputVersion++;
+      this.promptInputRevision++;
+      this.reportInputRevision++;
+      return this.typedSubmitDelay(line);
+    },
+    enter: () => {
+      const key = this.nudgeSubmit(false);
+      this.writePty(key);
+      this.lastInputData += key;
+      this.reportInputRevision++;
+    },
+    clear: (line, beforeViewer) => {
+      if (this.renderer.hasPendingWrites || this.exited || this.isKilled || this.programEnded || this.inputFailed ||
+        this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return;
+      this.clearTypedDraft(line, false, false, undefined, beforeViewer);
+    },
+    failed: () => this.logger.warn('mail reminder write failed', { id: this.id }),
+  });
+
   private nudgeView() {
     const styled = this.renderer.styledLines().lines;
     const view = { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
@@ -4468,6 +4517,7 @@ export class Session implements WaitTarget {
     this.stallPtyCols = this.pty.cols; this.stallPtyRows = this.pty.rows;
     this.noteStallResize(cols !== this.renderer.cols || rows !== this.renderer.rows);
     this.renderer.resize(cols, rows);
+    if (this.mailReminder.watching) this.mailReminder.repaint();
     this.logger.debug('session resized', { id: this.id, oldCols, oldRows, cols, rows });
     // Unsettled candidates rebase on local reflow. Established notices keep
     // their validated baselines until the bounded native redraw finishes.

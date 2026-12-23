@@ -731,6 +731,7 @@ export class Daemon {
   private messageIds?: MessageIds;
   private readonly mailbox: Mailbox;
   private readonly nudges: NudgeScheduler;
+  private readonly reminderSessions = new Map<string, Session>();
   private typedNudge?: { id: string; done: Promise<'sent' | 'wait' | 'done'> };
   private readonly mailboxFeeds = new MailboxFeeds(id => this.nudges.queue(id), id => this.mailbox.touchClaim(id), () => this.now());
   private readonly notices: ParentNotices;
@@ -1080,6 +1081,7 @@ export class Daemon {
     });
     this.nudges = new NudgeScheduler({
       now: () => this.now(),
+      monotonicNow: () => this.monotonic(),
       intervalMs: options.messaging?.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS,
       perMinute: options.messaging?.nudgesPerMinute ?? DEFAULT_NUDGES_PER_MINUTE,
       deliveryMode: id => {
@@ -1108,6 +1110,7 @@ export class Daemon {
       if (entry !== undefined) this.messageAudit('msg-send', entry);
       this.emitMessageEvent({ type: 'message', ...event }, entry);
       this.emitDashboardEvent({ type: 'message', ...event });
+      this.reminderSessions.get(event.to.id)?.mailReminder.freshMail();
       if (this.mailbox.participant(event.to.id)?.kind === 'session' || this.mailboxFeeds.channel(event.to.id)) this.nudges.queue(event.to.id);
     });
     this.mailbox.on('state', (event) => {
@@ -1207,6 +1210,7 @@ export class Daemon {
 
   private applyMessaging(): void {
     const config = this.reload!.state.messaging;
+    if (!config.enabled || config.announceUnreadAgain === false) this.stopReminders();
     const reservedNames = new Set(config.allow.flatMap(rule => rule === 'parent-child' ? [] : rule.members));
     this.mailbox.configure(config.enabled, buildMessagingPolicy(config, {
       parentOf: id => this.manager.get(id)?.parent,
@@ -3458,6 +3462,8 @@ export class Daemon {
     for (const [name, pendingId] of this.pendingSchedules) if (pendingId === id) this.pendingSchedules.delete(name);
     this.unreadableEpisodes?.delete(id);
     this.nudges.remove(id);
+    this.reminderSessions?.get(id)?.mailReminder.unwatch(true);
+    this.reminderSessions?.delete(id);
     // Audit before end can trim old tombstones from retained history.
     for (const entry of this.mailbox.log({ participantId: id })) {
       if (!entry.notice && entry.to.id === id && (entry.state === 'waiting' || entry.state === 'nudged')) {
@@ -3636,6 +3642,61 @@ export class Daemon {
   private hasTypedNudge(id: string): boolean {
     const session = this.manager.get(id);
     return !!session && (session.hasPendingMailOperation || this.mailbox.waitingNudges(id, 'typed-owned').length > 0);
+  }
+
+  private remindersEnabled(): boolean {
+    const config = this.reload?.state.messaging ?? this.options.messaging;
+    return config?.enabled === true && config.announceUnreadAgain !== false;
+  }
+
+  private stopReminders(): void {
+    for (const session of this.reminderSessions.values()) session.mailReminder.unwatch(true);
+    this.reminderSessions.clear();
+  }
+
+  /** A separate round after every recipient has had its chance at a first announcement. */
+  private remindUnread(): void {
+    if (!this.remindersEnabled()) {
+      if (this.reminderSessions.size) this.stopReminders();
+      return;
+    }
+    const groups = this.mailbox.unreadReminders();
+    for (const [id, session] of this.reminderSessions) {
+      if (!groups.has(id)) {
+        session.mailReminder.unwatch();
+        if (!session.mailReminder.watching) this.reminderSessions.delete(id);
+      }
+    }
+    for (const [id, messages] of groups) {
+      const session = this.manager.get(id);
+      if (!session) continue;
+      this.reminderSessions.set(id, session);
+      if (!session.mailReminder.observe(this.monotonic()) || !messages.length) continue;
+      const route = this.mailboxFeeds.deliveryMode(id);
+      if (route === 'channel-wait' || !this.nudges.canRemind(id, route === 'typed')) continue;
+      const batch = this.mailbox.reminderBatch(messages, route);
+      const current = () => this.remindersEnabled() && this.manager.get(id) === session && batch.current();
+      if (!current()) continue;
+      const offered = () => {
+        this.nudges.chargeReminder(id);
+        if (route === 'typed') {
+          const reason = this.mailboxFeeds.takeFallback(id);
+          if (reason) this.recordNudgeAudit('nudge-channel-fallback', id, { reason });
+        }
+        this.recordNudgeAudit('nudge-repeated', id, batch.offered());
+      };
+      if (route === 'channel') {
+        batch.spend();
+        if (this.mailboxFeeds.remind(id, batch.line)) offered();
+      } else {
+        session.mailReminder.offer(batch.line, () => {
+          // A different recipient may have used the remaining allowance while this writer waited.
+          if (!this.nudges.canRemind(id, true)) return false;
+          batch.spend();
+          return this.mailboxFeeds.deliveryMode(id) === 'typed';
+        }, current, offered);
+      }
+    }
   }
 
   private async deliverChannelNudge(id: string, reserve: () => () => void): Promise<'sent' | 'wait' | 'done'> {
@@ -5921,6 +5982,7 @@ export class Daemon {
     }
 
     await this.nudges.tick();
+    if (this.reminderSessions) this.remindUnread();
   }
 
   private scanPromptSession(session: Session, scheduled = false, settled?: PromptGeometryGrace): Promise<void> {

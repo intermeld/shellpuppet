@@ -103,6 +103,18 @@ export class MailboxFeeds {
     for (const ids of this.offers) for (const id of ids) held.add(id);
   }
 
+  /** Same wire format, no receipt, retry or claim on a later acknowledgement. */
+  remind(id: string, content: string): boolean {
+    const feed = this.bound.get(id);
+    if (!feed?.channel || feed.socket.readyState !== feed.socket.OPEN) return false;
+    try {
+      feed.socket.send(JSON.stringify({ type: 'mailbox-nudge', content, delivery: randomUUID() }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Only this socket can confirm its outstanding write. */
   write(id: string, content: string, confirmed: () => void, heldIds: readonly string[]): Promise<'confirmed' | 'unknown' | 'not-sent'> {
     const feed = this.bound.get(id);

@@ -636,6 +636,26 @@ message whom, and a clock.
   gets a new nudge even if the recipient is still working. The default limits
   are one nudge per session in 30 seconds and 20 per rolling minute across
   the daemon. Both limits apply across configuration changes.
+  With `messaging.announceUnreadAgain` enabled (the default), the daemon
+  checks announced, unread mail after serving first announcements across
+  all recipients. It leaves at least a quarter of the rolling allowance
+  for new mail. Each message has one elapsed-time deadline across routes.
+  The first reminder is due after two minutes and the final reminder
+  fifteen minutes after the first attempt. Each line names up to three
+  due messages at the same stage. Held-mail notices qualify. Other parent
+  notices have their own reminders.
+  Both routes require a minute of observed idle time with a readable, empty
+  editor. A changed screen, a turn, a question, an open panel, a draft or
+  recent typing restarts the wait. Identical repaints preserve it. An open
+  channel takes precedence even after a typed announcement. After channel
+  grace expires the daemon can type instead.
+  A reminder leaves mail `nudged`. The daemon checks the setting, unread
+  messages, notices and editor again before typing and before Enter. It
+  submits only its exact reminder line, never queues it and takes no receipt
+  hold. A failed attempt counts towards the limit. Each actual handoff
+  records one `nudge-repeated` with the IDs, count, route and any IDs that
+  changed route. Reads, withdrawals and session exit end eligibility.
+  Restarting the daemon clears the mailbox and its deadlines.
   Type, the module's minimum paste delay, the submit key and bounded confirmation
   share one place in the input queue. A wait may return the message during that
   operation. Viewer input interrupts the paste delay, renderer drain or echo wait.
