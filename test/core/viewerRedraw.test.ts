@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { recordedSession } from '../integration/recorded-nudge.js';
 import { barFrame } from '../fixtures/opencodeMimoFrames.js';
 
@@ -79,6 +79,118 @@ it('does not mistake a status repaint for the viewer key’s echo', async () => 
   expect(f.writes).toEqual(['x']);
   f.bytes('\x1b[31;3H\x1b[0m\x1b[Kx');
   expect((await automatic).inputBytes ?? 0).toBe(0);
+}, 10_000);
+
+it('keeps automatic text behind a viewer character when only the caret moves first', async () => {
+  const f = recordedSession('claude');
+  f.paint('reasoning/claude-answered');
+  await f.session.snapshot();
+  await f.session.write('x', { humanInput: true });
+  const automatic = f.session.writeWithResult('automatic', { submitMode: 'off' });
+  await delay(40);
+  expect(f.writes).toEqual(['x']);
+  f.bytes('\x1b[31;4H');
+  await f.session.snapshot();
+  await delay(40);
+  f.bytes('\x1b[31;4Hx');
+  await f.session.snapshot();
+  const result = await automatic;
+  expect(result.inputBytes ?? 0).toBe(0);
+  expect(f.writes).toEqual(['x']);
+  expect((await f.session.snapshot()).screen.split('\n').find(line => line.includes('❯\u00a0'))).toContain('x');
+}, 10_000);
+
+it('holds automatic text when a hidden Claude cursor leaves a visible viewer draft', async () => {
+  const f = recordedSession('claude');
+  f.paint('reasoning/claude-answered');
+  await f.session.snapshot();
+  await f.session.write('x', { humanInput: true });
+  const automatic = f.session.writeWithResult('automatic', { submitMode: 'off' });
+  await delay(40);
+  f.bytes('\x1b[?25l');
+  f.bytes('\x1b[31;3H\x1b[0m\x1b[Kx');
+  await f.session.snapshot();
+  expect((await f.session.snapshot()).screen).toContain('❯\u00a0x');
+  expect((await automatic).inputBytes ?? 0).toBe(0);
+  expect(f.writes).toEqual(['x']);
+}, 10_000);
+
+it.each(['agy', 'grok'] as const)('holds automatic text when the %s cursor is hidden over a viewer draft', async agent => {
+  const f = recordedSession(agent, { cols: 129, rows: 16 });
+  f.paint(agent === 'agy' ? 'nudge/agy-after-empty' : 'nudge/grok-after-empty');
+  f.bytes(agent === 'agy' ? '\x1b[14;3H' : '\x1b[12;7H');
+  await f.session.snapshot();
+  const span = f.session['agentModule']?.nudge?.inputProof?.(f.session['nudgeView']()).span;
+  expect(span).toBeDefined();
+  await f.session.write('x', { humanInput: true });
+  const automatic = f.session.writeWithResult('automatic', { submitMode: 'off' });
+  await delay(40);
+  const row = span!.editable[0]!;
+  f.bytes(`\x1b[?25l\x1b[${row.row + 1};${row.from + 1}Hx`);
+  await f.session.snapshot();
+  expect((await automatic).inputBytes ?? 0).toBe(0);
+  expect(f.writes).toEqual(['x']);
+}, 10_000);
+
+it('lets an unchanged editor proceed after a viewer key is typed and deleted', async () => {
+  const f = recordedSession('claude');
+  f.paint('reasoning/claude-answered');
+  await f.session.snapshot();
+  await f.session.write('x', { humanInput: true });
+  const automatic = f.session.writeWithResult('automatic', { submitMode: 'off' });
+  f.bytes('\x1b[31;3Hx\x1b[31;3H \x1b[31;3H');
+  await f.session.snapshot();
+  expect((await automatic).inputBytes).toBe(9);
+  expect(f.writes).toEqual(['x', 'automatic']);
+}, 10_000);
+
+it.each(['claude', 'agy', 'grok'] as const)('holds mail behind a hidden %s viewer draft', async agent => {
+  const f = recordedSession(agent, agent === 'claude' ? undefined : { cols: 129, rows: 16 });
+  f.paint({ claude: 'reasoning/claude-answered', agy: 'nudge/agy-after-empty',
+    grok: 'nudge/grok-after-empty' }[agent]);
+  if (agent !== 'claude') f.bytes(agent === 'agy' ? '\x1b[14;3H' : '\x1b[12;7H');
+  await f.session.snapshot();
+  const span = f.session['agentModule']?.nudge?.inputProof?.(f.session['nudgeView']()).span;
+  expect(span).toBeDefined();
+  await f.session.write('x', { humanInput: true });
+  const row = span!.editable[0]!;
+  f.bytes(`\x1b[?25l\x1b[${row.row + 1};${row.from + 1}Hx`);
+  await f.session.snapshot();
+  vi.spyOn(f.session, 'nudgeState').mockReturnValue({ ready: true, queued: false, paneQuiet: true, regionKey: '' });
+  expect(await f.deliver()).toMatchObject({ outcome: 'wait', reason: 'draft' });
+  expect(f.writes).toEqual(['x']);
+}, 10_000);
+
+it.each(['claude', 'agy', 'grok'] as const)('holds a schedule behind a hidden %s viewer draft', async agent => {
+  const f = recordedSession(agent, agent === 'claude' ? undefined : { cols: 129, rows: 16 });
+  f.paint({ claude: 'reasoning/claude-answered', agy: 'nudge/agy-after-empty',
+    grok: 'nudge/grok-after-empty' }[agent]);
+  if (agent !== 'claude') f.bytes(agent === 'agy' ? '\x1b[14;3H' : '\x1b[12;7H');
+  await f.session.snapshot();
+  const span = f.session['agentModule']?.nudge?.inputProof?.(f.session['nudgeView']()).span;
+  expect(span).toBeDefined();
+  await f.session.write('x', { humanInput: true });
+  const row = span!.editable[0]!;
+  f.bytes(`\x1b[?25l\x1b[${row.row + 1};${row.from + 1}Hx`);
+  await f.session.snapshot();
+  expect(await f.session.writeNudgeWithReason('automatic\r', () => true)).toEqual({
+    outcome: 'aborted', reason: 'line-not-seen',
+  });
+  expect(f.writes).toEqual(['x']);
+}, 10_000);
+
+it('withholds automatic text when a recent viewer key leaves no recognisable input box', async () => {
+  const f = recordedSession('generic');
+  await f.session.write('x', { humanInput: true });
+  const result = await f.session.writeWithResult('automatic', { submitMode: 'off' });
+  expect(result).toMatchObject({ writeWithheld: 'other-input-arrived', inputBytes: 0 });
+  expect(f.writes).toEqual(['x']);
+  const now = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 10_001);
+  try {
+    expect((await f.session.writeWithResult('automatic', { submitMode: 'off' })).inputBytes).toBe(9);
+    expect(f.writes).toEqual(['x', 'automatic']);
+  } finally { clock.mockRestore(); }
 }, 10_000);
 
 it('bounds a viewer key whose input box never redraws', async () => {
