@@ -1,7 +1,9 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { isSlashDraft } from '../input.js';
 import { bodyStyles, readingReadiness } from '../nudgeReading.js';
 import { paintedCaret, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
+import { BOTTOM_RULE, commandList, TOP_RULE, voiceFrame } from './input.js';
 import { reading } from './reading.js';
 
 /** Muse Code draws its rules dim in this grey; typed draft text is drawn in TYPED_INK. */
@@ -10,8 +12,6 @@ const TYPED_INK = '#ccd3db';
 
 /** Grey hint recorded on an idle Muse Code 1.4.14 composer. */
 const PLACEHOLDER = 'Start a message with ! to run a shell command yourself';
-const TOP_RULE = /^── Voice input \(Alt\+V to start\) ─+$/u;
-const BOTTOM_RULE = /^─{10,}$/u;
 /** A task row can describe background work while the focused Voice editor is idle. */
 const foregroundReading = { ...reading, busy: reading.busy?.slice(0, 1) };
 
@@ -29,10 +29,19 @@ function placeholderInk(line: StyledLine): boolean {
   return body.length > 0 && body.every((style) => style.fg === '#676c74');
 }
 
-export function readMuseInput(view: NudgeView) {
+/** Only the first row is editable when Muse puts choices inside the rules.
+ * Its physical row, caret and untrimmed cells keep their original coordinates. */
+function editor(view: NudgeView) {
+  const list = commandList(view.rows, view.styled, view.viewportCols);
+  if (!list?.inside) return { view, list };
+  if (view.styled?.some((line, i) => line.text !== view.rows[i])) return { view };
+  const keep = (_: unknown, row: number) => row < list.start || row >= list.end;
+  return { view: { ...view, rows: view.rows.filter(keep), styled: view.styled?.filter(keep) }, list };
+}
+
+function readEditor(view: NudgeView) {
   return readFramedInput(view, {
-    top: text => TOP_RULE.test(text), bottom: text => BOTTOM_RULE.test(text),
-    marker: /^❯(?:[ \u00a0]|$)/u, markerWidth: 1, ink: ruleInk,
+    ...voiceFrame, markerWidth: 1, ink: ruleInk,
     busy: text => /^[◇◈◆].*esc to interrupt\)/u.test(text),
     continuation: line => (/^ {2,}\S/u.test(line.text) || line.wrapped === true) &&
       (line.spans.length === 0 || bodyStyles(line).every(style => style.fg === TYPED_INK)),
@@ -41,14 +50,26 @@ export function readMuseInput(view: NudgeView) {
   });
 }
 
-export function readiness(view: NudgeView): NudgeReadiness {
-  const proof = readMuseInput(view);
+export function readMuseInput(view: NudgeView) {
+  return readEditor(editor(view).view);
+}
+
+export function readiness(screen: NudgeView): NudgeReadiness {
+  const { view, list } = editor(screen);
+  const proof = readEditor(view);
   if (!proof.span) return proof.busy ? 'busy' : proof.reason === 'viewport' ? 'unknown' : view.expectedDraft ||
     view.rows.some((row, i) => /^❯(?:[ \u00a0]|$)/u.test(row) && (row.slice(1).trim() ||
       /^ {2}\S/u.test(view.rows[i + 1] ?? ''))) ? 'draft' : 'unknown';
   if (proof.span.trimmedContent) return 'draft';
   const first = proof.span.marker.row;
-  const result = readingReadiness(view, foregroundReading, {
+  const expected = view.expectedDraft;
+  // A completion can replace a prefix on Enter. It is never an empty
+  // composer for mail, or part of the text being checked for an edit.
+  if (list && (!expected || (!view.proveDraft && list.selected !== expected))) return 'draft';
+  if (expected === '/' && !view.proveDraft) return 'draft';
+  const input = expected && isSlashDraft(expected)
+    ? { ...view, cursor: proof.span.cursor, requireDraftEnd: true } : view;
+  const result = readingReadiness(input, foregroundReading, {
     placeholder: PLACEHOLDER,
     placeholderInk,
     // Muse Code 1.4.23 rotates grey tips in the empty composer (for example a

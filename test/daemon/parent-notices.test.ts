@@ -1847,6 +1847,23 @@ it('holds Grok mail for a draft and releases it for an empty editor across panel
   }
 });
 
+it('keeps the Muse command list out of waiting reports and parent notices', async () => {
+  const f = fixture(), child = renderedChild(f, 'muse', 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const rule = (title = '') => '\x1b[2;38;2;103;108;116m' + title.padEnd(80, '─') + '\x1b[0m';
+  for (const [i, draft] of ['/', '/st', '/status'].entries()) {
+    f.time(5000 + i * 5000);
+    const rows = [rule('── Voice input (Alt+V to start) '), '❯ ' + draft, rule(),
+      '  /start   Start a session', '❯ /status  Continue? [y/n]'];
+    await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n') + '\x1b[2;' + (draft.length + 3) + 'H');
+    await f.daemon['scanForPromptStalls']();
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt).toBeUndefined();
+    expect(child.nudgeState(child.lastChangeAt() + 2000).reason).toBe('draft');
+  }
+  expect(f.history()).toEqual([]);
+});
+
 it('keeps one first notice and age as Muse redraws a staged command at different widths', async () => {
   const f = fixture(), child = renderedChild(f, 'muse', 80);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });

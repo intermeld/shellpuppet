@@ -521,8 +521,10 @@ A person can see the session and type as soon as it starts.
   line is optional. The submitting Enter was swallowed on every observed turn,
   including `/exit`; a second Enter submitted. `terminal_result` reports
   `prompt-typed`, and a wait returns `prompt-typed`, when Muse is idle and text
-  remains in the composer. Press Enter again in that state. Once submitted,
-  the prompt appears as a highlighted transcript row.
+  remains in the composer. Check the input and any selected completion
+  before pressing Enter again. For a slash command the daemon sends one
+  Enter only when the caret follows the exact draft and any marked choice
+  matches it. A completion list leaves mail waiting behind the draft.
   Answer shell approvals one stage at a time with `Allow this stage once`.
   Between stages Muse ignores keys for about a second. If a staged menu is
   still on screen after an answer, answer it again. Never choose

@@ -662,9 +662,9 @@ used it. Only the dashboard credential identifies input from the dashboard.
 
 Typed input stays private. Each typed input entry records its character count.
 A new client's authenticated `X-ShellPuppet-Submit` header adds only
-`submitMode`, the derived outcome and any fixed withholding reason. A written
-Enter is `unconfirmed` without an agent-owned event tied to that input and
-turn, regardless of the legacy screen inference. An old client's unmarked
+`submitMode`, the derived outcome and any fixed withholding reason. For
+slash commands, the [submit checks](mcp.md) can confirm submission from
+the screen. The audit omits both the command and any panel text. An old client's unmarked
 input records only length, or its legacy `submit: true` marker and outcome;
 the daemon does not invent intent from a trailing carriage return. A rejected
 auto preflight records no input entry. Viewer keystrokes also record only

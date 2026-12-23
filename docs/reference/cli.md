@@ -20,10 +20,11 @@ checks visible text, which may have cleared after submission.
 New clients send `X-ShellPuppet-Submit: auto|on|off` when `/health` advertises
 `inputSubmitMode: 1`. CLI JSON includes `outcome` alongside the legacy fields.
 `withheld` has a fixed reason; `not-requested` means policy selected off.
-In an agent composer, `submitted` requires an agent-owned event tied to this
-input and turn. Current modules report `unconfirmed` even when legacy
-`submitted` is true. An empty composer, busy hint, transcript echo or
-title change does not prove acceptance. Check the session before resending.
+For slash commands in Muse Code, Claude Code, Codex, Grok and Hermes, the
+daemon checks the exact command, sends Enter once and reports `submitted`
+if the input clears or a new panel identifies the command. Other agent
+input can still report `unconfirmed` even when legacy `submitted` is true.
+Check the session before resending an unconfirmed line.
 
 An older daemon refuses omitted submit before writing. Explicit `--enter` uses
 the old encoded carriage return and reporting marker, including its exact-size
