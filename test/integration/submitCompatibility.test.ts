@@ -9,6 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { IPty } from 'node-pty';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
+import { museSlash } from '../fixtures/museSlash.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 import { frame } from './nudge-frame.js';
@@ -187,15 +188,18 @@ it('refuses a daemon replacement after marked preflight before writing input', a
   expect(writes).toEqual([]);
 });
 
-it('reports a Muse slash command through MCP and leaves the editor ready for later text', async () => {
+it.each(['pointer', 'bold'])('reports a Muse slash command through MCP with a %s selection and accepts later text', async style => {
   if (legacy) return;
   const f = recordedSession('muse', { cols: 80, rows: 24 });
-  const draw = (draft: string) => frame('muse', 80, 'word', draft);
+  const draw = (draft: string) => {
+    if (style === 'bold') return museSlash(draft, { commands: draft === '/status' ? [draft] : [] });
+    const editor = frame('muse', 80, 'word', draft);
+    return draft === '/status'
+      ? editor.replace('\r\n\x1b[2;38;', '\r\n⟩ /status   Inspect\r\n\x1b[2;38;') : editor;
+  };
   f.bytes(draw(''));
   await f.session.snapshot();
-  f.observed.write = data => f.bytes(data === '/status'
-    ? draw(data).replace('\r\n\x1b[2;38;', '\r\n⟩ /status   Inspect\r\n\x1b[2;38;')
-    : draw(data === '\r' ? '' : data));
+  f.observed.write = data => f.bytes(draw(data === '\r' ? '' : data));
   const previous = session;
   session = f.session;
   try {

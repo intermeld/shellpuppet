@@ -17,15 +17,16 @@ export const voiceFrame = {
   marker: /^❯(?:[ \u00a0]|$)/u,
 };
 
-/** A completion starts in the same column on every row. Only a pointer
- * or a highlight covering the command itself can select that row. */
-function choice(text: string, line?: StyledLine) {
+/** Muse 1.5.1 makes the selected command bold in the prompt's colour.
+ * The description can have its own emphasis, so check the whole token. */
+function choice(text: string, line?: StyledLine, prompt?: string | null) {
   const match = /^( *(?:[⟩❯›>] +)?)(\/[\w.:-]+)(?: +|$)/u.exec(text);
   if (!match || match[1]!.length < 2) return;
   const column = match[1]!.length;
   const command = match[2]!;
   const marked = !!match[1]!.trim() || line?.spans.some(span => span.from <= column &&
-    span.to >= column + command.length && (span.inverse || span.bg !== null));
+    span.to >= column + command.length && (span.inverse || span.bg !== null ||
+      (column === 2 && prompt && span.fg === prompt && span.bold && !span.dim)));
   return { column, command, marked };
 }
 
@@ -38,19 +39,39 @@ export function commandList(rows: readonly string[], styled?: readonly StyledLin
   const { first, bottom } = geometry.frame;
   if (!/^❯[ \u00a0]\//u.test(rows[first]!)) return;
   const inside = first + 1 < bottom;
+  const prompt = inside ? styled?.[first]?.spans.find(span => span.from === 0)?.fg : undefined;
   const start = inside ? first + 1 : bottom + 1;
   let end = start;
   let column: number | undefined;
   let aligned = true;
   const marked: string[] = [];
   while (end < (inside ? bottom : rows.length)) {
-    const row = choice(rows[end]!, styled?.[end]);
+    const row = choice(rows[end]!, styled?.[end], prompt);
     if (!row) break;
     column ??= row.column;
-    if (row.column !== column || styled?.[end]?.wrapped) aligned = false;
+    // A description padded to the margin wraps the next physical choice.
+    // The first choice must still start on a fresh row below the draft.
+    if (row.column !== column || (styled?.[end]?.wrapped && (!inside || end === start))) aligned = false;
     if (row.marked) marked.push(row.command);
     end++;
   }
   if (end === start || (inside && end !== bottom)) return;
-  return { first, start, end, inside, selected: aligned && marked.length === 1 ? marked[0] : undefined };
+  return { first, start, end, inside, after: inside ? bottom + 1 : end,
+    selected: aligned && marked.length === 1 ? marked[0] : undefined };
+}
+
+/** The last choices may fill the viewport before the lower rule is visible.
+ * Mask their descriptions for prompt detection only. A write always needs
+ * the complete frame, including the lower rule. */
+export function promptCommandList(rows: readonly string[], height?: number, cols?: number) {
+  if (rows.length === height) {
+    for (let start = rows.length - 1; start >= 2 && choice(rows[start]!)?.column === 2; start--) {
+      const top = rows[start - 2]!;
+      if (TOP_RULE.test(top) && /^❯[ \u00a0]\//u.test(rows[start - 1]!) &&
+        (cols === undefined || top.length === cols || top.length === cols - 1)) {
+        return { first: start - 1, start, end: rows.length };
+      }
+    }
+  }
+  return commandList(rows, undefined, cols);
 }

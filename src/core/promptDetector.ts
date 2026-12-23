@@ -40,7 +40,7 @@ import type { StyledLine } from './renderer.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
-import { commandList as museCommandList } from '../agents/muse/input.js';
+import { promptCommandList } from '../agents/muse/input.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
@@ -289,7 +289,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
-  const list = agent === 'muse' ? museCommandList(raw, styled, cols) : undefined;
+  const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols) : undefined;
   const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
     list ? [list.first, list.end - 1] :
     agent === 'claude' ? claudeComposerSpan(raw, cols) :

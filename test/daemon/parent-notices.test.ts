@@ -19,6 +19,7 @@ import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { buildNudge, MailboxError, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
 import { musePermission, omittedMusePermission, paintedMusePermission } from '../fixtures/musePermission.js';
+import { museSlash } from '../fixtures/museSlash.js';
 import { besidePanel, paintedApproval, sideApproval, sideTurn } from '../fixtures/grokPanel.js';
 
 const cleanups: (() => void)[] = [];
@@ -1857,6 +1858,22 @@ it('keeps the Muse command list out of waiting reports and parent notices', asyn
     const rows = [rule('── Voice input (Alt+V to start) '), '❯ ' + draft, rule(),
       '  /start   Start a session', '❯ /status  Continue? [y/n]'];
     await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n') + '\x1b[2;' + (draft.length + 3) + 'H');
+    await f.daemon['scanForPromptStalls']();
+    expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt).toBeUndefined();
+    expect(child.nudgeState(child.lastChangeAt() + 2000).reason).toBe('draft');
+  }
+  expect(f.history()).toEqual([]);
+});
+
+it('keeps a margin-filled Muse list quiet while its bottom edge is drawn', async () => {
+  const f = fixture(), child = renderedChild(f, 'muse', 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  for (const clipped of [true, false]) {
+    await child['renderer'].write(museSlash('/status', {
+      commands: ['/start', '/status'], selected: 1, description: 'Continue? [y/n]', clipped,
+    }));
+    f.time(clipped ? 5000 : 10000);
     await f.daemon['scanForPromptStalls']();
     expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt).toBeUndefined();
     expect(child.nudgeState(child.lastChangeAt() + 2000).reason).toBe('draft');

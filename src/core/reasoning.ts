@@ -44,6 +44,7 @@ import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgen
 import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
 import { withoutClaudePanel } from '../agents/claude/panel.js';
 import { grokPanel } from '../agents/grok/panel.js';
+import { commandList as museCommandList } from '../agents/muse/input.js';
 import { barFrame, barPrompt, barText } from '../agents/barNudge.js';
 import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
@@ -876,8 +877,13 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
         signature.busy.some((test) => lineFits(line, test)));
       return { found: false, reason: busy ? 'busy' : 'no-composer', status: [] };
     }
+    // Muse can wrap the draft off the Voice rule and change its ink as
+    // the command becomes exact. Its completions still belong to the input.
+    const list = signature.builtIn && signature.name === 'muse' && lines[composer.line]!.text.startsWith('❯ /')
+      ? museCommandList(lines.map(line => line.text), lines) : undefined;
+    const completing = list?.first === composer.line;
     const status = lines
-      .slice(composer.end + 1, frame && composer.end + 2)
+      .slice(completing ? list.after : composer.end + 1, frame && composer.end + 2)
       .filter((line) => !blank(line) && !(signature.frame !== undefined && lineFits(line, signature.frame)))
       .map((line) => line.text);
     // A fresh or failed turn has an editor but no completed answer to search.
@@ -896,6 +902,7 @@ export function latestResult(lines: readonly StyledLine[], signature: CompiledSi
     // A spinner can be drawn in the latest turn or the chrome under it;
     // a stale copy in the scrollback above says nothing.
     if (frame?.busy ?? turnBusy(lines, signature, turnStart, composer.chrome)) return { found: false, reason: 'busy', status };
+    if (completing) return { found: false, reason: 'prompt-typed', status };
     if (editor) {
       if (claudeEditorContent(lines, composer.line, composer.end) === 'draft')
         return { found: false, reason: 'prompt-typed', status };

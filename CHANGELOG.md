@@ -17,7 +17,7 @@ A waiting question is reported once and seen at every window size: Grok approval
 
 ### Fixed
 
-- Muse Code submits an exact slash command once with its command list open. Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` when the input clears or the command opens its own panel. (Fixes #574)
+- Muse Code 1.5.1 submits a slash command once when the bold selection matches the typed command. Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` when the input clears or the command opens its own panel. (Fixes #574)
 - Grok approvals keep one waiting notice as the side panel opens or closes. ShellPuppet can also read answers, hide reasoning and deliver mail beside the panel. (Fixes #580)
 - A waiting Muse Code or Grok approval sends one first notice to its parent and keeps its waiting time while the pane is resized or redrawn, including when a long command is shortened or hidden. (Fixes #576)
 - Claude Code mail counts as delivered when the queue shows the complete nudge, even if the send or edit shortcut has changed. (Fixes #579)
