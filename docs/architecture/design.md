@@ -1142,6 +1142,13 @@ queued daemon input and any unwritten suffix of the active write, since replay
 could append it to the person's draft. The input reply and audit report
 `withheld`, `other-input-arrived` and the accepted character count. Optional
 stall discovery waits up to two seconds for the renderer when nobody interrupts.
+After each non-report viewer frame, the session retains the input box's editable
+cells and caret, then waits up to 750 ms for a later render to change that
+signature before automatic text, Enter or a clear proceeds. Status output and a
+disappearing input box do not prove a redraw. A new viewer frame interrupts this
+wait immediately, including schedule cleanup outside the serial writer's submit
+guard, so the person's key is written promptly and the automatic caller yields.
+Continuous typing cannot extend an automatic call's deadline.
 For a single typed line with Enter, the resolved agent module supplies a
 submit key and timing. The session writes the body first, then waits for a
 readable composer to paint the exact line or a recognised paste placeholder

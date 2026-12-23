@@ -12,6 +12,7 @@ version may change behaviour, and every such change is listed here.
 - A waiting Muse Code or Grok approval sends one first notice to its parent and keeps its waiting time while the pane is resized or redrawn, including when a long command is shortened or hidden. (Fixes #576)
 - Claude Code mail counts as delivered when the queue shows the complete nudge, even if the send or edit shortcut has changed. (Fixes #579)
 - The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button. (Fixes #578)
+- A person's keys in the viewer come first: text sent by an agent, mail or a schedule waits until the last key shows in the input box. (Fixes #573)
 - Clients check that they are talking to the ShellPuppet daemon before they sign in to it.
 
 ## [0.5.24] - 2026-12-22

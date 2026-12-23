@@ -327,6 +327,8 @@ const MAIL_RECOVERY_MS = 10 * 60_000;
 const ROOT_EXIT_VERIFY_MS = 1000;
 /** How long ordinary input may still be buffered behind an empty composer. */
 const RECENT_INPUT_MS = 10_000;
+/** A 500 ms agent redraw still has time to reach the renderer. Silent keys cannot hold a caller indefinitely. */
+const VIEWER_REDRAW_WAIT_MS = 750;
 /** Rows at the foot of the screen that hold a composer, its frame and its footer. */
 const COMPOSER_BLOCK_ROWS = 5;
 /** A horizontal rule or frame edge drawn around a composer. */
@@ -1013,6 +1015,9 @@ export class Session implements WaitTarget {
   private outputVersion = 0;
   private outputAtViewerInput?: number;
   private viewerEchoPending = false;
+  /** The last viewer edit, until its input box redraws or its short deadline passes. */
+  private viewerEdit?: { at: number; realAt: bigint; output: number; composer: string | undefined };
+  private readonly viewerRedrawWaiters = new Set<AbortController>();
   private lastPanelHold?: 'plan-panel-open' | 'side-panel-open';
   private outputBeforeClear?: number;
   private unconfirmedNudge?: MailAttempt;
@@ -1637,6 +1642,7 @@ export class Session implements WaitTarget {
   private async queueInput<T>(write: () => T | Promise<T>, humanInput = false): Promise<T> {
     if (humanInput) {
       this.submitGuard?.abort(new PersonInputQueued());
+      for (const waiter of this.viewerRedrawWaiters) waiter.abort(new PersonInputQueued());
       // After Enter the guard cancels any retry. Apply the viewer's verbatim frame
       // synchronously only when no intervening writer has reserved the next slot.
       if (this.confirmingTypedWrite === this.writeChain) return write();
@@ -1653,7 +1659,11 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer, viewer: boolean): MailAttempt | undefined {
-    if (viewer) this.outputAtViewerInput = this.outputVersion;
+    if (viewer) {
+      this.outputAtViewerInput = this.outputVersion;
+      this.viewerEdit = { at: performance.now(), realAt: process.hrtime.bigint(), output: this.outputVersion,
+        composer: this.viewerComposerSignature() };
+    }
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
     const mail = this.unconfirmedNudge ?? this.expiredMail ?? this.busyMailHold?.attempt;
@@ -1711,8 +1721,8 @@ export class Session implements WaitTarget {
   }
 
   /** The human-input bookkeeping a text write does, for raw bytes that are not a terminal report. */
-  private noteRawInput(data: string | Buffer) {
-    const mail = this.notePersonInput(data, true);
+  private noteRawInput(data: string | Buffer, viewer = true) {
+    const mail = this.notePersonInput(data, viewer);
     if (this.stallTracker.reason !== 'server-lost' && this.stallState?.reason !== 'server-lost') {
       this.stallTracker.noteInput();
       this.clearStallTimer();
@@ -1742,7 +1752,7 @@ export class Session implements WaitTarget {
         this.refuseIfEnded();
         const before = this.renderer.snapshot().screen;
         this.lastInputData = data;
-        this.writePty(data, this.noteRawInput(data));
+        this.writePty(data, this.noteRawInput(data, options.kind !== 'enter'));
         if (reportingChunks(data)(data.length)) this.acceptReportInput(data);
         const submit = this.agentModule?.input?.submit;
         if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
@@ -1782,7 +1792,8 @@ export class Session implements WaitTarget {
               (submitMode === undefined ? /[^\r\n]/u.test(data) : data.length > 0 || (submitMode === 'auto' && result.submitApplied)),
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
               ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
-            humanInput: options.humanInput, onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
+            humanInput: options.humanInput, viewerInput: options.kind !== 'enter',
+            onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
@@ -1821,8 +1832,7 @@ export class Session implements WaitTarget {
     }
   }
 
-  private async waitForSubmit<T>(pending: Promise<T>): Promise<T> {
-    const signal = this.submitGuard?.signal;
+  private async waitForSubmit<T>(pending: Promise<T>, signal = this.submitGuard?.signal): Promise<T> {
     if (!signal) return pending;
     let interrupt!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
@@ -1837,9 +1847,9 @@ export class Session implements WaitTarget {
     } finally { signal.removeEventListener('abort', interrupt); }
   }
 
-  private async pauseSubmit(ms: number): Promise<void> {
+  private async pauseSubmit(ms: number, signal = this.submitGuard?.signal): Promise<void> {
     let timer!: NodeJS.Timeout;
-    try { await this.waitForSubmit(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })); }
+    try { await this.waitForSubmit(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }), signal); }
     finally { clearTimeout(timer); }
   }
 
@@ -2232,6 +2242,7 @@ export class Session implements WaitTarget {
   private async deliverMailInQueue(batch: MailNudge | null, now: () => number, mayQueue: () => boolean,
     input: { acceptedChars: number }, onWrite?: () => void,
     onCleanupTimeout?: (ids: string[], typedChars: number) => void): Promise<MailNudgeResult> {
+    await this.waitForViewerRedraw();
     const receipt = this.takeInboxReceipt();
     if (receipt) return receipt;
     if (this.releaseMailIfDue()) return { outcome: 'wait', reason: this.occupiedMailReason() };
@@ -2426,6 +2437,7 @@ export class Session implements WaitTarget {
           }
           // Clear the proved line before selecting fresh mail. Wrapped prefixes
           // are checked one row at a time by the retained editor path above.
+          if (this.viewerEditUndrawn()) return { outcome: 'wait', reason: 'other-input-arrived' };
           const clearOutput = this.outputVersion;
           this.writePty('\x15', owned);
           owned.clearOutput = clearOutput;
@@ -2668,7 +2680,8 @@ export class Session implements WaitTarget {
     } else if (performance.now() >= attempt.expiresAt && (!composer.exact || cancelled.clearOutput !== undefined)) {
       cancelled.clearOutput = output;
       this.expireMail('stale-cleanup-timeout');
-    } else if (composer.exact && cancelled.clearOutput !== output && !this.answerablePrompt(this.renderer.snapshot().screen)) {
+    } else if (composer.exact && cancelled.clearOutput !== output && !this.viewerEditUndrawn() &&
+      !this.answerablePrompt(this.renderer.snapshot().screen)) {
       // A partial echo can finish on a later scan. Clear only the exact owned
       // line, then wait for a repaint to confirm that the composer is empty.
       this.writePty('\x15', attempt);
@@ -2694,7 +2707,8 @@ export class Session implements WaitTarget {
     return output;
   }
 
-  private async renderedBefore(deadline: number, interruptible = true): Promise<number | undefined> {
+  private async renderedBefore(deadline: number, interruptible = true,
+    signal = this.submitGuard?.signal): Promise<number | undefined> {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -2704,24 +2718,72 @@ export class Session implements WaitTarget {
       do {
         output = this.outputVersion;
         const pending = Promise.race([this.renderer.flush().then(() => true), timeout]);
-        const flushed = interruptible ? await this.waitForSubmit(pending) : await pending;
+        const flushed = interruptible ? await this.waitForSubmit(pending, signal) : await pending;
         if (!flushed || performance.now() >= deadline) return undefined;
       } while (this.outputVersion !== output || this.renderer.hasPendingWrites);
       return output;
     } finally { clearTimeout(timer); }
   }
 
+  /** Only the editor's editable cells and caret prove a viewer edit has repainted. */
+  private viewerComposerSignature(): string | undefined {
+    const reader = this.agentModule?.nudge;
+    if (!reader?.inputProof) return undefined;
+    const view = this.nudgeView();
+    const span = reader.inputProof(view).span;
+    if (!span) return undefined;
+    return JSON.stringify([span.frame, span.marker, span.cursor,
+      span.editable.map(row => view.rows[row.row]?.slice(row.from, row.to) ?? '')]);
+  }
+
+  private viewerEditElapsed(edit: NonNullable<Session['viewerEdit']>): number {
+    // The real monotonic clock also bounds a caller whose injected test clock
+    // or stalled event source never moves.
+    return Math.max(performance.now() - edit.at, Number(process.hrtime.bigint() - edit.realAt) / 1_000_000);
+  }
+
+  private viewerEditUndrawn(): boolean {
+    return this.queuedHumanInputFrames > 0 ||
+      (this.viewerEdit !== undefined && this.viewerEditElapsed(this.viewerEdit) < VIEWER_REDRAW_WAIT_MS);
+  }
+
+  /** The serial input slot remains owned by the caller while the viewer redraw settles. */
+  private async waitForViewerRedraw(): Promise<void> {
+    const guard = new AbortController();
+    this.viewerRedrawWaiters.add(guard);
+    try {
+      this.submitGuard?.signal.throwIfAborted();
+      for (;;) {
+        if (this.queuedHumanInputFrames) throw new PersonInputQueued();
+        guard.signal.throwIfAborted();
+        const edit = this.viewerEdit;
+        if (!edit) return;
+        const deadline = edit.at + VIEWER_REDRAW_WAIT_MS;
+        while (this.viewerEdit === edit && this.viewerEditElapsed(edit) < VIEWER_REDRAW_WAIT_MS) {
+          const output = await this.renderedBefore(deadline, true, guard.signal);
+          const composer = output !== undefined && output > edit.output ? this.viewerComposerSignature() : undefined;
+          if (composer !== undefined && edit.composer !== undefined && composer !== edit.composer) break;
+          const remaining = VIEWER_REDRAW_WAIT_MS - this.viewerEditElapsed(edit);
+          if (remaining > 0) await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, remaining), guard.signal);
+        }
+        if (this.viewerEdit === edit) this.viewerEdit = undefined;
+      }
+    } finally { this.viewerRedrawWaiters.delete(guard); }
+  }
+
   private clearRetainedMail(attempt: MailAttempt): boolean {
     const frame = !attempt.receiptOnly && attempt.cancelled?.clearOutput === undefined &&
       attempt.editRevision === this.promptInputRevision && attempt.ptyWriteRevision === this.ptyWriteRevision &&
       this.canInspectDraft(attempt.typedAtOutput) ? this.mailComposer(attempt) : undefined;
-    const retained = !!frame && (!!frame.stagedDraft || (!attempt.lastKey && frame.exact));
+    const retained = !!frame && (!!frame.stagedDraft || (!attempt.lastKey && frame.exact)) &&
+      !this.viewerEditUndrawn();
     if (retained) this.clearStagedMail(attempt);
     if (attempt.lastKey && attempt.queued) attempt.receiptOnly = true;
     return retained;
   }
 
   private clearStagedMail(attempt: MailAttempt): void {
+    if (this.viewerEditUndrawn()) return;
     this.writePty('\x15', attempt);
     this.reportInputRevision++;
     attempt.report?.('nudge-clear-sent', attempt.queued, attempt.lastKey ? 'retained-draft' : 'unsubmitted-line');
@@ -3066,8 +3128,16 @@ export class Session implements WaitTarget {
   async clearConsumedNudge(): Promise<boolean> {
     if (this.scheduleDraft === null || this.writingSchedule) return false;
     const line = this.scheduleDraft;
+    const input = this.inputQueueVersion;
+    try { await this.waitForViewerRedraw(); }
+    catch (error) {
+      if (error instanceof PersonInputQueued) return false;
+      throw error;
+    }
+    if (this.inputQueueVersion !== input) return false;
     if (await this.flushOutputBefore(performance.now() + NUDGE_QUIET_MS, false) !== this.outputVersion) return false;
-    if (this.scheduleDraft !== line || this.writingSchedule) return false;
+    if (this.scheduleDraft !== line || this.writingSchedule || this.inputQueueVersion !== input ||
+      this.viewerEditUndrawn()) return false;
     const verdict = this.pendingComposerVerdict();
     if (!verdict.ready && verdict.reason === 'busy' && this.pendingTurnSubmitted) this.pendingTurnBusy = true;
     if (!verdict.ready) {
@@ -3347,7 +3417,8 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, typedText, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, writerTail,
+    { onTypedSubmit, typedText, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, viewerInput,
+      writerTail,
       onInputAccepted, onBodyWriteAttempt }: {
       typedText?: boolean;
       literalBody?: string;
@@ -3357,6 +3428,7 @@ export class Session implements WaitTarget {
       automaticSubmit?: boolean;
       suggestionBeforePaste?: string;
       humanInput?: boolean;
+      viewerInput?: boolean;
       onInputAccepted?: (chars: number) => void;
       onBodyWriteAttempt?: () => void;
     } = {}): Promise<string | null> {
@@ -3367,6 +3439,7 @@ export class Session implements WaitTarget {
     };
     const nudge = nudgeKey !== undefined;
     this.refuseIfInputFailed();
+    if (!humanInput && !terminalReport && data.length > 0) await this.waitForViewerRedraw();
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     let typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
@@ -3482,7 +3555,7 @@ export class Session implements WaitTarget {
     // and its echo guard needs the input itself.
     if (!terminalReport) this.lastInputData = data;
     const answered = terminalReport ? this.reportMail(data) :
-      !nudge && data.length > 0 ? this.notePersonInput(data, humanInput === true) : undefined;
+      !nudge && data.length > 0 ? this.notePersonInput(data, humanInput === true && viewerInput !== false) : undefined;
     if (!terminalReport && data.length > 0) {
       // Discovery may still be queued. Capture the screen this input answers
       // before suppressing it, so a delayed check cannot announce that old turn.
@@ -3765,6 +3838,7 @@ export class Session implements WaitTarget {
   }
 
   private clearTypedDraft(written: string, nudge: boolean, queueDraft = false, suggestionBeforePaste?: string): void {
+    if (this.viewerEditUndrawn()) return;
     const view = this.nudgeView();
     const inspect = this.agentModule?.nudge?.stagedDraft;
     const verdict = nudgeVerdict(this.agentModule, { ...view, expectedDraft: written, unchangedMs: 0,

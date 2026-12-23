@@ -1,4 +1,5 @@
 import type { IPty } from 'node-pty';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
 import type { NudgeVerdict } from '../../src/core/nudge.js';
@@ -60,10 +61,74 @@ it('keeps a pending body through input and an empty reading until the quiet peri
   const { session, read } = await pending(300);
   read({ ready: true });
   await session.write('\x15', { humanInput: true });
-  expect(await session.clearConsumedNudge()).toBe(false);
-  await new Promise((resolve) => setTimeout(resolve, 330));
-  expect(await session.clearConsumedNudge()).toBe(true);
+  const clearing = session.clearConsumedNudge();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(session.nudgePendingLine()).toBe('fixed body');
+  expect(await clearing).toBe(true);
   expect(session.nudgePendingLine()).toBeNull();
+}, 10_000);
+
+it('keeps a pending body when a viewer key arrives during its empty-screen check', async () => {
+  const { session, read } = await pending(0);
+  read({ ready: true });
+  let entered!: () => void;
+  const checking = new Promise<void>(resolve => { entered = resolve; });
+  let finish!: (output: number) => void;
+  vi.spyOn(session as unknown as { flushOutputBefore: (deadline: number) => Promise<number | undefined> },
+    'flushOutputBefore').mockImplementation(() => {
+    entered();
+    return new Promise<number>(resolve => { finish = resolve; });
+  });
+  const clearing = session.clearConsumedNudge();
+  await checking;
+  await session.write('x', { humanInput: true });
+  finish(session.reportOutputRevision);
+  expect(await clearing).toBe(false);
+  expect(session.nudgePendingLine()).toBe('fixed body');
+});
+
+it('stops an unguarded redraw wait as soon as another viewer frame arrives', async () => {
+  const { session, pty } = await pending(0);
+  await session.write('x', { humanInput: true });
+  const clearing = session.clearConsumedNudge();
+  await delay(30);
+  expect(pty.writes).toEqual(['fixed body', 'x']);
+  let writtenAt = Infinity;
+  vi.spyOn(pty, 'write').mockImplementation(data => {
+    pty.writes.push(data);
+    if (data === 'y') writtenAt = performance.now();
+  });
+  const frameAt = performance.now();
+  await session.write('y', { humanInput: true });
+  expect(writtenAt - frameAt).toBeLessThan(50);
+  expect(await clearing).toBe(false);
+  expect(performance.now() - frameAt).toBeLessThan(150);
+  expect(session.nudgePendingLine()).toBe('fixed body');
+  expect(pty.writes).toEqual(['fixed body', 'x', 'y']);
+}, 10_000);
+
+it('answers during five seconds of continuous viewer typing without holding a key', async () => {
+  const { session, pty } = await pending(0);
+  await session.write('x', { humanInput: true });
+  const clearing = session.clearConsumedNudge();
+  let answeredAt = Infinity;
+  const answer = clearing.then(value => { answeredAt = performance.now(); return value; });
+  let writtenAt: number;
+  vi.spyOn(pty, 'write').mockImplementation(data => {
+    pty.writes.push(data);
+    if (data === 'y') writtenAt = performance.now();
+  });
+  const started = performance.now();
+  while (performance.now() - started < 5_000) {
+    await delay(100);
+    writtenAt = Infinity;
+    const frameAt = performance.now();
+    await session.write('y', { humanInput: true });
+    expect(writtenAt - frameAt).toBeLessThan(50);
+  }
+  expect(await answer).toBe(false);
+  expect(answeredAt - started).toBeLessThan(1_200);
+  expect(session.nudgePendingLine()).toBe('fixed body');
 }, 10_000);
 
 it('clears after submitted input was seen busy and then positively empty', async () => {
