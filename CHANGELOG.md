@@ -9,10 +9,10 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button.
+- A waiting Muse Code or Grok approval sends one first notice to its parent and keeps its waiting time while the pane is resized or redrawn, including when a long command is shortened or hidden. (Fixes #576)
 - Claude Code mail counts as delivered when the queue shows the complete nudge, even if the send or edit shortcut has changed. (Fixes #579)
-- Shortened Muse Code and Grok approvals keep their waiting time and send one first notice through resizes when all visible details agree. (Fixes #576)
-- A waiting Muse Code approval keeps one parent notice and its original age when the command and arguments wrap at a new width. Grok approvals keep their age while activity and status rows change, even in a short pane.
+- The single-session viewer reloads once if a required file fails to load. If it fails again, the viewer shows a message and a reload button. (Fixes #578)
+- Clients check that they are talking to the ShellPuppet daemon before they sign in to it.
 
 ## [0.5.24] - 2026-12-22
 
@@ -39,7 +39,6 @@ Every supported agent receives mail, scheduled prompts and typed text in its cur
 - A finished Claude Code answer that shows an old menu or numbered list no longer holds typed text.
 - A slash command or prompt typed to Claude Code is submitted even when an earlier copy is still on screen. (Fixes #569)
 - Dashboard panes keep their minimum size after a divider is dragged and the window has a fractional width.
-- Clients check that they are talking to the ShellPuppet daemon before they sign in to it.
 
 ## [0.5.23] - 2026-12-22
 

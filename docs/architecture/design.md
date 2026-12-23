@@ -903,13 +903,21 @@ answerable prompt and settled stall before the first public feed entry.
 The transition inserts ordinary mail or records its disposition. The list
 and mail share a monotonic reporting age. The detector records the private decision from the
 painted cells before producing display labels. The identity includes the
-ordered fields, their physical row boundaries and every written character,
+ordered fields, their physical row boundaries and the written characters,
 including leading, internal, trailing and Unicode spaces. Only a recognised
 control cell can represent focus. Checking or clearing a Clack box starts a
 new episode, even if the cursor stays on that box. Moving focus between
 unchanged choices keeps the original waiting age. An unclassified row is literal data.
 
-Hard line breaks belong to the decision in every prompt family. This includes
+Some menus write spaces to the right edge on one repaint and erase them
+on another. The Grok, Hermes, OpenCode and MiMo boxes and the Claude Code,
+Codex, Qoder and Antigravity choosers ignore this ASCII padding when the
+original cells reach the margin. The choosers can also drop empty separator
+rows. A Grok radio box or permission button panel can omit a blank row
+directly above its choices. A confirmed terminal continuation keeps all
+the preceding spaces.
+
+Hard line breaks between content rows belong to the decision. This includes
 the question, explanation, every target, command and operand, and all option
 labels in their displayed order. Changing a written space or moving a hard
 break starts a new episode, even when the new drawing has a different width.
@@ -929,10 +937,19 @@ on a clean viewport before confirming a continuation. The latest observation
 supplies the wrap evidence and detector signature for the next width change.
 
 In a staged Muse Code approval the menu wraps the command and current
-argument list itself. The two labels define the continuation columns.
-A break at the right margin can split a word. A shorter row breaks at a
-space between words. The comparison removes only the continuation indent
-and keeps the two values, stage and choices separate.
+argument list itself. Empty separators can disappear in short panes, and
+ASCII padding can stop short of the margin. A command can break between
+words before the margin. The comparison restores one space there after
+discarding the padding. A break at the margin can split a word. Muse slices
+`Current argv` by column. The comparison keeps every space before another
+slice and removes exactly 16 columns of continuation indent. Only the last
+slice can have padding after the argument list.
+
+The omission row can replace the entire command, including the `$` label.
+It can also sit before, between or after visible command rows. The optional
+key hint belongs to the gap. With no visible command, Muse's stage, complete
+argument list and choices must agree. A Grok fold hint can likewise be the
+only command row above the controls.
 
 At a new width with no intervening input, a shortened Muse command or a
 folded or clipped Grok command keeps its age if all visible evidence agrees.
@@ -952,9 +969,15 @@ decision one physical row at a time against the last accepted drawing at that
 width. Clearing the screen and moving the cursor home can produce identical
 cells with different wrap flags and detector signatures. Those repaints keep
 one episode and its original waiting age. A height-only resize uses the same
-physical comparison. An external column change gives an open episode one
-second for the grid to settle. If the grid returns to its previous width and
-the original decision rows are restored, the episode and waiting age continue.
+physical comparison. Without intervening input, a resize gives an open
+episode one second for the grid to settle. The geometry announcement starts
+this window. A scan or reminder that first observes a new renderer resize
+revision starts the same window if needed. Old rows can still fit a wider
+pane or be cut short in a narrower one. During the window the daemon keeps
+the episode and leaves the stored drawing for each width untouched.
+Further resizes share the deadline. At the deadline the daemon checks the
+current screen. A different decision starts a fresh wait. Restoring the
+original decision keeps the episode and its original age.
 
 A wider snapshot defers prompt observations once the temporary grid is applied.
 While growth is queued behind a submission, prompt scans continue at the original

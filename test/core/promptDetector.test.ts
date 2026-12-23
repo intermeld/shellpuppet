@@ -9,18 +9,73 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 import { createPromptReader, detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
-import { decisionForReport } from '../../src/core/promptText.js';
+import { decisionAtNewWidth, decisionForReport, visibleDecision } from '../../src/core/promptText.js';
+import { stringWidth } from '../../src/core/stringWidth.js';
 import { compileDialogs } from '../../src/core/dialogs.js';
 import { SET_ASIDE_MS } from '../../src/core/regexBudget.js';
 import { readingContext } from '../../src/core/readingContext.js';
 import { museWrappedScreen } from '../fixtures/museWrapped.js';
 import { claudeDraft, completedClaudeTurn } from '../fixtures/claudeDraft.js';
 
+function menuPaint(agent: string, source: string, cols = 200, rows = 24, label = agent) {
+  it('keeps the ' + label + ' decision when the terminal fills or clears the right margin', async () => {
+    const renderer = new ScreenRenderer({ cols, rows, agent });
+    const read = () => {
+      const frame = renderer.snapshot();
+      const prompt = detectPrompt(frame.screen, agent, rows, renderer.promptStyles(frame.lines), true, () => frame.promptRows, cols)!;
+      expect(prompt).toBeTruthy();
+      const decision = visibleDecision(prompt.options)!;
+      expect(decision).toBeDefined();
+      return { signature: prompt.signature, firstChoice: prompt.optionRows![0]!, decision };
+    };
+    try {
+      const ansi = source.includes('\x1b');
+      const lines = source.trimEnd().split(/\r?\n/u);
+      await renderer.write(ansi ? source : lines.join('\r\n'));
+      const before = read();
+      const compare = (label: string) => {
+        const after = read();
+        expect.soft(after.signature, label).toBe(before.signature);
+        expect.soft(after.decision.exact === before.decision.exact, label + ' at the same width').toBe(true);
+        expect.soft(decisionAtNewWidth(before.decision, after.decision), label + ' at a new width').toBeDefined();
+      };
+      // Change only the cells beyond the last glyph, keeping the original ink and box edges.
+      const paint = renderer.promptRows().map(({ text }, i) => {
+        const width = stringWidth(text.trimEnd());
+        if (width === cols || !width) return '';
+        return '\x1b[' + (i + 1) + ';' + (width + 1) + 'H' + (text.endsWith(' ') ? '\x1b[K' : ' '.repeat(cols - width));
+      }).join('');
+      await renderer.write(paint);
+      compare('written padding');
+      if (agent === 'grok' || agent === 'opencode' || agent === 'muse') {
+        // Make room above the controls. The recordings fill the pane.
+        const space = ansi ? '\x1b[H\x1b[M' : '';
+        const line = before.firstChoice + (ansi ? 0 : 1);
+        await renderer.write(space + '\x1b[' + line + ';1H\x1b[L' + ' '.repeat(cols));
+        compare('with an extra separator above the choices');
+      }
+      if (!ansi && lines.includes('')) {
+        await renderer.write('\x1b[2J\x1b[H' + lines.filter(Boolean).join('\r\n'));
+        compare('without empty rows');
+      }
+    } finally { await renderer.dispose(); }
+  });
+}
+
+const menuFixture = (name: string) => fs.readFileSync(path.join(__dirname, '../fixtures', name), 'utf8');
+menuPaint('muse', menuFixture('reasoning/muse-trust.ansi'), 120, 34, 'Muse trust');
+menuPaint('muse', menuFixture('reasoning/muse-approval.ansi'), 120, 34, 'Muse approval');
+menuPaint('grok', menuFixture('reasoning/grok-permission-box-command.ansi'), 194, 20);
+menuPaint('hermes', menuFixture('hermes/approval.ansi'), 105, 37);
+menuPaint('opencode', menuFixture('dialogs/opencode-permission-dialog.txt'));
+menuPaint('mimo', menuFixture('dialogs/mimo-question-menu.txt'));
+
 describe('Antigravity folder trust', () => {
   const heading = 'Do you trust the contents of this project?';
   const text = [heading, '', 'Antigravity CLI requires permission to read, edit, and execute files here.', ''];
   const choices = ['> Yes, I trust this folder', '  No, exit'];
   const keys = '  ↑/↓ Navigate · enter Confirm';
+  menuPaint('agy', [...text, ...choices, '', keys].join('\n'));
   const read = (rows: string[]) => detectPrompt(rows.join('\n'), 'agy');
 
   it('recognises either pointer position with a navigation strip and keeps one decision', () => {
@@ -457,6 +512,7 @@ const BUSY_SCREEN = `
 `;
 
 describe('detectPrompt', () => {
+  menuPaint('qoder', QODER_BASH_PROMPT);
   it('detects the Qoder permission prompt and reads its options', () => {
     const prompt = detectPrompt(QODER_BASH_PROMPT);
     expect(prompt).not.toBeNull();
@@ -552,6 +608,7 @@ describe('detectPrompt: Codex shapes', () => {
   Press enter to confirm or esc to cancel
 `;
 
+  menuPaint('codex', CODEX_EXEC_PROMPT);
   const CODEX_SIGNIN_PROMPT = `
   Welcome to Codex, OpenAI's command-line coding agent
 
@@ -850,6 +907,7 @@ describe('detectPrompt: marker-only choosers', () => {
  Enter to confirm · Esc to cancel
 `;
 
+  menuPaint('claude', CLAUDE_CODE_TRUST_PROMPT);
   it('keeps the complete Claude trust question across word wraps and distinguishes a new workspace', () => {
     const wide = CLAUDE_CODE_TRUST_PROMPT.replace("in\n this folder first.", 'in this folder first.');
     const signature = detectPrompt(wide, 'claude')!.signature;

@@ -18,7 +18,7 @@ import { NULL_LOGGER, type StallState } from '../../src/core/types.js';
 import { parseConfigCandidate } from '../../src/daemon/configReload.js';
 import { buildNudge, MailboxError, MAX_INBOX_MESSAGES } from '../../src/core/mailbox.js';
 import { makeTempHome, removeTempHome } from '../integration/helpers.js';
-import { musePermission } from '../fixtures/musePermission.js';
+import { musePermission, omittedMusePermission, paintedMusePermission } from '../fixtures/musePermission.js';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.restoreAllMocks(); });
@@ -1772,13 +1772,21 @@ it.each(['command', 'command beneath the question', 'quoted example'])('preserve
   expect(f.history().map(m => [m.notice?.episode, m.notice?.phase])).toEqual([[1, 'first'], [2, 'first']]);
 });
 
+/** Put the settled scans one repaint window after the grid change. */
+async function resizeBeforeScan(f: ReturnType<typeof fixture>, child: Session, time: number, cols: number, rows: number) {
+  if (child.cols !== cols || child.rows !== rows) {
+    f.time(time - 1000);
+    await f.daemon['resizeFromClient'](child, cols, rows, false, 'cli');
+  }
+  f.time(time);
+}
+
 it('keeps one first notice and age as Muse redraws a staged command at different widths', async () => {
   const f = fixture(), child = renderedChild(f, 'muse', 80);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
   cleanups.push(() => { void child['renderer'].dispose(); });
   const scan = async (time: number, cols: number, rows = musePermission(cols)) => {
-    f.time(time);
-    await child.resize(cols, cols === 80 ? 24 : 25);
+    await resizeBeforeScan(f, child, time, cols, cols === 80 ? 24 : 25);
     rows[0] = '\x1b[1m' + rows[0] + '\x1b[0m';
     await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n'));
     await f.daemon['scanForPromptStalls']();
@@ -1797,13 +1805,171 @@ it('keeps one first notice and age as Muse redraws a staged command at different
   expect(f.history().map(m => m.notice?.phase)).toEqual(Array(9).fill('first'));
 });
 
+function hiddenMuseCommand() {
+  const f = fixture(), child = renderedChild(f, 'muse', 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  const scan = async (time: number, rows?: string[], refresh = false) => {
+    f.time(time);
+    if (rows) {
+      // The text captures omit the bold heading of an answerable menu.
+      const painted = rows.map((row, i) => i === 1 ? '\x1b[1m' + row + '\x1b[0m' : row);
+      await child['renderer'].write('\x1b[2J\x1b[H' + painted.join('\r\n'));
+    }
+    if (refresh) f.daemon['refreshWaitingReport'](child);
+    else await f.daemon['scanForPromptStalls']();
+  };
+  return { f, child, scan, notices: () => f.history().map(m => m.notice?.phase),
+    age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
+}
+
+it.each(['hidden', 'visible'])('keeps one Muse wait as padding and separators change around a %s command', async mode => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  const hidden = mode === 'hidden';
+  const sizes = [[100, 40], [80, 24], [120, 34], [83, 25]] as const;
+  let time = 5000;
+  const draw = async (cols: number, height: number, compact: boolean, edits: readonly (readonly [string, string])[] = []) => {
+    await resizeBeforeScan(f, child, time, cols, height);
+    const rows = paintedMusePermission(cols, hidden, compact);
+    const painted = edits.reduce((lines, [from, to]) => {
+      const changed = lines.map(row => row.replace(from, to));
+      expect(changed).not.toEqual(lines);
+      return changed;
+    }, rows);
+    await scan(time, painted);
+    // Check the actual cells, including spaces absent from the public screen.
+    expect(child['renderer'].promptRows().slice(0, painted.length).map(row => row.text)).toEqual(painted);
+    time += 5000;
+  };
+  for (const reverse of [false, true]) {
+    for (const [cols, height] of sizes) {
+      await draw(cols, height, (height === 24) !== reverse);
+      expect(notices()).toEqual(['first']);
+      expect(age()).toBe(time - 10000);
+    }
+  }
+  const changes: [string, string][] = [hidden ? ['13.txt', '99.txt'] : ['bbbb', 'bbcb'], ['Stage 1/2', 'Stage 2/2'],
+    ['Always allow', 'Always admit']];
+  for (let i = 0; i < changes.length; i++) {
+    const edits = changes.slice(0, i + 1);
+    await draw(80, 24, true, edits);
+    expect(age()).toBe(0);
+    await draw(83, 25, false, edits);
+    expect(age()).toBe(5000);
+    expect(notices()).toEqual(Array(i + 2).fill('first'));
+  }
+});
+
+it.each([6000, 300])('keeps one Muse wait across four partial redraws %i ms apart', async interval => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  let previous = omittedMusePermission(80);
+  await scan(5000, previous);
+  expect(notices()).toEqual(['first']);
+  const check = (time: number) => {
+    expect(notices()).toEqual(['first']);
+    expect(age()).toBe(time - 5000);
+  };
+  for (const [step, cols] of ([83, 80, 83, 80] as const).entries()) {
+    const time = 5000 + (step + 1) * interval;
+    const next = omittedMusePermission(cols);
+    f.time(time);
+    await child.resize(cols, cols === 83 ? 25 : 24);
+    // The old rows have spare columns on growth and lose their ends on shrink.
+    await scan(time, previous.map(row => row.slice(0, cols)), step === 2);
+    check(time);
+    await scan(time + 20, next.slice(0, -3));
+    check(time + 20);
+    await scan(time + 40, []);
+    check(time + 40);
+    await scan(time + 80, next);
+    check(time + 80);
+    if (interval > 1000 || step === 3) {
+      await scan(time + 1000);
+      check(time + 1000);
+      const report = f.daemon['waitingReports'].get(child.id)!;
+      expect(report.resize).toBe(child.reportResizeRevision);
+      expect(report.decisionsByWidth.get(cols)).toBe(decisionForReport(child.answerablePrompt(child.getScreen())!.options));
+    }
+    previous = next;
+  }
+});
+
+it.each([
+  ['stage', 'Stage 1/2', 'Stage 2/2'],
+  ['argument', '13.txt', '99.txt'],
+  ['choice', 'workspace', 'directory'],
+] as const)('reports a lasting Muse %s change by the resize deadline', async (_field, from, to) => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  const before = omittedMusePermission(80), after = omittedMusePermission(83).map(row => row.replace(from, to));
+  await scan(5000, before);
+  f.time(11000);
+  await child.resize(83, 25);
+  await scan(11000, before);
+  await scan(11100, after);
+  await scan(11999, after, true);
+  expect(notices()).toEqual(['first']);
+  expect(age()).toBe(6999);
+  await scan(12000);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+  await scan(13000);
+  expect(age()).toBe(1000);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('does not give a changed Muse command a second grace period after an announced resize', async () => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  f.time(11000);
+  await f.daemon['resizeFromClient'](child, 83, 25, false, 'cli');
+  await scan(11010, omittedMusePermission(80));
+  await scan(11999, omittedMusePermission(83).map(row => row.replace('13.txt', '99.txt')));
+  expect(notices()).toEqual(['first']);
+  await scan(12000);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it.each(['client', 'renderer'])('keeps the first deadline for a new Muse stage during rapid %s resizes', async source => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  for (const [step, cols] of ([83, 80, 83, 80] as const).entries()) {
+    const time = 11000 + step * 300;
+    f.time(time);
+    if (source === 'client') await f.daemon['resizeFromClient'](child, cols, 24, false, 'cli');
+    else await child.resize(cols, 24);
+    await scan(time, omittedMusePermission(cols).map(row => row.replace('Stage 1/2', 'Stage 2/2')));
+    expect(notices()).toEqual(['first']);
+  }
+  await scan(12000);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
+
+it('checks a due reminder against the settled Muse drawing when it sees the resize first', async () => {
+  const { f, child, scan, notices, age } = hiddenMuseCommand();
+  await scan(5000, omittedMusePermission(80));
+  f.daemon['notices'].configure(1);
+  f.time(65000);
+  await child.resize(83, 25);
+  f.tick();
+  expect(notices()).toEqual(['first']);
+  await scan(65100, omittedMusePermission(83));
+  // The reminder timer can also beat the scheduled scan at the deadline.
+  f.time(66000);
+  f.tick();
+  expect(notices()).toEqual(['first', 'reminder']);
+  await scan(66000);
+  expect(notices()).toEqual(['first', 'reminder']);
+  expect(age()).toBe(61000);
+});
+
 function resizedApproval(agent: 'muse' | 'grok') {
   const f = fixture(), child = renderedChild(f, agent, 80);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
   cleanups.push(() => { void child['renderer'].dispose(); });
   const draw = async (time: number, cols: number, edit?: readonly [string, string]) => {
-    f.time(time);
-    await child.resize(cols, 24);
+    await resizeBeforeScan(f, child, time, cols, 24);
     const omitted = cols === 80 ? 3 : cols === 83 ? 2 : 0;
     const head = cols === 80 ? 'inspect src' : 'inspect src/files';
     const tail = cols === 80 ? 'report.txt' : '--out report.txt';
@@ -1882,10 +2048,22 @@ it('starts a new Grok wait after a disclosure key even when returning to the ori
   expect(age()).toBe(0);
 });
 
+it('keeps a Grok permission when only the fold hint remains above the controls', async () => {
+  const { f, child, frame, scan, age } = grokApproval(80);
+  const draw = (command: string[], fold: boolean) =>
+    frame(5, command, fold).filter(row => !row.includes('Compare the saved files'));
+  await scan(5000, draw([], true));
+  expect(f.inbox()[0]?.notice?.kind).toBe('permission');
+  await resizeBeforeScan(f, child, 11000, 83, 24);
+  await scan(11000, draw(['inspect source'], false));
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+  expect(age()).toBe(6000);
+});
+
 it('keeps a clipped Grok command waiting until a visible ending contradicts it', async () => {
   const { f, child, scan, age } = grokApproval(80);
   const show = async (time: number, cols: number, command: string) => {
-    await child.resize(cols, 24);
+    await resizeBeforeScan(f, child, time, cols, 24);
     await scan(time, [command, '  │  e edit pattern', '  │', '  │  1 (•) Allow once', '  │  2 (○) Deny', '  │',
       '  1/2:select  │  e:edit pattern  │  Ctrl+f:expand']);
   };
@@ -1911,7 +2089,7 @@ it.each(['  │', ''])('keeps a clipped Grok box with edge %j waiting through te
   }
   expect(f.history().map(m => [m.notice?.kind, m.notice?.phase])).toEqual([['permission', 'first']]);
   expect(age()).toBe(45000);
-  await child.resize(100, 25);
+  await resizeBeforeScan(f, child, 55000, 100, 25);
   await scan(55000, frame(55, 'detail'));
   expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(age()).toBe(0);
@@ -2082,7 +2260,7 @@ it.each([
   const first = f.inbox()[0]!;
   if (change.startsWith('Ctrl+F')) await child.write('\x06', { humanInput: true });
   if (change === 'Ctrl+F on the previous scan') await scan(7000, folded);
-  if (change.endsWith('resize')) await child.resize(90, 25);
+  if (change.endsWith('resize')) await resizeBeforeScan(f, child, 10000, 90, 25);
   await scan(10000, frame(10, [...command]));
   const history = f.history();
   expect(history.map(m => [m.notice?.phase, m.state])).toEqual([['first', 'withdrawn'], ['first', 'waiting']]);
@@ -2633,6 +2811,9 @@ it.each(['resize', 'restore', 'clear'])('installs the current grid after a scan 
       return observed;
     });
     f.time(7000);
+    await f.daemon['scanForPromptStalls']();
+    expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+    f.time(8000);
     await f.daemon['scanForPromptStalls']();
     const held = f.daemon['waitingReports'].get(child.id);
     if (change === 'clear') {

@@ -142,6 +142,26 @@ it('keeps a blank-edged Grok box stable as the activity clock changes', () => {
 
 const controls = ['  │  1 (○) Always allow', '  │  2 (•) Yes, proceed', '  │  3 (○) Cancel'];
 
+it('recognises a Grok fold with a hint even when it replaces every command row', () => {
+  const read = (cols: number, body: string[], action = 'e edit pattern') => {
+    const screen = ['  │', '  │  >  Inspect files?', ...body.map(row => '  │  ' + row), '  │  ' + action,
+      '  │', ...controls, '  │', '  2/3:select  │  e:edit pattern  │  Ctrl+f:expand'].join('\n');
+    const prompt = detectPrompt(screen, 'grok', undefined, undefined, true, undefined, cols)!;
+    return visibleDecision(prompt.options)!;
+  };
+  const full = read(120, ['│ inspect src > result.txt']);
+  for (const gap of ['… +3 lines  Ctrl+F to expand', '… +2 lines     alt+x to expand',
+    '… more rows than fit   F2 to expand', 'Ctrl+F to view command']) {
+    const hidden = read(80, [gap]);
+    expect(decisionAtNewWidth(hidden, full), gap).toBeDefined();
+    expect(decisionAtNewWidth(hidden, read(83, ['… +5 lines'])), gap).toBeDefined();
+    expect(decisionAtNewWidth(hidden, read(83, [gap], 'e change pattern'))).toBeUndefined();
+    const split = read(83, ['│ inspect', gap, ': result.txt']);
+    expect(decisionAtNewWidth(split, full), gap).toBeDefined();
+    expect(decisionAtNewWidth(split, read(120, ['│ inspect src > other.txt']))).toBeUndefined();
+  }
+});
+
 it.each([
   ['a continuation at the top', ['  │  : target.txt', '  │  e edit pattern', '  │']],
   ['a cropped title', ['  │  │ inspect target.txt', '  │']],

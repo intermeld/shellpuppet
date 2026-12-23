@@ -14,27 +14,36 @@ function museQuestion(text: string): boolean {
     /^Would .+ like to allow this tool action\?$/.test(text) || text === 'Do you trust this workspace?';
 }
 
-/** Only the two labelled values in a staged command have hanging indents.
- * Keep the heading, stage, separators and choices as independent rows. */
+const OMITTED = /^ *… [1-9]\d* command rows? omitted(?: +\S+(?: \S+)* view full command)? *$/u;
+
+/** The omission row can replace the entire command, including its $ label.
+ * The stage still locates the argument list independently of the preview. */
 function commandLayout(raw: string[], first: number, stage: number, end: number) {
-  const command = raw[first] === '' ? first + 1 : first;
-  if (!raw[command]?.startsWith('  $ ')) return;
-  const last = raw[end - 1] === '' ? end - 1 : end;
+  let command = first;
+  while (command < stage && raw[command]!.trimEnd() === '') command++;
+  if (command >= stage) return;
+  let last = end;
+  while (last > stage + 1 && raw[last - 1]!.trimEnd() === '') last--;
   if (stage + 1 < last && !raw[stage + 1]?.startsWith('  Current argv: [')) return;
   const continuations = new Map<number, number>();
   let omitted: number | undefined;
-  for (const [start, stop, indent] of [[command, stage, 4], [stage + 1, last, 16]] as const) {
-    for (let row = start + 1; row < stop; row++) {
-      if (row < stage && /^ *… [1-9]\d* command rows? omitted *$/u.test(raw[row]!)) {
-        if (omitted !== undefined) return;
-        omitted = row;
-        continue;
-      }
-      if (!raw[row]!.startsWith(' '.repeat(indent)) || raw[row]!.length === indent) return;
+  for (let row = command; row < last; row++) {
+    if (row === stage || row === stage + 1) continue;
+    const text = raw[row]!;
+    if (row < stage && OMITTED.test(text)) {
+      if (omitted !== undefined) return;
+      omitted = row;
+    } else if (row === command) {
+      if (!text.startsWith('  $ ')) return;
+    } else {
+      const indent = row < stage ? 4 : 16;
+      if (!text.startsWith(' '.repeat(indent)) || text.length === indent) return;
       continuations.set(row, indent);
     }
   }
-  return { continuations, command: { first: command, last: stage - 1, omitted } };
+  const hidden = omitted === command && command + 1 === stage;
+  const incomplete = hidden && (stage + 1 >= last || !raw[last - 1]!.trimEnd().endsWith(']'));
+  return { continuations, command: { first: command, last: stage - 1, omitted }, incomplete };
 }
 
 /** Muse's approval and trust menus use ⟩ with numbered rows and no composer. */
@@ -105,6 +114,7 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
     const layout = commandLayout(raw, question.index + 1, question.index + stage, first);
     region.continuations = layout?.continuations;
     region.command = layout?.command;
+    region.incomplete = layout?.incomplete;
     if (border === question.index - 1 && border >= 0 && raw[border]!.endsWith('─')) region.margin = stringWidth(raw[border]!);
   }
   return {
