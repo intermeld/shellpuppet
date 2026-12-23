@@ -51,14 +51,20 @@ export function reportRegion(options: readonly string[], first: number, last: nu
 interface Field { kind: 'data' | 'choice' | 'command'; text: string }
 /** An absent tail means the head is the complete command. */
 interface Command { head: string; tail?: string }
-export interface VisibleDecision {
-  family: string;
-  exact: string;
+interface DecisionFields {
   fields: Field[];
   command?: Command;
+}
+export interface VisibleDecision extends DecisionFields {
+  family: string;
+  exact: string;
   /** Earlier widths can show more of the command than the current drawing. */
   evidence?: Command;
   incomplete?: boolean;
+  /** A split makes each right-hand row independent. A full-width box can
+   * supply the same reading alongside its ordinary terminal wrap evidence. */
+  besidePanel?: true;
+  paintedBox?: DecisionFields;
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
 
@@ -128,7 +134,33 @@ export function logicalPromptRows(rows: readonly string[], first: number, last: 
 }
 
 export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly string[],
-  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic', countdown?: Region, cols?: number): void {
+  wraps?: readonly Wrap[], cells?: readonly PromptCellRow[], agent = 'generic', countdown?: Region, cols?: number,
+  besidePanel = false): void {
+  const decision = readDecision(prompt, rows, wraps, cells, agent, countdown, cols);
+  if (!decision) return;
+  decisions.set(prompt.options, decision);
+  if (besidePanel) {
+    decision.besidePanel = true;
+    return;
+  }
+  const region = regions.get(prompt.options);
+  if (region?.drawing !== 'grok' || !cells || !cols) return;
+  // A continuous paint can make xterm link every bar to the previous row.
+  // Require the entire box through its closing bar. An unbarred continuation
+  // can contain real spaces, so it keeps only the original interpretation.
+  const [first, last] = region.bounds;
+  if (cells[last + 1]?.text.trimEnd() !== '  │') return;
+  for (let i = first; i <= last; i++) {
+    const cell = cells[i];
+    if (!cell?.text.startsWith('  │') || stringWidth(cell.text) !== cols || !cells[i + 1]?.confirmedWrap) return;
+  }
+  const independent = cells.map(cell => ({ text: cell.text, wrapped: false }));
+  const box = readDecision(prompt, rows, wraps, independent, agent, countdown, cols);
+  if (box) decision.paintedBox = { fields: box.fields, command: box.command };
+}
+
+function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: readonly Wrap[] | undefined,
+  cells: readonly PromptCellRow[] | undefined, agent: string, countdown?: Region, cols?: number): VisibleDecision | undefined {
   const { options } = prompt;
   const region = regions.get(options);
   const [first, end] = region?.bounds ?? prompt.rows;
@@ -220,7 +252,7 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   }
   // An all-empty answer group must stay distinct from a normalised cursor.
   const family = JSON.stringify([agent, drawing, region?.rule, radioCursor]);
-  decisions.set(options, { family, exact: JSON.stringify([family, physicalRows]), fields, command, incomplete: region?.incomplete });
+  return { family, exact: JSON.stringify([family, physicalRows]), fields, command, incomplete: region?.incomplete };
 }
 
 export function visibleDecision(options: readonly string[]): VisibleDecision | undefined {
@@ -245,12 +277,16 @@ function commonCommand(a: Command, b: Command): Command | undefined {
 }
 
 export function decisionAtNewWidth(old: VisibleDecision, next: VisibleDecision): VisibleDecision | undefined {
-  if (old.incomplete || next.incomplete || old.family !== next.family || old.fields.length !== next.fields.length) return;
-  if (!old.fields.every((field, i) => field.kind === next.fields[i]!.kind && field.text === next.fields[i]!.text)) return;
-  if (!old.command && !next.command) return next;
-  if (!old.command || !next.command) return;
-  const evidence = commonCommand(old.evidence ?? old.command, next.command);
-  if (evidence) return next.command.tail === undefined ? next : { ...next, evidence };
+  // Compare like drawings across a split, keeping the new width's own exact
+  // cells for subsequent redraws. Two ordinary screens keep their old rules.
+  const before = next.besidePanel ? old.paintedBox ?? old : old;
+  const after = old.besidePanel ? next.paintedBox ?? next : next;
+  if (old.incomplete || next.incomplete || old.family !== next.family || before.fields.length !== after.fields.length) return;
+  if (!before.fields.every((field, i) => field.kind === after.fields[i]!.kind && field.text === after.fields[i]!.text)) return;
+  if (!before.command && !after.command) return next;
+  if (!before.command || !after.command) return;
+  const evidence = commonCommand(old.evidence ?? before.command, after.command);
+  if (evidence) return after.command.tail === undefined ? next : { ...next, evidence };
 }
 
 export function decisionAtKnownWidth(old: VisibleDecision, next: VisibleDecision, exact: string): VisibleDecision | undefined {

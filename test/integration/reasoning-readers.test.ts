@@ -12,6 +12,7 @@ import { findBrowser } from '../../src/daemon/viewerLauncher.js';
 import type { ScreenRenderer } from '../../src/core/renderer.js';
 import { api, eventually, removeTempHome, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
+import { besidePanel, sideApproval, sideTurn } from '../fixtures/grokPanel.js';
 
 const FIXTURES = path.join(__dirname, '..', 'fixtures', 'reasoning');
 
@@ -117,6 +118,40 @@ describe('Grok permission box with an edit pattern action', () => {
   let id: string;
   beforeAll(async () => {
     id = await replay('grok-permission-edit-pattern');
+  });
+
+  it('keeps the answer, cursor, short tail and selected approval in the right pane', async () => {
+    const manager = (td.daemon as unknown as { manager: { get(id: string): { renderer: ScreenRenderer } } }).manager;
+    const renderer = manager.get(id).renderer;
+    const capture = fs.readFileSync(path.join(FIXTURES, 'grok-permission-edit-pattern.ansi'), 'utf8');
+    try {
+      renderer.resize(140, 14);
+      const reply = sideTurn(100);
+      await renderer.write('\x1bc' + besidePanel(reply, 40).join('\r\n') + '\x1b[10;47H');
+      const url = '/sessions/' + id;
+      const raw = await api(td.port, td.token, url + '/snapshot');
+      expect(raw.body['screen']).toContain('Other work');
+      expect(raw.body['cursor']).toEqual({ x: 46, y: 9 });
+      const result = await api(td.port, td.token, url + '/result');
+      expect(result.body).toMatchObject({ found: true, answer: ['     The sample passed.'] });
+      const hidden = await api(td.port, td.token, url + '/snapshot?hideReasoning=1&lastLines=2');
+      expect(hidden.body['screen']).not.toContain('Private intermediate text');
+      expect(hidden.body['screen']).not.toContain('Other work');
+      expect(hidden.body['lastLines']).toEqual(reply.slice(-2));
+      expect(hidden.body['cursor']).toEqual({ x: 6, y: 8 });
+
+      renderer.resize(140, 24);
+      const box = sideApproval();
+      box[11] = '\x1b[7m' + box[11]! + '\x1b[0m';
+      await renderer.write('\x1bc' + besidePanel(box, 40).join('\r\n'));
+      for (const hide of [0, 1]) {
+        const wait = await api(td.port, td.token, url + '/wait?prompt=1&timeout=3000&hideReasoning=' + hide);
+        expect(wait.body).toMatchObject({ reason: 'prompt', prompt: { selectedOption: 0 } });
+      }
+    } finally {
+      renderer.resize(196, 99);
+      await renderer.write('\x1bc' + capture);
+    }
   });
 
   it('keeps the selected option in the filtered snapshot and at its original find row', async () => {

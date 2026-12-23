@@ -17,6 +17,7 @@
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
+import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { dimSuggestion } from '../agents/claude/nudge.js';
 import { reportingChunks } from './terminalReports.js';
@@ -3206,6 +3207,7 @@ export class Session implements WaitTarget {
       runningTurn: this.agent === 'codex' && this.codexRunningTurn,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
       untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
+    if (this.agent === 'grok') return grokView(view);
     if (this.agent === 'codex') {
       const proof = this.agentModule?.nudge?.inputProof?.(view);
       if (proof?.span) this.codexRunningTurn = proof.busy;
