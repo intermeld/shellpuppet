@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Typed text no longer answers an open question by accident, including with explicit submit. A wrapped or cut Claude Code reply field still accepts free text. A menu choice that closes the question is reported as submitted without Enter. Codex waits for its first input box to settle so a later folder trust question is reported. (Fixes #572, #593)
 - The refusal on an old Windows build names the first release that works, Windows 10 version 1903. It named version 1809, which is refused. The documentation now says the same.
 - Muse Code 1.5.1 checks suggestions above and below the input in colour and monochrome, holding Enter when a selection could change the command. Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` when the input clears or the command opens its own panel. Mail to an idle agent can finish as soon as the complete draft appears. (Fixes #574)
 - After a planned restart, the dashboard restores matching sessions to their saved places even if they exited before the stop. Dismiss hides the names shown in that window and keeps their places available. (Fixes #588)

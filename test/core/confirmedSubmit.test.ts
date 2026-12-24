@@ -152,13 +152,13 @@ describe.each([{ name: 'legacy', options: {} }, { name: 'reported', options: { s
       expect(f.session['renderer'].snapshot().screen).toContain('❯ ' + line);
     });
 
-    it('writes an ordinary character before a pending frame is parsed', async () => {
+    it('checks a pending frame before writing an ordinary character', async () => {
       let painted = false;
-      const f = fixture('qoder', () => expect(painted).toBe(false));
+      const f = fixture('qoder', () => expect(painted).toBe(true));
       const painting = f.paint(clear + rule + '\r\n > \r\n' + rule).then(() => { painted = true; });
       const result = await type(f.session, 'x', 'submit' in options ? { submit: false } : {});
       await painting;
-      expect(result.before).toBe('');
+      expect(result.before).toContain(' > ');
       expect(result).not.toHaveProperty('outcome');
       expect(f.writes).toEqual(['x']);
     });

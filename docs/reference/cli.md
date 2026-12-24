@@ -26,6 +26,19 @@ if the input clears or a new panel identifies the command. Other agent
 input can still report `unconfirmed` even when legacy `submitted` is true.
 Check the session before resending an unconfirmed line.
 
+While a recognised agent shows a question, menu or approval, `type` accepts
+only a single character, a displayed option number or key, or complete option
+text, with or without `--enter`. Only that question's reply field accepts
+free text. When the choices cannot be read, a word of at most eight characters is accepted.
+Other text is withheld with `prompt-showing` before typing; if a question
+appears after the body, Enter is withheld. An empty text or a lone line end
+does not answer a question; `key` or the viewer does. If the refused text is
+a key name such as `esc`, the message names `terminal_key` with that key.
+After a menu answer, a closed question must stay away for 300 ms before
+`submitted` is reported without Enter. A returning question is `unconfirmed`.
+Use `key` or the viewer to answer directly.
+Unknown programmes keep their typing behaviour.
+
 An older daemon refuses omitted submit before writing. Explicit `--enter` uses
 the old encoded carriage return and reporting marker, including its exact-size
 fallback; `--no-enter` uses the old body. CLI JSON keeps its legacy fields on
@@ -235,6 +248,11 @@ Questions take precedence over readiness, including a signal seen earlier
 while the viewer was opening. Readiness returns to pending and is tracked
 until the original deadline, so it can hold after the question clears. A timeout
 leaves the session running; inspect or wait on that session before typing.
+
+Codex's first input box must remain visible for three seconds before it counts
+as ready, since a folder trust question can replace it. A question is reported
+as soon as it appears.
+
 An exit reports its code, or that its output failed. These are all successful
 starts and exit 0. Invalid input, including an unknown ready signal without
 an explicit condition, exits 2 and starts nothing. `--json` returns the

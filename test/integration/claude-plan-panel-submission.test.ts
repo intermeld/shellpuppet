@@ -53,8 +53,8 @@ it.each(['closed', 'focused'] as const)('writes keys, text and reports during co
   ]);
   expect(writes[keys.length]).toMatchObject({ inputBytes: 6 });
   expect(f.writes).toEqual(expected);
-  // Every input must reach the PTY before the preceding repaint drains.
-  expect(pending).toEqual(expected.map(() => true));
+  // Typed text reads the queued repaint; keys and terminal reports still go through at once.
+  expect(pending).toEqual(expected.map((_, index) => index !== keys.length));
   if (state === 'focused') {
     const enter = await f.session.writeWithResult('\r');
     expect(enter).toMatchObject({ submitted: false, inputBytes: 0, message: 'plan-panel-open' });

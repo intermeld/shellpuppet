@@ -1156,6 +1156,26 @@ Typed text is checked against the composer only when the agent's own composer is
 readable on screen before the body is written. A launch line typed at a shell prompt
 before the agent starts receives an explicit Enter once the shell echoes the
 complete line at the original caret and the session rechecks ownership.
+When a recognised agent shows a question, menu or approval, the serial input
+queue checks the latest rendered screen immediately before a typed body and
+again before Enter. A single character, a displayed option number or key, or
+the complete displayed option text can answer it. Its own open reply field
+accepts free text, including when the Claude Code instruction wraps or is cut
+short, when that panel is the question ShellPuppet reads. When
+options cannot be read, one word of at most eight characters can pass.
+Other text is withheld before any bytes reach the
+terminal, with reason `prompt-showing`. An empty text or a lone line end does
+not answer a question; `terminal_key` or the viewer does. If the refused text
+is the name of a key such as `esc`, the message names `terminal_key` with that
+key. If the question appears after the body, Enter is withheld. After a menu
+answer the daemon polls for up to one second, plus the 300 ms below. If the original question stays
+open, it sends Enter. Once that question disappears, it never sends Enter.
+A closed screen must stay clear for 300 ms before it reports `submitted`.
+Another question withholds Enter. A blank screen or returning question is
+`unconfirmed`. This applies with every submit choice; named keys
+and viewer input keep their existing paths. An unknown programme keeps its
+existing typing behaviour.
+
 Code running inside the original PowerShell process shares its console identity and can print the same prompt and echo as PSReadLine.
 Viewer input interrupts the renderer wait before the body and the echo wait
 after it. In the first case the daemon withholds the whole write. In the
@@ -1532,6 +1552,9 @@ during that window, with no error. Mitigations, all of which are in the first re
   do not accept either wait field. The [MCP reference](../reference/mcp.md)
   records the HTTP response and the [CLI reference](../reference/cli.md)
   records its flags and output.
+- Codex holds its first input box for three seconds before reporting ready.
+  Its folder trust question can replace the box during that interval. A
+  question interrupts the hold and is reported immediately.
 - `terminal_start` accepts `readyText` and `readyQuiet`, and reports a `ready` boolean
   with a `readyReason` (`not-tracked`, `pending`, `condition-met` or `never-held`); only
   `condition-met` is affirmative.
