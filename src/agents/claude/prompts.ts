@@ -128,6 +128,11 @@ function questionWithDraft(raw: string[]): DetectedPrompt | null {
   return { question, options, signature: [question, ...options].join(' | '), rows: [header, end], basis: 'footer' };
 }
 
+/** The Ask panel whose reply field is open, including a wrapped or cut footer. */
+export function claudeQuestionWithDraft(screen: string): DetectedPrompt | null {
+  return questionWithDraft(screen.split('\n'));
+}
+
 export const prompts: PromptShape[] = [pointerRows, enterFooter, { kind: 'menu', order: 1, detect: questionWithDraft }, {
   kind: 'rows',
   numbered: /^\s*(?:│\s*)?❯\s*(\d+)\.\s+\S/,

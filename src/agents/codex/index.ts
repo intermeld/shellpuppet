@@ -14,7 +14,8 @@ export const codex: AgentModule = {
     pastePlaceholder, boxVisible, matchBox,
     pastePlaceholderBody: draftRepertoire,
     matches: submittingText } },
-  readiness: { readyText: ['Ask Codex'] },
+  // Folder trust can replace the first input box up to three seconds later.
+  readiness: { readyText: ['Ask Codex'], settleMs: 3_000 },
   nudge: { readiness: nudgeReadiness, inputProof: readCodexInput, waitAfterPersonInput: true,
     requireIdleMailEcho: 'at-caret',
     composerBlock, idlePane, queuedLine, stagedDraft, queueKey: '\t' },
