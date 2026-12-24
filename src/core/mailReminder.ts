@@ -12,10 +12,12 @@ interface Terminal {
   paste(line: string): number;
   enter(): void;
   clear(line: string, beforeViewer: boolean, owned: boolean): boolean;
+  clearForPerson(): void;
   failed(): void;
   ended(): boolean;
   covered(): boolean;
   displaced(line: string): boolean;
+  personWaiting(): boolean;
 }
 
 interface Paste {
@@ -35,6 +37,7 @@ export class MailReminder {
   private checking = false;
   private queued = false;
   private coveredInput = false;
+  private wakeAutomaticClear?: () => void;
 
   constructor(private readonly terminal: Terminal) {}
 
@@ -69,23 +72,49 @@ export class MailReminder {
     if (this.paste || this.queued) this.unwatch(true);
   }
 
-  /** A writer at the head of the input queue yields the owned line first. */
-  async beforeInput(): Promise<boolean> {
+  /** A person has the next input slot. Ownership is enough to clear unseen bytes. */
+  beforePersonInput(): void {
+    this.idle = undefined;
+    const paste = this.paste;
+    if (!paste) return;
+    paste.cancelled = true;
+    if (this.terminal.covered()) { this.coveredInput = true; return; }
+    if (paste.revision !== this.terminal.revision() || this.terminal.displaced(paste.line)) {
+      this.finish();
+      return;
+    }
+    this.terminal.clearForPerson();
+    this.finish();
+  }
+
+  interruptAutomaticClear(): void { this.wakeAutomaticClear?.(); }
+
+  private pauseAutomaticClear(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { this.wakeAutomaticClear = undefined; resolve(); }, ms);
+      this.wakeAutomaticClear = () => { clearTimeout(timer); this.wakeAutomaticClear = undefined; resolve(); };
+    });
+  }
+
+  /** Automatic writers may wait briefly for exact proof, but yield to a queued person. */
+  async beforeAutomaticInput(): Promise<boolean> {
     this.idle = undefined;
     const paste = this.paste;
     if (!paste) return true;
     paste.cancelled = true;
-    if (this.terminal.covered()) { this.coveredInput = true; return true; }
+    if (this.terminal.personWaiting() || this.terminal.covered()) return false;
     const deadline = performance.now() + 2000;
     while (paste === this.paste && performance.now() < deadline) {
+      if (this.terminal.personWaiting()) return false;
       if (paste.revision !== this.terminal.revision()) { this.finish(); return true; }
       if (this.terminal.displaced(paste.line)) { this.finish(); return true; }
       if (this.terminal.clear(paste.line, true, false)) { this.finish(); return true; }
-      await new Promise<void>(resolve => setTimeout(resolve, Math.min(50, deadline - performance.now())));
+      await this.pauseAutomaticClear(Math.min(50, deadline - performance.now()));
     }
+    if (this.terminal.personWaiting()) return false;
     if (paste !== this.paste) return true;
     if (this.terminal.displaced(paste.line)) { this.finish(); return true; }
-    if (this.terminal.covered()) { this.coveredInput = true; return true; }
+    if (this.terminal.covered()) return false;
     // The empty editor was proved immediately before the paste, and the input
     // queue has admitted no other writer. Clear its unseen bytes before yielding.
     if (paste.revision === this.terminal.revision() && this.terminal.clear(paste.line, true, true)) {
@@ -122,6 +151,7 @@ export class MailReminder {
     clearTimeout(this.timer);
     this.paste = undefined;
     this.coveredInput = false;
+    this.wakeAutomaticClear?.();
   }
 
   noteInput(): void {

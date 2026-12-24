@@ -15,6 +15,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const until = (time: number) => advance(Math.max(0, time - performance.now()));
+async function flushInput() { for (let i = 0; i < 80; i++) await Promise.resolve(); }
 async function run<T>(work: Promise<T>, ms = 2300) {
   await advance(ms);
   return work;
@@ -405,6 +406,7 @@ it.each(['claude', 'codex'] as const)('lets a viewer answer a question over an u
     await s.scan();
     const line = enabled ? s.extra()[0]! : '';
     s.bytes('\x1b[2J\x1b[H? Allow this action? (Use arrow keys)\r\n> Allow\r\n  Cancel');
+    await advance(0);
     await run(s.session.write('x', { humanInput: true }));
     expect(s.extra()).toEqual(enabled ? [line, 'x'] : ['x']);
     s.idle();
@@ -412,5 +414,122 @@ it.each(['claude', 'codex'] as const)('lets a viewer answer a question over an u
     await advance(35_000);
     await s.scan();
     expect(s.extra()).toEqual(enabled ? [line, 'x', '\x15'] : ['x']);
+  }
+});
+
+it.each(['claude', 'codex'] as const)('writes every viewer frame over an undrawn %s reminder immediately', async agent => {
+  for (const enabled of [true, false]) {
+    for (const frame of ['x', '\r', '\x03', '\x1b[200~pasted\x1b[201~', '\x1b[A']) {
+      const s = await announced(false, enabled, agent);
+      s.echo(600_000);
+      await until(s.due);
+      await s.scan();
+      if (enabled) {
+        s.paint(agent === 'claude' ? 'reasoning/claude-thinking' : 'reasoning/codex-working');
+        await flushInput();
+      }
+      const started = performance.now();
+      if (frame === '\x1b[A') void s.session.writeBinary(Buffer.from(frame, 'latin1'));
+      else void s.session.write(frame, { humanInput: true });
+      await flushInput();
+      expect(performance.now()).toBe(started);
+      expect(s.extra()).toEqual(enabled ? [expect.stringContaining('Reminder'), '\x15', frame] : [frame]);
+    }
+  }
+});
+
+it.each(['claude', 'codex'] as const)('writes a burst of %s viewer keys with one immediate clear', async agent => {
+  for (const enabled of [true, false]) {
+    const s = await announced(false, enabled, agent);
+    s.echo(600_000);
+    await until(s.due);
+    await s.scan();
+    const keys = ['a', 'b', '\r', '\x03'];
+    const started = performance.now();
+    const writes = keys.map(key => s.session.write(key, { humanInput: true }));
+    await flushInput();
+    expect(performance.now()).toBe(started);
+    expect(s.extra()).toEqual(enabled ? [expect.stringContaining('Reminder'), '\x15', ...keys] : keys);
+    if (!enabled) await Promise.all(writes);
+  }
+});
+
+it.each(['claude', 'codex'] as const)('sends a %s question answer immediately over an undrawn reminder', async agent => {
+  for (const enabled of [true, false]) {
+    const s = await announced(false, enabled, agent);
+    s.echo(600_000);
+    await until(s.due);
+    await s.scan();
+    s.bytes('\x1b[2J\x1b[H? Allow this action? (Use arrow keys)\r\n> Allow\r\n  Cancel');
+    await advance(0);
+    await flushInput();
+    const started = performance.now();
+    void s.session.write('x', { humanInput: true });
+    await flushInput();
+    expect(performance.now()).toBe(started);
+    expect(s.extra()).toEqual(enabled ? [expect.stringContaining('Reminder'), 'x'] : ['x']);
+  }
+});
+
+it.each(['schedule', 'typed', 'fresh'] as const)('gives a viewer key priority over a waiting %s writer', async source => {
+  for (const agent of ['claude', 'codex'] as const) {
+    for (const enabled of [true, false]) {
+      const s = await announced(false, enabled, agent);
+      s.echo(600_000);
+      await until(s.due);
+      await s.scan();
+      let pending: Promise<unknown>;
+      if (source === 'schedule') pending = s.daemon['deliverScheduled'](
+        { name: 'notice', session: 'recipient', message: 'scheduled body', enabled: true,
+          whenBusy: 'skip', cron: '* * * * *' }, () => true);
+      else if (source === 'typed') pending = s.session.writeWithResult('typed body', { submitMode: 'on' });
+      else { s.send(); pending = s.daemon['scanForPromptStalls'](); }
+      let settled = false;
+      void pending.then(() => { settled = true; });
+      await flushInput();
+      if (enabled) expect(settled).toBe(false);
+      const started = performance.now();
+      void s.session.write('x', { humanInput: true });
+      await flushInput();
+      expect(performance.now()).toBe(started);
+      expect(s.extra().filter((value: string) => value === 'x')).toEqual(['x']);
+      if (enabled) {
+        expect(s.extra()).toEqual([expect.stringContaining('Reminder'), '\x15', 'x']);
+        expect(settled).toBe(true);
+        const result = await pending;
+        if (source === 'schedule') expect(result).toMatchObject({ outcome: 'skipped' });
+        if (source === 'typed') expect(result).toMatchObject({ inputBytes: 0,
+          writeWithheld: 'other-input-arrived' });
+      }
+      if (!enabled) await pending;
+    }
+  }
+});
+
+it.each(['claude', 'codex'] as const)('leaves displaced %s reminder input to the viewer', async agent => {
+  for (const change of ['revision', 'draft'] as const) {
+    for (const enabled of [true, false]) {
+      const s = await announced(false, enabled, agent);
+      s.echo(600_000);
+      await until(s.due);
+      await s.scan();
+      if (change === 'revision') await s.session.write('\x1b[I', { terminalReport: true });
+      else {
+        if (agent === 'codex') {
+          s.paint('reasoning/codex-prompt-typed');
+          await run(s.session.snapshot(), 10);
+          const rows = s.session['nudgeView']().rows;
+          const at = rows.map(row => row.startsWith('› ')).lastIndexOf(true);
+          s.bytes(`\x1b[${String(at + 1)};3H`);
+        } else s.draw('my draft');
+        await run(s.session.snapshot(), 10);
+      }
+      const started = performance.now();
+      void s.session.write('x', { humanInput: true });
+      await flushInput();
+      expect(performance.now()).toBe(started);
+      const prefix: unknown[] = enabled ? [expect.stringContaining('Reminder')] : [];
+      expect(s.extra()).toEqual([...prefix, ...(change === 'revision' ? ['\x1b[I'] : []), 'x']);
+    }
   }
 });

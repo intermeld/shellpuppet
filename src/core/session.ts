@@ -1656,6 +1656,7 @@ export class Session implements WaitTarget {
     return this.queueInput(() => {
       this.refuseIfInputFailed();
       this.refuseIfEnded();
+      if (!terminalReport && data.length > 0) this.mailReminder.beforePersonInput();
       const write = () => {
         const mail = terminalReport ? this.reportMail(data.toString('latin1')) : data.length > 0 ? this.noteRawInput(data) : undefined;
         this.writePty(data, mail);
@@ -1663,13 +1664,13 @@ export class Session implements WaitTarget {
           this.acceptReportInput(data.length <= 3 ? data.toString('latin1') : undefined);
         }
       };
-      return !terminalReport && data.length > 0 && this.mailReminder.pending
-        ? this.clearUnsentReminder().then(ok => { if (ok) write(); }) : write();
+      return write();
     }, !terminalReport && data.length > 0);
   }
 
   private async queueInput<T>(write: () => T | Promise<T>, humanInput = false): Promise<T> {
     if (humanInput) {
+      this.mailReminder.interruptAutomaticClear();
       this.submitGuard?.abort(new PersonInputQueued());
       for (const waiter of this.viewerRedrawWaiters) waiter.abort(new PersonInputQueued());
       // After Enter the guard cancels any retry. Apply the viewer's verbatim frame
@@ -1779,6 +1780,7 @@ export class Session implements WaitTarget {
       return this.queueInput(() => {
         this.refuseIfInputFailed();
         this.refuseIfEnded();
+        this.mailReminder.beforePersonInput();
         const write = () => {
           const before = this.renderer.snapshot().screen;
           this.lastInputData = data;
@@ -1790,10 +1792,7 @@ export class Session implements WaitTarget {
           }
           return { before, submitRetried: false, submitApplied: false, inputBytes: data.length };
         };
-        return this.mailReminder.pending ? this.clearUnsentReminder().then(ok => ok ? write() : {
-          before: this.renderer.snapshot().screen, submitRetried: false, submitApplied: false,
-          inputBytes: 0, writeWithheld: 'other-input-arrived' as const,
-        }) : write();
+        return write();
       }, true);
     }
     const chunkedEnter = !options.terminalReport && data.length > WRITE_CHUNK_CHARS && data.endsWith('\r');
@@ -1851,7 +1850,8 @@ export class Session implements WaitTarget {
     };
     const queued = this.queueInput(async () => {
       try {
-        if (!options.terminalReport && (data.length > 0 || submitMode !== undefined) && this.mailReminder.pending &&
+        if (person) this.mailReminder.beforePersonInput();
+        else if (!options.terminalReport && (data.length > 0 || submitMode !== undefined) && this.mailReminder.pending &&
           !await this.clearUnsentReminder()) return { before: this.renderer.snapshot().screen,
             submitRetried: false, inputBytes: 0, writeWithheld: 'other-input-arrived' as const };
         return delayedSubmit || ordinary ? await this.withSubmitGuard(run) : await run();
@@ -2045,7 +2045,7 @@ export class Session implements WaitTarget {
     return this.hasPendingMailOperation || this.mailReminder.unsent;
   }
 
-  clearUnsentReminder(): Promise<boolean> { return this.mailReminder.beforeInput(); }
+  clearUnsentReminder(): Promise<boolean> { return this.mailReminder.beforeAutomaticInput(); }
 
   /** A settled batch needs cleanup only if its owned line has actually reappeared. */
   get hasRestoredMail(): boolean {
@@ -3452,14 +3452,23 @@ export class Session implements WaitTarget {
       this.clearTypedDraft(line, false, false, undefined, beforeViewer);
       return this.ptyWriteRevision !== revision;
     },
+    clearForPerson: () => {
+      this.writePty('\x15');
+      this.reportInputRevision++;
+    },
     failed: () => this.logger.warn('mail reminder write failed', { id: this.id }),
     ended: () => this.exited || this.isKilled || this.programEnded || this.inputFailed,
     covered: () => !!this.panelHoldReason() || this.questionOpen({ expectedDraft: this.lastInputData ?? undefined }),
+    personWaiting: () => this.queuedHumanInputFrames > 0,
     displaced: line => {
       if (this.renderer.hasPendingWrites || this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return false;
       const view = this.nudgeView();
       const marker = this.agentModule?.nudge?.inputProof?.(view).span?.marker;
-      const first = marker && view.rows[marker.row]?.slice(marker.column);
+      let first = marker && view.rows[marker.row]?.slice(marker.column);
+      if (!first && this.agent === 'codex' && this.agentModule?.nudge?.readiness(view) === 'draft') {
+        const row = view.cursor && view.rows[view.cursor.y];
+        if (row?.startsWith('› ')) first = row.slice(2);
+      }
       return !!first && !line.startsWith(first);
     },
   });
