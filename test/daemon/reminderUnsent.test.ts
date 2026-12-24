@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Auditor } from '../../src/daemon/audit.js';
 import { Daemon } from '../../src/daemon/server.js';
+import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
+import { barFrame, colours } from '../fixtures/opencodeMimoFrames.js';
 import { claudeTurn } from '../integration/nudge-frame.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
 
@@ -61,14 +63,15 @@ function station(announceUnreadAgain = true, nudgesPerMinute = 20, agent: 'claud
     daemon['mailboxFeeds'].open(wire as unknown as WebSocket, true, id);
     return wire;
   };
-  const add = async (id = 'recipient') => {
-    const f = recordedSession(agent, undefined, { activeMailIds: daemon['manager']['activeMailIds'] });
+  const add = async (id = 'recipient', size?: { cols: number; rows: number }) => {
+    const f = recordedSession(agent, size, { activeMailIds: daemon['manager']['activeMailIds'] });
     Object.assign(f.session, { id });
     daemon['manager']['sessions'].set(id, f.session);
     box.register({ kind: 'session', id, name: id });
     f.paint(agent === 'claude' ? 'reasoning/claude-answered' : 'reasoning/codex-answered');
-    if (agent === 'codex') f.bytes('\x1b[98;3H');
-    await run(f.settle());
+    if (agent === 'codex' && !size) f.bytes('\x1b[98;3H');
+    if (size) await run(f.session.snapshot(), 10);
+    else await run(f.settle());
     const read = (markRead = true, limit?: number) => {
       const ids = box.inbox(id, { markRead, limit }).map(m => m.id);
       f.session.noteInboxRead(ids, markRead ? undefined : late => { box.markNudged(late); });
@@ -81,11 +84,13 @@ function station(announceUnreadAgain = true, nudgesPerMinute = 20, agent: 'claud
     const draw = (text: string) => {
       draft = text;
       if (agent === 'claude') f.line(text);
+      else if (size) f.bytes(ruledCodex(text));
       else f.bytes('\x1b[98;3H\x1b[0m\x1b[K' + text);
     };
     const idle = () => {
+      if (size) { f.bytes(ruledCodex()); return; }
       f.paint(agent === 'claude' ? 'reasoning/claude-answered' : 'reasoning/codex-answered');
-      if (agent === 'codex') f.bytes('\x1b[98;3H');
+      if (agent === 'codex') f.bytes(`\x1b[${size ? 4 : 98};3H`);
       else transcript.forEach((line, index) => {
         f.bytes('\x1b7\x1b[' + (7 + index) + ';1H\x1b[2K' + claudeTurn(line) + '\x1b8');
       });
@@ -127,6 +132,203 @@ async function announced(channel = false, enabled = true, agent: 'claude' | 'cod
   f.echo(0);
   return { ...d, ...f, wire, id, due, extra: () => f.writes.slice(channel ? 0 : 2) };
 }
+
+type IdleScreen = 'claude placeholder' | 'claude suggestion' | 'codex ruled placeholder' | 'claude empty';
+const idleScreens: IdleScreen[] = ['claude placeholder', 'claude suggestion', 'codex ruled placeholder', 'claude empty'];
+const dim = (value: string) => `\x1b[2m${value}\x1b[0m`;
+
+function ruledCodex(draft = '') {
+  const rule = '\x1b[38;2;128;128;128m' + '─'.repeat(120) + '\x1b[0m';
+  return '\x1b[2J\x1b[H' + [
+    '› A request', dim('▸ Worked for 7s'), rule,
+    draft ? '› ' + draft : '› ' + dim('Ask Codex to do anything'),
+    rule, '  GPT-6 low · Context 99% left · weekly 76% left', '  1 monitor',
+  ].join('\r\n') + `\x1b[4;${3 + draft.length}H`;
+}
+
+async function pendingOn(screen: IdleScreen) {
+  const codex = screen === 'codex ruled placeholder';
+  const d = station(true, 20, codex ? 'codex' : 'claude');
+  const f = await d.add('recipient', codex ? { cols: 120, rows: 24 } : undefined);
+  const id = d.send();
+  d.box.markNudged([id]);
+  const due = performance.now() + 120_000;
+  if (codex) f.bytes(ruledCodex());
+  else if (screen !== 'claude empty') {
+    const suggestion = claudeLivePanel(120, 'suggestion').ansi;
+    f.bytes(screen === 'claude placeholder'
+      ? suggestion.replace('Consider planting herbs next', 'Try "write a test for <filepath>"') : suggestion);
+  }
+  await run(f.session.snapshot(), 10);
+  await d.scan();
+  f.echo(600_000);
+  await until(due);
+  await d.scan();
+  expect(f.writes[0]).toContain('Reminder');
+  return { ...d, ...f, id, reminder: f.writes[0]!, extra: () => f.writes };
+}
+
+const personFrames = [
+  ['letter', ['x']], ['Enter', ['\r']], ['Ctrl+C', ['\x03']],
+  ['arrow', ['\x1b[A']], ['split paste', ['\x1b[200~pas', 'ted\x1b[201~']],
+  ['burst', ['a', 'b', '\r']],
+] as const;
+const personCases = idleScreens.flatMap(screen => personFrames.map(([name, bytes]) => ({ screen, name, bytes })));
+
+it.each(personCases)('clears a pending reminder before $name on $screen', async ({ screen, name, bytes }) => {
+  const s = await pendingOn(screen);
+  const started = performance.now();
+  for (const frame of bytes) {
+    if (name === 'arrow') void s.session.writeBinary(Buffer.from(frame, 'latin1'));
+    else void s.session.write(frame, { humanInput: true });
+  }
+  await flushInput();
+  expect(performance.now()).toBe(started);
+  expect(s.extra()).toEqual([s.reminder, '\x15', ...bytes]);
+});
+
+const automaticCases = idleScreens.flatMap(screen =>
+  (['schedule', 'typed', 'fresh'] as const).map(source => ({ screen, source })));
+
+it.each(automaticCases)('keeps $source separate from a pending reminder on $screen', async ({ screen, source }) => {
+  const s = await pendingOn(screen);
+  if (source === 'schedule') {
+    const schedule = { name: 'notice', session: 'recipient', message: 'scheduled body',
+      enabled: true, whenBusy: 'skip' as const, cron: '* * * * *' };
+    const first = await run(s.daemon['deliverScheduled'](schedule, () => true), 10_000);
+    expect(first.outcome).toBe('skipped');
+    expect(s.extra()).toEqual([s.reminder, '\x15']);
+    s.echo(0, true);
+    await advance(65_000);
+    const later = await run(s.daemon['deliverScheduled'](schedule, () => true), 10_000);
+    expect(later.outcome).toBe('sent');
+    expect(s.extra()).toEqual([s.reminder, '\x15', 'scheduled body', '\r']);
+  } else if (source === 'typed') {
+    s.echo(0, true);
+    const result = await run(s.session.writeWithResult('typed body', { submitMode: 'on' }), 10_000);
+    expect(result.submitted).toBe(true);
+    expect(s.extra()).toEqual([s.reminder, '\x15', 'typed body', '\r']);
+  } else {
+    s.echo(0, true);
+    const fresh = s.send();
+    await advance(31_000);
+    await s.scan();
+    expect(s.extra()).toEqual([s.reminder, '\x15', expect.stringContaining(fresh), '\r']);
+    expect(s.state(fresh)).toBe('nudged');
+  }
+});
+
+const cancelCases = idleScreens.flatMap(screen =>
+  (['read', 'withdraw', 'disable', 'expiry'] as const).map(action => ({ screen, action })));
+
+it.each(cancelCases)('settles $action on $screen before a later Enter', async ({ screen, action }) => {
+  const s = await pendingOn(screen);
+  if (action === 'read') s.read();
+  else if (action === 'withdraw') {
+    const message = (s.box['messages'] as { id: string; state: string }[]).find(item => item.id === s.id)!;
+    message.state = 'withdrawn';
+  } else if (action === 'disable') s.messaging.announceUnreadAgain = false;
+  await advance(35_000);
+  await s.scan();
+  expect(s.extra()).toEqual([s.reminder, '\x15']);
+  expect(s.session.mailReminder.unsent).toBe(false);
+  void s.session.write('\r', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([s.reminder, '\x15', '\r']);
+});
+
+it.each(idleScreens)('clears after a question closes onto %s', async screen => {
+  const s = await pendingOn(screen);
+  s.bytes(screen === 'codex ruled placeholder'
+    ? '\x1b[2J\x1b[H  Would you like to run the following command?\r\n› 1. Yes, proceed (y)\r\n  2. No (esc)\r\n  Press enter to confirm'
+    : '\x1b[2J\x1b[H? Allow this action? (Use arrow keys)\r\n> Allow\r\n  Cancel');
+  s.observed.write = () => {};
+  await advance(0);
+  await run(s.session.write('\x1b[B', { humanInput: true }), 10);
+  await run(s.session.write('x', { humanInput: true }), 10);
+  if (screen === 'codex ruled placeholder') s.bytes(ruledCodex());
+  else if (screen !== 'claude empty') {
+    const suggestion = claudeLivePanel(120, 'suggestion').ansi;
+    s.bytes(screen === 'claude placeholder'
+      ? suggestion.replace('Consider planting herbs next', 'Try "write a test for <filepath>"') : suggestion);
+  } else s.idle();
+  await run(s.session.snapshot(), 10);
+  void s.session.write('\r', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([s.reminder, '\x1b[B', 'x', '\x15', '\r']);
+});
+
+it.each(['partly', 'fully'] as const)('keeps person input separate from a %s drawn reminder over a Claude placeholder', async extent => {
+  const s = await pendingOn('claude placeholder');
+  s.line(extent === 'partly' ? s.reminder.slice(0, 30) : s.reminder);
+  await run(s.session.snapshot(), 10);
+  void s.session.write('x', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual(extent === 'partly' ? [s.reminder, '\x15', 'x'] : [s.reminder, '\r', 'x']);
+});
+
+it.each(['claude placeholder', 'codex ruled placeholder'] as const)('protects a real draft on %s', async screen => {
+  const s = await pendingOn(screen);
+  if (screen === 'claude placeholder') s.bytes(claudeLivePanel(120, 'draft', 'my draft').ansi);
+  else s.bytes(ruledCodex('my draft'));
+  await run(s.session.snapshot(), 10);
+  void s.session.write('x', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([s.reminder, 'x']);
+});
+
+const otherIdleScreens = [
+  ['OpenCode', 'opencode', '', 155, 24],
+  ['MiMo', 'mimo', '', 155, 24],
+  ['Hermes', 'hermes', 'hermes/welcome', 105, 37],
+  ['Qoder', 'qoder', 'reasoning/qoder-answered-first-turn', 194, 101],
+  ['Muse', 'muse', 'reasoning/live96-3-done-composer-hint', 96, 30],
+] as const;
+
+it.each(otherIdleScreens)('uses the %s idle reader for an unseen reminder',
+  async (_name, agent, file, cols, rows) => {
+    const f = recordedSession(agent, { cols, rows });
+    if (agent === 'opencode') f.bytes(barFrame('opencode', { cols,
+      body: 'Ask anything… "next task"', bodyInk: colours.grey, x: 5 }).bytes);
+    else if (agent === 'mimo') f.bytes(barFrame('mimo', { cols,
+      body: 'Review the notebook', bodyInk: colours.grey, x: 5 }).bytes);
+    else f.paint(file);
+    await run(f.session.snapshot(), 10);
+    if (agent === 'qoder' || agent === 'muse' || agent === 'hermes') {
+      const initial = f.session['nudgeView']();
+      const row = initial.rows.map(text => agent === 'qoder' ? text.startsWith(' > ')
+        : text.startsWith('❯')).lastIndexOf(true);
+      expect(row).toBeGreaterThan(0);
+      f.bytes(`\x1b[${row + 1};${agent === 'qoder' ? 4 : 3}H`);
+      await run(f.session.snapshot(), 10);
+    }
+    const view = f.session['nudgeView']();
+    const reading = f.session['agentModule']?.nudge?.readiness(view);
+    expect(reading === 'ready' || typeof reading === 'object').toBe(true);
+    const marker = f.session['agentModule']?.nudge?.inputProof?.(view).span?.marker;
+    expect(marker).toBeDefined();
+    expect(view.rows[marker!.row]?.slice(marker!.column)).toBeTruthy();
+    if (agent === 'mimo') {
+      // This suggested frame is intentionally held by the mail offer guard.
+      // Stage the already accepted paste to exercise the common ownership check.
+      f.session.mailReminder['terminal'].paste('reminder probe');
+      Reflect.set(f.session.mailReminder, 'paste', { line: 'reminder probe',
+        revision: f.session['ptyWriteRevision'], cancelled: false });
+    } else {
+      expect(f.session.mailReminder['terminal'].editor()).toBe('ready');
+      f.session.mailReminder.observe(performance.now());
+      await advance(60_000);
+      expect(f.session.mailReminder.observe(performance.now())).toBe(true);
+      f.session.mailReminder.offer('reminder probe', () => true, () => true, () => {});
+      await flushInput();
+    }
+    expect(f.writes).toEqual(['reminder probe']);
+    const started = performance.now();
+    void f.session.write('x', { humanInput: true });
+    await flushInput();
+    expect(performance.now()).toBe(started);
+    expect(f.writes).toEqual(['reminder probe', '\x15', 'x']);
+  });
 
 // P1: split echo of the reminder body, original prompt row still on screen.
 it('P1 split echo still submits exactly once and a later viewer key stays alone', async () => {
