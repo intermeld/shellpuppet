@@ -17,10 +17,9 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
         node: ['22.x', '24.x', '26.x']
     runs-on: ${{ matrix.os }}
-    # The expanded serial pass has up to 29 minutes of measured file time on
-    # Windows. Including the old remaining pass and build gives ~52 minutes
-    # before accounting for the files removed from that pass.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 45 }}
+    # The isolated pass takes up to 26 minutes on Windows and the remaining
+    # pass 15 to 19. Both limits, the build and the reports must fit in here.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 65 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -90,7 +89,8 @@ jobs:
       - name: Run remaining tests on Windows
         id: remaining_windows
         if: "!cancelled() && steps.captures.outcome != 'skipped' && runner.os == 'Windows'"
-        timeout-minutes: 19
+        # A slow runner reached 19 minutes with every file still passing.
+        timeout-minutes: 27
         run: >-
           node scripts/retry-native-worker-crash.mjs --ci-log
           --reporter=default --reporter=github-actions --reporter=./scripts/ci-test-progress.mjs
