@@ -20,7 +20,8 @@ import { clearedCommand, commandPanelOpened, slashCommand, slashSelection } from
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
-import { dimSuggestion } from '../agents/claude/nudge.js';
+import { completeClaudeQuestion } from '../agents/claude/prompts.js';
+import { dimSuggestion, menuAnswerClosed } from '../agents/claude/nudge.js';
 import { reportingChunks } from './terminalReports.js';
 import { MailReminder } from './mailReminder.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
@@ -3698,12 +3699,13 @@ export class Session implements WaitTarget {
 
   /** After a menu answer, decide Enter only on a settled screen. */
   private async finishMenuAnswer(signature: string, question: string, before: string, key: string,
+    claudeChoiceOutput: number | undefined,
     onAccepted: (chunk: string) => void,
     onTypedSubmit: ((result: Omit<TypedWriteResult, 'before'>) => void) | undefined,
     holdInput: (reason: AutomaticInputHeld['reason'], message?: string) => void): Promise<void> {
     const deadline = performance.now() + MENU_ANSWER_WAIT_MS;
     let changed = false;
-    let missing = false;
+    let enterRuledOut = false;
     let absentSince: number | null = null;
     const ended = () => this.exitedFlag || this.isKilled || this.programEnded;
     const unconfirmed = () => onTypedSubmit?.({ submitted: false, submitRetried: false,
@@ -3735,37 +3737,48 @@ export class Session implements WaitTarget {
       if (view.currentScreen !== before) changed = true;
       if (view.settled) {
         const same = view.open && view.current?.signature === signature;
-        if (!same) missing = true;
-        if (missing) {
-          if (view.current && view.current.signature !== signature && view.current.question !== question) {
+        // A number can advance Claude Code to an identical question in one
+        // repaint. Once output arrives, the original panel cannot justify Enter.
+        if (!same || (claudeChoiceOutput !== undefined && this.outputVersion !== claudeChoiceOutput)) enterRuledOut = true;
+        if (enterRuledOut) {
+          if (view.current && view.current.signature !== signature && view.current.question !== question &&
+              (claudeChoiceOutput === undefined || (view.open && completeClaudeQuestion(view.current, view.currentScreen)))) {
             holdInput('prompt-showing', 'The answer was written and another question is now open.');
             return true;
           }
-          if (same || view.currentScreen.includes(question)) { unconfirmed(); return true; }
+          if (claudeChoiceOutput !== undefined) {
+            // Output can precede the repaint that closes the original panel.
+            // A question returning after the editor appeared is a new decision.
+            if (absentSince !== null && view.current?.question === question) { unconfirmed(); return true; }
+            if (view.current || !menuAnswerClosed(this.nudgeView(), question)) {
+              absentSince = null;
+              return false;
+            }
+          } else if (same || view.currentScreen.includes(question)) { unconfirmed(); return true; }
           absentSince ??= performance.now();
           if (performance.now() - absentSince >= TYPED_SUBMIT_SETTLE_MS) { accept(); return true; }
         } else if (changed && same) {
           sendEnter();
           return true;
         }
-      } else if (missing && view.currentScreen.trim() === '') {
-        unconfirmed();
-        return true;
+      } else if (enterRuledOut && view.currentScreen.trim() === '') {
+        if (claudeChoiceOutput === undefined) { unconfirmed(); return true; }
+        absentSince = null;
       }
       return false;
     };
-    while (performance.now() < deadline || (absentSince !== null &&
-        performance.now() - absentSince < TYPED_SUBMIT_SETTLE_MS)) {
+    const pollUntil = () => absentSince === null ? deadline : Math.max(deadline, absentSince + TYPED_SUBMIT_SETTLE_MS);
+    for (;;) {
+      const lastPoll = performance.now() >= pollUntil();
       if (this.renderer.hasPendingWrites) await this.flushQueuedOutputBefore(deadline, true);
       if (decide()) return;
-      const remaining = deadline - performance.now();
-      const absenceRemaining = absentSince === null ? 0 :
-        TYPED_SUBMIT_SETTLE_MS - (performance.now() - absentSince);
-      await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, Math.max(remaining, absenceRemaining)));
+      // Even the last poll can be the first to see Claude Code's editor.
+      if (lastPoll && claudeChoiceOutput === undefined) break;
+      const remaining = pollUntil() - performance.now();
+      if (remaining <= 0) break;
+      await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, remaining));
     }
-    if (this.renderer.hasPendingWrites) await this.flushQueuedOutputBefore(deadline, true);
-    if (decide()) return;
-    if (!missing && !ended()) {
+    if (!enterRuledOut && !ended()) {
       const view = observe();
       if (view.settled && view.open && view.current?.signature === signature) {
         sendEnter();
@@ -3993,9 +4006,11 @@ export class Session implements WaitTarget {
       const body = data.slice(0, -key.length);
       try {
         if (body) {
+          const claudeChoiceOutput = this.agent === 'claude' && /^\d+$/u.test(body.trim()) ? this.outputVersion : undefined;
           await this.writeData(body, onAccepted, undefined, false, undefined, 'anywhere', false,
             questionText, typedOutputDeadline);
-          await this.finishMenuAnswer(answerPrompt.signature, answerPrompt.question, screen, key, onAccepted, onTypedSubmit, holdInput);
+          await this.finishMenuAnswer(answerPrompt.signature, answerPrompt.question, screen, key, claudeChoiceOutput,
+            onAccepted, onTypedSubmit, holdInput);
           return screen;
         }
         this.submitGuard?.signal.throwIfAborted();

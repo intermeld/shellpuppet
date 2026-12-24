@@ -1,6 +1,7 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
+import type { OwnedInputSpan } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView, QueueTranscript, RetainedDraftEdit } from '../types.js';
 import { busyLine, reading } from './reading.js';
@@ -34,16 +35,20 @@ export function composerVisible(view: NudgeView): boolean {
   return readClaudeInput(view).span !== undefined;
 }
 
-/** The same owned frame is used for readiness, mail and input visibility. */
-export function readClaudeInput(view: NudgeView, startingEdit = false) {
-  const proof = readFramedInput(view, {
+function editorFrame(view: NudgeView, startingEdit: boolean, ink: typeof ruleInk) {
+  return readFramedInput(view, {
     top: claudeEditorTopRule, bottom: text => PLAIN_RULE.test(text),
-    marker: PROMPT, markerWidth: 2, ink: ruleInk,
+    marker: PROMPT, markerWidth: 2, ink,
     busy: text => busyLine.test(text) || /^\s*esc to interrupt\b/u.test(text),
     continuation: line => /^ {2,}\S/u.test(line.text) || line.wrapped === true,
     caret: (current, first, bottom) => current.cursorHidden === true
       ? paintedEditorCaret(current, first, bottom, startingEdit) : current.cursor,
   });
+}
+
+/** Mail, typed input and answer confirmation require the editor's own ink. */
+export function readClaudeInput(view: NudgeView, startingEdit = false) {
+  const proof = editorFrame(view, startingEdit, ruleInk);
   if (proof.span) {
     const below = view.rows.slice(proof.span.frame.bottom + 1);
     // Claude's incomplete PR marker is still being painted. The remaining
@@ -82,21 +87,61 @@ function composerRow(view: NudgeView): number {
   return fallback();
 }
 
-/** Match both rules even when printing the upper one wrapped the marker. */
-export function claudeEditorFrame(rows: readonly string[], cols?: number) {
+function editorGeometry(rows: readonly string[], cols?: number) {
   const geometry = readFrameGeometry(rows, { top: claudeEditorTopRule,
     bottom: text => PLAIN_RULE.test(text), marker: PROMPT }, cols);
-  if ('frame' in geometry && !rows.slice(geometry.frame.bottom + 1).some(row => PROMPT.test(row)))
-    return geometry.frame;
+  if ('frame' in geometry) return geometry.frame;
+}
+
+/** Match both rules even when printing the upper one wrapped the marker. */
+export function claudeEditorFrame(rows: readonly string[], cols?: number) {
+  const frame = editorGeometry(rows, cols);
+  if (frame && !rows.slice(frame.bottom + 1).some(row => PROMPT.test(row))) return frame;
+}
+
+/** Status text can start with a marker or a bullet. A new marker needs its
+ * own upper rule, even while its lower rule is still being drawn. */
+function supersededAtStartup(rows: readonly string[], bottom: number): boolean {
+  for (let row = bottom + 1; row < rows.length - 1; row++) {
+    if (claudeEditorTopRule(rows[row]!) && PROMPT.test(rows[row + 1]!)) return true;
+  }
+  let next = laterWidget(rows, bottom);
+  if (next?.kind === 'turn') {
+    // A transcript followed by a PowerShell prompt has returned to the shell.
+    const last = rows[lastMatchingRow(rows, /\S/u)]!;
+    if (/^PS(?: [^>]+)?>$/u.test(last.trimEnd())) return true;
+    // A bullet in the status must not hide a later dialog or input box.
+    while (next?.kind === 'turn') next = laterWidget(rows, next.row);
+  }
+  return !!next;
+}
+
+/** Startup checks the focused box. The session checks the full screen for questions first. */
+export function readyScreen(screen: string, view?: () => NudgeView): boolean {
+  if (!view) {
+    // Text cannot prove focus or distinguish a suggestion from a draft.
+    // Require the latest complete frame to contain only a blank input.
+    const rows = screen.trimEnd().split('\n').map(row => row.trimEnd());
+    const frame = editorGeometry(rows);
+    return !!frame && frame.bottom === frame.first + 1 && rows[frame.first] === '❯' &&
+      !supersededAtStartup(rows, frame.bottom);
+  }
+  const current = view();
+  const { span } = editorFrame(current, true, () => true);
+  return !!span && !supersededAtStartup(current.rows, span.frame.bottom);
 }
 
 /** Input rows in Claude's bottom editor, whose cursor can be left on the footer after a paste. */
 export function composerSpan(raw: readonly string[], cols?: number): [number, number] | undefined {
   const rows = raw.map(row => row.trimEnd());
-  const frame = claudeEditorFrame(rows, cols);
+  const frame = editorGeometry(rows, cols);
   if (!frame) return;
   const { first, bottom } = frame;
   const input = rows[first] ?? '';
+  // A question in a boxed suggestion cannot be the heading for a pointer
+  // below the lower rule. Leave the rows below visible to the prompt reader.
+  if (bottom === first + 1 && /^❯[ \u00a0]Try ".+"$/u.test(input)) return [first, first];
+  if (rows.slice(bottom + 1).some(row => PROMPT.test(row))) return;
   // An independent choice pointer or a box inside a proposed editor may be
   // a real inset prompt. Leave that drawing to the ordinary prompt readers.
   if (rows.slice(first + 1, bottom).some(row => /^ {2,}(?:[❯›>]\s|[│┃┌┐└┘╭╮╰╯])/u.test(row))) return;
@@ -121,13 +166,33 @@ export function completedBeforeEditor(view: NudgeView, startingEdit = false): nu
   if (!span || busy || span.trimmedContent) return;
   // A suggestion can be replaced by a new edit. It cannot prove an echo or
   // authorise Enter on its own, even when the words happen to match.
-  const suggestion = startingEdit && view.styled && !QUEUED_HINT.test(view.rows[span.marker.row]!) &&
-    claudeEditorContent(view.styled, span.marker.row, span.frame.bottom) === 'suggestion';
+  const suggestion = startingEdit && editorSuggestion(view, span);
   if (span.occupied && !suggestion) {
     if (!view.expectedDraft || span.cursor.y !== span.frame.bottom - 1 ||
       span.cursor.x < stringWidth(view.rows[span.cursor.y]!) || readiness(view) !== 'ready') return;
   } else if (span.cursor.y !== span.marker.row || span.cursor.x !== span.marker.column) return;
   return completionRow(view.rows, span.frame.top);
+}
+
+/** The answer can be repeated in the transcript while the next turn runs.
+ * Only the focused, empty editor separates that transcript from live controls. */
+export function menuAnswerClosed(view: NudgeView, question: string): boolean {
+  const { span } = readClaudeInput(view, true);
+  if (!span || span.trimmedContent || span.cursor.y !== span.marker.row || span.cursor.x !== span.marker.column ||
+      (span.occupied && !editorSuggestion(view, span))) return false;
+  const { top, bottom } = span.frame;
+  if (view.rows.slice(top).some(row => row.includes(question))) return false;
+
+  // An incomplete panel may not have enough choices for prompt detection.
+  // Check both sides of the editor back to the most recent transcript entry.
+  for (let i = view.rows.length - 1; i >= 0; i--) {
+    if (i >= top && i <= bottom) continue;
+    const row = view.rows[i]!;
+    if (i < top && /^● \S/u.test(row)) break;
+    if (row.trim() === question || /^ *(?:Ask ·|↑\/↓ |(?:❯ *)?\d+\.(?: |$))/u.test(row) ||
+        /^ {2}\S.*\?$/u.test(row)) return false;
+  }
+  return true;
 }
 
 /** Dim placeholder recorded on an idle Claude Code composer. */
@@ -141,6 +206,11 @@ const RETAINED_INVISIBLE = /[\p{Default_Ignorable_Code_Point}\x00-\x08\x0b-\x1f\
 function placeholderInk(line: StyledLine): boolean {
   const body = bodyStyles(line);
   return body.length > 0 && body.every((style) => style.dim);
+}
+
+function editorSuggestion(view: NudgeView, span: OwnedInputSpan): boolean {
+  return !!view.styled && !QUEUED_HINT.test(view.rows[span.marker.row]!) &&
+    claudeEditorContent(view.styled, span.marker.row, span.frame.bottom) === 'suggestion';
 }
 
 function editorInk(lines: readonly StyledLine[], first: number, bottom: number) {

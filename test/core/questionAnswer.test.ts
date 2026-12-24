@@ -15,7 +15,7 @@ const screens = {
 } as const;
 
 const sessions: Session[] = [];
-function fixture(agent: keyof typeof screens | 'generic' | 'claude', size = { cols: 80, rows: 24 }) {
+function fixture(agent: keyof typeof screens | 'generic', size = { cols: 80, rows: 24 }, command?: string) {
   let output!: (data: string) => void;
   const writes: string[] = [];
   const pty = {
@@ -25,7 +25,7 @@ function fixture(agent: keyof typeof screens | 'generic' | 'claude', size = { co
     write(data: string) { writes.push(data); },
     resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('q', { command: process.execPath, shell: false, agent,
+  const session = new Session('q', { command: command ?? process.execPath, shell: command !== undefined, agent,
     cols: size.cols, rows: size.rows }, { spawn: () => pty });
   sessions.push(session);
   const paint = async (screen: string) => {
@@ -521,6 +521,181 @@ describe('typed answers to a live question', () => {
     expect(f.writes).toEqual(['Plan the work']);
     expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'prompt-showing' });
   }, 15_000);
+});
+
+describe('Claude Code menu answers', () => {
+  const question = 'Which colour do you prefer?';
+  const edge = '─'.repeat(80);
+  const rule = '\x1b[38;2;136;136;136m' + edge + '\x1b[0m';
+  const heading = '  Ask · Colour';
+  const choices = ['  ❯ 1. Red', '       Choose red as your preferred colour.',
+    '    2. Blue', '       Choose blue as your preferred colour.', '    3. Type something else'];
+  const controls = '  ↑/↓ to navigate · enter to select · esc to cancel';
+  const panel = [edge, heading, '', '  ' + question, ...choices, '', controls].join('\n');
+  const nextPanel = panel.replace(question, 'Which shape do you prefer?');
+  const review = [edge, '  Review your answers', '', '  Colour: Blue', '',
+    '  ❯ 1. Submit answers', '    2. Cancel', '', controls].join('\n');
+  const answer = ["● Answered Claude's questions:", '  ⎿  · ' + question + ' → Blue'];
+  const done = [...answer, '', '● noted', '', '✻ Cooked for 3s · done 15:41'];
+  const running = [...answer, '', '✻ Thinking… (2s)'];
+  function editor(above: string[], below = ['  ⏸ manual mode on'], input = '❯\u00a0') {
+    return [...above, rule, input, rule, ...below].join('\n') + '\x1b[' + (above.length + 2) + ';3H';
+  }
+
+  async function choose(first: string, next?: string, mode: 'on' | 'auto' = 'on') {
+    const f = fixture('claude', undefined, 'claude');
+    await f.paint(panel);
+    expect(f.session.answerablePrompt(f.session.getScreen())?.question).toBe(question);
+    vi.spyOn(f.pty, 'write').mockImplementation(data => {
+      f.writes.push(data);
+      if (data === '2') void f.paint(first);
+    });
+    vi.useFakeTimers();
+    const pending = f.session.writeWithResult('2', { submitMode: mode });
+    await vi.advanceTimersByTimeAsync(150);
+    if (next !== undefined) {
+      const repaint = f.paint(next);
+      await vi.advanceTimersByTimeAsync(0);
+      await repaint;
+    }
+    await vi.advanceTimersByTimeAsync(1_300);
+    const result = await pending;
+    expect(f.writes).toEqual(['2']);
+    expect(result.submitApplied).toBe(true);
+    expect(result.inputBytes).toBe(1);
+    return result;
+  }
+
+  const resetStyle = '\x1b[0m';
+  const moveHighlight = '\x1b[5;3H \x1b[7;3H❯';
+  it.each([
+    ['one update', [100], 550, resetStyle],
+    ['several updates', [100, 250, 500], 550, resetStyle],
+    ['a late repaint', [100], 900, resetStyle],
+    ['a repaint just before the deadline', [100], 990, resetStyle],
+    ['a move to the chosen row', [100], 550, moveHighlight],
+    ['an update with the panel left open', [100], undefined, resetStyle],
+  ] as const)('watches the original question through %s', async (_name, updates, closedAt, bytes) => {
+    const f = fixture('claude');
+    await f.paint(panel);
+    vi.useFakeTimers();
+    const started = performance.now();
+    const advanceTo = (ms: number) => vi.advanceTimersByTimeAsync(ms - (performance.now() - started));
+    const pending = f.session.writeWithResult('2', { submitMode: 'on' }).then(result => ({
+      outcome: submitOutcome(result, true), elapsed: performance.now() - started,
+    }));
+    for (const at of updates) {
+      await advanceTo(at);
+      expect(f.writes).toEqual(['2']);
+      f.bytes(bytes);
+      await vi.advanceTimersByTimeAsync(1);
+      const screen = f.session.getScreen();
+      expect(f.session.answerablePrompt(screen)?.question).toBe(question);
+      expect(screen).toContain(bytes === moveHighlight ? '❯ 2. Blue' : '❯ 1. Red');
+    }
+    if (closedAt !== undefined) {
+      await advanceTo(closedAt);
+      const repaint = f.paint(editor(running, ['  esc to interrupt']));
+      await vi.advanceTimersByTimeAsync(1);
+      await repaint;
+    }
+    await advanceTo(1_300);
+    const { outcome, elapsed } = await pending;
+    expect(f.writes).toEqual(['2']);
+    expect(outcome).toEqual({ outcome: closedAt === undefined ? 'unconfirmed' : 'submitted' });
+    if (closedAt === undefined) expect(elapsed).toBe(1_000);
+    else {
+      expect(elapsed).toBeGreaterThanOrEqual(closedAt + 300);
+      expect(elapsed).toBeLessThanOrEqual(Math.min(closedAt + 350, 1_300));
+    }
+  });
+
+  it.each([
+    ['the next question', nextPanel, undefined],
+    ['the next question during confirmation', editor(running), nextPanel],
+    ['the review panel', review, undefined],
+    ['the question after its choices', choices.join('\n'), nextPanel],
+  ] as const)('reports %s without Enter', async (_name, first, next) => {
+    const result = await choose(first, next);
+    expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'prompt-showing' });
+    expect(result.message).toBe('The answer was written and another question is now open.');
+  });
+
+  it.each([
+    ['after completion', editor(done), 'on'],
+    ['during a turn', editor(running, ['  Project status', '  esc to interrupt']), 'auto'],
+    ['with a new suggestion', editor(done, [], '❯ \x1b[2mTry another colour\x1b[0m'), 'on'],
+  ] as const)('confirms a choice repeated in the transcript %s without Enter', async (_name, screen, mode) => {
+    expect(submitOutcome(await choose(screen, undefined, mode), true)).toEqual({ outcome: 'submitted' });
+  });
+
+  it('waits for the input box to finish painting below the transcript', async () => {
+    const result = await choose([...answer, rule, '❯ '].join('\n'), editor(running));
+    expect(submitOutcome(result, true)).toEqual({ outcome: 'submitted' });
+  });
+
+  it.each([
+    ['the box has scrolled away', done.join('\n')],
+    ['the box and question have both scrolled away', '● More output'],
+    ['only the heading has appeared', [edge, heading].join('\n')],
+    ['only the options have appeared', choices.join('\n')],
+    ['the question is still being drawn', [edge, heading, '  ' + question].join('\n')],
+    ['a partial panel sits above the box', editor([edge, heading, '  ' + question])],
+    ['a question returns above the box', editor([...done, '  ' + question])],
+    ['one option remains above the box', editor([...done, '    2. Blue'])],
+    ['a new panel heading replaces the status', editor(done, [heading])],
+    ['options precede the next question above the box', editor([...running, ...choices])],
+    ['the question follows the box', editor(done, ['  ' + question])],
+    ['the question is in the input', editor(done, [], '❯ ' + question)],
+    ['the input holds a draft', editor(running, [], '❯ Other text')],
+    ['the box has no rule colours', editor(done).replaceAll(rule, edge)],
+    ['the caret has left the box', editor(done) + '\x1b[1;1H'],
+    ['the next question has no controls', nextPanel.replace(controls, '')],
+    ['the next question has only one choice', nextPanel.replace(choices.join('\n'), choices[0]!)],
+    ['the options and controls have no question', panel.replace(question, '')],
+    ['only the controls are visible', controls],
+    ['the same question follows its answer', [...answer, panel].join('\n')],
+    ['the same panel is painted again immediately', panel],
+    ['the panel loses its controls', panel.replace(controls, '')],
+  ])('leaves the choice unconfirmed when %s', async (_name, screen) => {
+    expect(submitOutcome(await choose(screen), true)).toEqual({ outcome: 'unconfirmed' });
+  });
+
+  it.each([
+    ['the question paints first', '  ' + question, panel],
+    ['the options paint first', choices.join('\n'), panel],
+    ['the screen clears first', '', panel],
+    ['the same question returns', editor(done), panel],
+    ['the input scrolls away', editor(running), '● More output'],
+  ])('withholds Enter through a redraw when %s', async (_name, first, next) => {
+    expect(submitOutcome(await choose(first, next), true)).toEqual({ outcome: 'unconfirmed' });
+  });
+
+  it('sends Enter for a question that remains unchanged without a repaint', async () => {
+    const f = fixture('claude');
+    await f.paint(panel);
+    vi.useFakeTimers();
+    const pending = f.session.writeWithResult('2', { submitMode: 'on' });
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(submitOutcome(await pending, true)).toEqual({ outcome: 'submitted' });
+    expect(f.writes).toEqual(['2', '\r']);
+  });
+});
+
+describe('Codex menu answers', () => {
+  it('keeps a repeated question unconfirmed above an input box', async () => {
+    const f = fixture('codex');
+    await f.paint(screens.codex);
+    vi.spyOn(f.pty, 'write').mockImplementation(data => {
+      f.writes.push(data);
+      if (data === '2') void f.paint('Trust this folder? → Yes\n› Ask Codex');
+    });
+    vi.useFakeTimers();
+    const pending = f.session.writeWithResult('2', { submitMode: 'on' });
+    await vi.advanceTimersByTimeAsync(1_300);
+    expect(submitOutcome(await pending, true)).toEqual({ outcome: 'unconfirmed' });
+    expect(f.writes).toEqual(['2']);
+  });
 });
 
 describe('Codex startup readiness', () => {

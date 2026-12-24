@@ -20,8 +20,8 @@ concluding anything.
 
 Two different numbers matter, and conflating them is how you reach a wrong
 conclusion. **First output** is when anything visible first appears.
-**Ready** in the table records the readiness text, a sign the input box is
-drawn. It is not a measured guarantee that every start-up frame has passed
+**Ready** in the table records the first sign of an input box during the
+timing runs. It is not a measured guarantee that every start-up frame has passed
 or that input will land. A trust question or self-restart can still block
 input; the end-to-end checks below separately record verified typing.
 
@@ -29,9 +29,8 @@ Measured 2026-10-29 (Windows 11, Node 22.22.2) through ShellPuppet itself, on a
 workstation with other work running. Each CLI was started from a fresh, empty
 folder under the default clean session environment, with the variables listed
 for it in `agents.passEnv`, and timed from asking for the session: two runs or
-more each, shown as a range. In the table, ready is when the text in the
-readiness table below appears; where a first-use question came first, its
-time is given instead. After answering, wait for its readiness signal and
+more each, shown as a range. Where a first-use question came first, the
+table gives its time instead. After answering, wait for the readiness signal and
 verify that typed input lands.
 Muse Code 1.4.14 was observed on 2026-11-02; its first output time was not
 recorded.
@@ -134,18 +133,18 @@ migrated, or an API-key / Vertex AI path is configured.
 Driving an agent CLI needs two different signals, and neither is `quiet`:
 an agent that is thinking still paints spinners and streaming output.
 
-- **Readiness:** recorded text indicates that the input box is drawn.
-- **Idleness:** the agent has stopped working and wants input again (or is
-  blocked on a permission prompt you must answer).
+- **Readiness** means the program has drawn its input box or shown a recorded signal.
+- **Idleness** means the agent has stopped working and wants input again or is
+  waiting for you to answer a permission prompt.
 
 Hand-rolling these per session is the most repetitive part of driving an
 agent, and getting them wrong is how a prompt gets typed into a loading TUI
 and silently discarded. Start from this table.
 The implemented module signals are pinned to captured screens, mostly
-finished-turn screens. They establish the text's presence, not a measured
-guarantee that every start-up frame is past. A footer may also appear in
-help, loading or question screens. Recognised questions block an opted-in
-start's readiness; verify typed input after the condition holds.
+finished-turn screens. A program may still be starting when its signal
+appears. A footer may also appear in help, loading or question screens.
+Recognised questions block readiness when you opt in to waiting.
+Verify typed input after the condition holds.
 
 For an agent CLI with a signature, `terminal_result` says when a turn has
 finished; the table is for knowing when to type, and what blocks it. The
@@ -158,7 +157,7 @@ described rather than quoted has not been captured.
 
 | CLI | Ready (wait after start) | In a folder it does not trust yet | Blocked on permission |
 |---|---|---|---|
-| Claude Code | `? for shortcuts`, or `shift+tab` when a mode other than the default is on | `Is this a project you created or one you trust?` | not yet captured |
+| Claude Code | its focused `❯` input box between two rules, with or without colour | `Is this a project you created or one you trust?` | not yet captured |
 | Codex | `Ask Codex` | not seen | `Would you like to run the following command?` |
 | Muse Code | `Voice input (Alt+V to start)` above the `❯` composer | `Do you trust this workspace?` | `Would you like to run the following command?` with `Stage 1/1` or another stage count |
 | Antigravity | `? for shortcuts` | a trust question | `Run this command?`, `Accept this file edit?`, `Allow creation of this file?` |
@@ -486,9 +485,11 @@ yet. On an affirmative result, type with verification. Qoder's module
 requires its ready text to hold for two seconds because it discards input
 while settling. This matches the recorded 22 to 23-second first paint and
 24-second readiness observation; it does not measure a maximum input-discard
-window. Muse requires the `❯` composer below its voice-input hint;
-Grok uses `│ >`, not its optional keyboard hint. The other modules use the
-literal text in the table. Caller `readyText` or `readyQuiet` overrides the
+window. In every Claude Code approval mode, ShellPuppet checks for the caret
+inside the box. Suggestions and status text can vary. The box can accept
+input while a first message from the command line runs.
+Muse requires the `❯` composer below its voice-input hint.
+Grok uses `│ >`. Caller `readyText` or `readyQuiet` overrides the
 module signal. A shell or unknown program needs one of those explicit
 conditions; no ready signal is guessed. Goose and Gemini have no module yet,
 so use their recorded text explicitly, for example

@@ -34,8 +34,10 @@ Other text is withheld with `prompt-showing` before typing; if a question
 appears after the body, Enter is withheld. An empty text or a lone line end
 does not answer a question; `key` or the viewer does. If the refused text is
 a key name such as `esc`, the message names `terminal_key` with that key.
-After a menu answer, a closed question must stay away for 300 ms before
-`submitted` is reported without Enter. A returning question is `unconfirmed`.
+After a menu answer, `submitted` without Enter requires 300 ms clear of
+questions. Claude Code may repeat the question above its empty input box.
+A returning question gives `unconfirmed`. A complete new question gives
+`withheld`.
 Use `key` or the viewer to answer directly.
 Unknown programmes keep their typing behaviour.
 
@@ -228,9 +230,9 @@ to delegate work to. It uses the resolved agent's recorded ready signals;
 `--ready-quiet` overrides those signals. A shell or unknown program needs
 one of these explicit conditions. Without `--wait-ready`, starts return
 without waiting, including when an explicit condition is being tracked.
-Module signals come from captured screens. Ready text is a sign that the
-input box is drawn, not a measured guarantee that every start-up frame has
-passed; verify that typed input lands.
+Module signals come from captured screens. For Claude Code, ShellPuppet
+looks for the focused input box in every approval mode. A program
+can still be loading when its signal appears. Verify that typed input lands.
 
 `--ready-timeout` sets the readiness limit in milliseconds, default 30,000
 and capped at 300,000. The default leaves room beyond measured 24 to

@@ -133,6 +133,18 @@ export function claudeQuestionWithDraft(screen: string): DetectedPrompt | null {
   return questionWithDraft(screen.split('\n'));
 }
 
+/** During a redraw the detector can report just the controls, or use the
+ * first option as the headline. The review panel needs no question line. */
+export function completeClaudeQuestion(prompt: DetectedPrompt, screen: string): boolean {
+  if (prompt.options.length < 2) return false;
+  const first = prompt.optionRows?.[0];
+  if (first === undefined) return true; // A recognised dialog or reply field.
+  const review = /^(?:1\. )?Submit answers$/iu.test(prompt.options[0]!);
+  if (prompt.rows[0] === first && !review) return false;
+  const controls = screen.split('\n').slice(prompt.rows[1] + 1).join(' ');
+  return /\benter to (?:select|submit|confirm|continue)\b/iu.test(controls);
+}
+
 export const prompts: PromptShape[] = [pointerRows, enterFooter, { kind: 'menu', order: 1, detect: questionWithDraft }, {
   kind: 'rows',
   numbered: /^\s*(?:│\s*)?❯\s*(\d+)\.\s+\S/,
