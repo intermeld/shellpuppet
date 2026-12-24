@@ -9,6 +9,12 @@ import type { CellStyle, StyledLine } from '../core/renderer.js';
 import { stringWidth } from '../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView } from './types.js';
 
+interface WordLayout {
+  /** Zero-width breaks measured with one cell reserved on the right. */
+  breaks: RegExp;
+  countTrailingSpaces?: boolean;
+}
+
 /** How one module treats the composer its signature already names. */
 export interface ReadingNudgeRule {
   /** Select a live composer, or defer to the signature's previous selection. */
@@ -52,6 +58,8 @@ export interface ReadingNudgeRule {
   ruleInk?: (line: StyledLine) => boolean;
   /** Extra cells the framed editor reserves on the right when wrapping its input. */
   wrappedRightMargin?: number;
+  /** Breaks inside words in this editor's indented rows. */
+  wordLayout?: WordLayout;
   /**
    * The program takes a submitted line while a turn runs (it queues it or
    * hands it to the turn). A busy turn with a visible, empty composer is then
@@ -225,12 +233,10 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 /** Paint the expected line into the available cells. A word-wrapping editor
  * moves an overflowing word to a fresh row and drops its separator there.
  * Both layouts split oversized words at cell boundaries. */
-function* wrappedPieces(expected: string, room: number, width: number, wrapWords: boolean, pathBreaks = false):
+function* wrappedPieces(tokens: readonly string[], room: number, width: number, wrapWords: boolean):
   Generator<{ text: string; separator?: boolean }> {
   let row = '';
   let cells = 0;
-  const words = wrapWords ? expected.match(/ *[^ ]+| +$/gu) ?? [] : [expected];
-  const tokens = pathBreaks ? words.flatMap(word => word.split(/(?<=[/\\-])(?=\S)/u)) : words;
   for (let token of tokens) {
     if (row && wrapWords && token.trimStart() && cells + stringWidth(token) > room) {
       yield { text: row.trimEnd(), separator: token.startsWith(' ') };
@@ -257,21 +263,32 @@ function* wrappedPieces(expected: string, room: number, width: number, wrapWords
 /** Only the right padding of a non-final row is lost to the viewport reader.
  * Compare complete rows, including leading input spaces and the final tail. */
 export function matchesWrappedDraft(pieces: readonly string[], expected: string, width: number, firstWidth = width,
-  layout: 'cells' | 'cells-or-words' | 'painted-words' | 'paths' = 'cells-or-words'): boolean {
+  layout: 'cells' | 'cells-or-words' | 'painted-words' | 'paths' | WordLayout = 'cells-or-words'): boolean {
   if (!expected || /[\r\n\t]/u.test(expected) || width <= 0 || firstWidth <= 0 || !pieces.length) return false;
   if (pieces.some((piece, i) => stringWidth(piece) > (i ? width : firstWidth))) return false;
   if (pieces.length === 1) return pieces[0] === expected;
   // OpenCode and MiMo can paint the separator before the overflowing word.
   const painted = layout === 'painted-words' || layout === 'paths';
-  const matches = (wrapWords: boolean, pathBreaks = false) => {
+  const matches = (tokens: readonly string[], wrapWords = true) => {
     let i = 0;
-    for (const { text, separator } of wrappedPieces(expected, firstWidth, width, wrapWords, pathBreaks)) {
+    for (const { text, separator } of wrappedPieces(tokens, firstWidth, width, wrapWords)) {
       const piece = pieces[i++];
       if (piece !== text && !(painted && separator && piece === text + ' ')) return false;
     }
     return i === pieces.length;
   };
-  return matches(false) || (layout !== 'cells' && matches(true)) || (layout === 'paths' && matches(true, true));
+  if (matches([expected], false)) return true;
+  if (layout === 'cells') return false;
+  const words = expected.match(/ *[^ ]+| +$/gu) ?? [];
+  if (matches(words)) return true;
+  if (layout === 'paths') return matches(words.flatMap(word => word.split(/(?<=[/\\-])(?=\S)/u)));
+  if (typeof layout === 'string') return false;
+  // Muse measures the spaces with the preceding word. Grok measures them
+  // with the following word. Only a row end can hide those cells.
+  const measured = layout.countTrailingSpaces ? expected.match(/ *[^ ]+ *| +$/gu) ?? [] : words;
+  const parts = measured.flatMap(word => word.split(layout.breaks));
+  // A part too wide for a fresh row has no proven punctuation layout.
+  return parts.every(part => stringWidth(part.replace(/^ +/u, '')) <= width) && matches(parts);
 }
 
 /** Restore spaces beyond the visible text only as far as the insertion point. */
@@ -288,7 +305,8 @@ export function matchesTerminalWrap(rows: readonly StyledLine[], expected: strin
   return text.slice(prefix) === expected;
 }
 
-export function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number, rightMargin?: number): boolean {
+export function promptDraft(rows: readonly StyledLine[], expected: string, view: NudgeView, at: number,
+  rightMargin?: number, wordLayout?: WordLayout): boolean {
   const head = rows[0]!.text;
   const prefix = /^\s*[❯›>][\u00a0 ]?/u.exec(head)?.[0];
   if (!prefix) return false;
@@ -320,7 +338,10 @@ export function promptDraft(rows: readonly StyledLine[], expected: string, view:
   const pieces = raw.map((piece, i) => i === 0 ? piece : piece.slice(indent.length));
   if (!visibleOrOwned(pieces)) return false;
   const margins = rightMargin === undefined ? [0, 1] : [0, 1, rightMargin];
-  return margins.some(margin => matchesWrappedDraft(pieces, expected, end - indent.length - margin));
+  return margins.some(margin => {
+    const width = end - indent.length - margin;
+    return matchesWrappedDraft(pieces, expected, width, width, margin === 1 ? wordLayout : undefined);
+  });
 }
 
 /**
@@ -435,7 +456,7 @@ export function readingReadiness(view: NudgeView, reading: AgentSignature, rule:
       composer.test(line.text) && stripGlyph(line.text) === view.expectedDraft)) return 'draft';
     const margin = rule.wrappedRightMargin !== undefined && region.rows.length > 1 &&
       framedByRules(lines, at, at + region.rows.length, rule) ? rule.wrappedRightMargin : undefined;
-    if (promptDraft(region.rows, view.expectedDraft, view, at, margin)) return 'ready';
+    if (promptDraft(region.rows, view.expectedDraft, view, at, margin, rule.wordLayout)) return 'ready';
     return !busy && view.suggestionBeforePaste != null &&
       rule.matchesPastedDraft?.(region.rows, at, view, view.expectedDraft) ? 'ready' : 'draft';
   }

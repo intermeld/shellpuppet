@@ -62,7 +62,8 @@ export function readiness(screen: NudgeView): NudgeReadiness {
   // composer for mail, or part of the text being checked for an edit.
   if (list && (!expected || (!view.proveDraft && list.selected !== expected))) return 'draft';
   if (expected === '/' && !view.proveDraft) return 'draft';
-  const input = expected && (isSlashDraft(expected) || view.requireDraftEnd)
+  const wrapped = proof.span.frame.bottom > first + 1;
+  const input = expected && (wrapped || isSlashDraft(expected) || view.requireDraftEnd)
     ? { ...view, cursor: proof.span.cursor, requireDraftEnd: true } : view;
   const rule = foreground(view.styled?.[first - 1], 0);
   const atStart = proof.span.cursor.y === first && proof.span.cursor.x === 2;
@@ -80,6 +81,11 @@ export function readiness(screen: NudgeView): NudgeReadiness {
     queueWhileBusy: true,
     composerFramed: true,
     selectComposer: () => first,
+    // Muse 1.5.5 counts the space after a word when it chooses a break.
+    wordLayout: {
+      breaks: /(?<=[!/?|}…-])(?=\p{L})|(?<=[/-])(?=[_(])|(?<=-)(?=>)|(?<=[?|])(?=\p{Nd})|(?<=[.:/])(?=\$)|(?<=[.:\\])(?=\\)/u,
+      countTrailingSpaces: true,
+    },
     // The Voice input rule above the composer and the plain rule under it.
     ruleRows: [TOP_RULE, BOTTOM_RULE],
     ruleInk,

@@ -11,6 +11,7 @@ version may change behaviour, and every such change is listed here.
 
 - ShellPuppet recognises Claude Code's focused input box in every approval mode, even without colour. (Fixes #598)
 - ShellPuppet waits for Claude Code's question panel to close before confirming a numbered answer without Enter. (Fixes #596)
+- ShellPuppet now sends Enter when a complete draft wraps at punctuation in Muse Code or Grok, including in web addresses, file paths and hyphenated words. (Fixes #597)
 
 ## [0.5.27] - 2026-12-24
 
