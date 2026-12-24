@@ -16,6 +16,10 @@ const SPINNER = /^ {3}[|/\\-] \S|^ {2}│ {2}♦ Thinking/u;
 const CANCEL = /(?:^ {2}|│ {2})Ctrl\+c:cancel\b|^esc to cancel\b/u;
 const SEND = /^ {2}Enter:send {2}│/u;
 const QUEUE = /^ {2}Enter:queue\b/u;
+// Grok 2.0.25 keeps a combining accent with the letter before a hyphen.
+const WORD_LAYOUT = {
+  breaks: /(?<=[\p{L}\p{Nd}]\p{M}*-)(?=[\p{L}\p{Nd}])|(?<=[!/?|}])(?=\p{L})|(?<=[?|])(?=\p{Nd})|(?<=\/)(?=[_$(])|(?<=\.)(?=\$)|(?<=[.:\\])(?=\\)/u,
+};
 
 /** Rendered rows lose the trailing space of an empty input marker. */
 export function supersedesGrokBox(row: string): boolean {
@@ -94,7 +98,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const pieces: string[] = [];
   for (let y = at; y < edge; y++) {
     const row = view.rows[y]!.trimEnd();
-    const body = row.slice(6, -1).trimEnd();
+    // Only ordinary spaces can be padding inside the right bar.
+    const body = row.slice(6, -1).replace(/ +$/u, '');
     const column = view.cursor?.y === y ? view.cursor.x - 6 : undefined;
     pieces.push(y === edge - 1 ? cursorTail(body, column) : body);
   }
@@ -105,8 +110,10 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (view.expectedDraft !== undefined) {
     if (span.cursor.y !== edge - 1 || span.cursor.x !== 6 + stringWidth(pieces.at(-1)!)) return 'draft';
     const width = right - 6;
+    // Grok gives the caret its own row when the final part fills the editor.
+    const caretRow = pieces.at(-1) === '' && stringWidth(pieces.at(-2) ?? '') === width - 1;
     const exact = matchesWrappedDraft(pieces, view.expectedDraft, width) ||
-      matchesWrappedDraft(pieces, view.expectedDraft, width - 1);
+      matchesWrappedDraft(caretRow ? pieces.slice(0, -1) : pieces, view.expectedDraft, width - 1, width - 1, WORD_LAYOUT);
     return exact ? 'ready' : 'draft';
   }
   if (occupied) return busy ? 'busy' : 'draft';
