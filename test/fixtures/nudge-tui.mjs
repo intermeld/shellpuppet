@@ -143,8 +143,10 @@ process.stdin.on('data', (bytes) => {
 let read = false;
 setInterval(async () => {
   if (read || !fs.existsSync(readSignal)) return;
-  read = true;
   const request = fs.readFileSync(readSignal, 'utf8');
+  // The test creates the file before it writes the request.
+  if (!request) return;
+  read = true;
   const query = request === 'read-one' ? '?limit=1' : request === 'peek' ? '?markRead=false' : '';
   publish(`${readSignal}.result`, await get('inbox' + query));
 }, 50).unref();
