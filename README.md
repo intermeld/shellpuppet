@@ -29,9 +29,10 @@ ShellPuppet is the open-source terminal layer of **Intermeld**, the agent
 governance platform by [Red Eagle Tech](https://redeagle.tech). Everything in
 this repository runs on your machine and needs nothing we operate.
 
-> **Status: 0.5.27, with submit by default for known agents and dashboard
-> Auto fit.** The daemon, CLI, MCP server, viewer and dashboard install from
-> npm (below). Watch the repository's Releases for what comes next, and bring questions, ideas and what you build with it to
+> **Status:** 0.5.27, with submit by default for known agents and Auto fit in
+> the dashboard. See [Quickstart](#quickstart) for installation instructions.
+> Watch the repository's Releases for what comes next, and bring questions,
+> ideas and what you build with it to
 > [Discussions](https://github.com/intermeld/shellpuppet/discussions). 🦅
 
 ## What you get
@@ -41,21 +42,21 @@ this repository runs on your machine and needs nothing we operate.
   small MCP tools: start, snapshot, type, key, wait, find, result, list,
   resize, screenshot, viewer-url, kill, adopt, reassign. The CLI has a verb for each, spelled
   `snap` for the snapshot. Seven messaging tools and two dashboard layout tools share the MCP connection.
-- **An agent's answer without its reasoning.** Several agent CLIs draw the
-  model's reasoning on screen as they work. A supervising agent can read a
-  session with that left out (snapshot, find and wait take `hideReasoning`),
-  or take just the answer that ended the latest turn, and so keep another
-  model's reasoning out of its own context. A screenshot shows the whole
-  screen.
-- **A human in the same session.** When the first session starts, the dashboard
-  opens on your machine. Later sessions appear there. You see what the agent sees, live, and you can type
-  into it: to answer a prompt, to correct course or to take over. Your window
-  sets the size: the terminal reshapes itself to fill it, as a terminal
-  should. To watch from another device, or to let someone else watch, ask the
-  agent for a link or run `shellpuppet viewer-url <id>`. A fresh link is live
-  until it's opened, so hand it over as you would a key; it works once and for
-  a few minutes, so a link in an old transcript is spent. `--read-only` gives
-  one that can watch but never type.
+- **An agent's answer without its reasoning.** Some agent CLIs show their
+  reasoning on screen. A supervising agent can use `hideReasoning` with
+  snapshot, find, wait or screenshot to hide those lines, or ask
+  `terminal_result` for the answer that ended the latest turn. Both
+  options work only with agent programs ShellPuppet recognises.
+- **A human in the same session.** By default, the first session opens the
+  dashboard on your machine. Later sessions appear there. You see what the
+  agent sees, live, and can type to answer a prompt or take over. Auto fit
+  sizes the terminal to its pane. The daemon listens only on this machine.
+  To watch from another device, first set up a tunnel such as an SSH
+  forward to the same port. See
+  [Loopback only](docs/reference/security-model.md#loopback-only).
+  Ask the agent for a link or run `shellpuppet viewer-url <id>`. Treat the
+  link like a key. It works once and expires after five minutes. Add
+  `--read-only` to let someone watch without typing.
 - **Waits instead of sleeps, and prompts you're told about.** `wait` blocks on
   text, a regex, quiescence or "the program is asking a question". The daemon
   spots permission prompts in driven agent CLIs, flags sessions that sit on
@@ -218,11 +219,16 @@ text, and sends `^C` when nothing is selected. On macOS, Cmd+V pastes and
 Ctrl+V still sends `^V`.
 
 In the viewer and dashboard, hold Shift and drag to select terminal text even
-when the program handles the mouse. A program that copies with OSC 52 can
-write to your clipboard for two seconds after you press the primary pointer
-button, type a character or use a supported editing or navigation key in its
-focused pane. Holding a key does not extend that time, and
-pasting closes the window. Copying also works in a read-only viewer.
+when the program handles the mouse. Copying also works in a read-only viewer.
+
+A program can use OSC 52 to write to your clipboard for three seconds after
+you press the primary pointer button in its focused pane. The matching
+release starts the three seconds afresh, even if you drag outside. The first
+press of a printable key, Enter, Tab, Backspace, Delete, Escape, an arrow
+key, Home, End, Page Up or Page Down also counts. The pane must have focus
+and the browser must trust the input. Key repeats do not extend the time.
+Pasting, using a paste shortcut, losing focus or cancelling the pointer
+press closes the window.
 
 **How long it takes.** On clean machines:
 
@@ -522,10 +528,12 @@ still opens a new isolated window on every call.
 
 ## How it works
 
-One per-user **daemon** owns every PTY and serves the browser viewer, on
-loopback only, with a token on every request bar `/health`, the viewer page
-and its static assets. `/health` reveals only ok, version, pid and the daemon
-instance id. The MCP server and the CLI start the daemon if it isn't
+One per-user **daemon** owns every PTY and serves the viewer and dashboard
+on loopback only. The viewer page, the dashboard page, their static assets,
+`/health` and `/client-proof` can all respond without a credential. You need
+one to read or control a session.
+
+The MCP server and the CLI start the daemon if it isn't
 running. Every CLI verb is a one-shot HTTP client that returns promptly,
 except `mcp`, which stays up for the stdio transport, and `wait`, which blocks
 until its condition holds or its timeout runs out (300 s at most). Because
