@@ -160,7 +160,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const span = proof.span;
   if (span) {
     if (span.trimmedContent) return 'draft';
-    if (view.expectedDraft === undefined && (span.cursor.y !== span.marker.row || span.cursor.x !== 3)) {
+    if (view.expectedDraft === undefined && !(view.whenBusy === 'queue' && view.reminderDisplacement) &&
+      (span.cursor.y !== span.marker.row || span.cursor.x !== 3)) {
       return proof.busy ? 'busy' : span.occupied ? 'draft' : 'unknown';
     }
     if (view.expectedDraft !== undefined) {

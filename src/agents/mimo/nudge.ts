@@ -112,6 +112,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   // A blank box or a suggestion can hold mail without proving a personal draft.
   if (view.proveDraft && (pieces.every(piece => piece === '') ||
       (pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body)))) return 'unknown';
+  if (view.reminderDisplacement && busy &&
+    pieces.every((piece, i) => !piece || idleHint(view.styled?.[first + i], offsets[i]!, piece))) return 'busy';
   if (busy) return view.whenBusy === undefined ? 'busy' : 'draft';
   if (pieces.length !== 1 || (cursor && cursor.x !== start && cursor.x !== start - 1)) return 'draft';
   return idleHint(view.styled?.[first], offsets[0]!, body, !!cursor && cursor.x < start) ? 'ready' : 'draft';

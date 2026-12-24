@@ -250,6 +250,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
     return view.expectedDraft !== undefined && view.rows[at] === '› ' + view.expectedDraft ? 'draft' : 'unknown';
   }
   if (view.expectedDraft === undefined && view.cursor.y !== at) {
+    if (view.reminderDisplacement && view.whenBusy === 'queue' && view.cursor.y > at && view.cursor.y < status &&
+      view.styled?.[at] && !dimInk(view.styled[at]) && composerVisible(view)) return 'draft';
     return view.rows.slice(0, at).some(row => WORKING.test(row)) ? 'busy' : 'unknown';
   }
   const hints = view.rows.slice(status + 1).filter(row => row.trim() !== '');

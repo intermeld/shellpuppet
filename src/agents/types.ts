@@ -156,6 +156,8 @@ export interface NudgeView {
   requireDraftEnd?: boolean;
   /** A scheduled write needs the reason a busy composer blocks this particular run. */
   whenBusy?: 'skip' | 'queue';
+  /** Only the reminder ownership check asks whether busy input is a person's draft. */
+  reminderDisplacement?: boolean;
   /** Prove a draft for the distinct key that queues it during a running turn. */
   queueDraft?: boolean;
   /** A mailbox submit may need a stronger turn boundary than a composer read. */

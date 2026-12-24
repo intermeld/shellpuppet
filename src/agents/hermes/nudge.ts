@@ -27,14 +27,14 @@ function inputFrame(view: NudgeView) {
 
 /** The status row is Hermes's other resting place for an idle insertion cursor. */
 export function inputProof(view: NudgeView, frame = inputFrame(view)): InputProof {
-  if (!frame || frame.busy) return { reason: 'frame', busy: !!frame };
+  if (!frame || (frame.busy && view.reminderDisplacement !== true)) return { reason: 'frame', busy: !!frame };
   if (view.styled?.some((line, i) => line.text !== view.rows[i]) ||
       (view.viewportCols !== undefined && stringWidth(view.rows[frame.bottom]!) > view.viewportCols)) {
     return { reason: 'viewport', busy: false };
   }
   const caret = view.cursor?.y === frame.bottom + 1 && view.rows[frame.bottom + 1]?.startsWith(' ☤ ')
     ? { x: 2, y: frame.first } : view.cursor;
-  return inputSpan(view, frame, false, caret, 2, 0);
+  return inputSpan(view, frame, frame.busy, caret, frame.busy ? 4 : 2, 0);
 }
 
 /** The progress caption and clocks animate independently of the input widget. */
@@ -78,6 +78,9 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (!frame) return 'unknown';
   const first = lines[frame.first]!;
   if (frame.busy) {
+    if (view.reminderDisplacement === true && view.whenBusy === 'queue' && view.expectedDraft === undefined &&
+      (first.text !== busyHint || frame.bottom !== frame.first + 1) &&
+      ink(first, 4, first.text.length, s => draftInk(s, true))) return 'draft';
     if (lines.some(line => queueTitle.test(line.text))) return 'busy';
     if (view.expectedDraft !== undefined) return view.queueDraft && exactDraft(view, lines, frame) ? 'ready' : 'busy';
     if (view.cursor?.y !== frame.first || view.cursor.x !== 4 || frame.bottom !== frame.first + 1 ||
