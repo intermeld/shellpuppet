@@ -716,23 +716,19 @@ record the command line.
     any release before Windows 10 version 1903) cannot start a session at all (the start is refused
     with the minimum named), so no unwrapped console kill exists there
     either.
-- A screenshot starts a headless browser with a DevTools port on loopback for
-  the seconds the capture takes. Another process running as your user could
+- A screenshot starts a headless browser with a DevTools port on loopback
+  that can stay open until the browser exits. Another process running as your user could
   attach to it in that window. The same-user model above already grants such
   a process the daemon itself, so nothing new is exposed, but the surface is
   named here. The page it opens holds a read-only credential for one session,
   spent at load; every DevTools call shares the capture's deadline, so a
   browser that stops answering fails the capture rather than hanging it.
-  Shutdown waits up to one second for the spawned browser's exit event after
-  `SIGTERM`, then up to nine seconds after `SIGKILL` on Windows or two seconds
-  elsewhere. Windows uses asynchronous termination for both signals. The extra
-  time allows the process to finish exiting and Node to deliver the event under
-  load. Once exit is confirmed, the capture waits up to one second for profile
-  removal. The profile is inside the ShellPuppet home, under that folder's
-  permissions. If the exit remains unconfirmed, the daemon logs a warning,
-  withholds the capture and leaves the profile for a later sweep. A slow profile
-  removal can finish in the background while the final capture outcome is
-  preserved. A replacement browser starts only after profile removal completes
+  The daemon checks the process as well as listening for its exit. It waits
+  up to one second after `SIGTERM`, then up to nine seconds after `SIGKILL`
+  on Windows or two seconds elsewhere. Both signals are asynchronous on Windows.
+  If exit remains unconfirmed, the daemon logs a warning and returns a finished
+  screenshot. It revokes the capture credential even if the browser is still
+  running. The private profile stays in the ShellPuppet home for a later sweep
   (design §5).
   Failure diagnostics can include elapsed times for profile creation, browser
   spawn, the DevTools endpoint and connection, and the pre-navigation commands.
