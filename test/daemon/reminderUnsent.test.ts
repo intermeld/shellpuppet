@@ -267,14 +267,209 @@ it.each(['partly', 'fully'] as const)('keeps person input separate from a %s dra
   expect(s.extra()).toEqual(extent === 'partly' ? [s.reminder, '\x15', 'x'] : [s.reminder, '\r', 'x']);
 });
 
-it.each(['claude placeholder', 'codex ruled placeholder'] as const)('protects a real draft on %s', async screen => {
-  const s = await pendingOn(screen);
-  if (screen === 'claude placeholder') s.bytes(claudeLivePanel(120, 'draft', 'my draft').ansi);
-  else s.bytes(ruledCodex('my draft'));
+it('keeps a Claude draft behind an open plan panel', async () => {
+  const s = await pendingOn('claude placeholder');
+  s.bytes(claudeLivePanel(120, 'draft', 'my draft').ansi);
   await run(s.session.snapshot(), 10);
   void s.session.write('x', { humanInput: true });
   await flushInput();
   expect(s.extra()).toEqual([s.reminder, 'x']);
+});
+
+it('protects a Codex ruled draft', async () => {
+  const s = await pendingOn('codex ruled placeholder');
+  s.bytes(ruledCodex('my draft'));
+  await run(s.session.snapshot(), 10);
+  void s.session.write('x', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([s.reminder, 'x']);
+});
+
+it('protects a real Claude draft without a panel', async () => {
+  const s = await pendingOn('claude empty');
+  s.draw('my draft');
+  await run(s.session.snapshot(), 10);
+  void s.session.write('x', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([s.reminder, 'x']);
+});
+
+function busyEditor(s: Awaited<ReturnType<typeof pendingOn>>, draft?: string) {
+  if (s.session.agent === 'codex') {
+    s.bytes(ruledCodex(draft).replace('▸ Worked for 7s', '• Working (3s • esc to interrupt)'));
+  } else {
+    if (draft) {
+      s.bytes(claudeLivePanel(120, 'suggestion').ansi);
+      s.bytes('\x1b[31;1H\x1b[2K❯\u00a0' + draft);
+    }
+    s.bytes('\x1b[6;1H✻ Thinking… (3s · 20 tokens · esc to interrupt)');
+    s.bytes(`\x1b[31;${draft ? 3 + draft.length : 3}H`);
+  }
+}
+
+it.each(['claude placeholder', 'codex ruled placeholder'] as const)(
+  'keeps restored text during a %s turn through a letter, Enter and Ctrl+C', async screen => {
+    for (const frame of ['x', '\r', '\x03']) {
+      const s = await pendingOn(screen);
+      busyEditor(s, 'my restored draft');
+      await run(s.session.snapshot(), 10);
+      const view = s.session['nudgeView']();
+      if (screen === 'claude placeholder') expect(s.session['agentModule']?.nudge?.readiness(view)).toBe('busy');
+      expect(s.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('draft');
+      void s.session.write(frame, { humanInput: true });
+      await flushInput();
+      expect(s.extra()).toEqual([s.reminder, frame]);
+    }
+  });
+
+it.each(['claude placeholder', 'codex ruled placeholder'] as const)(
+  'preserves restored text with an automatic writer waiting on %s', async screen => {
+    const s = await pendingOn(screen);
+    busyEditor(s, 'my restored draft');
+    await run(s.session.snapshot(), 10);
+    const pending = s.daemon['deliverScheduled']({ name: 'notice', session: 'recipient',
+      message: 'scheduled body', enabled: true, whenBusy: 'skip', cron: '* * * * *' }, () => true);
+    await flushInput();
+    void s.session.write('x', { humanInput: true });
+    await flushInput();
+    expect(s.extra()).toEqual([s.reminder, 'x']);
+    await run(pending, 10_000);
+    expect(s.extra()).toEqual([s.reminder, 'x']);
+  });
+
+it.each(['claude placeholder', 'codex ruled placeholder'] as const)(
+  'clears a reminder once over a busy %s hint', async screen => {
+    const s = await pendingOn(screen);
+    busyEditor(s);
+    await run(s.session.snapshot(), 10);
+    void s.session.write('x', { humanInput: true });
+    await flushInput();
+    expect(s.extra()).toEqual([s.reminder, '\x15', 'x']);
+  });
+
+it('clears an unseen reminder over an unruled Codex placeholder', async () => {
+  const s = await announced(false, true, 'codex');
+  s.echo(600_000);
+  await until(s.due);
+  await s.scan();
+  void s.session.write('x', { humanInput: true });
+  await flushInput();
+  expect(s.extra()).toEqual([expect.stringContaining('Reminder'), '\x15', 'x']);
+});
+
+it('writes the person’s bytes when the reminder reader throws', async () => {
+  const s = await pendingOn('claude placeholder');
+  const reader = s.session['agentModule']!.nudge!;
+  const readiness = vi.spyOn(reader, 'readiness').mockImplementationOnce(view => {
+    expect(view.whenBusy).toBe('queue');
+    throw new Error('reader failed');
+  });
+  try {
+    await run(s.session.write('x', { humanInput: true }), 10);
+  } finally {
+    readiness.mockRestore();
+  }
+  expect(s.extra()).toEqual([s.reminder, 'x']);
+  expect(s.session.mailReminder.unsent).toBe(false);
+});
+
+const recordedBusyEditors = [
+  ['Claude Code', 'claude', 'reasoning/claude-thinking'],
+  ['Codex', 'codex', 'reasoning/codex-working'],
+  ['Hermes', 'hermes', 'hermes/busy'],
+  ['Qoder', 'qoder', 'reasoning/qoder-working'],
+  ['Muse', 'muse', 'reasoning/muse-busy-first'],
+  ['OpenCode', 'opencode', 'reasoning/opencode-thinking'],
+  ['MiMo', 'mimo', 'reasoning/mimo-working'],
+  ['Grok', 'grok', 'reasoning/grok-thinking'],
+  ['Antigravity', 'agy', 'reasoning/agy-thinking'],
+] as const;
+
+it.each(recordedBusyEditors)('does not mistake the recorded %s busy hint for a draft',
+  async (_name, agent, screen) => {
+    const f = recordedSession(agent);
+    f.paint(screen);
+    await run(f.session.snapshot(), 10);
+    const view = f.session['nudgeView']();
+    expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).not.toBe('draft');
+    expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(false);
+  });
+
+it('recognises a typed Qoder reply on its recorded busy screen', async () => {
+  const f = recordedSession('qoder', { cols: 194, rows: 101 });
+  f.paint('reasoning/qoder-working');
+  await run(f.session.snapshot(), 10);
+  const rows = f.session['nudgeView']().rows;
+  const at = rows.map(row => row.startsWith(' > ')).lastIndexOf(true);
+  expect(at).toBeGreaterThan(0);
+  f.bytes(`\x1b[${at + 1};4H\x1b[K\x1b[38;2;238;238;235mmy draft\x1b[0m\x1b[?25h`);
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('busy');
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue',
+    reminderDisplacement: true })).toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(true);
+});
+
+it('recognises a typed reply on the recorded unruled Codex busy screen', async () => {
+  const f = recordedSession('codex');
+  f.paint('reasoning/codex-working');
+  await run(f.session.snapshot(), 10);
+  const rows = f.session['nudgeView']().rows;
+  const at = rows.map(row => row.startsWith('› ')).lastIndexOf(true);
+  expect(at).toBeGreaterThan(0);
+  f.bytes(`\x1b[${at + 1};1H\x1b[2K› my restored draft\x1b[${at + 1};20H`);
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(true);
+});
+
+it('recognises a wrapped unruled Codex reply during a turn', async () => {
+  const f = recordedSession('codex', { cols: 80, rows: 24 });
+  const rows = ['› A request', '• Working (3s • esc to interrupt)',
+    '› my restored draft', '  continued text', '',
+    '  GPT-6 low · Context 99% left · weekly 76% left', '  ? for shortcuts'];
+  f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') + '\x1b[4;17H');
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('busy');
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue',
+    reminderDisplacement: true })).toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(true);
+});
+
+it('does not mistake MiMo grey hint ink during a turn for typed text', async () => {
+  const f = recordedSession('mimo', { cols: 155, rows: 24 });
+  f.bytes(barFrame('mimo', { cols: 155, body: 'Review the notebook',
+    bodyInk: colours.grey, x: 5, busy: true }).bytes);
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('draft');
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue',
+    reminderDisplacement: true })).not.toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(false);
+});
+
+it('recognises MiMo typed text during a turn', async () => {
+  const f = recordedSession('mimo', { cols: 155, rows: 24 });
+  f.bytes(barFrame('mimo', { cols: 155, body: 'my draft', x: 13, busy: true }).bytes);
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue',
+    reminderDisplacement: true })).toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(true);
+});
+
+it('recognises a typed Hermes reply during a recorded busy turn', async () => {
+  const f = recordedSession('hermes');
+  f.paint('hermes/queue-draft');
+  await run(f.session.snapshot(), 10);
+  const view = f.session['nudgeView']();
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue' })).toBe('busy');
+  expect(f.session['agentModule']?.nudge?.readiness({ ...view, whenBusy: 'queue',
+    reminderDisplacement: true })).toBe('draft');
+  expect(f.session.mailReminder['terminal'].displaced('reminder probe')).toBe(true);
 });
 
 const otherIdleScreens = [

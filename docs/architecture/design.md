@@ -640,6 +640,8 @@ message whom, and a clock.
   checks announced, unread mail after serving first announcements across
   all recipients. Fresh mail goes first. At one per minute, a reminder can
   use a quiet minute. Each message has one elapsed-time deadline across routes.
+  Mail whose typed announcement was never confirmed gets no reminder; the
+  held-mail notice to the parent or sender covers it.
   The first reminder is due after two minutes and the final reminder
   fifteen minutes after the first attempt. Each line names up to three
   due messages at the same stage. Held-mail notices qualify. Other parent

@@ -78,8 +78,13 @@ export class MailReminder {
     const paste = this.paste;
     if (!paste) return;
     paste.cancelled = true;
-    if (this.terminal.covered()) { this.coveredInput = true; return; }
-    if (paste.revision !== this.terminal.revision() || this.terminal.displaced(paste.line)) {
+    try {
+      if (this.terminal.covered()) { this.coveredInput = true; return; }
+      if (paste.revision !== this.terminal.revision() || this.terminal.displaced(paste.line)) {
+        this.finish();
+        return;
+      }
+    } catch {
       this.finish();
       return;
     }

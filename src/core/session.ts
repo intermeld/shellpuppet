@@ -3466,13 +3466,14 @@ export class Session implements WaitTarget {
     displaced: line => {
       if (this.renderer.hasPendingWrites || this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return false;
       const view = this.nudgeView();
+      const checked = { ...view, whenBusy: 'queue' as const, reminderDisplacement: true };
       // Only the agent's own reader can distinguish a draft from dim hint text.
-      if (this.agentModule?.nudge?.readiness(view) !== 'draft') return false;
-      const marker = this.agentModule?.nudge?.inputProof?.(view).span?.marker;
+      if (this.agentModule?.nudge?.readiness(checked) !== 'draft') return false;
+      const marker = this.agentModule?.nudge?.inputProof?.(checked).span?.marker;
       let first = marker && view.rows[marker.row]?.slice(marker.column);
       // The unruled Codex editor can prove a draft without a framed marker.
       if (!first && this.agent === 'codex') {
-        const row = view.cursor && view.rows[view.cursor.y];
+        const row = view.rows.filter(text => text.startsWith('› ')).at(-1);
         if (row?.startsWith('› ')) first = row.slice(2);
       }
       return !!first && !line.startsWith(first);
