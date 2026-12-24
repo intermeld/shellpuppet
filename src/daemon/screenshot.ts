@@ -26,6 +26,7 @@ import * as path from 'node:path';
 import WebSocket from 'ws';
 import { NULL_LOGGER } from '../core/types.js';
 import type { Logger } from '../core/types.js';
+import { observedProcessExit } from './liveness.js';
 import { QUIET_BROWSER_SWITCHES } from './viewerLauncher.js';
 
 interface PageSetup {
@@ -98,6 +99,8 @@ export interface CaptureOptions {
    */
   profileRoot?: string;
   logger?: Logger;
+  /** Force the browser to stop when the daemon gives up its home. */
+  stop?: AbortSignal;
   /** Test-only: receive bounded raw browser stderr for a private CI log. */
   onBrowserStartupStderr?: (tail: string) => void;
   /** Test-only: observe the browser process independently of its DevTools connection. */
@@ -113,6 +116,7 @@ export interface CaptureOptions {
  */
 const PROFILE_PREFIX = 'shellpuppet-capture-';
 const PROFILE_NAME = /^shellpuppet-capture-[A-Za-z0-9]{6}$/;
+const BROWSER_PID = '.shellpuppet-browser.pid';
 
 /** Where the daemon makes capture profiles: a folder of its own in its home. */
 export function captureProfileRoot(home: string): string {
@@ -135,6 +139,22 @@ const PROFILE_REMOVAL_WAIT_MS = 1_000;
  * the browser to exit), so a capture still running is never swept.
  */
 export const STALE_PROFILE_AGE_MS = 10 * 60_000;
+
+/** A daemon can stop before its browser. A stored PID is only for a liveness check. */
+async function profileMayBeInUse(dir: string): Promise<boolean> {
+  const file = path.join(dir, BROWSER_PID);
+  try {
+    const stat = await fs.promises.lstat(file);
+    if (!stat.isFile() || stat.size > 11) return true;
+    const value = await fs.promises.readFile(file, 'utf8');
+    const pid = Number(value);
+    // Require the final newline so a partial write cannot identify a different PID.
+    return !/^[1-9]\d*\n$/.test(value) || pid > 0x7fffffff || !observedProcessExit(pid, null);
+  } catch (error) {
+    // Profiles from earlier releases have no process record.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
 
 /**
  * Remove a capture's profile folder. One that cannot be removed yet is tried
@@ -185,7 +205,7 @@ export async function removeCaptureProfile(
 /**
  * Remove the capture profiles left in `root`: only folders named as a capture
  * names them, and only those untouched for `minAgeMs`. `onSkipped` gives the
- * time when a recent folder becomes eligible, so a running daemon can return
+ * time when a recent or busy folder needs another check, so the daemon can return
  * for it. Resolves with how many were removed. Nothing here throws: a folder
  * that cannot be removed now is left for the next sweep.
  */
@@ -210,6 +230,10 @@ export async function sweepCaptureProfiles(
       const { mtimeMs } = await fs.promises.stat(dir);
       if (now - mtimeMs < minAgeMs) {
         onSkipped?.(mtimeMs + minAgeMs);
+        continue;
+      }
+      if (await profileMayBeInUse(dir)) {
+        onSkipped?.(now + 5 * 60_000);
         continue;
       }
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -327,7 +351,8 @@ function browserStartupDiagnostics(browser: string, profileDir: string, child: C
   spawnErrorCode: string | null, stderrBytes: number, stderrHintMs: Record<string, number>,
   setupCommands: SetupCommandTrace[]): BrowserStartupDiagnostics {
   let entries: string[] | null = null;
-  try { entries = fs.readdirSync(profileDir); } catch { /* The folder itself may be unavailable. */ }
+  try { entries = fs.readdirSync(profileDir).filter(name => name !== BROWSER_PID); }
+  catch { /* The folder itself may be unavailable. */ }
   let portFile: BrowserStartupDiagnostics['portFile'] = 'absent';
   try {
     const data = fs.readFileSync(path.join(profileDir, 'DevToolsActivePort'), 'utf8');
@@ -364,15 +389,6 @@ async function requireRemovedProfile(profileDir: string, logger: Logger, started
   throw new CaptureFailure('profile cleanup', undefined, null, Date.now() - started,
     Math.max(0, deadline - Date.now()), timings,
     'The previous browser profile is still in use. Try the capture again.', '', 'profile-cleanup-failed');
-}
-
-/** Preserve any earlier failure, or withhold a successful capture. */
-function reportUnconfirmedBrowserExit(logger: Logger, captureFailed: boolean, started: number,
-  deadline: number, timings: Readonly<Record<string, number>>): void {
-  logger.warn('capture browser exit was not observed after SIGKILL; leaving its profile for the next sweep');
-  if (captureFailed) return;
-  throw new CaptureFailure('browser shutdown', undefined, null, Date.now() - started,
-    Math.max(0, deadline - Date.now()), timings, 'The capture browser exit could not be confirmed after forced termination.');
 }
 
 /**
@@ -504,11 +520,19 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForBrowserExit(exited: Promise<void>, ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
+/** The OS can confirm exit before Node delivers the child event. */
+async function waitForBrowserExit(exited: Promise<void>, hasExited: () => boolean, ms: number): Promise<void> {
+  let poll: NodeJS.Timeout | undefined;
+  let timeout: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([exited, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]);
-  } finally { clearTimeout(timer); }
+    await Promise.race([exited, new Promise<void>(resolve => {
+      poll = setInterval(() => { if (hasExited()) resolve(); }, POLL_MS);
+      timeout = setTimeout(resolve, ms);
+    })]);
+  } finally {
+    clearInterval(poll);
+    clearTimeout(timeout);
+  }
 }
 
 /**
@@ -522,9 +546,11 @@ async function waitForDevTools(
   deadline: number,
   started: number,
   timings: Record<string, number>,
+  stop?: AbortSignal,
 ): Promise<string> {
   const file = path.join(profileDir, 'DevToolsActivePort');
   while (Date.now() < deadline) {
+    stop?.throwIfAborted();
     if (child.exitCode !== null || child.signalCode != null) {
       throw new Error(`The browser exited before it was ready (code ${String(child.exitCode)}).`);
     }
@@ -546,9 +572,12 @@ async function waitForDevTools(
   throw new Error('The browser did not expose DevTools in time.');
 }
 
-function connect(endpoint: string, deadline: number): Promise<WebSocket> {
+function connect(endpoint: string, deadline: number, stop?: AbortSignal): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
+    stop?.throwIfAborted();
     const ws = new WebSocket(endpoint, { perMessageDeflate: false });
+    const onStop = () => ws.terminate();
+    stop?.addEventListener('abort', onStop, { once: true });
     const timer = setTimeout(
       () => {
         ws.terminate();
@@ -557,10 +586,12 @@ function connect(endpoint: string, deadline: number): Promise<WebSocket> {
       Math.max(0, deadline - Date.now()),
     );
     ws.on('open', () => {
+      stop?.removeEventListener('abort', onStop);
       clearTimeout(timer);
       resolve(ws);
     });
     ws.on('error', (error) => {
+      stop?.removeEventListener('abort', onStop);
       clearTimeout(timer);
       reject(error);
     });
@@ -714,6 +745,7 @@ export async function captureViewer(options: CaptureOptions): Promise<Capture> {
 }
 
 async function captureInBrowser(options: CaptureOptions, started: number, browserRestartMs?: number): Promise<Capture> {
+  options.stop?.throwIfAborted();
   const reserveRestart = browserRestartMs === undefined && !options.replayableFile;
   const logger = options.logger ?? NULL_LOGGER;
   const timeout = options.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
@@ -725,6 +757,10 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   const profileRoot = options.profileRoot ?? os.tmpdir();
   fs.mkdirSync(profileRoot, { recursive: true });
   const profileDir = fs.mkdtempSync(path.join(profileRoot, PROFILE_PREFIX));
+  // Reserve the record before spawning. An interrupted write must leave a
+  // protected profile even if the next daemon cannot identify the browser.
+  const pidFile = path.join(profileDir, BROWSER_PID);
+  fs.writeFileSync(pidFile, '', { flag: 'wx' });
   timings['profileReadyMs'] = Date.now() - started;
   const child = spawn(
     options.browser,
@@ -732,6 +768,10 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
   );
   timings['browserSpawnMs'] = Date.now() - started;
+  if (child.pid !== undefined) {
+    try { fs.writeFileSync(pidFile, String(child.pid) + '\n'); }
+    catch { logger.warn('could not record the capture browser process for the profile sweep'); }
+  }
   child.once('spawn', () => { timings['browserSpawnEventMs'] = Date.now() - started; });
   let stopped = false;
   let spawnErrorCode: string | null = null;
@@ -757,27 +797,36 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   child.on('error', (error: NodeJS.ErrnoException) => {
     spawnErrorCode = typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : 'OTHER';
   });
-  const exited = new Promise<void>((resolve) => {
-    child.once('exit', () => { stopped = true; resolve(); });
-    // A spawn failure has no process to wait for. A signal error does not
-    // confirm that a running browser has exited.
-    child.on('error', () => { if (child.pid === undefined) resolve(); });
-  });
-
   let ws: WebSocket | null = null;
+  const hasExited = () => stopped ||= child.exitCode != null || child.signalCode != null ||
+    (child.pid !== undefined && observedProcessExit(child.pid, null));
+  let forced = false;
+  const signalBrowser = (signal: 'SIGTERM' | 'SIGKILL') => {
+    if (signal === 'SIGKILL') forced = true;
+    // A signal can fail or race with exit. Only an exit observation counts.
+    try { child.kill(signal); } catch { /* Still check the process. */ }
+  };
+  let finishWait!: () => void;
+  const exited = new Promise<void>(resolve => { finishWait = resolve; });
+  child.once('exit', () => { stopped = true; finishWait(); });
+  const onStop = () => {
+    if (!forced && child.pid !== undefined && !hasExited()) signalBrowser('SIGKILL');
+    finishWait();
+    ws?.terminate();
+  };
+  options.stop?.addEventListener('abort', onStop, { once: true });
   let cdp: DevTools | null = null;
   let sessionId: string | null = null;
   let stage = 'browser start';
   let stalled: ((restartBlocked?: RestartBlock) => CaptureFailure) | undefined;
   let coverProofPending = false;
-  let captureFailed = false;
   try {
     try { options.onBrowserSpawn?.(child, profileDir); }
     catch { /* A test observer must not affect the capture. */ }
-    const endpoint = await waitForDevTools(profileDir, child, deadline, started, timings);
+    const endpoint = await waitForDevTools(profileDir, child, deadline, started, timings, options.stop);
     timings['browserReadyMs'] = Date.now() - started;
     stage = 'DevTools connection';
-    ws = await connect(endpoint, deadline);
+    ws = await connect(endpoint, deadline, options.stop);
     timings['devToolsConnectedMs'] = Date.now() - started;
     cdp = new DevTools(ws, deadline, { started, commands: setupCommands });
 
@@ -917,7 +966,6 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       ...(probed === undefined ? {} : { probe: probed }),
     };
   } catch (error) {
-    captureFailed = true;
     const elapsed = Date.now() - started;
     let details = options.timeoutProbe === undefined ? '' : '; dashboard diagnostics: page did not answer';
     if (options.timeoutProbe !== undefined && cdp !== null && sessionId !== null && ws?.readyState === WebSocket.OPEN) {
@@ -966,19 +1014,20 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       } catch { /* The browser may already have gone; teardown still closes the page. */ }
     }
     try { ws?.close(); } catch { /* Browser exit also closes DevTools. */ }
-    if (!stopped && child.pid !== undefined) {
-      child.kill('SIGTERM');
-      await waitForBrowserExit(exited, BROWSER_GRACE_MS);
-      if (!stopped) {
-        child.kill('SIGKILL');
+    if (child.pid !== undefined && !hasExited() && !forced) {
+      signalBrowser('SIGTERM');
+      await waitForBrowserExit(exited, hasExited, BROWSER_GRACE_MS);
+      if (!hasExited() && !forced) {
+        signalBrowser('SIGKILL');
         const forceExitWait = process.platform === 'win32' ? WINDOWS_BROWSER_FORCE_EXIT_WAIT_MS : BROWSER_FORCE_EXIT_WAIT_MS;
-        await waitForBrowserExit(exited, forceExitWait);
+        await waitForBrowserExit(exited, hasExited, forceExitWait);
       }
     }
-    if (!stopped && child.pid !== undefined) {
-      // Unlinking the profile would not confirm exit. Leave it for the sweep
-      // and withhold both the capture and any replacement browser.
-      reportUnconfirmedBrowserExit(logger, captureFailed, started, deadline, timings);
+    options.stop?.removeEventListener('abort', onStop);
+    if (child.pid !== undefined && !hasExited()) {
+      logger.warn('capture browser exit was not observed after SIGKILL; leaving its profile for the next sweep');
+      child.stderr?.destroy();
+      child.unref();
     } else if (stalled !== undefined) {
       await requireRemovedProfile(profileDir, logger, started, deadline, timings);
     } else {
@@ -991,6 +1040,7 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   timings['restartRemainingMs'] = Math.max(0, deadline - now);
   if (now >= deadline) throw stalled('deadline-exhausted');
   if (!stopped) throw stalled('browser-exit-unconfirmed');
+  if (options.stop?.aborted) throw stalled();
   try { options.onBrowserRestart?.(stalled()); }
   catch { /* A test diagnostic must not affect browser recovery. */ }
   return captureInBrowser(options, started, now - started);

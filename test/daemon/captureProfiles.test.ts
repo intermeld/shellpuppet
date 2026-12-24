@@ -138,9 +138,21 @@ describe('sweepCaptureProfiles', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('keeps a profile with an incomplete or invalid process record', async () => {
+    const root = captureProfileRoot(path.join(tempDir, 'interrupted'));
+    const { logger } = recordingLogger();
+    const again = vi.fn();
+    for (const [index, record] of ['', '123', '-1\n', '0\n', '9999999999\n'].entries()) {
+      const dir = profileLike(path.join(root, 'shellpuppet-capture-guard' + String(index)));
+      fs.writeFileSync(path.join(dir, '.shellpuppet-browser.pid'), record);
+    }
+    expect(await sweepCaptureProfiles(root, logger, 0, Date.now() + 60_000, again)).toBe(0);
+    expect(again).toHaveBeenCalledTimes(5);
+  });
+
   it('waits far longer than any capture can run before taking a folder for a leftover', () => {
     // The capture budget's ceiling, plus the wait for the browser to exit.
-    expect(STALE_PROFILE_AGE_MS).toBeGreaterThan(MAX_CAPTURE_TIMEOUT_MS + 3_000);
+    expect(STALE_PROFILE_AGE_MS).toBeGreaterThan(MAX_CAPTURE_TIMEOUT_MS + 10_000);
     // capture-profiles.test.ts ages its leftover eleven minutes.
     expect(STALE_PROFILE_AGE_MS).toBeLessThan(11 * 60_000);
   });

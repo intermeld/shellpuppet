@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- ShellPuppet now returns a finished screenshot even when Windows is slow to confirm that the browser has closed. (Fixes #590)
+
 ## [0.5.26] - 2026-12-24
 
 After a planned restart, sessions return to their own dashboard windows even when they were closed first, and the line that names sessions awaiting relaunch clears as they open (#588). Typed Muse Code commands are sent once and reported correctly, and mail to an idle agent no longer waits when its text appears late (#574). Text typed while an agent shows a question can no longer pick an answer by accident, and Codex reports its folder question at the start (#572, #593).

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,12 +8,16 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
-import { CaptureFailure, captureViewer } from '../../src/daemon/screenshot.js';
+import { observedProcessExit } from '../../src/daemon/liveness.js';
+import { CaptureFailure, captureViewer, sweepCaptureProfiles } from '../../src/daemon/screenshot.js';
+import { Daemon } from '../../src/daemon/server.js';
+import type { Session } from '../../src/core/session.js';
 import { reloadDashboard } from '../integration/dashboardReload.js';
 import { captureViewerHint } from '../integration/viewerHint.js';
 
 const commands: string[] = [];
 const browsers: string[] = [];
+const testProfiles: string[] = [];
 const shutdownSignals: string[] = [];
 let ignoresShutdown: ((signal: string) => boolean) | undefined;
 let exitDelayMs = 0;
@@ -27,11 +32,21 @@ let signalOnStart = false;
 let portDelayMs = 0;
 let connectDelayMs = 0;
 
+vi.mock('../../src/daemon/liveness.js', async original => ({
+  ...await original<typeof import('../../src/daemon/liveness.js')>(),
+  observedProcessExit: vi.fn(),
+}));
+vi.mock('../../src/daemon/viewerLauncher.js', async original => ({
+  ...await original<typeof import('../../src/daemon/viewerLauncher.js')>(),
+  findBrowser: () => Promise.resolve('test'),
+}));
+
 // Announce a private DevTools endpoint using the same file as Chromium.
 vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   spawn: (_command: string, args: string[]) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir='))!.slice('--user-data-dir='.length);
+    testProfiles.push(profile);
     const child = new EventEmitter();
     const stderr = new PassThrough();
     if (!noDevTools) {
@@ -57,14 +72,16 @@ vi.mock('node:child_process', async original => ({
       browsers.push('stop');
       child.emit('exit');
     };
-    const process = Object.assign(child, { pid: 100, exitCode: null, signalCode: null as string | null, stderr, kill: (signal = 'SIGTERM') => {
+    const kill = (signal = 'SIGTERM') => {
       shutdownSignals.push(signal);
       if (terminating || ignoresShutdown?.(signal)) return true;
       terminating = true;
       if (exitDelayMs > 0) setTimeout(exit, exitDelayMs);
       else exit();
       return true;
-    } });
+    };
+    const process = Object.assign(child, { pid: 100, exitCode: null, signalCode: null as string | null, stderr,
+      unref: vi.fn(), kill });
     if (signalOnStart) queueMicrotask(() => { process.signalCode = 'SIGKILL'; process.emit('exit'); });
     if (portDelayMs) queueMicrotask(() => child.emit('spawn'));
     return process;
@@ -73,7 +90,7 @@ vi.mock('node:child_process', async original => ({
 
 // The socket never opens a network connection, so command and teardown
 // deadlines can be tested on one clock.
-vi.mock('ws', () => ({ default: class extends EventEmitter {
+vi.mock('ws', async original => ({ ...await original<typeof import('ws')>(), default: class extends EventEmitter {
   private replacementLoaded = false;
 
   constructor() {
@@ -82,6 +99,7 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
     else queueMicrotask(() => this.emit('open'));
   }
   close() { this.emit('close'); }
+  terminate() { this.close(); }
   send(data: string) {
     const { id, method, params, sessionId } = JSON.parse(data) as {
       id: number; method: string; params: { expression?: string; targetId?: string; loaderId?: string }; sessionId?: string;
@@ -140,6 +158,7 @@ vi.mock('ws', () => ({ default: class extends EventEmitter {
 } }));
 
 beforeEach(() => {
+  vi.mocked(observedProcessExit).mockReset().mockReturnValue(false);
   commands.length = 0;
   browsers.length = 0;
   shutdownSignals.length = 0;
@@ -163,7 +182,14 @@ beforeEach(() => {
     return Promise.resolve();
   });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  // A simulated browser that never exits deliberately leaves its profile behind.
+  for (const dir of testProfiles.splice(0)) {
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('records safe process, profile and stderr facts when Chromium never publishes its endpoint', async () => {
   noDevTools = true;
@@ -403,13 +429,155 @@ it.each([true, false])('bounds Windows capture teardown by observed exit (exit a
       await vi.advanceTimersByTimeAsync(6_650);
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(200);
-      expect(await capture).toMatchObject({ stage: 'browser shutdown' });
+      expect(await capture).toMatchObject({ png, rows: [] });
+      expect(warn).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('exit was not observed'));
       expect(browsers).toEqual(['start']);
       expect(fs.promises.rm).not.toHaveBeenCalled();
     }
     expect(vi.getTimerCount()).toBe(0);
   } finally { Object.defineProperty(process, 'platform', { value: platform }); }
+});
+
+function completedScreenshot() {
+  const png = Buffer.alloc(24);
+  png.writeUInt32BE(800, 16);
+  png.writeUInt32BE(600, 20);
+  replyOverride = (method, expression) => method === 'Page.captureScreenshot'
+    ? { result: { data: png.toString('base64') } }
+    : expression?.includes('querySelectorAll') ? { result: { result: { value: ['ready'] } } } : undefined;
+  return { png, rows: ['ready'], width: 800, height: 600 };
+}
+
+const shot = { browser: 'test', viewerUrl: 'http://localhost/viewer?vt=SECRET', width: 800, height: 600 };
+
+it.each([500, 1_500])('recognises process exit at %i ms without the child event', async exitAt => {
+  ignoresShutdown = () => true;
+  vi.mocked(observedProcessExit).mockImplementation(pid => pid === 100 && Date.now() >= exitAt);
+  const expected = completedScreenshot();
+  const warn = vi.fn();
+  const settled = vi.fn();
+  const result = captureViewer({ ...shot, logger: { ...NULL_LOGGER, warn } }).then(settled, settled);
+  await vi.advanceTimersByTimeAsync(exitAt - 1);
+  expect(fs.promises.rm).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(settled).toHaveBeenCalledWith(expected);
+  await result;
+  expect(shutdownSignals).toEqual(exitAt < 1_000 ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL']);
+  expect(fs.promises.rm).toHaveBeenCalledOnce();
+  expect(warn).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([{ exitCode: 0 }, { signalCode: 'SIGKILL' }])('reads child status %j before forcing a stop', async status => {
+  ignoresShutdown = () => true;
+  const expected = completedScreenshot();
+  const settled = vi.fn();
+  const result = captureViewer({ ...shot, onBrowserSpawn: child => {
+    setTimeout(() => Object.assign(child, status), 500);
+  } }).then(settled, settled);
+  await vi.advanceTimersByTimeAsync(1_100);
+  expect(shutdownSignals).toEqual(['SIGTERM']);
+  expect(settled).toHaveBeenCalledWith(expected);
+  await result;
+  expect(fs.promises.rm).toHaveBeenCalledOnce();
+});
+
+it('keeps a finished filtered screenshot and isolates the next capture until a late exit', async () => {
+  const profileRoot = fs.mkdtempSync(join(tmpdir(), 'late-exit-'));
+  const profiles: string[] = [];
+  const warn = vi.fn();
+  const options = { ...shot, profileRoot, hiddenRows: [0], logger: { ...NULL_LOGGER, warn },
+    onBrowserSpawn: (_child: unknown, dir: string) => profiles.push(dir) };
+  try {
+    const expected = completedScreenshot();
+    exitDelayMs = 12_000;
+    const first = captureViewer(options).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(await first).toEqual(expected);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/SECRET|late-exit-|ready/);
+    expect(fs.promises.rm).not.toHaveBeenCalled();
+    exitDelayMs = 0;
+    const second = captureViewer(options);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await second).toEqual(expected);
+    expect(browsers).toEqual(['start', 'start', 'stop']);
+    expect(new Set(profiles).size).toBe(2);
+    expect(fs.existsSync(profiles[0]!)).toBe(true);
+    expect(fs.existsSync(profiles[1]!)).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browsers).toEqual(['start', 'start', 'stop', 'stop']);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { fs.rmSync(profileRoot, { recursive: true, force: true }); }
+});
+
+it('sweeps an old unconfirmed profile only when the process is gone', async () => {
+  const profileRoot = fs.mkdtempSync(join(tmpdir(), 'sweep-exit-'));
+  try {
+    ignoresShutdown = () => true;
+    const expected = completedScreenshot();
+    const result = captureViewer({ ...shot, profileRoot }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_100);
+    const again = vi.fn();
+    const now = Date.UTC(2100, 0);
+    expect(await sweepCaptureProfiles(profileRoot, NULL_LOGGER, 600_000, now, again)).toBe(0);
+    expect(again).toHaveBeenCalledWith(now + 300_000);
+    expect(fs.promises.rm).not.toHaveBeenCalled();
+    vi.mocked(observedProcessExit).mockImplementation(pid => pid === 100);
+    expect(await sweepCaptureProfiles(profileRoot, NULL_LOGGER, 600_000, now)).toBe(1);
+    expect(await result).toEqual(expected);
+  } finally { fs.rmSync(profileRoot, { recursive: true, force: true }); }
+});
+
+it.each([true, false])('keeps the screenshot failure when exit is unknown (kill throws: %s)', async throws => {
+  ignoresShutdown = () => {
+    if (throws) throw new Error('signal error');
+    return true;
+  };
+  failCommand = method => method === 'Page.captureScreenshot';
+  const warn = vi.fn();
+  const result = captureViewer({ ...shot, logger: { ...NULL_LOGGER, warn } }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(10_100);
+  expect(await result).toMatchObject({ stage: 'Page.captureScreenshot', code: -32602,
+    reason: 'Page.captureScreenshot returned a DevTools error after 0 ms.' });
+  expect(warn).toHaveBeenCalledOnce();
+  expect(fs.promises.rm).not.toHaveBeenCalled();
+});
+
+it('forces the browser to stop if the daemon stops during the grace period', async () => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'stop-capture-'));
+  const warn = vi.fn();
+  const daemon = new Daemon({ home, logger: { ...NULL_LOGGER, warn } });
+  daemon['portValue'] = 1;
+  Object.assign(daemon, { configPermissions: { homePath: home, close: vi.fn() } });
+  vi.spyOn(daemon['manager'], 'get').mockReturnValue({
+    captureViewerScreen: () => Promise.resolve({ state: 'ready', cols: 80, rows: 24 }),
+  } as unknown as Session);
+  try {
+    completedScreenshot();
+    ignoresShutdown = () => true;
+    const req = Object.assign(Readable.from([Buffer.from('{}')]), { method: 'POST', headers: {} });
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const request = daemon['handleClientRequest'](req as IncomingMessage, res as unknown as ServerResponse,
+      new URL('http://localhost/sessions/s1/screenshot'), ['sessions', 's1', 'screenshot'], 'client');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(shutdownSignals).toEqual(['SIGTERM']);
+    expect(daemon['captureSnapshots'].size).toBe(1);
+    await daemon.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shutdownSignals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.anything());
+    await request;
+    expect(daemon['captureSnapshots'].size).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('exit was not observed'));
+    expect(fs.promises.rm).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await daemon.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 it('reports a blocked restart when the first browser exit remains unconfirmed', async () => {

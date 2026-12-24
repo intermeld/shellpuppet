@@ -866,6 +866,7 @@ export class Daemon {
   private raceCheckTimer: NodeJS.Timeout | null = null;
   private statePublishTimer: NodeJS.Timeout | null = null;
   private captureProfileSweepTimer: NodeJS.Timeout | null = null;
+  private readonly captureStop = new AbortController();
   private statePublishRunning = false;
   private homeOwner?: HomeOwner;
   private claimsRestored = false;
@@ -1654,7 +1655,7 @@ export class Daemon {
     });
   }
 
-  /** Keep one timer for the earliest profile skipped by the ten-minute guard. */
+  /** Keep one timer for the earliest profile due for another check. */
   private async sweepCaptureProfilesWhileRunning(root: string): Promise<void> {
     let nextSweepAt = Infinity;
     await sweepCaptureProfiles(root, this.logger, STALE_PROFILE_AGE_MS, Date.now(), eligibleAt => {
@@ -1681,6 +1682,7 @@ export class Daemon {
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
       this.stopping = true;
+      this.captureStop.abort();
       this.cancelLayoutOperations('daemon-stopping');
       for (const window of [...this.dashboardLayout.windows.values()]) if (window.state !== 'open') this.dashboardLayout.close(window.id);
       for (const { timer } of this.layoutDisconnects.values()) clearTimeout(timer);
@@ -4489,6 +4491,7 @@ export class Daemon {
             height,
             timeoutMs,
             profileRoot: captureProfileRoot(this.configPermissions!.homePath),
+            stop: this.captureStop.signal,
             ...(redactedRows === undefined ? {} : { hiddenRows: [...redactedRows.keys()] }),
             logger: this.logger,
           });
@@ -4530,12 +4533,7 @@ export class Daemon {
             diagnostics: details,
           });
         } finally {
-          // The photographer is gone, so its credential goes with it. A human's
-          // viewer keeps theirs until the session ends, because a dropped socket
-          // has to reconnect without a fresh link; a headless browser that has
-          // already closed has nothing to reconnect. In a `finally` because a
-          // capture that failed leaves the same credential behind as one that
-          // worked.
+          // End access even if the capture failed or the browser is still closing.
           this.tokens.revokeViewerGrant(grant);
           this.captureSnapshots.delete(grant);
         }
