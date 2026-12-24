@@ -29,7 +29,7 @@ ShellPuppet is the open-source terminal layer of **Intermeld**, the agent
 governance platform by [Red Eagle Tech](https://redeagle.tech). Everything in
 this repository runs on your machine and needs nothing we operate.
 
-> **Status:** 0.5.27, with submit by default for known agents and Auto fit in
+> **Status:** 0.5.28, with submit by default for known agents and Auto fit in
 > the dashboard. See [Quickstart](#quickstart) for installation instructions.
 > Watch the repository's Releases for what comes next, and bring questions,
 > ideas and what you build with it to
