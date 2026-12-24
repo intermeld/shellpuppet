@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.27] - 2026-12-24
+
+An idle session now gets up to two reminders for mail it was told about but has not read, and a draft in its input box is left alone (part of #282). Screenshots come back even when Windows is slow to confirm that the browser has closed (#590).
+
 ### Changed
 
 - Idle sessions can receive up to two reminders for unread mail, with up to three messages per line. Reminders use the available channel or typed input. Set `messaging.announceUnreadAgain` to `false` to switch them off.
