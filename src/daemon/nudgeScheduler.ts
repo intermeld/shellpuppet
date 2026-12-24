@@ -44,7 +44,7 @@ export class NudgeScheduler {
     const now = this.options.now();
     this.trim(now);
     const last = this.lastOfferElapsed.get(id) ?? -Infinity;
-    return !this.pending.has(id) && this.sentTimes.length < Math.floor(this.options.perMinute * 3 / 4) &&
+    return !this.pending.has(id) && this.sentTimes.length < Math.max(1, Math.floor(this.options.perMinute * 3 / 4)) &&
       (!typed || this.elapsed() - last >= this.options.intervalMs);
   }
 

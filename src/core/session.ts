@@ -1656,11 +1656,15 @@ export class Session implements WaitTarget {
     return this.queueInput(() => {
       this.refuseIfInputFailed();
       this.refuseIfEnded();
-      const mail = terminalReport ? this.reportMail(data.toString('latin1')) : data.length > 0 ? this.noteRawInput(data) : undefined;
-      this.writePty(data, mail);
-      if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
-        this.acceptReportInput(data.length <= 3 ? data.toString('latin1') : undefined);
-      }
+      const write = () => {
+        const mail = terminalReport ? this.reportMail(data.toString('latin1')) : data.length > 0 ? this.noteRawInput(data) : undefined;
+        this.writePty(data, mail);
+        if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
+          this.acceptReportInput(data.length <= 3 ? data.toString('latin1') : undefined);
+        }
+      };
+      return !terminalReport && data.length > 0 && this.mailReminder.pending
+        ? this.clearUnsentReminder().then(ok => { if (ok) write(); }) : write();
     }, !terminalReport && data.length > 0);
   }
 
@@ -1684,7 +1688,6 @@ export class Session implements WaitTarget {
   }
 
   private notePersonInput(data: string | Buffer, viewer: boolean): MailAttempt | undefined {
-    if (this.mailReminder.watching) this.mailReminder.beforeInput();
     if (viewer) {
       this.outputAtViewerInput = this.outputVersion;
       this.viewerEdit = { at: performance.now(), realAt: process.hrtime.bigint(), output: this.outputVersion,
@@ -1770,21 +1773,27 @@ export class Session implements WaitTarget {
     // An empty raw request reserves a slot but leaves the current draft untouched.
     if (!options.terminalReport && (data.length > 0 || submitMode === 'on' || submitMode === 'auto')) this.inputQueueVersion++;
     const person = options.humanInput === true && !options.terminalReport && data.length > 0;
-    if (person && (this.submitGuard || this.submissionsQueued)) {
+    if (person && (this.submitGuard || this.submissionsQueued || this.mailReminder.pending)) {
       // Preserve the viewer's frame verbatim, including an already bracketed
       // paste or a trailing Enter. It has no daemon paste or echo wait of its own.
       return this.queueInput(() => {
         this.refuseIfInputFailed();
         this.refuseIfEnded();
-        const before = this.renderer.snapshot().screen;
-        this.lastInputData = data;
-        this.writePty(data, this.noteRawInput(data, options.kind !== 'enter'));
-        if (reportingChunks(data)(data.length)) this.acceptReportInput(data);
-        const submit = this.agentModule?.input?.submit;
-        if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
-          this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(data));
-        }
-        return { before, submitRetried: false, submitApplied: false, inputBytes: data.length };
+        const write = () => {
+          const before = this.renderer.snapshot().screen;
+          this.lastInputData = data;
+          this.writePty(data, this.noteRawInput(data, options.kind !== 'enter'));
+          if (reportingChunks(data)(data.length)) this.acceptReportInput(data);
+          const submit = this.agentModule?.input?.submit;
+          if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
+            this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(data));
+          }
+          return { before, submitRetried: false, submitApplied: false, inputBytes: data.length };
+        };
+        return this.mailReminder.pending ? this.clearUnsentReminder().then(ok => ok ? write() : {
+          before: this.renderer.snapshot().screen, submitRetried: false, submitApplied: false,
+          inputBytes: 0, writeWithheld: 'other-input-arrived' as const,
+        }) : write();
       }, true);
     }
     const chunkedEnter = !options.terminalReport && data.length > WRITE_CHUNK_CHARS && data.endsWith('\r');
@@ -1841,7 +1850,12 @@ export class Session implements WaitTarget {
       return result;
     };
     const queued = this.queueInput(async () => {
-      try { return delayedSubmit || ordinary ? await this.withSubmitGuard(run) : await run(); }
+      try {
+        if (!options.terminalReport && (data.length > 0 || submitMode !== undefined) && this.mailReminder.pending &&
+          !await this.clearUnsentReminder()) return { before: this.renderer.snapshot().screen,
+            submitRetried: false, inputBytes: 0, writeWithheld: 'other-input-arrived' as const };
+        return delayedSubmit || ordinary ? await this.withSubmitGuard(run) : await run();
+      }
       finally { if (delayedSubmit) this.submissionsQueued--; }
     }, person);
     const writerTail = this.writeChain;
@@ -2025,6 +2039,13 @@ export class Session implements WaitTarget {
   get hasPendingMailOperation(): boolean {
     return this.hasUnconfirmedMail || this.hasOwnedExpiredMail || this.hasRestoredMail;
   }
+
+  /** One answer for every writer about an unsent automatic line. */
+  get hasUnsentAutomaticLine(): boolean {
+    return this.hasPendingMailOperation || this.mailReminder.unsent;
+  }
+
+  clearUnsentReminder(): Promise<boolean> { return this.mailReminder.beforeInput(); }
 
   /** A settled batch needs cleanup only if its owned line has actually reappeared. */
   get hasRestoredMail(): boolean {
@@ -2257,6 +2278,7 @@ export class Session implements WaitTarget {
       // A resumed delivery counts only the input it writes in this slot.
       const input = { acceptedChars: 0 };
       try {
+        if (this.mailReminder.pending && !await this.clearUnsentReminder()) return { outcome: 'wait', reason: 'pending' };
         result = await this.withSubmitGuard(() => deliver(input));
       } catch (error) {
         if (error instanceof PersonInputQueued) result = this.yieldMailToPerson();
@@ -3263,7 +3285,9 @@ export class Session implements WaitTarget {
       try {
         const panelHold = this.renderer.hasPendingWrites ? null : this.panelHoldReason();
         if (panelHold) return aborted(panelHold);
-        if (this.scheduleDraft !== null || this.hasUnconfirmedMail) return 'wait' as const;
+        if (this.scheduleDraft !== null) return 'wait' as const;
+        if (this.mailReminder.pending && !await this.clearUnsentReminder()) return 'wait' as const;
+        if (this.hasUnsentAutomaticLine) return 'wait' as const;
         this.scheduleName = schedule;
         this.writingSchedule = true;
         const result = await this.withSubmitGuard(() => this.writeInput(data, false, ready,
@@ -3410,12 +3434,34 @@ export class Session implements WaitTarget {
       this.lastInputData += key;
       this.reportInputRevision++;
     },
-    clear: (line, beforeViewer) => {
+    clear: (line, beforeViewer, owned) => {
       if (this.renderer.hasPendingWrites || this.exited || this.isKilled || this.programEnded || this.inputFailed ||
-        this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return;
+        this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return false;
+      if (owned) {
+        const view = this.nudgeView();
+        const verdict = nudgeVerdict(this.agentModule, { ...view, mailbox: true,
+          whenBusy: 'skip', unchangedMs: NUDGE_QUIET_MS });
+        const marker = this.agentModule?.nudge?.inputProof?.(view).span?.marker;
+        const first = marker && view.rows[marker.row]?.slice(marker.column);
+        if (!verdict.ready && (!first || !line.startsWith(first))) return false;
+        this.writePty('\x15');
+        this.reportInputRevision++;
+        return true;
+      }
+      const revision = this.ptyWriteRevision;
       this.clearTypedDraft(line, false, false, undefined, beforeViewer);
+      return this.ptyWriteRevision !== revision;
     },
     failed: () => this.logger.warn('mail reminder write failed', { id: this.id }),
+    ended: () => this.exited || this.isKilled || this.programEnded || this.inputFailed,
+    covered: () => !!this.panelHoldReason() || this.questionOpen({ expectedDraft: this.lastInputData ?? undefined }),
+    displaced: line => {
+      if (this.renderer.hasPendingWrites || this.panelHoldReason() || this.questionOpen({ expectedDraft: line })) return false;
+      const view = this.nudgeView();
+      const marker = this.agentModule?.nudge?.inputProof?.(view).span?.marker;
+      const first = marker && view.rows[marker.row]?.slice(marker.column);
+      return !!first && !line.startsWith(first);
+    },
   });
 
   private nudgeView() {
@@ -4356,6 +4402,7 @@ export class Session implements WaitTarget {
     if (data.length === 0) return;
     const previous = this.ptyWriteRevision++;
     if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
+    this.mailReminder.noteInput();
   }
 
   private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,

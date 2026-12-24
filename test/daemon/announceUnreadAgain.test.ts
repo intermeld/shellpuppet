@@ -313,7 +313,7 @@ it.each([true, false])('records a channel handoff once even after a late acknowl
   expect(JSON.stringify(s.repeats())).not.toContain('private message');
 });
 
-it('uses up a failed handoff without recording or retrying it', async () => {
+it('keeps a failed handoff due without recording it', async () => {
   const s = await announced(true);
   s.wire!.fail = true;
   await until(s.due);
@@ -325,7 +325,7 @@ it('uses up a failed handoff without recording or retrying it', async () => {
   s.wire!.close();
   await until(s.due + 900_000);
   await s.scan();
-  expect(s.extra()).toEqual([expect.stringMatching(/Final reminder.*m1/u), '\r']);
+  expect(s.extra()).toEqual([expect.stringMatching(/Reminder.*m1/u), '\r']);
   await advance(1_000_000);
   await s.scan();
   expect(s.repeats()).toHaveLength(1);

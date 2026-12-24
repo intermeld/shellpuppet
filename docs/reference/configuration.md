@@ -787,8 +787,8 @@ attempt. Each line names up to three due messages. Both routes wait for
 60 seconds of observed idle time, with a readable, empty editor, no recent
 typing, no open question or panel and no running turn. The daemon uses an
 open channel even if it typed the first announcement. It can type after
-channel grace expires. Failed attempts count towards the limit of two.
-Fresh announcements go first and keep at least a quarter of the allowance.
+channel grace expires. A reminder counts once its text is pasted or sent.
+Fresh mail goes first. At one per minute, a reminder can use a quiet minute.
 Held-mail notices qualify. Other parent notices keep their own reminders.
 Set the value to `false` to stop reminders, including any pending Enter.
 Enabling it starts a new idle wait.
