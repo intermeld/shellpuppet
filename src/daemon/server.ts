@@ -3678,6 +3678,7 @@ export class Daemon {
       const current = () => this.remindersEnabled() && this.manager.get(id) === session && batch.current();
       if (!current()) continue;
       const offered = () => {
+        batch.spend();
         this.nudges.chargeReminder(id);
         if (route === 'typed') {
           const reason = this.mailboxFeeds.takeFallback(id);
@@ -3686,13 +3687,11 @@ export class Daemon {
         this.recordNudgeAudit('nudge-repeated', id, batch.offered());
       };
       if (route === 'channel') {
-        batch.spend();
         if (this.mailboxFeeds.remind(id, batch.line)) offered();
       } else {
         session.mailReminder.offer(batch.line, () => {
           // A different recipient may have used the remaining allowance while this writer waited.
           if (!this.nudges.canRemind(id, true)) return false;
-          batch.spend();
           return this.mailboxFeeds.deliveryMode(id) === 'typed';
         }, current, offered);
       }
@@ -3824,6 +3823,10 @@ export class Daemon {
     const id = this.mailbox.sessionIdByName(schedule.session);
     const session = id === undefined ? undefined : this.manager.get(id);
     if (!session || session.exited) return { outcome: 'skipped', reason: 'no-session' };
+    if (session.mailReminder?.unsent) {
+      session.mailReminder.unwatch(true);
+      if (!await session.clearUnsentReminder()) return { sessionId: id, outcome: 'skipped', reason: 'pending' };
+    }
     const routeChanged = () => (this.mailboxFeeds?.deliveryMode(session.id) ?? 'typed') !== 'typed';
     const otherScheduleDraft = () => session.nudgePendingLine() !== null &&
       session.pendingSchedule() !== undefined && session.pendingSchedule() !== schedule.name;

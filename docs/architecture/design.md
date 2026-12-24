@@ -638,8 +638,8 @@ message whom, and a clock.
   the daemon. Both limits apply across configuration changes.
   With `messaging.announceUnreadAgain` enabled (the default), the daemon
   checks announced, unread mail after serving first announcements across
-  all recipients. It leaves at least a quarter of the rolling allowance
-  for new mail. Each message has one elapsed-time deadline across routes.
+  all recipients. Fresh mail goes first. At one per minute, a reminder can
+  use a quiet minute. Each message has one elapsed-time deadline across routes.
   The first reminder is due after two minutes and the final reminder
   fifteen minutes after the first attempt. Each line names up to three
   due messages at the same stage. Held-mail notices qualify. Other parent
@@ -652,7 +652,7 @@ message whom, and a clock.
   A reminder leaves mail `nudged`. The daemon checks the setting, unread
   messages, notices and editor again before typing and before Enter. It
   submits only its exact reminder line, never queues it and takes no receipt
-  hold. A failed attempt counts towards the limit. Each actual handoff
+  hold. Only a handoff counts towards the limit. Each handoff
   records one `nudge-repeated` with the IDs, count, route and any IDs that
   changed route. Reads, withdrawals and session exit end eligibility.
   Restarting the daemon clears the mailbox and its deadlines.

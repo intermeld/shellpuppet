@@ -11,8 +11,11 @@ interface Terminal {
   revision(): number;
   paste(line: string): number;
   enter(): void;
-  clear(line: string, beforeViewer: boolean): void;
+  clear(line: string, beforeViewer: boolean, owned: boolean): boolean;
   failed(): void;
+  ended(): boolean;
+  covered(): boolean;
+  displaced(line: string): boolean;
 }
 
 interface Paste {
@@ -31,14 +34,17 @@ export class MailReminder {
   private timer?: NodeJS.Timeout;
   private checking = false;
   private queued = false;
+  private coveredInput = false;
 
   constructor(private readonly terminal: Terminal) {}
 
-  get watching(): boolean { return !!this.idle || !!this.paste; }
+  get watching(): boolean { return !!this.idle || (!!this.paste && !this.paste.cancelled); }
+  get pending(): boolean { return !!this.paste || this.queued; }
+  get unsent(): boolean { return !!this.paste; }
 
   observe(now: number): boolean {
     if (this.queued) return false;
-    if (this.paste && !this.paste.cancelled) { this.resume(); return false; }
+    if (this.paste) { this.resume(); return false; }
     if (this.terminal.editor() !== 'ready') {
       this.idle = undefined;
       return false;
@@ -63,12 +69,30 @@ export class MailReminder {
     if (this.paste || this.queued) this.unwatch(true);
   }
 
-  beforeInput(): void {
+  /** A writer at the head of the input queue yields the owned line first. */
+  async beforeInput(): Promise<boolean> {
     this.idle = undefined;
     const paste = this.paste;
-    if (!paste) return;
-    this.finish();
-    if (paste.revision === this.terminal.revision()) this.terminal.clear(paste.line, true);
+    if (!paste) return true;
+    paste.cancelled = true;
+    if (this.terminal.covered()) { this.coveredInput = true; return true; }
+    const deadline = performance.now() + 2000;
+    while (paste === this.paste && performance.now() < deadline) {
+      if (paste.revision !== this.terminal.revision()) { this.finish(); return true; }
+      if (this.terminal.displaced(paste.line)) { this.finish(); return true; }
+      if (this.terminal.clear(paste.line, true, false)) { this.finish(); return true; }
+      await new Promise<void>(resolve => setTimeout(resolve, Math.min(50, deadline - performance.now())));
+    }
+    if (paste !== this.paste) return true;
+    if (this.terminal.displaced(paste.line)) { this.finish(); return true; }
+    if (this.terminal.covered()) { this.coveredInput = true; return true; }
+    // The empty editor was proved immediately before the paste, and the input
+    // queue has admitted no other writer. Clear its unseen bytes before yielding.
+    if (paste.revision === this.terminal.revision() && this.terminal.clear(paste.line, true, true)) {
+      this.finish();
+      return true;
+    }
+    return false;
   }
 
   offer(line: string, begin: () => boolean, current: () => boolean, offered: () => void): void {
@@ -77,8 +101,8 @@ export class MailReminder {
     this.queued = true;
     void this.terminal.queue(() => {
       this.queued = false;
-      if (!begin() || !idle || idle !== this.idle || performance.now() >= expires || !current() ||
-        this.terminal.editor() !== 'ready') return;
+      if (!idle || idle !== this.idle || performance.now() >= expires || !current() ||
+        this.terminal.editor() !== 'ready' || !begin()) { this.idle = undefined; return; }
       this.idle = undefined;
       const delay = this.terminal.paste(line);
       this.paste = { line, current, revision: this.terminal.revision(), submitAt: performance.now() + delay,
@@ -97,6 +121,12 @@ export class MailReminder {
   private finish(): void {
     clearTimeout(this.timer);
     this.paste = undefined;
+    this.coveredInput = false;
+  }
+
+  noteInput(): void {
+    if (this.coveredInput && this.paste) this.paste.revision = this.terminal.revision();
+    this.coveredInput = false;
   }
 
   private resume(): void {
@@ -106,6 +136,7 @@ export class MailReminder {
     void this.terminal.queue(() => {
       this.checking = false;
       if (paste !== this.paste) return;
+      if (this.terminal.ended()) return this.finish();
       if (paste.revision !== this.terminal.revision()) return this.finish();
       const editor = paste.cancelled ? 'blocked' : this.terminal.editor(paste.line);
       const now = performance.now();
@@ -113,8 +144,10 @@ export class MailReminder {
       if (paste.cancelled) {
         // Keep recognising a late echo for safe erasure only. Never retry a cancelled Enter.
         clearTimeout(this.timer);
-        this.terminal.clear(paste.line, false);
-        if (paste.revision !== this.terminal.revision()) this.finish();
+        if (paste.revision !== this.terminal.revision() || this.terminal.displaced(paste.line) ||
+          this.terminal.clear(paste.line, false, false)) this.finish();
+        else if (now >= paste.expires && this.terminal.clear(paste.line, false, true)) this.finish();
+        else this.arm(1000);
       } else if (now < paste.submitAt) {
         this.arm(paste.submitAt - now);
       } else if (editor === 'ready') {
