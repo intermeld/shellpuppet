@@ -156,10 +156,13 @@ it('checks for a question arriving between chunks before automatic Enter', async
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'prompt-showing' });
 });
 
-it('allows an explicit Enter on a waiting permission question', async () => {
+it('requires a named key for a bare Enter on a waiting permission question', async () => {
   const f = recordedSession('claude');
   f.bytes(permission);
   await f.session.snapshot();
-  await f.session.writeWithResult('', { submitMode: 'on' });
+  const result = await f.session.writeWithResult('', { submitMode: 'on' });
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'prompt-showing' });
+  expect(f.writes).toEqual([]);
+  await f.session.writeEnter();
   expect(f.writes).toEqual(['\r']);
 }, 10_000);

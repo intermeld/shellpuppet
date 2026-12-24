@@ -42,6 +42,8 @@ import type { SerializeOptions, StyledLine } from './renderer.js';
 import { commandLine } from './policy.js';
 import type { PromptCellRow } from './promptText.js';
 import { detectPrompt, createPromptReader, hasNudgePrompt, StalePromptGuard, supersededClaudeMenu } from './promptDetector.js';
+import { canTypeQuestionAnswer } from './questionAnswer.js';
+import { keyToBytes } from './keys.js';
 import { waitFor } from './waiter.js';
 import { readinessFor, trackReadiness, waitUntilReady } from './readiness.js';
 import type { Readiness } from './readiness.js';
@@ -370,6 +372,7 @@ const SHELL_PROMPTS: readonly RegExp[] = [
  * was painted for this long before it: an earlier paste cannot still be pending.
  */
 const TYPED_PLACEHOLDER_SETTLE_MS = 1_000;
+const MENU_ANSWER_WAIT_MS = 1_000;
 
 export interface TypedWriteResult {
   before: string;
@@ -380,6 +383,8 @@ export interface TypedWriteResult {
   submitApplied?: boolean;
   plainSubmitSent?: boolean;
   commandSubmitted?: boolean;
+  /** A menu digit closed the question, so no Enter was sent. */
+  answerAccepted?: boolean;
   /** Accepted input in UTF-16 code units, including any submit keys actually written. */
   inputBytes?: number;
   /** A viewer edit or a screen check stopped the write before it reached the PTY in full. */
@@ -399,10 +404,16 @@ const shellEchoTimeout = 'Timed out waiting for the complete shell echo. Enter w
 const interruptedBeforeBody = 'Viewer input arrived before the typed text was written. The write was withheld.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
+function questionOpenMessage(text: string): string {
+  const key = text.trim().toLowerCase();
+  if (key !== '' && keyToBytes(key) !== null) return `A question is open. Use terminal_key with ${key}.`;
+  return 'A question is open. Type a displayed answer, use terminal_key, or answer in the viewer.';
+}
+
 /** Retain the legacy screen inference, while marked input makes no unproved acceptance claim. */
 export function submitOutcome(written: TypedWriteResult, honest = false) {
   if (written.writeWithheld) return { outcome: 'withheld', reason: written.writeWithheld } as const;
-  if (written.plainSubmitSent || written.commandSubmitted) return { outcome: 'submitted' } as const;
+  if (written.plainSubmitSent || written.commandSubmitted || written.answerAccepted) return { outcome: 'submitted' } as const;
   // The legacy positive field is a screen inference, not a correlated acceptance event.
   if (!honest && written.submitted === true) return { outcome: 'submitted' } as const;
   if (written.submitted === false && !written.submitRetried) {
@@ -1801,6 +1812,7 @@ export class Session implements WaitTarget {
               (submitMode === undefined ? /[^\r\n]/u.test(data) : data.length > 0 || (submitMode === 'auto' && result.submitApplied)),
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
               ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
+            questionText: options.kind === undefined && !options.humanInput && !options.terminalReport ? data : undefined,
             humanInput: options.humanInput, viewerInput: options.kind !== 'enter',
             onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
@@ -3542,6 +3554,98 @@ export class Session implements WaitTarget {
     return this.agent !== 'claude' || !supersededClaudeMenu(prompt, { ...this.nudgeView(), expectedDraft }, startingEdit);
   }
 
+  /** Run inside the input queue, against the latest complete screen. */
+  private questionAllowsText(text: string, expectedDraft?: string, startingEdit = false): boolean {
+    if (this.agent === 'generic') return true;
+    const screen = this.getScreen(false);
+    if (!this.questionOpen({ screen, expectedDraft, startingEdit })) return true;
+    if (this.shellPromptBeforeAgent()) return true;
+    const prompt = this.agent === 'muse'
+      ? detectPrompt(screen, this.agent, this.renderer.rows, this.renderer.styledLines().lines, false,
+        undefined, this.renderer.cols)
+      : this.answerablePrompt(screen, Date.now(), undefined, false);
+    return prompt !== null && canTypeQuestionAnswer(text, prompt, screen, this.agent);
+  }
+
+  /** After a menu answer, decide Enter only on a settled screen. */
+  private async finishMenuAnswer(signature: string, question: string, before: string, key: string,
+    onAccepted: (chunk: string) => void,
+    onTypedSubmit: ((result: Omit<TypedWriteResult, 'before'>) => void) | undefined,
+    holdInput: (reason: AutomaticInputHeld['reason'], message?: string) => void): Promise<void> {
+    const deadline = performance.now() + MENU_ANSWER_WAIT_MS;
+    let changed = false;
+    let missing = false;
+    let absentSince: number | null = null;
+    const ended = () => this.exitedFlag || this.isKilled || this.programEnded;
+    const unconfirmed = () => onTypedSubmit?.({ submitted: false, submitRetried: false,
+      message: 'The answer was written. Enter was not sent. Look at the screen.' });
+    const observe = () => {
+      const currentScreen = this.getScreen(false);
+      const blank = currentScreen.trim() === '';
+      const pending = this.renderer.hasPendingWrites || this.promptReader.pending(Date.now());
+      const settled = !pending && !blank;
+      const current = settled ? this.answerablePrompt(currentScreen, Date.now(), undefined, false) : null;
+      const open = settled && this.questionOpen({ screen: currentScreen, startingEdit: true });
+      return { currentScreen, settled, current, open };
+    };
+    const sendEnter = () => {
+      this.submitGuard?.signal.throwIfAborted();
+      if (ended()) { unconfirmed(); return; }
+      this.writePty(key);
+      onAccepted(key);
+      onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
+    };
+    const accept = () => {
+      onTypedSubmit?.({ submitted: true, answerAccepted: true, submitRetried: false,
+        message: 'The choice was accepted without Enter.' });
+    };
+    const decide = (): boolean => {
+      this.submitGuard?.signal.throwIfAborted();
+      if (ended()) { unconfirmed(); return true; }
+      const view = observe();
+      if (view.currentScreen !== before) changed = true;
+      if (view.settled) {
+        const same = view.open && view.current?.signature === signature;
+        if (!same) missing = true;
+        if (missing) {
+          if (view.current && view.current.signature !== signature && view.current.question !== question) {
+            holdInput('prompt-showing', 'The answer was written and another question is now open.');
+            return true;
+          }
+          if (same || view.currentScreen.includes(question)) { unconfirmed(); return true; }
+          absentSince ??= performance.now();
+          if (performance.now() - absentSince >= TYPED_SUBMIT_SETTLE_MS) { accept(); return true; }
+        } else if (changed && same) {
+          sendEnter();
+          return true;
+        }
+      } else if (missing && view.currentScreen.trim() === '') {
+        unconfirmed();
+        return true;
+      }
+      return false;
+    };
+    while (performance.now() < deadline || (absentSince !== null &&
+        performance.now() - absentSince < TYPED_SUBMIT_SETTLE_MS)) {
+      if (this.renderer.hasPendingWrites) await this.renderer.flush();
+      if (decide()) return;
+      const remaining = deadline - performance.now();
+      const absenceRemaining = absentSince === null ? 0 :
+        TYPED_SUBMIT_SETTLE_MS - (performance.now() - absentSince);
+      await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, Math.max(remaining, absenceRemaining)));
+    }
+    if (this.renderer.hasPendingWrites) await this.renderer.flush();
+    if (decide()) return;
+    if (!missing && !ended()) {
+      const view = observe();
+      if (view.settled && view.open && view.current?.signature === signature) {
+        sendEnter();
+        return;
+      }
+    }
+    unconfirmed();
+  }
+
   /** The first row of an uncontested mail paste can still be painting.
    * Its exact prefix is not evidence of another draft and never authorises Enter. */
   private pendingMailPrefix(view: ReturnType<Session['nudgeView']>): boolean {
@@ -3570,11 +3674,12 @@ export class Session implements WaitTarget {
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
-    { onTypedSubmit, typedText, automaticSubmit, explicitSubmit, literalBody, suggestionBeforePaste, humanInput, viewerInput,
+    { onTypedSubmit, typedText, automaticSubmit, explicitSubmit, literalBody, questionText, suggestionBeforePaste, humanInput, viewerInput,
       writerTail,
       onInputAccepted, onBodyWriteAttempt }: {
       typedText?: boolean;
       literalBody?: string;
+      questionText?: string;
       writerTail?: Promise<void>;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
@@ -3608,7 +3713,8 @@ export class Session implements WaitTarget {
     const module = this.agentModule;
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     let typedSubmit = !humanInput && (explicitModule !== undefined || nudge || this.delayedSubmission(data));
-    const holdInput = (reason: AutomaticInputHeld['reason'], message: string = reason) => {
+    const holdInput = (reason: AutomaticInputHeld['reason'], message: string = reason === 'prompt-showing'
+      ? questionOpenMessage(questionText ?? '') : reason) => {
       if (reason !== 'draft') onNudgeAbort?.(reason);
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: reason, message });
     };
@@ -3632,8 +3738,14 @@ export class Session implements WaitTarget {
     let shellPid: number | undefined;
     if (typedSubmit && (module?.nudge || ready)) {
       const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
-      let drained = explicitModule ? await this.flushOutputBefore(deadline)
-        : await this.renderedBefore(deadline);
+      // A typed body needs the output already queued, not a quiet screen.
+      let drained: number | undefined;
+      if (explicitModule) {
+        await this.renderer.flush();
+        this.refuseIfEnded();
+        this.refuseIfInputFailed();
+        drained = this.outputVersion;
+      } else drained = await this.renderedBefore(deadline);
       if (explicitModule && this.powerShellOwner) {
         const body = data.slice(0, -explicitModule.input!.submit!.key.length);
         // Mode switches and profile output can precede the first prompt.
@@ -3657,11 +3769,11 @@ export class Session implements WaitTarget {
       currentBefore = drained === this.outputVersion && !this.renderer.hasPendingWrites;
       if (nudge && !currentBefore) { onNudgeAbort?.(failedCheck()); return null; }
     }
-    if (automaticSubmit && !typedSubmit && this.renderer.hasPendingWrites) {
-      await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+    if (questionText !== undefined && this.renderer.hasPendingWrites) {
+      await this.renderer.flush();
     }
-    if (automaticSubmit && !this.renderer.hasPendingWrites && this.questionOpen({ startingEdit: !!literalBody })) {
-      holdInput('prompt-showing');
+    if (questionText !== undefined && !this.questionAllowsText(questionText, undefined, true)) {
+      holdInput('prompt-showing', questionOpenMessage(questionText));
       return this.getScreen(false);
     }
     // A deliberate bare Enter can answer a question without a draft echo.
@@ -3743,6 +3855,30 @@ export class Session implements WaitTarget {
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
     if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
 
+    // A menu answer has no composer draft to prove. Keep its body and Enter as
+    // separate writes, and never carry Enter into a different question.
+    const answerPrompt = questionText !== undefined && this.questionOpen({ screen, startingEdit: true })
+      ? this.answerablePrompt(screen, Date.now(), undefined, false) : null;
+    if (typedSubmit && answerPrompt && !nudge) {
+      const key = this.agentModule?.input?.submit?.key ?? '\r';
+      const body = data.slice(0, -key.length);
+      try {
+        if (body) {
+          await this.writeData(body, onAccepted, undefined, false, undefined, 'anywhere', false, questionText);
+          await this.finishMenuAnswer(answerPrompt.signature, answerPrompt.question, screen, key, onAccepted, onTypedSubmit, holdInput);
+          return screen;
+        }
+        this.submitGuard?.signal.throwIfAborted();
+        this.writePty(key);
+        onAccepted(key);
+        onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
+      } catch (error) {
+        if (!(error instanceof AutomaticInputHeld)) throw error;
+        holdInput(error.reason, 'A question is open. Use a displayed answer, terminal_key, or the viewer.');
+      }
+      return screen;
+    }
+
     if (typedSubmit) {
       const submit = this.agentModule?.input?.submit;
       let key = nudgeKey ?? submit!.key;
@@ -3791,7 +3927,8 @@ export class Session implements WaitTarget {
         await this.writeData(body, chunk => {
           acceptedChars += chunk.length;
           onAccepted(chunk);
-        }, undefined, false, this.agent === 'claude' || readBox ? body : undefined, nudge ? 'none' : 'editor');
+        }, undefined, false, this.agent === 'claude' || readBox ? body : undefined, nudge ? 'none' : 'editor',
+        false, questionText);
         bodyComplete = true;
         if (nudge && canOwnBody && (this.agent === 'codex' || this.agent === 'qoder')) {
           this.schedulePaste = { outputBeforeBody, bodyInputVersion, ptyWriteRevision: this.ptyWriteRevision };
@@ -3845,6 +3982,13 @@ export class Session implements WaitTarget {
               const panelHold = this.panelHoldReason(body, true);
               if (panelHold) {
                 holdInput(panelHold);
+                return screen;
+              }
+              if (questionText !== undefined && this.renderer.hasPendingWrites) await this.renderer.flush();
+              // A PowerShell command comment can say "Press enter to continue".
+              // Its proven echo belongs to the shell, not an agent question.
+              if (questionText !== undefined && !shellEcho && !this.questionAllowsText(questionText, body)) {
+                holdInput('prompt-showing', 'A question is open. Enter was withheld; use a displayed answer or terminal_key.');
                 return screen;
               }
               this.writePty(key);
@@ -3926,8 +4070,9 @@ export class Session implements WaitTarget {
           return screen;
         }
         const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge);
-        if (automaticSubmit && this.questionOpen({ screen: beforeSubmitScreen, expectedDraft: expected })) {
-          holdInput('prompt-showing');
+        if (questionText !== undefined && this.renderer.hasPendingWrites) await this.renderer.flush();
+        if (questionText !== undefined && !this.questionAllowsText(questionText, expected)) {
+          holdInput('prompt-showing', 'A question is open. Enter was withheld; use a displayed answer or terminal_key.');
           return screen;
         }
         if (readableComposer && !proof) {
@@ -3999,7 +4144,7 @@ export class Session implements WaitTarget {
 
     try {
       await this.writeData(data, onAccepted, answered, humanInput || terminalReport, literalBody,
-        hasLineBreak ? 'none' : 'anywhere', automaticSubmit);
+        hasLineBreak ? 'none' : 'anywhere', automaticSubmit, questionText);
     } catch (error) {
       if (!(error instanceof AutomaticInputHeld)) throw error;
       holdInput(error.reason);
@@ -4146,23 +4291,30 @@ export class Session implements WaitTarget {
   }
 
   private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,
-    literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false): Promise<void> {
+    literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false,
+    questionText?: string): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
     let offset = 0;
     const beforeChunk = async (chunk: string, bytes = chunk) => {
+      if (questionText !== undefined && this.renderer.hasPendingWrites) {
+        await this.renderer.flush();
+      }
       // Plain keys and text are valid in every panel, even during a repaint.
       if (claude && panelTyping === 'anywhere') this.refuseIfEnded();
       else if (claude || (automaticSubmit && this.renderer.hasPendingWrites)) {
-        const revision = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
-        if (revision !== this.outputVersion || this.renderer.hasPendingWrites) throw new AutomaticInputHeld('line-not-seen');
+        if (questionText !== undefined && !automaticSubmit) await this.renderer.flush();
+        else {
+          const revision = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+          if (revision !== this.outputVersion || this.renderer.hasPendingWrites) throw new AutomaticInputHeld('line-not-seen');
+        }
         const hold = this.panelHoldReason();
         if (hold && (panelTyping === 'none' || /[\r\n]/u.test(data) ||
           panelTyping === 'editor' && !this.agentModule?.nudge?.inputProof?.(this.nudgeView()).span))
           throw new AutomaticInputHeld(hold);
         if (claude && /^[\r\n]/u.test(chunk) && dimSuggestion(this.nudgeView())) throw new AutomaticInputHeld('line-not-seen');
       }
-      if (automaticSubmit && this.questionOpen({ startingEdit: !!literalBody && offset === 0 })) {
+      if (questionText !== undefined && !this.questionAllowsText(questionText, undefined, offset === 0)) {
         throw new AutomaticInputHeld('prompt-showing');
       }
       // No promise boundary separates the final screen check from the PTY.

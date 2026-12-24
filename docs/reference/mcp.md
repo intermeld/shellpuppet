@@ -94,10 +94,20 @@ daemon instance changes after preflight, a marked input is refused without
 replay. The legacy `submitted`, `submitRetried` and `verified` fields retain
 their meanings.
 
-An open question or menu holds automatic Enter, even for empty or multiline
-input. The result reports `withheld` with reason `prompt-showing`. Use
-`terminal_key` to answer deliberately. A Claude Code plan keeps its separate
-editor and panel checks.
+While a recognised agent shows a question, menu or approval, `terminal_type`
+accepts only a single character, a displayed option number or key, or the
+complete option text, regardless of `submit`. Only its open reply field accepts
+free text. If the options cannot be read, a word of at most eight characters
+is accepted. Other text is withheld before typing with reason
+`prompt-showing`; if the question appears after typing, Enter is withheld.
+An empty text or a lone line end does not answer a question; `terminal_key`
+or the viewer does. If the refused text is a key name such as `esc`, the
+message names `terminal_key` with that key. After a menu answer, a closed
+question must stay away for 300 ms before `submitted` is reported without Enter.
+A returning question is `unconfirmed`. Use
+`terminal_key` or the viewer to answer directly. A Claude Code plan keeps
+its separate editor and panel checks. Unknown programmes keep their typing
+behaviour.
 
 If the agent's reader identifies another draft in the input box,
 `terminal_type` reports `withheld` with reason `draft` and writes zero bytes.
@@ -334,6 +344,10 @@ Guarded tracking continues until the original deadline so readiness can
 hold after the question clears. Without `waitReady`, module
 signals are not applied and existing `readyText`/`readyQuiet` tracking is
 unchanged. `readyReason: not-tracked` is never evidence that typing is safe.
+
+Codex's first input box must remain visible for three seconds before it counts
+as ready, since a folder trust question can replace that box. A question is
+reported as soon as it appears.
 
 ## HTTP representation
 
