@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.26** (2026-12-24). After a restart, sessions return to their own dashboard windows, and the list of sessions awaiting relaunch clears as they open. Typed text can no longer answer an open question by accident.
 - **0.5.25** (2026-12-23). Waiting questions are reported once at every window size, and a person's keys in the viewer come before automatic text.
 - **0.5.24** (2026-12-22). Mail and typed text reach every supported agent in its current input box, and typed text no longer joins a draft that is already there.
 - **0.5.23** (2026-12-22). Current Claude Code plan panels, and the current Codex and Qoder input boxes, work again; one notice per waiting Grok approval; scheduled prompts through session channels.
