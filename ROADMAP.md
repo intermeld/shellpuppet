@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.28** (2026-12-25). Claude Code is seen as ready in every approval mode, and long lines with paths or web addresses are sent in Muse Code and Grok.
 - **0.5.27** (2026-12-24). Idle sessions are reminded of unread mail, and screenshots no longer fail when Windows is slow to confirm that the browser has closed.
 - **0.5.26** (2026-12-24). After a restart, sessions return to their own dashboard windows, and the list of sessions awaiting relaunch clears as they open. Typed text can no longer answer an open question by accident.
 - **0.5.25** (2026-12-23). Waiting questions are reported once at every window size, and a person's keys in the viewer come before automatic text.
