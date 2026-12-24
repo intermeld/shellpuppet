@@ -9,9 +9,8 @@ stays that way, and where the commercial platform begins. The
 document carries the commitments they add up to. A commitment made here
 changes only through a new decision record, never through a quiet edit.
 
-> **Status:** 0.5.27, with submit by default for known agents and dashboard
-> Auto fit, is on npm. The [README](README.md)
-> carries the current status.
+> **Status:** 0.5.27, with submit by default for known agents and Auto fit in
+> the dashboard. See the [README](README.md) for details.
 
 ## What ShellPuppet is
 

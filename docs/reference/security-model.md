@@ -69,14 +69,14 @@ The daemon owns real terminals. Anything that can reach its API can run
 commands as you. The protections below narrow *who* can reach it. They do not
 make a reachable terminal safe.
 
-- **Loopback only.** The daemon binds `127.0.0.1` on an OS-assigned port,
-  never a network interface, and no setting changes that. Reaching it from
-  another machine is a tunnel's job. An SSH forward to the same port number
-  works today. On the far machine, `shellpuppet daemon status` shows the port;
-  forward that number to the same number, and the browser then addresses the
-  far machine's own loopback, so the `Host` and `Origin` checks below hold.
-  The window the daemon opens appears on the far machine, so mint a link there
-  with `shellpuppet viewer-url <id>` and open it on the near one.
+- <a name="loopback-only"></a>**Loopback only.** The daemon listens only on
+  this machine's loopback address (`127.0.0.1`). The operating system chooses
+  the port. No setting changes the address. To watch from another device,
+  find the port with `shellpuppet daemon status` on the machine running the
+  daemon. Set up an SSH forward using that port number at both ends so the
+  browser passes the `Host` and `Origin` checks below. The window opens on
+  the machine running the daemon, so run `shellpuppet viewer-url <id>` there
+  and open the link on the other device.
   A tunnel that presents its own hostname to the daemon, such as Tailscale
   Serve or a Cloudflare Tunnel, is refused at the viewer by those checks until
   configured hostnames arrive ([ROADMAP.md](../../ROADMAP.md)). Either way,
@@ -242,11 +242,12 @@ make a reachable terminal safe.
   from that record.
 - **DNS-rebinding defences.** Any website you visit can make your browser send
   requests to loopback ports. The daemon rejects requests whose `Host` header
-  is not its own, rejects WebSocket upgrades from foreign `Origin`s, sends no
-  CORS headers and requires the bearer token everywhere but `/health`, the
-  viewer page, the dashboard page and the static assets. None of those pages
-  returns a session. `/health` reveals only ok, version, pid and the daemon
-  instance id. A client-token HTTP request does not consult `Origin`.
+  is not its own, rejects WebSocket upgrades from foreign `Origin`s and sends
+  no CORS headers. The viewer page, the dashboard page, their static assets,
+  `/health` and `/client-proof` can all respond without a credential. None
+  returns a session. `/health` reports `ok`, `version`, `pid`, `instanceId`
+  and `inputSubmitMode`. A valid `nonce` adds `proof` to the response.
+  A client-token HTTP request does not consult `Origin`.
   A request that presents the dashboard cookie does. A document navigation
   and a same-origin read may omit `Origin`. Any other cookie-authenticated
   HTTP request requires `Sec-Fetch-Site: same-origin` and an `Origin` whose

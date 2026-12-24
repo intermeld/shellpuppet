@@ -9,6 +9,7 @@ This page tells you where things go.
 | Show what you've built with it | [Show and tell in Discussions](https://github.com/intermeld/shellpuppet/discussions/categories/show-and-tell) |
 | Report a bug | [Open a bug report](https://github.com/intermeld/shellpuppet/issues/new?template=bug_report.yml) |
 | Request a specific feature | [Open a feature request](https://github.com/intermeld/shellpuppet/issues/new?template=feature_request.yml) |
+| Send a change | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Report a security problem | **Not an issue.** See [SECURITY.md](SECURITY.md) |
 | Ask about Intermeld, the commercial platform | hello@redeagle.tech |
 | Ask about using the names or logos | [TRADEMARKS.md](TRADEMARKS.md) |

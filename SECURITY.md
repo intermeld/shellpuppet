@@ -83,13 +83,13 @@ What the design claims, so reports can target it:
   reports about *content* are the threat model working as intended, not
   vulnerabilities, unless the tooling fails to apply that rule somewhere.
 - **The daemon binds loopback only.** It validates the `Host` header and the
-  WebSocket `Origin`, sends no CORS headers and requires a credential
-  everywhere but `/health`, the viewer page and its static assets. Those three
-  answer without one deliberately: none of them can read or act on a session,
-  and refusing the page would tell an unauthenticated caller which session ids
-  exist. Reports that assume a remotely reachable daemon should show how one of
-  those is bypassed. A daemon reached through a tunnel you run yourself is
-  reached as you; what that tunnel admits is the tunnel's concern.
+  WebSocket `Origin` and sends no CORS headers. The viewer page, the dashboard
+  page, their static assets, `/health` and `/client-proof` can all respond
+  without a credential. Reading or controlling a session still requires one.
+  The viewer page loads even for an unknown session id so it cannot reveal
+  which ids exist. Reports that assume remote access should show which check
+  was bypassed. A daemon reached through a tunnel you run yourself is reached
+  as you; what that tunnel admits is the tunnel's concern.
 - **Anything running as your user can drive the daemon.** That is the
   same-user model, as with an SSH agent, and it is by design. A report should
   show a crossing of a boundary the design does claim: the client token, the

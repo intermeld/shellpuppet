@@ -178,6 +178,7 @@ again as a fallback. A definite channel non-delivery can use typed fallback.
   // Command policy (design §4.3), off by default.
   "policy": {
     "mode": "allow-all",              // "allow-all" | "allowlist" | "denylist"
+    // "allow-all" ignores both lists. The session limit still applies.
     "allow": ["^qodercli", "^goose", "^gemini", "^grok"],
     "deny": ["rm\\s+-rf\\s+/", "format\\s", "^shutdown"],
     "maxSessions": 10                 // no cap unless set
@@ -1185,6 +1186,11 @@ does not see what you, or an agent, type after the shell is up.
 
 ## Policy notes
 
+- `allow-all` (the default) ignores both `allow` and `deny`.
+- `denylist` refuses commands that match `deny` and allows the rest. It
+  ignores `allow` when matching commands.
+- `allowlist` checks `deny` first and refuses any match. Otherwise the
+  command must match `allow`.
 - Policy patterns are regular expressions matched **case-insensitively** against the
   space-joined command line as the caller passed it (`goose session`), never
   against the internal Windows shell wrapper.
@@ -1193,14 +1199,14 @@ does not see what you, or an agent, type after the shell is up.
   `powershell -c "anything… goose"`, which is almost never what you meant.
   Write `^goose` (as in the example above) so the rule pins the command word.
   Deny rules are the opposite: matching broadly is the safe direction.
-- Deny rules are honoured in `allowlist` mode too; deny always wins.
 - `maxSessions` caps how many sessions may be live at once, and a start
   beyond it is refused with the cap named in the error. There is no cap
   unless it is set. Set one if a runaway client could start sessions in a
   loop: every live session costs the daemon memory and runs processes of
   its own.
-- A malformed pattern **fails closed**: every command is refused, with the
-  broken pattern named in the error, until the config is fixed.
+- In `denylist` and `allowlist` modes, a malformed pattern in either list
+  **fails closed**. ShellPuppet refuses every command until you fix the
+  pattern. The error gives its list and index.
 - A malformed policy **section** (wrong shapes, such as a string where an array
   belongs or an unknown or misspelt key) also fails closed the same way, and a
   `config.json` that cannot be parsed at all refuses every command and drops
