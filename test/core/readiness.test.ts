@@ -24,8 +24,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('recorded module readiness', () => {
   it.each([
-    ['claude', 'claude-answered', 'shift+tab'],
-    ['claude', 'claude-transcript-view', '? for shortcuts'],
+    ['claude', 'claude-answered', '❯'],
     ['codex', 'codex-answered', 'Ask Codex'],
     ['agy', 'agy-answered', '? for shortcuts'],
     ['grok', 'grok-answered', '│ >'],
@@ -61,6 +60,200 @@ describe('recorded module readiness', () => {
       expect(() => new Session('refused', { command, waitReady: true }, { spawn })).toThrow(/readyText or readyQuiet/);
     }
     expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('Claude Code startup readiness', () => {
+  const hint = '❯ \x1b[2mTry "how do I log an error?"\x1b[0m';
+  const rule = (cols: number) => '\x1b[38;2;136;136;136m' + '─'.repeat(cols) + '\x1b[0m';
+  function editor(cols: number, footer: string[], input = hint, above: string[] = []) {
+    return [...above, rule(cols), input, rule(cols), ...footer].join('\r\n') +
+      '\x1b[' + (above.length + 2) + ';3H';
+  }
+  function plainEditor(cols: number, footer: string[], input = '❯ Try "fix typecheck errors"', above: string[] = []) {
+    return editor(cols, footer, input, above).replaceAll(rule(cols), '─'.repeat(cols));
+  }
+
+  async function start(cols: number, screen: string, args: string[] = []) {
+    vi.useFakeTimers();
+    let output!: (data: string) => void;
+    const writes: string[] = [];
+    const pty = {
+      pid: 0, cols, rows: 24, process: 'claude', handleFlowControl: false,
+      onData(listener) { output = listener; return { dispose() {} }; },
+      onExit() { return { dispose() {} }; }, write(data: string) { writes.push(data); },
+      resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
+    } satisfies IPty;
+    const session = new Session('startup', { command: process.execPath, agent: 'claude', args, cols, rows: 24,
+      waitReady: true }, { spawn: () => pty, pidWaitMs: 0 });
+    try {
+      output(screen);
+      const result = session.waitUntilReady(240);
+      await vi.advanceTimersByTimeAsync(320);
+      expect(writes).toEqual([]);
+      return (await result).reason;
+    } finally { await session.kill(); }
+  }
+
+  it.each([40, 80, 200])('recognises a dim suggestion in manual mode at %i columns', async cols => {
+    const screen = editor(cols, ['  Haiku 5.5 xhigh ░░░░░░░░░░ 0%', '  ⏸ manual mode on']);
+    expect(await start(cols, screen)).toBe('condition-met');
+  });
+
+  for (const mode of ['  ⏸ manual mode on', '  shift+tab to cycle']) {
+    it.each([40, 80, 200])('recognises an uncoloured suggestion at %i columns with ' + mode.trim(), async cols => {
+      expect(await start(cols, plainEditor(cols, ['  Project status', mode]))).toBe('condition-met');
+    });
+  }
+
+  const status = ['  garden branch main', '  plot 3 of 9', '  weather dry', '  water 40%',
+    '❯ project status', '● connected', '1. current branch', '  last update today'];
+  const modeRow = '  ⏵⏵ auto mode on (shift+tab to cycle)';
+  for (const count of [2, 4, 8]) {
+    const footer = [...status.slice(0, count), modeRow, '', '', ''];
+    const suggestion = 'Try "write a test for <filepath>"';
+    for (const colour of [true, false]) {
+      const label = colour ? 'with colour' : 'without colour';
+      it.each([40, 80, 200])('recognises ' + count + ' status rows and a mode row ' + label + ' at %i columns', async cols => {
+        const screen = colour ? editor(cols, footer, '❯ \x1b[2m' + suggestion + '\x1b[0m')
+          : plainEditor(cols, footer, '❯ ' + suggestion);
+        expect(await start(cols, screen)).toBe('condition-met');
+      });
+    }
+  }
+
+  it.each([
+    ['with colour', editor(80, ['❯ project status', '  Context 50%'])],
+    ['without colour', plainEditor(80, ['❯ project status', '  Context 50%'], '❯ Try "how do I log an error?"')],
+  ])('keeps a question mark in the suggestion separate from status rows %s', async (_name, screen) => {
+    expect(await start(80, screen)).toBe('condition-met');
+  });
+
+  it('ignores blank rows retained below the mode row in the viewport', () => {
+    const rows = [edge, '❯', edge, '  Project status', modeRow, '', '', ''];
+    const view = { rows, cursor: { x: 2, y: 1 }, viewportCols: 80 };
+    expect(readinessMatches(moduleFor('claude')!.readiness!, rows.join('\n'), target(), 0, () => view)).toBe(true);
+  });
+
+  it('recognises a painted caret above custom status rows and a notice without a mode row', async () => {
+    const screen = editor(80, [...status, '  Update available'], '❯ \x1b[7mT\x1b[0;2mry a test\x1b[0m') + '\x1b[?25l\x1b[H';
+    expect(await start(80, screen)).toBe('condition-met');
+  });
+
+  it.each([
+    ['a blank uncoloured box', plainEditor(80, [], '❯ ')],
+    ['plain text between coloured rules', editor(80, ['  ? for shortcuts'], '❯ Try "how do I log an error?"')],
+    ['a painted caret without colour', plainEditor(80, [], '❯ \x1b[7mT\x1b[0mry a test') + '\x1b[?25l\x1b[H'],
+  ])('recognises %s at startup', async (_name, screen) => {
+    expect(await start(80, screen)).toBe('condition-met');
+  });
+
+  it.each([40, 80, 200])('keeps a focused box below a file viewer ready at %i columns', async cols => {
+    const left = ' '.repeat(cols / 2);
+    const edge = '─'.repeat(cols / 2 - 2);
+    const panel = [left + '┌' + edge + '┐', ...['File viewer', 'notes.txt', 'Esc to close'].map(
+      text => left + '│ ' + text.padEnd(cols / 2 - 3) + '│'), left + '└' + edge + '┘'];
+    for (const mode of ['  ? for shortcuts', '  shift+tab to cycle']) {
+      expect(await start(cols, editor(cols, ['  Project status', mode], '❯\u00a0', panel))).toBe('condition-met');
+    }
+  });
+
+  it.each([
+    ['no footer', []],
+    ['manual mode alone', ['  ⏸ manual mode on']],
+    ['a custom status', ['❯ project status', '  Context 50%']],
+    ['a status with a bullet', ['● Project status']],
+  ] as const)('recognises the empty box with %s', async (_name, footer) => {
+    expect(await start(80, editor(80, [...footer], '❯ '))).toBe('condition-met');
+  });
+
+  it('recognises a painted caret on the first letter of a dim hint', async () => {
+    const screen = editor(80, [], '❯ \x1b[7mT\x1b[0;2mry a test\x1b[0m') + '\x1b[?25l\x1b[H';
+    expect(await start(80, screen)).toBe('condition-met');
+  });
+
+  it('reports readiness during the first turn started on the command line', async () => {
+    const screen = editor(80, ['  shift+tab to cycle'], '❯ ', ['❯ Hello', '✻ Thinking… (2s)']);
+    expect(await start(80, screen, ['Hello'])).toBe('condition-met');
+  });
+
+  it.each([
+    ['an empty screen', ''],
+    ['a shell prompt', 'PS> echo "? for shortcuts"'],
+    ['a missing lower edge', [rule(80), '❯ ', '  shift+tab'].join('\r\n') + '\x1b[2;3H'],
+    ['a short rule', [rule(80), '❯ ', rule(40), '  ? for shortcuts'].join('\r\n') + '\x1b[2;3H'],
+    ['a transcript example', editor(80, ['  ? for shortcuts', 'More output']) + '\x1b[5;12H'],
+    ['an uncoloured transcript example', plainEditor(80, ['More output']) + '\x1b[4;12H'],
+    ['an earlier box above the transcript', plainEditor(80, ['● Output', 'More output', 'PS>'])],
+    ['an incomplete uncoloured box', '─'.repeat(80) + '\r\n❯ Try this\x1b[2;3H'],
+    ['two short uncoloured rules', plainEditor(40, [])],
+    ['an uncoloured box without its marker', plainEditor(80, [], '  Try this')],
+    ['an uncoloured box with the caret on the marker', plainEditor(80, []) + '\x1b[2;1H'],
+    ['a hidden caret without a painted replacement', plainEditor(80, []) + '\x1b[?25l'],
+  ])('waits on %s', async (_name, screen) => {
+    expect(await start(80, screen)).toBe('timeout');
+  });
+
+  it.each([
+    ['a question', 'Which colour?\r\n❯ 1. Red\r\n  2. Blue'],
+    ['a permission', 'Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No'],
+    ['folder trust', 'Is this a project you created or one you trust?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm'],
+  ])('reports %s before readiness', async (_name, panel) => {
+    expect(await start(80, editor(80, ['  ? for shortcuts'], '❯ ', panel.split('\r\n'))))
+      .toBe('prompt');
+    expect(await start(80, plainEditor(80, ['  shift+tab'], '❯ ', panel.split('\r\n'))))
+      .toBe('prompt');
+  });
+
+  it('requires the box in a text snapshot even when the transcript lists shortcuts', async () => {
+    const renderer = new ScreenRenderer({ cols: 120, rows: 34 });
+    try {
+      const fixture = path.join(__dirname, '..', 'fixtures', 'reasoning', 'claude-transcript-view.ansi');
+      await renderer.write(fs.readFileSync(fixture, 'utf8'));
+      const readiness = moduleFor('claude')!.readiness!;
+      expect(readinessMatches(readiness, renderer.snapshot().screen, target(), 0)).toBe(false);
+    } finally { await renderer.dispose(); }
+  });
+
+  const edge = '─'.repeat(80);
+  function textReady(footer: readonly string[], input = '❯') {
+    const screen = [edge, input, edge, ...footer].join('\n');
+    return readinessMatches(moduleFor('claude')!.readiness!, screen, target(), 0);
+  }
+
+  it('recognises a blank ruled input in a text snapshot without a footer', () => {
+    expect(textReady([])).toBe(true);
+  });
+
+  it.each([2, 4, 8])('recognises a blank text input above %i status rows and a mode row', count => {
+    expect(textReady([...status.slice(0, count), modeRow, '', '', ''])).toBe(true);
+  });
+
+  it.each(['❯ project status', '● connected', '1. current branch'])('allows %s just below a blank text input', row => {
+    expect(textReady([row])).toBe(true);
+  });
+
+  it('still requires a blank input when a text snapshot cannot show focus', () => {
+    expect(textReady([], '❯ Try this')).toBe(false);
+  });
+
+  it.each([
+    ['another input box', [edge, '❯ next', edge]],
+    ['a new rule and marker awaiting the lower rule', [edge, '❯ next']],
+    ['a narrower marker frame', ['─'.repeat(40), '❯ next', '─'.repeat(40)]],
+    ['a voice input box after a status row', ['● connected', '── Voice input (Alt+V to start) '.padEnd(80, '─'), '❯', edge]],
+    ['a transcript ending at a shell prompt', ['● Output', 'More output', 'PS D:\\work>', '', '']],
+    ['a framed panel after a status row', ['● connected', '╭── Settings ──╮', '│ General      │', '╰──────────────╯']],
+  ] as const)('waits when %s appears below the original box', async (_name, below) => {
+    expect(textReady(below)).toBe(false);
+    expect(await start(80, plainEditor(80, [...below], '❯ '))).toBe('timeout');
+  });
+
+  it.each([
+    ['a numbered question', ['Which colour?', '❯ 1. Red', '  2. Blue']],
+    ['a pointer chooser', ['Which colour?', '❯ Red', '  Blue']],
+  ] as const)('reports %s below the focused box before readiness', async (_name, question) => {
+    expect(await start(80, editor(80, [...status, ...question]))).toBe('prompt');
   });
 });
 

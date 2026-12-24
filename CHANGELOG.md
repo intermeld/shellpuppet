@@ -7,6 +7,11 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- ShellPuppet recognises Claude Code's focused input box in every approval mode, even without colour. (Fixes #598)
+- ShellPuppet waits for Claude Code's question panel to close before confirming a numbered answer without Enter. (Fixes #596)
+
 ## [0.5.27] - 2026-12-24
 
 An idle session now gets up to two reminders for mail it was told about but has not read, and a draft in its input box is left alone (part of #282). Screenshots come back even when Windows is slow to confirm that the browser has closed (#590).

@@ -567,7 +567,7 @@ report bugs in the [issues](https://github.com/intermeld/shellpuppet/issues).
 - **Readiness is heuristic.** "First paint is not readiness" is in the tools
   themselves, and quiet-based waits need a first paint before silence counts;
   but a program can paint and still discard input while it finishes loading.
-  Wait for its own ready text.
+  Wait for its readiness signal. For Claude Code this is the focused input box.
 - **Killing can take seconds on Windows.** A Windows `kill` waits for
   `taskkill` to end the whole process tree. On the clean Windows 11 machine
   behind the install timings above it took under a second; on a busy

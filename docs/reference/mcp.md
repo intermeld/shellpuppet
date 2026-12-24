@@ -110,10 +110,11 @@ is accepted. Other text is withheld before typing with reason
 `prompt-showing`; if the question appears after typing, Enter is withheld.
 An empty text or a lone line end does not answer a question; `terminal_key`
 or the viewer does. If the refused text is a key name such as `esc`, the
-message names `terminal_key` with that key. After a menu answer, a closed
-question must stay away for 300 ms before `submitted` is reported without Enter.
-A returning question is `unconfirmed`. Use
-`terminal_key` or the viewer to answer directly. A Claude Code plan keeps
+message names `terminal_key` with that key. After a menu answer, `submitted`
+without Enter requires 300 ms clear of questions. Claude Code may repeat the
+question above its empty input box. A returning question gives `unconfirmed`.
+A complete new question gives `withheld`. Use `terminal_key` or the viewer to answer
+directly. A Claude Code plan keeps
 its separate editor and panel checks. Unknown programmes keep their typing
 behaviour.
 
@@ -326,9 +327,9 @@ agent module's recorded ready signals. An explicit `readyText` (a literal,
 case-insensitive substring) or `readyQuiet` (milliseconds without output
 after first paint) overrides them. As before, if both are supplied, text
 takes precedence. `agent` names the agent when its command is a wrapper.
-The module signals come from captured screens. Ready text is a sign that
-the input box is drawn, not a measured guarantee that every start-up frame
-has passed. Verify that typed input lands.
+The module signals come from captured screens. For Claude Code, ShellPuppet
+looks for the focused input box in every approval mode. A program
+can still be loading when its signal appears. Verify that typed input lands.
 
 `readyTimeout` is the per-call readiness limit in milliseconds: 30,000 by
 default, capped at 300,000. That allows room beyond the measured 24 to
@@ -354,7 +355,7 @@ Readiness is tracked for up to five minutes from session creation. A shorter
 call timeout leaves `readyReason: pending`; it later becomes `condition-met`
 or `never-held`. At the tracking deadline, a timeout can already return
 `never-held`. A recognised question at start completion makes readiness
-pending even if the ready text appeared earlier during viewer opening.
+pending even if the readiness signal appeared earlier during viewer opening.
 Guarded tracking continues until the original deadline so readiness can
 hold after the question clears. Without `waitReady`, module
 signals are not applied and existing `readyText`/`readyQuiet` tracking is

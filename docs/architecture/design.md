@@ -466,14 +466,13 @@ Antigravity, Claude Code, Grok Build, MiMo Code, OpenCode and Qoder CLI queue
 with Enter. Muse Code hands the line to the turn. The core accepts `queue` once the composer
 block, from the rule or frame edge above the composer to the foot of the
 screen, has stayed unchanged for the quiet period; the spinner and timer above
-it may keep repainting. A draft during a turn stays busy. Claude Code and Muse Code also need
-the rows under the composer to be exactly their own footer (Claude: its model line and
-mode line in its own wording; Muse: its model line alone, so a background-task list makes the
-nudge wait); a dialog painted there is never typed into. A titled Claude Code frame must be
-the bottom editor, directly above its footer, with a visible or reverse-video caret on an
-  input row. Claude Code paints all three. The screen alone cannot distinguish the real editor
-  from a frame that reproduces the lowest input frame, footer and caret at the bottom of the
-  screen. A footer elsewhere on the screen cannot establish editor identity. Grok Build paints its
+it may keep repainting. A draft during a turn stays busy. Claude Code can show several
+custom status rows below its composer, with or without a mode row. Muse Code can
+show background tasks above or below its model line. A dialog there holds the nudge.
+A titled Claude Code frame must be the lowest editor, with a visible or reverse-video
+caret on an input row. The screen alone cannot distinguish the real editor from
+an exact copy of that frame and caret. A footer elsewhere on the screen cannot
+establish editor identity. Grok Build paints its
 frame and footer rows to the full width, so xterm marks each following row as a
 wrap; once the frame and footer are matched, the Grok module ignores those marks.
 The composer is empty only
@@ -1190,11 +1189,15 @@ terminal, with reason `prompt-showing`. An empty text or a lone line end does
 not answer a question; `terminal_key` or the viewer does. If the refused text
 is the name of a key such as `esc`, the message names `terminal_key` with that
 key. If the question appears after the body, Enter is withheld. After a menu
-answer the daemon polls for up to one second, plus the 300 ms below. If the original question stays
-open, it sends Enter. Once that question disappears, it never sends Enter.
-A closed screen must stay clear for 300 ms before it reports `submitted`.
-Another question withholds Enter. A blank screen or returning question is
-`unconfirmed`. This applies with every submit choice; named keys
+answer the daemon watches for up to one second. Only the original question
+can receive Enter. After a numbered Claude Code answer, new output rules
+out Enter even if the panel looks unchanged. The daemon keeps watching for
+the focused empty input box to return with no remaining choices. The
+transcript above it may repeat the question. Closure must hold for 300 ms
+before `submitted` without Enter, even if first seen at the deadline.
+A different complete question gives `withheld` with `prompt-showing`.
+A blank screen, partial panel or returning question leaves a numbered
+Claude Code answer `unconfirmed`. This applies with every submit choice. Named keys
 and viewer input keep their existing paths. An unknown programme keeps its
 existing typing behaviour.
 
