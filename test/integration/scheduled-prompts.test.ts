@@ -11,6 +11,41 @@ import { recordedSession } from './recorded-nudge.js';
 const schedule = { name: 'daily-check', session: 'worker', message: 'Check the pear harvest.',
   cron: '* * * * *', whenBusy: 'skip', enabled: true };
 
+it('explains why a schedule skipped a blank session or an unrecognised input box', async () => {
+  const home = makeTempHome();
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ schedules: [schedule] }));
+  let now = Math.floor(Date.now() / 60_000) * 60_000;
+  const td = await startTestDaemon({ home, now: () => now, audit: createAuditor(home) });
+  try {
+    const f = recordedSession();
+    vi.spyOn(td.daemon['manager'], 'get').mockReturnValue(f.session);
+    td.daemon['mailbox'].register({ id: f.session.id, name: schedule.session, kind: 'session' });
+    const list = async (...flags: string[]) => (await promisify(execFile)(process.execPath,
+      [path.join(repoRoot, 'dist/cli/index.js'), 'schedule', 'list', ...flags],
+      { env: { ...process.env, SHELLPUPPET_HOME: home } })).stdout;
+    for (const [reason, explanation] of [
+      ['not-painted', 'the session has not displayed anything yet'],
+      ['input-box-not-found', 'the agent’s input box could not be recognised'],
+    ] as const) {
+      if (reason === 'input-box-not-found') {
+        f.bytes('Loading workspace');
+        await f.session.snapshot();
+      }
+      now += 60_000;
+      await td.daemon['promptScheduler'].tick();
+      const skipped = { outcome: 'skipped', route: 'typed', reason };
+      expect(JSON.parse(await list('--json'))).toMatchObject({ schedules: [{ lastOutcome: skipped }] });
+      const records = fs.readFileSync(auditLogPath(home), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as unknown);
+      expect(records).toContainEqual(expect.objectContaining({ action: 'input', session: f.session.id,
+        meta: { source: 'schedule', name: schedule.name, session: schedule.session, ...skipped } }));
+      const plain = await list();
+      expect.soft(plain).toContain(`skipped typed ${reason} (${explanation})`);
+      expect(plain).not.toContain(schedule.message);
+      expect(f.writes).toEqual([]);
+    }
+  } finally { await td.stop(); }
+});
+
 it('omits acceptedChars from the schedule list and audit when a pending delivery causes an ordinary wait', async () => {
   const home = makeTempHome();
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ schedules: [schedule] }));

@@ -11,6 +11,7 @@ version may change behaviour, and every such change is listed here.
 
 - `hideReasoning` now hides Grok's thinking block and spinner even when only some rows fill the terminal width. (Fixes #613)
 - ShellPuppet cleans up abandoned screenshot profiles after an interrupted process record or a reused process ID, and releases the stop listener when a browser connection times out. (Fixes #603)
+- `schedule list` now explains whether a prompt was skipped because the session had displayed nothing yet or because the agent's input box could not be recognised. (Fixes #354)
 
 ## [0.5.28] - 2026-12-25
 
