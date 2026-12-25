@@ -351,6 +351,16 @@ function printableMessages(payload: Body): Body {
   };
 }
 
+function scheduleResult(last: ListedSchedule['lastOutcome']): string {
+  if (!last) return '-';
+  let reason = last.reason;
+  if (last.outcome === 'skipped') {
+    if (reason === 'not-painted') reason += ' (the session has not displayed anything yet)';
+    if (reason === 'input-box-not-found') reason += ' (the agent’s input box could not be recognised)';
+  }
+  return [last.outcome, last.route, reason, last.at].filter(Boolean).join(' ');
+}
+
 async function main(): Promise<void> {
   assertNodeVersion();
   const argv = process.argv.slice(2);
@@ -488,9 +498,8 @@ async function main(): Promise<void> {
         else {
           console.log('Name\tSession\tCron (UTC)\tWhen busy\tEnabled\tNext run (UTC)\tLast outcome');
           for (const row of schedules) {
-            const last = row.lastOutcome;
             console.log([row.name, row.session, row.cron, row.whenBusy, row.enabled, row.nextRunUtc ?? '-',
-              last ? [last.outcome, last.route, last.reason, last.at].filter(Boolean).join(' ') : '-'].join('\t'));
+              scheduleResult(row.lastOutcome)].join('\t'));
           }
         }
       }
