@@ -89,7 +89,7 @@ export class PersonInputQueued extends Error {
   constructor(message?: string, readonly acceptedChars = 0) { super(message); }
 }
 
-class AutomaticInputHeld extends Error {
+export class AutomaticInputHeld extends Error {
   constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'prompt-showing' | 'line-not-seen' | 'draft',
     readonly acceptedChars = 0) { super(reason); }
 }
@@ -1039,6 +1039,8 @@ export class Session implements WaitTarget {
   private viewerEchoPending = false;
   /** The last viewer edit, retained while its draft remains visible. */
   private viewerEdit?: { at: number; realAt: bigint; output: number; composer: string | undefined; submitted: boolean };
+  private composerUnknown = false;
+  private readonly composerWarnings = new Set<string>();
   private readonly viewerRedrawWaiters = new Set<AbortController>();
   private lastPanelHold?: 'plan-panel-open' | 'side-panel-open';
   private outputBeforeClear?: number;
@@ -1644,7 +1646,7 @@ export class Session implements WaitTarget {
    * Rejects with `SessionInputFailedError` once the input pipe has failed,
    * including for the rest of a chunked write it fails part-way through.
    */
-  write(data: string, options: { terminalReport?: boolean; humanInput?: boolean } = {}): Promise<string> {
+  write(data: string, options: { terminalReport?: boolean; humanInput?: boolean; explicitKey?: boolean } = {}): Promise<string> {
     return this.writeWithResult(data, { ...options, kind: 'raw' }).then(result => requireCompleteWrite(result).before);
   }
 
@@ -1659,7 +1661,7 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!terminalReport && data.length > 0) this.mailReminder.beforePersonInput();
       const write = () => {
-        const mail = terminalReport ? this.reportMail(data.toString('latin1')) : data.length > 0 ? this.noteRawInput(data) : undefined;
+        const mail = terminalReport ? this.reportMail(data.toString('latin1')) : data.length > 0 ? this.noteRawInput(data, 'viewer') : undefined;
         this.writePty(data, mail);
         if (data.length && (data[0] !== 27 || reportingChunks(data.toString('latin1'))(data.length))) {
           this.acceptReportInput(data.length <= 3 ? data.toString('latin1') : undefined);
@@ -1689,11 +1691,17 @@ export class Session implements WaitTarget {
     return queued;
   }
 
-  private notePersonInput(data: string | Buffer, viewer: boolean): MailAttempt | undefined {
+  private notePersonInput(data: string | Buffer, viewer?: 'viewer' | 'key'): MailAttempt | undefined {
+    // An explicit Enter shares the viewer's priority, but must report an unreadable editor.
+    if (!viewer && this.composerUnknown && this.checkedComposer() === null) throw new AutomaticInputHeld('draft');
     if (viewer) {
+      // Raw submit keys record an edit just like a viewer frame, but
+      // an explicit key can report a failed read to its caller.
+      const composer = this.viewerComposerSignature();
+      if (viewer === 'key' && this.composerUnknown) throw new AutomaticInputHeld('draft');
       this.outputAtViewerInput = this.outputVersion;
       this.viewerEdit = { at: performance.now(), realAt: process.hrtime.bigint(), output: this.outputVersion,
-        composer: this.viewerComposerSignature(), submitted: /[\r\n]/u.test(data.toString()) };
+        composer, submitted: /[\r\n]/u.test(data.toString()) };
     }
     this.recentInputUntil = Date.now() + RECENT_INPUT_MS;
     this.outputBeforeClear = undefined;
@@ -1702,7 +1710,7 @@ export class Session implements WaitTarget {
     if (viewer && this.agent === 'agy' && mail?.startedQueued && mail.editRevision === this.promptInputRevision &&
       mail.ptyWriteRevision === this.ptyWriteRevision && mail.queuedInputVersion + 1 === this.inputQueueVersion &&
       !this.renderer.hasPendingWrites && ['\r', '\x1b[A', '\x1b[B'].includes(data.toString())) {
-      const prompt = this.answerablePrompt(this.renderer.snapshot().screen);
+      const prompt = this.readComposer(() => this.answerablePrompt(this.renderer.snapshot().screen));
       if (prompt && prompt.options.length >= 2) {
         if (mail.lastKey?.receiptBefore === false) mail.receiptMaskedByPrompt = true;
         if (!mail.lastKey && !mail.interruptedPaste && data.toString() === '\r') {
@@ -1723,7 +1731,7 @@ export class Session implements WaitTarget {
     this.lastMailBody = undefined;
     this.releasedMailBody = undefined;
     const pending = this.unconfirmedNudge;
-    if (viewer && (this.agent === 'codex' || this.agent === 'qoder' || this.agent === 'hermes')) {
+    if (viewer && !this.composerUnknown && (this.agent === 'codex' || this.agent === 'qoder' || this.agent === 'hermes')) {
       if (pending && (!pending.lastKey || this.agent === 'codex')) this.clearRetainedMail(pending, true);
       else if (this.expiredMail && !this.expiredMail.lastKey && this.expiredMail.clearOutput === undefined) {
         this.clearRetainedMail(this.expiredMail, true);
@@ -1737,11 +1745,13 @@ export class Session implements WaitTarget {
     if (!module || module.waitAfterPersonInput) return;
     const key = data.length === 1 ? data.toString() : '';
     if (key === '\x15' || key === this.nudgeSubmit() || key === this.nudgeSubmit(true)) {
-      const view = this.nudgeView();
-      if (module.readiness({ ...view, whenBusy: 'queue' }) === 'draft' &&
-        (key === '\x15' || key === this.nudgeSubmit(module.readiness(view) === 'busy'))) {
-        this.outputBeforeClear = this.outputVersion;
-      }
+      const clears = this.readComposer(() => {
+        const view = this.nudgeView();
+        return module.readiness({ ...view, whenBusy: 'queue' }) === 'draft' &&
+          (key === '\x15' || key === this.nudgeSubmit(module.readiness(view) === 'busy'));
+      });
+      if (clears === null && viewer !== 'viewer') throw new AutomaticInputHeld('draft');
+      if (clears && !this.composerUnknown) this.outputBeforeClear = this.outputVersion;
     }
   }
 
@@ -1752,29 +1762,30 @@ export class Session implements WaitTarget {
   }
 
   /** The human-input bookkeeping a text write does, for raw bytes that are not a terminal report. */
-  private noteRawInput(data: string | Buffer, viewer = true) {
+  private noteRawInput(data: string | Buffer, viewer?: 'viewer' | 'key') {
     const mail = this.notePersonInput(data, viewer);
     if (this.stallTracker.reason !== 'server-lost' && this.stallState?.reason !== 'server-lost') {
       this.stallTracker.noteInput();
       this.clearStallTimer();
       this.publishStall(undefined);
     }
-    const { screen, lines, promptRows } = this.renderer.snapshot();
+    const snapshot = this.readComposer(() => this.renderer.snapshot());
     this.lastInputAt = Date.now();
     this.inputVersion++;
     this.promptInputRevision++;
-    this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
+    if (snapshot) this.stalePrompts.noteInput(snapshot.screen, this.agent, this.renderer.promptStyles(snapshot.lines), snapshot.promptRows);
     return mail;
   }
 
   /** Write and report what a module can establish about a typed submission. */
-  writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean;
+  writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean; explicitKey?: boolean;
     submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
     this.writeQueueVersion++;
     const submitMode = options.humanInput ? undefined : options.submitMode;
     // An empty raw request reserves a slot but leaves the current draft untouched.
     if (!options.terminalReport && (data.length > 0 || submitMode === 'on' || submitMode === 'auto')) this.inputQueueVersion++;
     const person = options.humanInput === true && !options.terminalReport && data.length > 0;
+    const viewerInput = !person || options.kind === 'enter' ? undefined : options.explicitKey ? 'key' : 'viewer';
     if (person && (this.submitGuard || this.submissionsQueued || this.mailReminder.pending)) {
       // Preserve the viewer's frame verbatim, including an already bracketed
       // paste or a trailing Enter. It has no daemon paste or echo wait of its own.
@@ -1783,9 +1794,9 @@ export class Session implements WaitTarget {
         this.refuseIfEnded();
         this.mailReminder.beforePersonInput();
         const write = () => {
-          const before = this.renderer.snapshot().screen;
+          const before = this.readComposer(() => this.renderer.snapshot().screen) ?? '';
           this.lastInputData = data;
-          this.writePty(data, this.noteRawInput(data, options.kind !== 'enter'));
+          this.writePty(data, this.noteRawInput(data, viewerInput));
           if (reportingChunks(data)(data.length)) this.acceptReportInput(data);
           const submit = this.agentModule?.input?.submit;
           if (submit?.perCharacterMs !== undefined && !data.endsWith(submit.key)) {
@@ -1828,9 +1839,13 @@ export class Session implements WaitTarget {
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
               ? (submitMode === undefined ? data.replace(/\r$/u, '') : data) : undefined,
             questionText: options.kind === undefined && !options.humanInput && !options.terminalReport ? data : undefined,
-            humanInput: options.humanInput, viewerInput: options.kind !== 'enter',
+            humanInput: options.humanInput, viewerInput,
             onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
       } catch (error) {
+        if (error instanceof AutomaticInputHeld) {
+          return { ...result, submitted: false, writeWithheld: error.reason, inputBytes: error.acceptedChars,
+            message: this.draftHoldMessage() };
+        }
         if (!(error instanceof PersonInputQueued)) throw error;
         result.submitted = false;
         result.before = this.renderer.snapshot().screen;
@@ -2857,6 +2872,29 @@ export class Session implements WaitTarget {
     } finally { clearTimeout(timer); }
   }
 
+  /** A failed read must never cost the viewer a key. */
+  private readComposer<T>(read: () => T): T | null {
+    try { return read(); }
+    catch (error) {
+      this.composerUnknown = true;
+      // Exception messages, stacks and custom names can contain terminal text.
+      const cause = error instanceof TypeError ? 'TypeError' : error instanceof RangeError ? 'RangeError' :
+        error instanceof Error ? 'Error' : 'unknown';
+      if (!this.composerWarnings.has(cause)) {
+        this.composerWarnings.add(cause);
+        this.logger.warn('input box read failed', { id: this.id, cause });
+      }
+      return null;
+    }
+  }
+
+  private checkedComposer() {
+    const composer = this.readComposer(() => this.viewerComposer());
+    // A successful read can find a question, a shell prompt or no editor at all.
+    this.composerUnknown = composer === null;
+    return composer;
+  }
+
   /** A hidden cursor can still leave a structurally readable, occupied editor. */
   private viewerComposer(): { signature: string; occupied: boolean; cursorless: boolean } | undefined {
     const reader = this.agentModule?.nudge;
@@ -2895,7 +2933,7 @@ export class Session implements WaitTarget {
   }
 
   private viewerComposerSignature(): string | undefined {
-    return this.viewerComposer()?.signature;
+    return this.checkedComposer()?.signature;
   }
 
   private viewerCodexDraft(): boolean {
@@ -2919,11 +2957,10 @@ export class Session implements WaitTarget {
 
   private viewerEditUndrawn(): boolean {
     if (this.viewerEditPendingEcho()) return true;
-    const edit = this.viewerEdit;
-    if (!edit) return false;
-    const composer = this.viewerComposer();
-    if (composer?.cursorless && composer.occupied) return true;
-    return this.recentInput && !composer && !this.shellPromptBeforeAgent();
+    if (!this.viewerEdit && !this.composerUnknown) return false;
+    const composer = this.checkedComposer();
+    if (this.composerUnknown || (composer?.cursorless && composer.occupied)) return true;
+    return this.recentInput && !composer && !this.readComposer(() => this.shellPromptBeforeAgent());
   }
 
   /** The serial input slot remains owned by the caller while the viewer redraw settles. */
@@ -2936,22 +2973,29 @@ export class Session implements WaitTarget {
         if (this.queuedHumanInputFrames) throw new PersonInputQueued();
         guard.signal.throwIfAborted();
         const edit = this.viewerEdit;
-        if (!edit) return;
+        if (!edit) {
+          if (this.composerUnknown) this.checkedComposer();
+          return this.composerUnknown ? 'draft' : undefined;
+        }
         const deadline = edit.at + VIEWER_REDRAW_WAIT_MS;
         while (this.viewerEdit === edit && this.viewerEditElapsed(edit) < VIEWER_REDRAW_WAIT_MS) {
           const output = await this.renderedBefore(deadline, true, guard.signal);
-          const composer = output !== undefined && output > edit.output ? this.viewerComposerSignature() : undefined;
-          if (composer !== undefined && edit.composer !== undefined && composer !== edit.composer) break;
+          if (output !== undefined && output > edit.output) {
+            const composer = this.viewerComposerSignature();
+            if (this.composerUnknown) return 'draft';
+            if (composer !== undefined && edit.composer !== undefined && composer !== edit.composer) break;
+          }
           const remaining = VIEWER_REDRAW_WAIT_MS - this.viewerEditElapsed(edit);
           if (remaining > 0) await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, remaining), guard.signal);
         }
         if (this.viewerEdit !== edit) continue;
-        const composer = this.viewerComposer();
-        if ((composer?.occupied && (composer.cursorless || this.agent === 'codex')) ||
-          (!composer && this.viewerCodexDraft())) return 'draft';
+        const composer = this.checkedComposer();
+        if (this.composerUnknown || (composer?.occupied && (composer.cursorless || this.agent === 'codex')) ||
+          (!composer && this.readComposer(() => this.viewerCodexDraft()) !== false)) return 'draft';
         if (!this.recentInput) { this.viewerEdit = undefined; return; }
         if (!composer) {
-          if (this.shellPromptBeforeAgent()) return;
+          if (this.readComposer(() => this.shellPromptBeforeAgent())) return;
+          if (this.composerUnknown) return 'draft';
           if (holdUnreadable) throw new PersonInputQueued();
           return;
         }
@@ -3364,6 +3408,13 @@ export class Session implements WaitTarget {
    */
   nudgeState(now: number, whenBusy?: 'skip' | 'queue', mailbox = false, ignoreRecentInput = false):
     { ready: boolean; reason?: NudgeBlock; queued: boolean; suggestion?: string; paneQuiet: boolean; regionKey: string } {
+    if (this.composerUnknown) this.checkedComposer();
+    const state = !this.composerUnknown && this.readComposer(() => this.readNudgeState(now, whenBusy, mailbox, ignoreRecentInput));
+    return state || { ready: false, reason: 'draft', queued: false, paneQuiet: false, regionKey: '' };
+  }
+
+  private readNudgeState(now: number, whenBusy: 'skip' | 'queue' | undefined, mailbox: boolean,
+    ignoreRecentInput: boolean): ReturnType<Session['nudgeState']> {
     const view = this.nudgeView();
     const nudge = this.agentModule?.nudge;
     const pane = nudge?.idlePane?.({ ...view, whenBusy }, mailbox);
@@ -3811,6 +3862,11 @@ export class Session implements WaitTarget {
     return Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS;
   }
 
+  private draftHoldMessage(): string {
+    return this.composerUnknown ? 'The input box could not be read. No text was written.' :
+      'The input box already contains another draft. No text was written.';
+  }
+
   private async writeInput(data: string, terminalReport: boolean,
     ready?: NudgeCheck,
     onNudgeAbort?: (reason: NudgeAbortReason) => void,
@@ -3828,7 +3884,7 @@ export class Session implements WaitTarget {
       automaticSubmit?: boolean;
       suggestionBeforePaste?: string;
       humanInput?: boolean;
-      viewerInput?: boolean;
+      viewerInput?: 'viewer' | 'key';
       onInputAccepted?: (chars: number) => void;
       onBodyWriteAttempt?: () => void;
     } = {}): Promise<string | null> {
@@ -3846,10 +3902,10 @@ export class Session implements WaitTarget {
       ? await this.waitForViewerRedraw(!bareEnter) : undefined;
     // A direct Enter can submit a visible Codex reply. Hidden drafts retain
     // the recent-input guard before the caller's explicit key goes through.
-    if (viewerHold === 'draft' && !(bareEnter && (this.agent === 'codex' || !this.recentInput))) {
+    if (viewerHold === 'draft' && (this.composerUnknown || !(bareEnter && (this.agent === 'codex' || !this.recentInput)))) {
       onNudgeAbort?.('line-not-seen');
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: 'draft',
-        message: 'The input box already contains another draft. No text was written.' });
+        message: this.draftHoldMessage() });
       return this.getScreen(false);
     }
     const module = this.agentModule;
@@ -3940,41 +3996,45 @@ export class Session implements WaitTarget {
     const placeholders = typedText && !own && !typedSubmit && module?.input?.submit?.pastePlaceholder &&
       !this.renderer.hasPendingWrites ? this.visiblePastePlaceholders() : own?.placeholders ?? null;
     if (typedText && module?.nudge && !this.renderer.hasPendingWrites) {
-      const view = this.nudgeView();
       const reader = module.nudge;
-      // A draft verdict alone can describe an incomplete frame or a quoted prompt.
-      const editor = module.input?.composerVisible?.(view) ?? !!reader.inputProof?.(view).span;
-      // An unfocused frame cannot grant another edit. Unruled Codex reports
-      // an unfocused copy through its draft reader instead of a frame.
-      const lostFocus = own && !editor && (reader.inputProof?.(view).reason === 'cursor' ||
-        (this.agent === 'codex' && ends.some(end => reader.readiness({ ...view, expectedDraft: prefix.slice(0, end) }) === 'draft')));
-      if (lostFocus || (editor && reader.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
-        !(this.agent === 'claude' && dimSuggestion(view)))) {
-        // A repaint may lag by several writes. Only a complete accepted part
-        // can prove ownership, and only for an edit, never for Enter itself.
-        const appending = !hasLineBreak || (typedSubmit && data.length > 1);
-        const stage = lostFocus ? -1 : ends.findIndex(end => {
-          if (!appending && end !== prefix.length) return false;
-          const expectedDraft = prefix.slice(0, end);
-          const check = { ...view, expectedDraft, requireDraftEnd: true, proveDraft: true };
-          const box = this.agent === 'codex' ? module.input?.submit?.matchBox?.(check, expectedDraft, placeholders) : undefined;
-          return box ?? reader.readiness(check) === 'ready';
-        });
-        if (stage < 0 && (hasLineBreak || !this.pendingMailPrefix(view))) {
-          this.unsentText = undefined;
-          holdInput('draft', 'The input box already contains another draft. No text was written.');
-          return this.getScreen(false);
+      const stage = this.readComposer(() => {
+        const view = this.nudgeView();
+        // A draft verdict alone can describe an incomplete frame or a quoted prompt.
+        const editor = module.input?.composerVisible?.(view) ?? !!reader.inputProof?.(view).span;
+        // An unfocused frame cannot grant another edit. Unruled Codex reports
+        // an unfocused copy through its draft reader instead of a frame.
+        const lostFocus = own && !editor && (reader.inputProof?.(view).reason === 'cursor' ||
+          (this.agent === 'codex' && ends.some(end => reader.readiness({ ...view, expectedDraft: prefix.slice(0, end) }) === 'draft')));
+        if (lostFocus || (editor && reader.readiness({ ...view, whenBusy: 'queue', proveDraft: true }) === 'draft' &&
+          !(this.agent === 'claude' && dimSuggestion(view)))) {
+          // A repaint may lag by several writes. Only a complete accepted part
+          // can prove ownership, and only for an edit, never for Enter itself.
+          const appending = !hasLineBreak || (typedSubmit && data.length > 1);
+          const stage = lostFocus ? -1 : ends.findIndex(end => {
+            if (!appending && end !== prefix.length) return false;
+            const expectedDraft = prefix.slice(0, end);
+            const check = { ...view, expectedDraft, requireDraftEnd: true, proveDraft: true };
+            const box = this.agent === 'codex' ? module.input?.submit?.matchBox?.(check, expectedDraft, placeholders) : undefined;
+            return box ?? reader.readiness(check) === 'ready';
+          });
+          return stage < 0 && !hasLineBreak && this.pendingMailPrefix(view) ? 0 : stage;
         }
-        // Once a longer echo has appeared, a shorter one is an edit.
-        if (stage > 0) ends.splice(0, stage);
+        return 0;
+      });
+      if (stage === null || stage < 0) {
+        this.unsentText = undefined;
+        holdInput('draft', this.draftHoldMessage());
+        return this.getScreen(false);
       }
+      // Once a longer echo has appeared, a shorter one is an edit.
+      if (stage > 0) ends.splice(0, stage);
     }
     // Recorded BEFORE the bytes go in, when the screen still shows what this
     // input is answering: the waiter's stale-prompt guard needs that prompt,
     // and its echo guard needs the input itself.
     if (!terminalReport) this.lastInputData = data;
     const answered = terminalReport ? this.reportMail(data) :
-      !nudge && data.length > 0 ? this.notePersonInput(data, humanInput === true && viewerInput !== false) : undefined;
+      !nudge && data.length > 0 ? this.notePersonInput(data, viewerInput) : undefined;
     if (!terminalReport && data.length > 0) {
       // Discovery may still be queued. Capture the screen this input answers
       // before suppressing it, so a delayed check cannot announce that old turn.
@@ -3986,7 +4046,8 @@ export class Session implements WaitTarget {
         this.publishStall(undefined);
       }
     }
-    const { screen, lines, promptRows } = this.renderer.snapshot();
+    const snapshot = humanInput ? this.readComposer(() => this.renderer.snapshot()) : this.renderer.snapshot();
+    const screen = snapshot?.screen ?? '';
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
     const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
@@ -3995,7 +4056,9 @@ export class Session implements WaitTarget {
       this.inputVersion++;
     }
     if (!terminalReport && data.length > 0) this.promptInputRevision++;
-    if (!terminalReport) this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(lines), promptRows);
+    if (!terminalReport && snapshot) {
+      this.stalePrompts.noteInput(screen, this.agent, this.renderer.promptStyles(snapshot.lines), snapshot.promptRows);
+    }
 
     // A menu answer has no composer draft to prove. Keep its body and Enter as
     // separate writes, and never carry Enter into a different question.

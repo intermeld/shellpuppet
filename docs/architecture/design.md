@@ -1211,9 +1211,16 @@ queued daemon input and any unwritten suffix of the active write, since replay
 could append it to the person's draft. The input reply and audit report
 `withheld`, `other-input-arrived` and the accepted character count. Optional
 stall discovery waits up to two seconds for the renderer when nobody interrupts.
-After each non-report viewer frame, the session retains the input box's editable
-cells and caret, then waits up to 750 ms for a later render to change that
-signature before automatic text, Enter or a clear proceeds. Status output and a
+Before writing a viewer key or paste, the session records the editable cells
+when it can read the input box. A reader exception still lets the key through.
+The session logs the error class once without screen text. While the reader
+keeps failing, automatic input waits. A failed check before CLI text or an
+explicit key returns `withheld` with reason `draft` and writes no bytes.
+The first successful read restores the usual checks, even if it finds no box.
+An occupied box still protects a draft, and recent input and redraws still
+delay delivery.
+The session waits up to 750 ms for a later render to change the recorded
+cells before automatic text, Enter or a clear proceeds. Status output and a
 disappearing input box do not prove a redraw. A new viewer frame interrupts this
 wait immediately, including schedule cleanup outside the serial writer's submit
 guard, so the person's key is written promptly and the automatic caller yields.
