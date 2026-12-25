@@ -958,9 +958,10 @@ on another. The Grok, Hermes, OpenCode and MiMo boxes and the Claude Code,
 Codex, Qoder and Antigravity choosers ignore this ASCII padding when the
 original cells reach the margin. The choosers can also drop empty separator
 rows. Claude Code and Grok ignore empty rows and bare vertical bars
-throughout the box. A permission button panel can omit a blank row directly above its choices.
-A confirmed terminal continuation keeps all
-the preceding spaces.
+throughout the box. Grok draws a space as a middle dot at the end of a
+command slice before a colon continuation. All other dots remain literal.
+A permission button panel can omit a blank row directly above its choices.
+A confirmed terminal continuation keeps all the preceding spaces.
 
 Hard line breaks between content rows belong to the decision. This includes
 the question, explanation, every target, command and operand, and all option
@@ -1004,7 +1005,7 @@ key hint belongs to the gap. With no visible command, Muse's stage, complete
 argument list and choices must agree. A Grok fold hint can likewise be the
 only command row above the controls.
 
-At a new width with no intervening input, a shortened Muse command or a
+After a resize with no intervening input, a shortened Muse command or a
 folded or clipped Grok command keeps its age if all visible evidence agrees.
 The shorter beginning must be a prefix of the longer beginning, and the
 shorter ending a suffix of the longer ending. Both must fit any complete
@@ -1021,8 +1022,10 @@ At a width already seen in the open episode, the daemon compares the displayed
 decision one physical row at a time against the last accepted drawing at that
 width. Clearing the screen and moving the cursor home can produce identical
 cells with different wrap flags and detector signatures. Those repaints keep
-one episode and its original waiting age. A height-only resize uses the same
-physical comparison. Without intervening input, a resize gives an open
+one episode and its original waiting age. If a resize changes the drawing
+at a known width, the daemon also checks the decision fields against the
+retained evidence. This includes a height change that reveals more of a
+folded command. Without intervening input, a resize gives an open
 episode one second for the grid to settle. The daemon records the first
 resize on its monotonic clock when the renderer changes the grid. A scan
 or reminder waits only for the time left in that second. If the window has
@@ -1061,7 +1064,7 @@ decision, even when the title has scrolled away. A visible command fragment
 at the top of the pane and every choice continuation still count. When the
 first choice is clipped, the visible labels and the total on the key strip
 still identify repeated scans at that width. A fold or reveal that changes
-the visible Grok command at the same width or after Ctrl+F starts a new episode. Each
+the visible Grok command without a resize or after Ctrl+F starts a new episode. Each
 episode's parent notice and waiting age start together.
 An arrow key that moves focus within a chooser keeps its age. Other accepted
 keyboard, paste or mouse input starts a new age at the next observation, so

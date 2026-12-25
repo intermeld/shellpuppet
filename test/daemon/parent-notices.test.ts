@@ -2321,8 +2321,8 @@ function resizedApproval(agent: 'muse' | 'grok') {
   const f = fixture(), child = renderedChild(f, agent, 80);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
   cleanups.push(() => { void child['renderer'].dispose(); });
-  const draw = async (time: number, cols: number, edit?: readonly [string, string]) => {
-    await resizeBeforeScan(f, child, time, cols, 24);
+  const draw = async (time: number, cols: number, edit?: readonly [string, string], height = 24) => {
+    await resizeBeforeScan(f, child, time, cols, height);
     const omitted = cols === 80 ? 3 : cols === 83 ? 2 : 0;
     const head = cols === 80 ? 'inspect src' : 'inspect src/files';
     const tail = cols === 80 ? 'report.txt' : '--out report.txt';
@@ -2346,6 +2346,19 @@ function resizedApproval(agent: 'muse' | 'grok') {
   return { draw, child, notices: () => f.history().map(m => m.notice?.phase),
     age: () => f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs };
 }
+
+it.each(['grok', 'muse'] as const)('keeps a %s approval when the viewer gains a row after a wider read', async agent => {
+  const { draw, age, notices } = resizedApproval(agent);
+  await draw(5000, 83, undefined, 25);
+  await draw(7000, 200, undefined, 50);
+  const reveal = ['inspect src/files', 'inspect src/files --mode'] as const;
+  await draw(9000, 83, reveal, 26);
+  expect(notices()).toEqual(['first']);
+  expect(age()).toBe(4000);
+  await draw(11000, 83, ['inspect src/files', 'inspect src/files --move'], 25);
+  expect(notices()).toEqual(['first', 'first']);
+  expect(age()).toBe(0);
+});
 
 it.each(['muse', 'grok'] as const)('keeps one %s age over eight resizes with different amounts of the command visible', async agent => {
   const { draw, age, notices } = resizedApproval(agent);
@@ -2464,6 +2477,8 @@ it.each(['  │', ''])('keeps a clipped Grok box with edge %j waiting through te
   expect(age()).toBe(0);
 });
 
+const grokSizes = [[83, 25], [83, 24], [83, 25], [200, 50], [105, 25], [83, 26], [83, 25]] as const;
+
 function grokFolder(cols: number, height: number, step: number) {
   const command = '  │  │ Remove-Item -LiteralPath', path = 'D:/example/garden/no-such-folder -Recurse -Force';
   return ['   ♦ Remove the sample folder… ' + step + '.0s           7.5s ↓21.6k [↓][stop]', '',
@@ -2489,6 +2504,39 @@ it('ignores separators inside the Grok drawing but keeps a literal middle dot', 
   const changed = rows.map(row => row.replace('folder -Recurse', 'folder·-Recurse'));
   expect(await draw(83, 25, changed)).toBe(0);
   expect(notices()).toEqual(['first', 'first']);
+});
+
+it('keeps the Grok folder approval through a wider snapshot, empty repaints and changing bars', async () => {
+  const { draw, notices } = approvalScans('grok', 83);
+  const ages = [];
+  for (const [step, [cols, height]] of grokSizes.entries()) {
+    ages.push(await draw(cols, height, grokFolder(cols, height, step)));
+  }
+  expect(ages).toEqual([0, 2000, 4000, 6000, 8000, 10000, 12000]);
+  expect(notices()).toEqual(['first']);
+});
+
+it.each(['garden', 'widen/narrow', 'Yes, proceed', 'always-approve'])(
+  'starts a new Grok wait when %s changes in any drawing', async part => {
+    const { draw, notices } = approvalScans('grok', 83);
+    for (const [step, [cols, height]] of grokSizes.entries()) {
+      const rows = grokFolder(cols, height, step).map(line => line.replace(part, part + step));
+      expect(await draw(cols, height, rows)).toBe(0);
+      expect(await draw(cols, height, rows)).toBe(2000);
+    }
+    expect(notices()).toEqual(grokSizes.map(() => 'first'));
+  });
+
+it('uses a painted space only where a Grok colon continues the command', async () => {
+  const { draw, notices } = approvalScans('grok', 83);
+  expect(await draw(83, 25, grokFolder(83, 25, 0))).toBe(0);
+  const wide = grokFolder(105, 25, 1);
+  expect(await draw(105, 25, wide)).toBe(2000);
+  const literal = wide.map(row => row.replace('Path D:', 'Path·D:'));
+  expect(await draw(105, 25, literal)).toBe(0);
+  expect(await draw(83, 25, grokFolder(83, 25, 2))).toBe(0);
+  expect(await draw(105, 25, wide.map(row => row.replace('-Force', '-Force·')))).toBe(0);
+  expect(notices()).toEqual(['first', 'first', 'first', 'first']);
 });
 
 it('counts one first notice while a Grok activity row ticks and another when the command changes', async () => {

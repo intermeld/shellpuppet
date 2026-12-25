@@ -262,7 +262,12 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     if (inCommand && command) {
       const part = span.omitted !== undefined && row > span.omitted ? 'tail' : 'head';
       if (drawing === 'grok' && /^ {2}│ {2}[│:] /u.test(text)) {
-        if (text[5] === ':') join = '';
+        if (text[5] === ':') {
+          // Only a continuation of this command can turn the painted
+          // final dot of its preceding slice back into a space.
+          command[part] = (command[part] ?? '').replace(/·$/u, ' ');
+          join = '';
+        }
         text = text.slice(7);
       }
       const start = row === span.first || (span.omitted !== undefined && row === span.omitted + 1);
