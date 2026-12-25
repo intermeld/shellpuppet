@@ -1,4 +1,4 @@
-import { activeUsageLimit, composerVisible, idleMailEditor, ownsMailDraft, queueTranscript, readClaudeInput,
+import { activeUsageLimit, composerVisible, idleMailEditor, matchBox, ownsMailDraft, queueTranscript, readClaudeInput,
   readiness as nudgeReadiness, readyScreen, retainedDraft } from './nudge.js';
 import { permissionCountdown, prompts } from './prompts.js';
 import type { AgentModule } from '../types.js';
@@ -9,7 +9,7 @@ import { withoutClaudePanel } from './panel.js';
 export const claude: AgentModule = {
   name: reading.name, programs: reading.programs, reading, prompts, permissionCountdown,
   readingRules: { contentRegion: withoutClaudePanel },
-  input: { composerVisible, submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText } },
+  input: { composerVisible, submit: { key: '\r', auto: true, delayMs: 150, matches: submittingText, matchBox } },
   readiness: { readyScreen },
   nudge: { readiness: nudgeReadiness, inputProof: readClaudeInput, blocked: activeUsageLimit,
     requireIdleMailEcho: 'at-caret', idleMailEditor,
