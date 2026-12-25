@@ -963,7 +963,7 @@ command slice before a colon continuation. All other dots remain literal.
 A permission button panel can omit a blank row directly above its choices.
 A confirmed terminal continuation keeps all the preceding spaces.
 
-Hard line breaks between content rows belong to the decision. This includes
+Outside recognised continuations, hard breaks belong to the decision. This includes
 the question, explanation, every target, command and operand, and all option
 labels in their displayed order. Changing a written space or moving a hard
 break starts a new episode, even when the new drawing has a different width.
@@ -1051,9 +1051,8 @@ drawing, the grid gets a single settle window before the scanner compares its
 physical rows. Further reads cannot extend that window.
 
 A Claude Code trust question keeps its waiting age when the terminal wraps
-the text. If Claude redraws the question with a different hard break at the
-new width and the grid settles there, the parent receives one new first notice
-and the waiting age starts again (#322).
+the text or Claude reflows its aligned trust paragraph below the workspace
+path. The path, question text and choices must still agree (#322).
 
 A recognised permission carries the fixed notice kind `permission`. Other
 answerable prompts carry `prompt`. Grok uses the box bars and the painted

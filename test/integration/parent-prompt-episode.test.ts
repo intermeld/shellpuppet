@@ -295,7 +295,7 @@ it.each(['during', 'after'] as const)('reports a different decision painted %s a
   expect(await age()).toBe(0);
 });
 
-it('opens one new Claude trust episode per lasting width change that redraws a hard break', async () => {
+it('keeps the Claude trust episode and reminder clock through lasting viewer resizes', async () => {
   const { id, session, scan, history, age } = await start('claude');
   const first = history()[0]!.notice!.episode!;
   const expected = [['first', first], ['reminder', first]];
@@ -315,15 +315,14 @@ it('opens one new Claude trust episode per lasting width change that redraws a h
     time += 1000;
     await scan();
     expect(td.daemon['promptStates'].get(id)).toMatchObject({ since: 1000, alerted: true });
-    expected.push(['first', first + step + 1]);
     expect(notices()).toEqual(expected);
-    expect(await age()).toBe(0);
+    expect(await age()).toBe(66_000 + step * 11_000);
 
     time += 5000;
     await scan();
     td.daemon['notices'].tick();
     expect(notices()).toEqual(expected);
-    expect(await age()).toBe(5000);
+    expect(await age()).toBe(71_000 + step * 11_000);
   }
 });
 

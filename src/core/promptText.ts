@@ -255,7 +255,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
       // Claude breaks between words. Muse can also break
       // mid-word at the margin and slices its argument list by column.
       const prior = physicalRows.at(-2)!;
-      const wordBreak = drawing === 'chooser' || (inCommand && stringWidth(prior) !== (cols ?? region?.margin));
+      const wordBreak = drawing === 'pointer' || drawing === 'chooser' || (inCommand && stringWidth(prior) !== (cols ?? region?.margin));
       join = wordBreak && !prior.endsWith(' ') ? ' ' : '';
       text = text.slice(indent);
     }

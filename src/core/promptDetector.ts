@@ -367,7 +367,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
       const end = block.rows.at(-1)!.line.index;
       if ((ownedComposer && ownedComposer[0] > end) || raw.slice(end + 1).some(row => /^ {5}(?:> \S|Worked for )/u.test(row))) continue;
     }
-    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, readRows, ownedComposer?.[0]);
+    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, agent, readRows, ownedComposer?.[0]);
     if (prompt !== null) return prompt;
   }
 
@@ -667,12 +667,29 @@ function pointerBlock(tail: Line[], raw: string[], shapes: PromptRows[]): Block 
   return { rows: all.map((line) => ({ line, option: stripMarkers(line.text) })), kind: 'pointer' };
 }
 
+// Claude wraps its trust paragraph at word boundaries. Its first
+// line follows a blank below the path. Only equally indented lines
+// in that paragraph may continue it, never the workspace itself.
+function trustContinuations(raw: string[], workspace: number, choices: number) {
+  for (let i = workspace + 2; i < choices; i++) {
+    const margin = /^( +)(?:Do you trust|Trust) /u.exec(raw[i]!)?.[1];
+    if (!margin || raw[i - 1]!.trim()) continue;
+    const continuations = new Map<number, number>();
+    for (let row = i + 1; row < choices; row++) {
+      const text = raw[row]!;
+      if (!text.startsWith(margin) || !/^\S/u.test(text.slice(margin.length))) break;
+      continuations.set(row, margin.length);
+    }
+    return continuations;
+  }
+}
+
 /**
  * Whether a block is a prompt the program is WAITING on, and if so the
  * prompt as the consumer should see it.
  */
 function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean,
-  guardBusyMenu: boolean, readRows?: ReadPromptRows, claudeInput?: number): DetectedPrompt | null {
+  guardBusyMenu: boolean, agent: string, readRows?: ReadPromptRows, claudeInput?: number): DetectedPrompt | null {
   const { rows, kind } = block;
   const blockStart = rows[0]!.line.index;
   const blockEnd = rows[rows.length - 1]!.line.index;
@@ -766,7 +783,8 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   const menuEnd = Math.min(confirm ? confirm.index - 1 : raw.length - 1,
     claudeInput !== undefined && blockEnd < claudeInput ? claudeInput - 2 : raw.length - 1);
   if (workspace >= 0) {
-    reportRegion(options, workspace, menuEnd, 'pointer');
+    const region = reportRegion(options, workspace, menuEnd, 'pointer');
+    if (agent === 'claude') region.continuations = trustContinuations(raw, workspace, blockStart);
   } else if (notice || rows.every(row => /^\d+ \([○•●]\)/u.test(row.option))) {
     // Without a headline, a cropped command immediately above the choices
     // can still distinguish two requests even though its notice is neutral.

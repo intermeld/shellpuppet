@@ -1542,6 +1542,21 @@ it.each([
   } finally { await renderer.dispose(); }
 });
 
+it('keeps the Claude trust question across aligned word wraps and checks the whole paragraph', async () => {
+  const { child, f, show, notices } = claudeDialog(112);
+  const draw = (question: string[]) => show([' Accessing workspace:', ' /example/base', '', ...question,
+    '', ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm']);
+  const heading = ' Do you trust the files in this folder?';
+  await draw([heading + ' Review the files first.']);
+  await child.resize(83, 24);
+  f.time(10000);
+  await draw([heading, ' Review the files first.']);
+  expect(notices()).toEqual([[1, 'first']]);
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(5000);
+  await draw([heading, ' Review the file first.']);
+  expect(notices()).toEqual([[1, 'first'], [2, 'first']]);
+});
+
 it('keeps the Claude trust episode when the terminal soft-wraps its question mid-word', async () => {
   const f = fixture(), child = renderedChild(f, 'claude', 112), renderer = child['renderer'];
   const rows = [' Accessing workspace:', ' /example/base', '',
