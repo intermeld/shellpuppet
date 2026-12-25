@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Muse Code now submits short multiline drafts, including blank and indented lines, and waits for a growing paste label to reach its exact character count before sending Enter once. (Fixes #529)
 - MiMo Code now recognises field padding after a grey suggestion, a typed line or a cleared input. (Fixes #591)
 - Claude Code choosers followed by a later turn above the input box no longer restart waiting or send a parent notice. (Fixes #517)
 - Claude Code no longer reports a numbered answer above its input box as a waiting question when a scroll hint or an inline chevron is visible. (Fixes #456)

@@ -8,6 +8,7 @@ import type { AgentSignature } from '../core/reasoning.js';
 import type { CellStyle, StyledLine } from '../core/renderer.js';
 import { stringWidth } from '../core/stringWidth.js';
 import type { NudgeReadiness, NudgeView } from './types.js';
+import type { OwnedInputSpan } from './structuralInput.js';
 
 interface WordLayout {
   /** Zero-width breaks measured with one cell reserved on the right. */
@@ -258,6 +259,41 @@ function* wrappedPieces(tokens: readonly string[], room: number, width: number, 
     }
   }
   yield { text: row };
+}
+
+/** Claude and Muse use a two-cell gutter on both hard breaks and soft wraps.
+ * Each agent has already established its own frame and focused caret. */
+export function matchesMultilineBox(view: NudgeView, span: OwnedInputSpan, body: string): boolean {
+  const { styled, viewportCols } = view;
+  if (!body.trim() || !styled || !viewportCols || span.trimmedContent || view.viewerEchoPending) return false;
+  const first = span.marker.row;
+  const last = span.frame.bottom - 1;
+  const rows = styled.slice(first, last + 1);
+  if (span.cursor.y !== last || rows.some((row, i) =>
+    (i > 0 && row.text !== '' && !row.text.startsWith('  ')) ||
+    bodyStyles(row, i === 0).some(style => style.dim || style.inverse))) return false;
+  const pieces = rows.map(row => row.text.slice(2));
+  if (span.cursor.x !== 2 + stringWidth(pieces.at(-1)!)) return false;
+  const width = viewportCols - 2;
+  return [width, width - 1, width - 2].some(size => matchesMultilineDraft(pieces, body, size));
+}
+
+/** A hard break consumes a whole row, even for an empty line. Use one
+ * wrapping policy throughout the box. Never infer breaks from indentation. */
+function matchesMultilineDraft(pieces: readonly string[], body: string, width: number): boolean {
+  const lines = body.split(/\r?\n/u);
+  if (lines.length > pieces.length || lines.some(line => /\p{Cc}/u.test(line) || line.trimEnd() !== line)) return false;
+  const matches = (words: boolean) => {
+    let row = 0;
+    for (const line of lines) {
+      const tokens = words ? line.match(/ *[^ ]+/gu) ?? [] : [line];
+      for (const { text } of wrappedPieces(tokens, width, width, words)) {
+        if (pieces[row++] !== text) return false;
+      }
+    }
+    return row === pieces.length;
+  };
+  return width > 0 && (matches(false) || matches(true));
 }
 
 /** Only the right padding of a non-final row is lost to the viewport reader.
