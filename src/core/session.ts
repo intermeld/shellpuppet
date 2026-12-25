@@ -23,7 +23,7 @@ import { musePasteWait } from '../agents/muse/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { completeClaudeQuestion } from '../agents/claude/prompts.js';
-import { dimSuggestion, menuAnswerClosed } from '../agents/claude/nudge.js';
+import { dimSuggestion, menuAnswerClosed, pasteNumbersBefore } from '../agents/claude/nudge.js';
 import { reportingChunks } from './terminalReports.js';
 import { MailReminder } from './mailReminder.js';
 import { readLinuxProcessIdentity, readLinuxThreadCount } from './linuxProcess.js';
@@ -1835,7 +1835,9 @@ export class Session implements WaitTarget {
           undefined, undefined, undefined, () => 'line-not-seen',
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome),
             automaticSubmit: submitMode === 'auto' && result.submitApplied, explicitSubmit: submitMode === 'on' ||
-            (submitMode === 'auto' && result.submitApplied && /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
+            // Claude's automatic multiline write already carries its own paste framing.
+            (submitMode === 'auto' && result.submitApplied && this.agent !== 'claude' &&
+              /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
             typedText: options.kind === undefined && !options.humanInput && !options.terminalReport &&
               (submitMode === undefined ? /[^\r\n]/u.test(data) : data.length > 0 || (submitMode === 'auto' && result.submitApplied)),
             literalBody: this.agent === 'claude' && !options.humanInput && /[^\r\n]/u.test(data)
@@ -3651,9 +3653,9 @@ export class Session implements WaitTarget {
     return isSlashDraft(body) ? undefined : this.agentModule?.input?.submit?.matchBox;
   }
 
-  /** The exact draft or a new, length-matched paste placeholder. */
+  /** The exact draft or an agent-specific paste label. */
   private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true,
-    mimoSuggestion?: string): boolean | 'box' {
+    mimoSuggestion?: string): boolean | 'box' | 'folded' {
     if (this.panelOpen()) return this.panelOwnDraft(body);
     const submit = this.agentModule?.input?.submit;
     const readBox = direct ? this.plainTextBoxReader(body) : undefined;
@@ -3664,7 +3666,8 @@ export class Session implements WaitTarget {
         if (!exact || this.renderer.hasPendingWrites) return false;
         const verdict = nudgeVerdict(this.agentModule,
           { ...view, stall: this.getStalled(), expectedDraft: body, unchangedMs: 0 }, 'ready');
-        return verdict.ready ? 'box' : false;
+        if (!verdict.ready) return false;
+        return exact === 'folded' ? 'folded' : 'box';
       }
     }
     if (submit?.pastePlaceholder !== undefined && placeholdersBefore !== null &&
@@ -3707,6 +3710,7 @@ export class Session implements WaitTarget {
     const paste = direct && this.agent === 'muse' && placeholdersBefore && !isSlashDraft(body)
       ? musePasteWait(body, placeholdersBefore, deadline) : undefined;
     let visibleSince: number | null = null;
+    let foldedAt: number | undefined;
     for (;;) {
       const drained = await this.flushOutputBefore(paste?.deadline ?? deadline);
       if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
@@ -3718,6 +3722,12 @@ export class Session implements WaitTarget {
         if (!counting && paste.counting) visibleSince = null;
       }
       const visible = !paste?.partial && this.typedDraftVisible(body, placeholdersBefore, direct, mimoSuggestion);
+      // A label cannot prove the hidden text a second time after a redraw.
+      if (foldedAt !== undefined && (drained !== foldedAt || visible !== 'folded')) return false;
+      if (visible === 'folded' && foldedAt === undefined) {
+        foldedAt = drained;
+        visibleSince = null;
+      }
       const selected = command ? slashSelection(this.agent, this.nudgeView()) : undefined;
       // The first echo can precede the list. Once a list has appeared,
       // only a matching choice can authorise Enter, even across a redraw.
@@ -3727,7 +3737,7 @@ export class Session implements WaitTarget {
       // composer draft stays put. Only loss of that draft restarts its settle time.
       visibleSince = visible && (!sawList || selected === command) ? (visibleSince ?? now) : null;
       if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) {
-        if (paste && visible === 'box') return { revision: drained };
+        if (foldedAt !== undefined || (paste && visible === 'box')) return { revision: drained };
         return command ? { command, revision: drained } : true;
       }
       if (now >= (paste?.deadline ?? deadline)) return false;
@@ -4122,7 +4132,7 @@ export class Session implements WaitTarget {
         ? (this.powerShellOwner ? powerShellEcho : this.shellInputEcho(body)) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
-      const placeholdersBefore = readableComposer && settledBefore &&
+      let placeholdersBefore: ReadonlySet<string> | null = this.agent !== 'claude' && readableComposer && settledBefore &&
         (this.agent !== 'muse' || (!prefix && !nudge &&
           module?.nudge?.readiness({ ...this.nudgeView(), whenBusy: 'skip' }) === 'ready'))
         ? this.visiblePastePlaceholders() : null;
@@ -4160,7 +4170,21 @@ export class Session implements WaitTarget {
           acceptedChars += chunk.length;
           onAccepted(chunk);
         }, undefined, false, this.agent === 'claude' || readBox ? body : undefined, nudge ? 'none' : 'editor',
-        false, questionText, typedOutputDeadline);
+        false, questionText, typedOutputDeadline, () => {
+          // Only a single framed paste can claim a new Claude paste number.
+          // The earlier empty editor must still be the last complete output.
+          if (this.agent === 'claude' && readBox && !prefix && settledBefore && this.painted &&
+            this.outputVersion === outputBeforeBody && !this.renderer.hasPendingWrites) {
+            const view = this.nudgeView();
+            const numbers = pasteNumbersBefore(view);
+            // A focused dim suggestion can be replaced by this paste. It
+            // grants no ownership for cleanup, a bare Enter or a retry.
+            if (numbers && (canOwnBody || (dimSuggestion(view) && nudgeVerdict(this.agentModule,
+              { ...view, stall: this.getStalled(), unchangedMs: NUDGE_QUIET_MS }, 'ready').ready))) {
+              placeholdersBefore = numbers;
+            }
+          }
+        });
         bodyComplete = true;
         if (nudge && canOwnBody && (this.agent === 'codex' || this.agent === 'qoder')) {
           this.schedulePaste = { outputBeforeBody, bodyInputVersion, ptyWriteRevision: this.ptyWriteRevision };
@@ -4308,7 +4332,7 @@ export class Session implements WaitTarget {
         }
         // Viewer clicks are terminal reports. They advance the write queue even
         // though they do not count as typing and can still be waiting for this slot.
-        const guardedPaste = this.agent === 'muse' && proof === 'box' && placeholdersBefore;
+        const guardedPaste = proof === 'folded' || (this.agent === 'muse' && proof === 'box' && placeholdersBefore);
         if (guardedPaste && (settled?.revision !== this.outputVersion || this.writeQueueVersion !== queuedWriteVersion)) {
           holdInput('line-not-seen', lineNotSeen);
           return screen;
@@ -4449,7 +4473,7 @@ export class Session implements WaitTarget {
   }
 
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
-    draftSeen: boolean | 'box', beforeSubmitScreen: string, wasBusy: boolean,
+    draftSeen: boolean | 'box' | 'folded', beforeSubmitScreen: string, wasBusy: boolean,
     placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void, command?: string):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
@@ -4493,7 +4517,7 @@ export class Session implements WaitTarget {
     }
     this.refuseIfInputFailed();
     this.refuseIfEnded();
-    if (draftSeen === 'box' || this.agent === 'codex') {
+    if (draftSeen === 'box' || draftSeen === 'folded' || this.agent === 'codex') {
       return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     }
     // A prompt or changed composer can appear while the first Enter settles.
@@ -4536,7 +4560,8 @@ export class Session implements WaitTarget {
 
   private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,
     literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false,
-    questionText?: string, queuedOutputDeadline = performance.now() + TYPED_SUBMIT_WAIT_MS): Promise<void> {
+    questionText?: string, queuedOutputDeadline = performance.now() + TYPED_SUBMIT_WAIT_MS,
+    beforePaste?: () => void): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
     let offset = 0;
@@ -4563,6 +4588,7 @@ export class Session implements WaitTarget {
       }
       // No promise boundary separates the final screen check from the PTY.
       if (chunk && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
+      if (bytes !== chunk) beforePaste?.();
       this.writePty(bytes, mail);
       onAccepted?.(chunk);
     };

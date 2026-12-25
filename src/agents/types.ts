@@ -216,8 +216,9 @@ export interface AgentModule {
       pastePlaceholderBody?: RegExp;
       /** Additional editor geometry recognised for plain-text submissions. */
       boxVisible?: (view: NudgeView) => boolean;
-      /** A focused plain-text input box that takes one Enter. Undefined defers to the ordinary composer reader. */
-      matchBox?: (view: NudgeView, body: string, previous: ReadonlySet<string> | null) => boolean | undefined;
+      /** A focused box that takes one Enter. A folded label also needs an unchanged
+       * paint and input queue. Undefined defers to the ordinary composer reader. */
+      matchBox?: (view: NudgeView, body: string, previous: ReadonlySet<string> | null) => boolean | 'folded' | undefined;
     };
     resizeBehindSubmit?: boolean;
     verifyMs?: VerifyTiming;

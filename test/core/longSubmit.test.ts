@@ -5,7 +5,7 @@ import { recordedSession } from '../integration/recorded-nudge.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function terminal(agent: 'mimo' | 'muse', cols: number, initial: string, rows = 24,
+async function terminal(agent: 'mimo' | 'muse' | 'claude', cols: number, initial: string, rows = 24,
   afterWrite?: (data: string) => string) {
   const f = recordedSession(agent, { cols, rows });
   Reflect.set(f.session, 'command', agent);
@@ -346,4 +346,186 @@ it.each(['prefix', 'inside', 'suffix', 'lost line', 'wrong caret', 'dim', 'extra
     f.clock(() => {});
     await f.session.writeWithResult(body, { submitMode: 'auto' });
     expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~']);
+  });
+
+function claudeBox(rows: string[], separator = ' ', status = [
+  '  Haiku' + 'ctrl+g to edit in Notepad'.padStart(112), '  ? for shortcuts',
+]) {
+  const rule = '\x1b[38;2;136;136;136m' + '─'.repeat(120) + '\x1b[0m';
+  const text = rows.map((piece, i) => (i ? '  ' : '❯' + separator) + piece);
+  return clear + [rule, ...text, rule, ...status].join('\r\n') + at(rows.length, 2 + rows.at(-1)!.length);
+}
+
+const flowers = 'Roses\nLilies\nAnemones';
+const twenty = Array.from({ length: 20 }, (_, i) => 'Tray ' + i);
+const wide = 'v'.repeat(118);
+const bouquet = 'tulip '.repeat(19).trimEnd();
+
+it.each([
+  { body: flowers },
+  { body: 'Oak\nElm', separator: '\u00a0' },
+  { body: 'Top\r\n\r\n    Underneath\r\n' },
+  { body: '\nTwo\n\n\nFive\n' },
+  { body: twenty.join('\n') },
+  { body: 'Roses\n' + wide + 'ase\n  Last', pieces: ['Roses', wide, 'ase', '  Last'] },
+  { body: bouquet + ' marigold\nIris', pieces: [bouquet, 'marigold', 'Iris'] },
+])('proves every hard break and wrap in the Claude box (%#)', async ({ body, pieces, separator }) => {
+  const empty = claudeBox(['']);
+  const f = await terminal('claude', 120, '\x1b[?2004h' + empty, 34,
+    () => claudeBox(pieces ?? body.split(/\r?\n/u), separator));
+  f.clock(() => {});
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+});
+
+it.each([
+  { body: flowers, pieces: ['Roses', 'Anemones'] },
+  { body: flowers, pieces: ['Roses', 'Lilies', 'Anemones', ''] },
+  { body: flowers, pieces: ['Roses', '  Lilies', 'Anemones'] },
+  { body: flowers, pieces: ['Roses', 'Lilies', 'more', 'Anemones'] },
+  { body: 'A\n\nB', pieces: ['A', 'B'] },
+  { body: 'A\nB\n', pieces: ['A', 'B'] },
+  { body: 'A\n\tB', pieces: ['A', '    B'] },
+  { body: 'A\n  B', pieces: ['A', 'B'] },
+  { body: 'A\nwide', pieces: ['A', 'wi', 'de'] },
+  { body: twenty.concat(twenty).join('\n'), pieces: twenty },
+])('withholds a partially visible or edited Claude draft (%#)', async ({ body, pieces }) => {
+  const f = await terminal('claude', 120, '\x1b[?2004h' + claudeBox(['']), 34, () => claudeBox(pieces));
+  f.clock(() => {});
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~']);
+  expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+});
+
+it.each(['key', 'changed', 'caret', 'question', 'dim', 'frame'] as const)(
+  'rechecks the entire Claude editor before Enter (%s)', async state => {
+    const ready = claudeBox(flowers.split('\n'));
+    const f = await terminal('claude', 120, '\x1b[?2004h' + claudeBox(['']), 34, () => ready);
+    let key: Promise<string> | undefined;
+    f.clock(ms => {
+      if (ms !== 100) return;
+      if (state === 'changed') f.paint(ready.replace('Lilies', 'Lilies!'));
+      if (state === 'caret') f.paint(at(2, 3));
+      if (state === 'question') f.paint(at(7) + 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No' + at(3, 10));
+      if (state === 'dim') f.paint(ready.replace('Lilies', '\x1b[2mLilies\x1b[0m'));
+      if (state === 'frame') f.paint(ready.replace('─', '-'));
+      if (state === 'key') key = f.session.write('x', { humanInput: true });
+    });
+    await f.session.writeWithResult(flowers, { submitMode: 'on' });
+    await key;
+    expect(f.writes).not.toContain('\r');
+  });
+
+it.each(['already there', 'no paste framing'])('holds a multiline Claude write before typing (%s)', async state => {
+  const initial = state === 'already there' ? '\x1b[?2004h' + claudeBox(flowers.split('\n')) : claudeBox(['']);
+  const f = await terminal('claude', 120, initial, 34);
+  f.clock(() => {});
+  await f.session.writeWithResult(flowers, { submitMode: 'on' });
+  expect(f.writes).toEqual([]);
+});
+
+const longPair = 'a'.repeat(900) + '\r\n' + 'b'.repeat(900);
+const four = flowers + '\nPoppies';
+const folded = '[Pasted text #12 +3 lines]';
+const expand = 'paste again to expand';
+function foldedBox(label = folded, extra: string[] = [], status: string[] = []) {
+  return claudeBox([label, ...extra], '\u00a0', [...status, '  ' + expand]);
+}
+
+const firstPaste = '[Pasted text #1 +3 lines]';
+const model = '  Haiku 5.5 xhigh ░░░░░░░░░░ 0%';
+const suggestion = 'Try "edit the flower list"';
+
+it.each([
+  { status: [model] },
+  { status: [model, '  Garden notebook'] },
+  { before: claudeBox(['\x1b[2m' + suggestion + '\x1b[0m']) + at(1, 2) },
+  { before: claudeBox(['\x1b[2m' + suggestion + '\x1b[0m']) + at(1, 2), status: [model] },
+])('accepts a fresh Claude label with its own hint below the box (%#)', async ({ before, status }) => {
+  const f = await terminal('claude', 120, '\x1b[?2004h' + (before ?? claudeBox([''])), 34,
+    () => foldedBox(firstPaste, [], status));
+  f.clock(() => {});
+  await f.session.writeWithResult(four, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + four + '\x1b[201~', '\r']);
+});
+
+it.each([
+  { after: foldedBox().replace(expand, 'Notes: ' + expand) },
+  { after: foldedBox().replace(expand, expand + ' later') },
+  { before: claudeBox([suggestion]) + at(1, 2) },
+  { before: claudeBox(['T\x1b[2m' + suggestion.slice(1) + '\x1b[0m']) + at(1, 2) },
+  { before: claudeBox(['\x1b[2m' + suggestion + '\x1b[0m']) + at(8) + folded + at(1, 2) },
+  { before: claudeBox(['\x1b[2mPress up to edit queued messages\x1b[0m'], '\u00a0') + at(1, 2) },
+  { before: claudeBox(['\x1b[2m' + suggestion + '\x1b[0m notes']) + at(1, 2) },
+  { before: claudeBox(['\x1b[2m' + suggestion + '\x1b[0m']) + at(1, 3) },
+])('withholds for personal Claude status text or a draft at the caret (%#)', async ({ before, after }) => {
+  const f = await terminal('claude', 120, '\x1b[?2004h' + (before ?? claudeBox([''])), 34,
+    () => after ?? foldedBox());
+  f.clock(() => {});
+  await f.session.writeWithResult(four, { submitMode: 'on' });
+  expect(f.writes).not.toContain('\r');
+});
+
+it.each([
+  { body: longPair, label: '[Pasted text #2 +1 line]' },
+  { body: flowers, label: '[Pasted text #12 +2 lines]' },
+  { body: four, label: folded },
+  { body: 'Lilies\r\n\r\nRoses\r\n', label: folded },
+  { body: 'lily '.repeat(380), label: '[Pasted text #12]' },
+  { body: twenty.join('\n'), label: '[Pasted text #12 +19 lines]' },
+])('sends one Enter for an isolated new Claude paste number (%#)', async ({ body, label }) => {
+  const before = claudeBox(['']) + at(11) + 'Earlier [Pasted text #11]' + at(1, 2);
+  const f = await terminal('claude', 120, '\x1b[?2004h' + before, 34, () => foldedBox(label));
+  f.clock(() => {});
+  const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+  expect(result.submitRetried).toBe(false);
+});
+
+it.each([
+  { after: foldedBox('[Pasted text #12]') },
+  { after: foldedBox('[Pasted text #12 +4 lines]') },
+  { after: foldedBox('[Pasted text #2 +1 lines]'), body: longPair },
+  { after: foldedBox('[Pasted text #12 +2 line]'), body: flowers },
+  { after: foldedBox('[Pasted text #2 +1 line]'), body: flowers },
+  { after: foldedBox('[Pasted text #12 +2 lines]'), body: longPair },
+  { after: foldedBox('[Pasted text #12 +0 lines]'), body: 'a'.repeat(1900) },
+  { after: foldedBox('notes ' + folded) }, { after: foldedBox(folded + ' notes') },
+  { after: foldedBox(folded + folded) }, { after: foldedBox(folded, ['']) },
+  { after: foldedBox().replace(expand, 'other hint') },
+  { after: foldedBox() + at(1, 2) },
+  { after: foldedBox() + at(8) + 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No' + at(1, folded.length + 2) },
+  { before: claudeBox(['']) + at(8) + 'Old [Pasted text #8] and [Pasted text #12 +7 lines]' + at(1, 2) },
+  { before: claudeBox(['']) + at(1, 4) },
+  { before: claudeBox(['notes']) },
+  { before: claudeBox(['', '']) },
+  { before: clear + 'Loading' },
+  { before: claudeBox(['']) + at(8) + '✻ Thinking…' + at(1, 2) },
+])('refuses a Claude label without a clean baseline, count, frame and caret (%#)', async ({ before, after, body }) => {
+  const f = await terminal('claude', 120, '\x1b[?2004h' + (before ?? claudeBox([''])), 34, () => after ?? foldedBox());
+  f.clock(() => {});
+  await f.session.writeWithResult(body ?? four, { submitMode: 'on' });
+  expect(f.writes).not.toContain('\r');
+});
+
+it.each(['unsettled', 'key', 'paste', 'click', 'binary click', 'new label', 'extra text'] as const)(
+  'invalidates the folded Claude paste on %s', async state => {
+    const f = await terminal('claude', 120, '\x1b[?2004h' + claudeBox(['']), 34, () => foldedBox());
+    if (state === 'unsettled') {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      f.session['lastChange'] = Date.now();
+    }
+    let input: Promise<unknown> | undefined;
+    f.clock(ms => {
+      if (ms !== 100) return;
+      if (state === 'key') input = f.session.write('x', { humanInput: true });
+      if (state === 'paste') input = f.session.write('\x1b[200~notes\x1b[201~', { humanInput: true });
+      if (state === 'click') input = f.session.write('\x1b[<0;3;2M', { terminalReport: true });
+      if (state === 'binary click') input = f.session.writeBinary(Buffer.from([27, 91, 77, 32, 35, 34]), { terminalReport: true });
+      if (state === 'new label') f.paint(foldedBox(folded.replace('#12', '#13')));
+      if (state === 'extra text') f.paint(foldedBox(folded + 'x'));
+    });
+    await f.session.writeWithResult(four, { submitMode: 'on' });
+    await input;
+    expect(f.writes).not.toContain('\r');
   });

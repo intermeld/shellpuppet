@@ -1,5 +1,5 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { bodyStyles, cursorTail, lastMatchingRow, promptDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, cursorTail, lastMatchingRow, matchesMultilineBox, promptDraft, readingReadiness } from '../nudgeReading.js';
 import { laterWidget, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import type { OwnedInputSpan } from '../structuralInput.js';
 import { stringWidth } from '../../core/stringWidth.js';
@@ -215,6 +215,45 @@ function editorSuggestion(view: NudgeView, span: OwnedInputSpan): boolean {
 
 function editorInk(lines: readonly StyledLine[], first: number, bottom: number) {
   return lines.slice(first, bottom).flatMap((line, row) => bodyStyles(line, row === 0));
+}
+
+/** A number can occur in a transcript row, including beside another label.
+ * Remember the number alone, even if the old line count was different. */
+export function pasteNumbersBefore(view: NudgeView): ReadonlySet<string> | null {
+  const { span, busy } = readClaudeInput(view, true);
+  if (!span || busy || span.trimmedContent || span.editable.length !== 1 ||
+    span.cursor.x !== span.marker.column || view.viewerEchoPending ||
+    (span.occupied && !editorSuggestion(view, span))) return null;
+  const numbers = new Set<string>();
+  for (const match of view.rows.join('').matchAll(/\[Pasted text #(\d+)/gu)) numbers.add(match[1]!);
+  return numbers;
+}
+
+const FOLDED = /^❯[ \u00a0]\[Pasted text #([1-9]\d*)(?: \+([1-9]\d* lines?))?\]$/u;
+
+/** Claude paints both hard breaks and soft wraps with a two-cell gutter. */
+export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | 'folded' | undefined {
+  const multiline = /[\r\n]/u.test(body);
+  if (!multiline && !view.rows.some(row => FOLDED.test(row))) return undefined;
+  const { span, busy } = readClaudeInput(view);
+  if (!span) return multiline ? false : undefined;
+  const row = span.marker.row;
+  const label = FOLDED.exec(view.rows[row]!);
+  if (!label) return multiline ? !busy && matchesMultilineBox(view, span, body) : undefined;
+  // Custom status rows can precede the hint or quote its words. Only a
+  // complete, separately drawn hint at Claude's own inset proves a fold.
+  const hint = view.rows.some((text, y) => y > span.frame.bottom && /^ {2}paste again to expand *$/u.test(text) &&
+    !view.styled?.[y]?.wrapped && !view.styled?.[y + 1]?.wrapped);
+  if (!hint || !body.trim() || !previous || previous.has(label[1]!) || busy || span.trimmedContent ||
+    view.viewerEchoPending || !view.styled || !view.viewportCols || span.editable.length !== 1 ||
+    span.cursor.y !== row || span.cursor.x !== label[0].length ||
+    bodyStyles(view.styled[row]!).some(style => style.dim || style.inverse)) return false;
+  const lines = body.split(/\r?\n/u);
+  if (lines.some(line => /\p{Cc}/u.test(line))) return false;
+  const breaks = lines.length - 1;
+  // Claude counts line breaks, with no count for a single line and singular wording for one break.
+  const count = breaks === 0 ? undefined : breaks === 1 ? '1 line' : breaks + ' lines';
+  return label[2] === count ? 'folded' : false;
 }
 
 /** Only the first glyph can be covered by the caret. The rest must show dim ink. */
