@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 - ShellPuppet cleans up abandoned screenshot profiles after an interrupted process record or a reused process ID, and releases the stop listener when a browser connection times out. (Fixes #603)
 - `schedule list` now explains whether a prompt was skipped because the session had displayed nothing yet or because the agent's input box could not be recognised. (Fixes #354)
 - Profile launch errors now name the accepted folder field. `dashboard layout --help` explains the live and saved layouts and their options. (Fixes #571)
+- Viewer keys and pastes now reach the agent even if ShellPuppet cannot read the input box. The next successful read restores normal input checks, even when a question or shell prompt has replaced the box. (Fixes #604)
 
 ## [0.5.28] - 2026-12-25
 

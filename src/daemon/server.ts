@@ -38,7 +38,7 @@ import type { MessagingConfig } from './config.js';
 import {
   CommandNotFoundError,
   DEFAULT_SESSION_ENV,
-  MailNudgeWriteError, PersonInputQueued, SessionInputFailedError,
+  AutomaticInputHeld, MailNudgeWriteError, PersonInputQueued, SessionInputFailedError,
   SessionProgramEndedError,
   TemporaryResizeNotReadyError,
   UNCONFIRMED_OWN_LINE,
@@ -4917,10 +4917,12 @@ export class Daemon {
         try {
           if (key.trim().toLowerCase() === 'enter') warning = await session.writeEnter();
           // Ctrl+J and Ctrl+M submit too, so an open plan panel must not hold them.
-          else await session.write(bytes, { humanInput: /^[\r\n]$/u.test(bytes) });
+          else if (bytes === '\r' || bytes === '\n') await session.write(bytes, { humanInput: true, explicitKey: true });
+          else await session.write(bytes);
         } catch (error) {
-          if (error instanceof PersonInputQueued) {
-            const reporting = { outcome: 'withheld', reason: 'other-input-arrived', acceptedChars: error.acceptedChars };
+          if (error instanceof PersonInputQueued || error instanceof AutomaticInputHeld) {
+            const reporting = { outcome: 'withheld', reason: error instanceof PersonInputQueued ? 'other-input-arrived' : error.reason,
+              acceptedChars: error.acceptedChars };
             this.audit.record(actor, 'key', id, { key, ...reporting }, undefined, 'client');
             json(res, 409, { error: error.message, ...reporting });
             return;
