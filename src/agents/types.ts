@@ -186,9 +186,9 @@ export interface AgentModule {
   permissionPreview?: (rows: readonly string[], prompt: DetectedPrompt, cells?: readonly PromptCellRow[],
     cols?: number) => PermissionPreview | undefined;
   permissionViewKey?: string;
-  /** Physical rows whose layout and ink identify a permission UI countdown. */
+  /** Bound a permission dialog and identify its countdown when ink is available. */
   permissionCountdown?: (rows: readonly string[], prompt: DetectedPrompt, readRows: ReadPromptRows,
-    styled: readonly StyledLine[]) => readonly [number, number] | undefined;
+    styled?: readonly StyledLine[], cols?: number) => readonly [number, number] | undefined;
   /** A recognisable but incomplete menu whose text could fool the shared row heuristics. */
   incompleteMenu?: (rows: readonly string[]) => boolean;
   input?: {

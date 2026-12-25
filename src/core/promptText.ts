@@ -23,6 +23,8 @@ interface DecisionRegion {
   bounds: Region;
   drawing: Drawing;
   rule?: string;
+  /** Stable text of a recognised first row with a changing counter. */
+  heading?: string;
   /** Continuations drawn by the application, with the label column left empty. */
   continuations?: Map<number, number>;
   /** A full-width rule can establish the margin for a text-only reader. */
@@ -50,7 +52,7 @@ export function reportRegion(options: readonly string[], first: number, last: nu
   return region;
 }
 
-interface Field { kind: 'data' | 'choice' | 'command'; text: string }
+interface Field { kind: 'data' | 'choice' | 'command' | 'padding'; text: string }
 /** An absent tail means the head is the complete command. */
 interface Command { head: string; tail?: string }
 interface DecisionFields {
@@ -69,6 +71,11 @@ export interface VisibleDecision extends DecisionFields {
   paintedBox?: DecisionFields;
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
+
+/** A bare vertical bar carries the same information as an empty row. */
+export function emptyBoxRow(row: string): boolean {
+  return /^ *│? *$/u.test(row);
+}
 
 // Grok can leave the shortcut column blank inside an action box.
 const GROK_RADIO = /^((?: *(?:│ *)?\d+ +| {2}│ {4})\()([○•●])(?=\) )/u;
@@ -198,7 +205,18 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     const choice = choices.has(row);
     const cell = cells?.[row];
     const physical = cell && (row >= rows.length || matchesCell(rows[row]!, cell.text, choice)) ? cell : undefined;
-    let text = physical?.text ?? rows[row]!;
+    let text = (row === first ? region?.heading : undefined) ?? physical?.text ?? rows[row]!;
+    // Ignore empty gutters and blank rows throughout both drawings.
+    // Retain a written blank that filled the margin as wrap evidence,
+    // separate from the question it pushed onto the next row.
+    if ((agent === 'claude' || agent === 'grok') && !choice && emptyBoxRow(text)) {
+      if (text && !text.trim() && (physical ? cells?.[row + 1]?.afterBlankWrap : text.length === cols)) {
+        fields.push({ kind: 'padding', text });
+      }
+      previousPhysical = false;
+      continue;
+    }
+    if (region?.rule === 'claude-permission' && text.length === region.margin && /^╌+$/u.test(text)) text = '╌';
     // Raw cells precede selection annotations. With text alone a marker can be
     // literal, so retain it along with all other unverified characters.
     const panel = drawing === 'buttons' || drawing === 'panel';
@@ -220,8 +238,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
       if (!sliced && !wrapsNext) {
         // Muse also pads the last argument row short of the margin.
         if (stagedMuse || (physical && stringWidth(physical.text) === cols)) text = text.replace(/ +$/u, '');
-        // A blank inside a boxed command still belongs to that command.
-        const beforeChoices = (drawing === 'grok' || drawing === 'buttons') && row + 1 === prompt.optionRows?.[0];
+        const beforeChoices = drawing === 'buttons' && row + 1 === prompt.optionRows?.[0];
         if ((optionalSeparators || beforeChoices) && !choice && !soft && text === '') {
           previousPhysical = false;
           continue;
@@ -235,10 +252,11 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     if (inCommand && row === span.omitted) continue;
     let join = soft ? '' : '\n';
     if (!soft && indent !== undefined && previous && !choice && text.startsWith(' '.repeat(indent))) {
-      // Muse can break a command between words. Its argument list is
-      // sliced by column, so only remove the reserved continuation indent.
+      // Claude breaks between words. Muse can also break
+      // mid-word at the margin and slices its argument list by column.
       const prior = physicalRows.at(-2)!;
-      join = inCommand && !prior.endsWith(' ') && stringWidth(prior) !== (cols ?? region?.margin) ? ' ' : '';
+      const wordBreak = drawing === 'chooser' || (inCommand && stringWidth(prior) !== (cols ?? region?.margin));
+      join = wordBreak && !prior.endsWith(' ') ? ' ' : '';
       text = text.slice(indent);
     }
     if (inCommand && command) {
@@ -283,8 +301,11 @@ export function decisionAtNewWidth(old: VisibleDecision, next: VisibleDecision):
   // cells for subsequent redraws. Two ordinary screens keep their old rules.
   const before = next.besidePanel ? old.paintedBox ?? old : old;
   const after = old.besidePanel ? next.paintedBox ?? next : next;
-  if (old.incomplete || next.incomplete || old.family !== next.family || before.fields.length !== after.fields.length) return;
-  if (!before.fields.every((field, i) => field.kind === after.fields[i]!.kind && field.text === after.fields[i]!.text)) return;
+  if (old.incomplete || next.incomplete || old.family !== next.family) return;
+  const left = before.fields.filter(field => field.kind !== 'padding');
+  const right = after.fields.filter(field => field.kind !== 'padding');
+  if (left.length !== right.length || !left.every((field, i) =>
+    field.kind === right[i]!.kind && field.text === right[i]!.text)) return;
   if (!before.command && !after.command) return next;
   if (!before.command || !after.command) return;
   const evidence = commonCommand(old.evidence ?? before.command, after.command);

@@ -1591,6 +1591,178 @@ function claudeDialog(cols = 140) {
   return { f, child, show, notices };
 }
 
+function approvalScans(agent: 'claude' | 'grok', width: number) {
+  const f = fixture(), child = renderedChild(f, agent, width);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  cleanups.push(() => { void child['renderer'].dispose(); });
+  let time = 5000;
+  const draw = async (cols: number, height: number, rows: string[]) => {
+    const changedWidth = child.cols !== cols;
+    if (child.rows !== height || changedWidth) {
+      f.time(time - 1000);
+      await f.daemon['resizeFromClient'](child, cols, height, false, 'cli');
+    }
+    if (changedWidth) {
+      await child['renderer'].write('\x1b[2J\x1b[H');
+      await f.daemon['scanForPromptStalls']();
+      f.time(time - 960);
+    }
+    await child['renderer'].write('\x1b[2J\x1b[H' + rows.join('\r\n'));
+    f.time(time);
+    await f.daemon['scanForPromptStalls']();
+    time += 2000;
+    return f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs;
+  };
+  return { draw, child, notices: () => f.history().map(m => m.notice?.phase) };
+}
+
+const claudeSizes = [[100, 30], [100, 29], [100, 30], [122, 30], [100, 31], [100, 30]] as const;
+
+function ruledPermission(cols: number, height: number, step: number) {
+  const sample = '"sample(\'garden.txt\',\'seeds\')"';
+  const option = '   2. Yes, and don’t ask again for: node -e';
+  const divider = '╌'.repeat(cols);
+  return ['● PowerShell(node -e ' + sample + ')', '  ⎿  Waiting…', ...(height === 29 ? [] : ['']),
+    '─'.repeat(cols), ' PowerShell command', ' Run the sample that writes garden.txt', '',
+    divider, ' node -e ' + sample, divider, '',
+    ...(step ? [paintedCountdown((50 - step) + 's'), ''] : []),
+    ' Do you want to proceed?', ' ❯ 1. Yes', ...(cols === 100 ? [option, '      ' + sample] : [option + ' ' + sample]),
+    '   3. No', '', ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel'];
+}
+
+it('keeps the ruled Claude command as the viewer and its permission countdown change', async () => {
+  const { draw, child, notices } = approvalScans('claude', 100);
+  const ages = [];
+  for (const [step, [cols, height]] of claudeSizes.entries()) {
+    ages.push(await draw(cols, height, ruledPermission(cols, height, step)));
+  }
+  expect(ages).toEqual([0, 2000, 4000, 6000, 8000, 10000]);
+  expect(notices()).toEqual(['first']);
+  await child.write('\r', { humanInput: true });
+  expect(await draw(100, 30, ruledPermission(100, 30, 5))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('starts another Claude wait for each changed command even with the same permission choices', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  for (const [step, [cols, height]] of claudeSizes.entries()) {
+    const rows = ruledPermission(cols, height, 0);
+    rows[rows.indexOf('╌'.repeat(cols)) + 1] += ' --plot ' + step;
+    expect(await draw(cols, height, rows)).toBe(0);
+  }
+  expect(notices()).toEqual(claudeSizes.map(() => 'first'));
+});
+
+it.each(['Edit file', 'Create file', 'Write file', 'Fetch', 'Tool use'])(
+  'bounds a ruled Claude %s request by its heading and final choice', async title => {
+    const { draw, notices } = approvalScans('claude', 100);
+    const frame = (step: number) => ['● Reviewing ' + step, '─'.repeat(100), ' ' + title + '   ' + step + ' of 8',
+      ' D:/sample/seed', ' Look up the details', '', ' May I use the sample?', ' ❯ 1. Yes',
+      '   2. Yes, and don’t ask again for: node *', '   3. Yes, and switch to auto mode · auto mode handles these prompts for you',
+      '   4. No', '      Leave this folder unchanged', '', ' controls ' + step];
+    expect(await draw(100, 30, frame(1))).toBe(0);
+    expect(await draw(100, 30, frame(2))).toBe(2000);
+    for (const index of [3, 4, 6, 8, 9, 11]) {
+      const rows = frame(2);
+      rows[index] = rows[index]!.replace(/(\w+)(\W*)$/u, '$1s$2');
+      expect(await draw(100, 30, rows)).toBe(0);
+      expect(await draw(100, 30, frame(2))).toBe(0);
+    }
+    expect(notices()).toHaveLength(13);
+  });
+
+it.each([
+  ['Web search', 'Do you want to proceed?'],
+  ['Use skill "garden"?', 'Do you want to proceed?'],
+  ['Edit notebook', 'Do you want to make this edit to a.ipynb?'],
+  ['Overwrite file', 'Do you want to overwrite a.txt?'],
+  ['Monitor command', 'Do you want to proceed?'],
+])('takes the first title below the nearest Claude rule for %s', async (title, question) => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rule = '─'.repeat(100);
+  const rows = (step: number, label = title) => [rule, ' Prior note ' + step, '', rule, '',
+    ' ' + label + ' ' + step + ' of 4', ' Review the sample', '', ' ' + question, ' ❯ 1. Yes',
+    '   2. Yes, and don’t ask again for this', '   3. No', '', ' tab to amend · esc to cancel'];
+  expect(await draw(100, 30, rows(1))).toBe(0);
+  expect(await draw(100, 30, rows(2))).toBe(2000);
+  expect(await draw(100, 30, rows(3, title + ' again'))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it.each([
+  ['editor', ['❯ draft']],
+  ['table', [' │ Name │ Size │', ' │ Lake │ 12   │']],
+  ['reply', ['● Here is the report.', '  A second paragraph.']],
+  ['another question', [' Select an item?', ' ❯ 1. Lake', '   2. Wood']],
+] as const)('does not bound a Claude request through a separate %s', async (_, drawing) => {
+  const { draw, notices } = approvalScans('claude', 100);
+  for (const target of ['garden', 'lake']) {
+    const rows = [' Subject ' + target, '─'.repeat(100), ' Notes', ...drawing, '', ' Do you want to proceed?',
+      ' ❯ 1. Yes', '   2. No', '', ' tab to amend · esc to cancel'];
+    expect(await draw(100, 30, rows)).toBe(0);
+  }
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('keeps the request above an editor closing rule or a short separator in the comparison', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rule = '─'.repeat(100);
+  for (const boundary of [[rule, '❯ draft', rule], [rule.slice(1)]]) {
+    for (const target of ['garden', 'lake']) {
+      const rows = [' Subject ' + target, ...boundary, ' Notes', ' Contents', '', ' Do you want to proceed?',
+        ' ❯ 1. Yes', '   2. No', '', ' tab to amend · esc to cancel'];
+      expect(await draw(100, 30, rows)).toBe(0);
+    }
+  }
+  expect(notices()).toHaveLength(4);
+});
+
+it('keeps a Claude request when its description and command wrap but retains their text', async () => {
+  const { draw } = approvalScans('claude', 100);
+  const rows = ruledPermission(100, 30, 0);
+  rows.splice(5, 1, ' Run the sample', ' that writes garden.txt');
+  rows.splice(9, 1, ' node -e', ' "sample(\'garden.txt\',\'seeds\')"');
+  expect(await draw(100, 30, rows)).toBe(0);
+  const wide = ruledPermission(122, 30, 0);
+  expect(await draw(122, 30, wide)).toBe(2000);
+  wide[5] += ' elsewhere';
+  expect(await draw(122, 30, wide)).toBe(0);
+});
+
+it('ignores empty bars and gaps between parts of a Claude permission at a known width', async () => {
+  const { draw } = approvalScans('claude', 100);
+  const rows = ruledPermission(100, 30, 0);
+  expect(await draw(100, 30, rows)).toBe(0);
+  rows.splice(8, 0, '   ', ' │');
+  rows.splice(-3, 0, ' │');
+  expect(await draw(100, 30, rows)).toBe(2000);
+});
+
+it('bounds the Claude permission at its title and controls while the warning counts down', async () => {
+  const { f, show, notices } = claudeDialog();
+  const frame = (tick: string, step: number, command = 'inspect sample') => {
+    const rows = claudePermission(paintedCountdown(tick), command);
+    rows[0] += ' ' + step + ' of 4';
+    return [' ⠋ Reviewing ' + step + ' files', '', ...rows, ' Active for ' + step + 'm'];
+  };
+  await show(frame('1:51', 1));
+  f.time(73000);
+  await show(frame('0:43', 2));
+  expect(notices()).toEqual([[1, 'first']]);
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs).toBe(68000);
+  await show(frame('0:43', 2, 'inspect samples'));
+  await show(frame('0:43', 2, 'inspect samples').map(row => row.replace('Bash command', 'PowerShell command')));
+  expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first']]);
+});
+
+it('recognises the short painted Claude warning at the separated question margin', async () => {
+  const { show, notices } = claudeDialog();
+  for (const tick of ['1:51', '0:43']) {
+    await show(claudePermission(paintedCountdown(tick).replace(', to avoid holding up an unattended session', '')));
+  }
+  expect(notices()).toEqual([[1, 'first']]);
+});
+
 it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
   const { f, child, show, notices } = claudeDialog(cols);
   const scan = async (elapsed: number, rows: string[]) => {
