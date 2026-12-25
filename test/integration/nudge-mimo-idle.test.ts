@@ -62,7 +62,7 @@ it('keeps busy controls, a question, a personal draft and an unfocused suggestio
   const f = recordedSession('mimo', { cols: 80, rows: 24 });
   const idle = frame(80, 24);
   for (const [caseIndex, screen] of [frame(80, 24, [''], 5, true), frame(80, 24, [typed(hint)]),
-    frame(80, 24, [grey(hint) + typed('x')]), frame(80, 24, ['   '], 8), frame(80, 24, [typed('   ')]),
+    frame(80, 24, [grey(hint) + typed('x')]), frame(80, 24, ['   '], 8),
     idle + '\x1b[1;1H',
     idle.replace('tab       ctrl+p', 'esc interrupt  ctrl+p'), idle + '\x1b[17;1H\x1b[J' + menu.join('\r\n')].entries()) {
     f.bytes(screen);
@@ -70,6 +70,29 @@ it('keeps busy controls, a question, a personal draft and an unfocused suggestio
     await f.deliver();
     expect(f.writes, String(caseIndex)).toEqual([]);
   }
+});
+
+it('types once over MiMo padding at the first cell and waits for the exact notice before Enter', async () => {
+  const f = recordedSession('mimo', { cols: 80, rows: 24 });
+  const mail = recordedMailbox(f.session, undefined, { nudgeIntervalMs: 0 });
+  const id = mail.send();
+  f.bytes(frame(80, 24, [typed('   ')]));
+  await f.session.snapshot();
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'waiting' }]);
+
+  f.observed.write = data => {
+    if (data === '\r') f.bytes(frame(80, 24, [''], 5, true));
+  };
+  const parts = batch.line.split(/ (?=session_inbox)/u);
+  f.bytes(frame(80, 24, parts.map(typed), 5 + parts.at(-1)!.length));
+  await f.session.snapshot();
+  await mail.tick();
+  await mail.tick();
+  expect(f.writes).toEqual([batch.line, '\r']);
+  expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1 } }]);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
 });
 
 it('accepts a new shortcut label beside the focused input', async () => {
