@@ -451,11 +451,17 @@ ShellPuppet follows the vertical divider through every row to the controls
 and reads the approval or input box on its right. Opening or closing the
 panel leaves a waiting approval's notice and waiting time unchanged.
 
-Grok can fill every row to the right edge, even blank rows. When the terminal
-marks the top border, input row and bottom border as continuations, ShellPuppet
-reads each row of that drawing separately. A permission box can replace the
-input box. Its bar, choices and key strip must then show the same continuous
-painting. Ordinary soft wraps elsewhere still belong to the preceding row.
+Grok can fill any row to the right edge, even a blank one. The terminal then
+marks the next row as a continuation. ShellPuppet recognises the thinking
+block by its bar and the spinner by its prefix, even with that mark and no
+input box on screen. Grok replaces the input when it asks permission.
+A complete box above the input with a matching key strip keeps its question,
+marked commands, choices and borders as transcript text. It cannot take an
+answer. Plain bar text and partial boxes stay hidden.
+A wrapped reply that resembles a thinking row or a
+panel divider followed by one can also be hidden. A spinner-shaped row
+inside a long reply can stay hidden on screen even when the closing
+`Worked for` row lets `terminal_result` return the whole reply.
 
 Start a session with the CLI's own command and nothing more is needed. When it
 runs through a shell, a wrapper or a launcher script, name it:

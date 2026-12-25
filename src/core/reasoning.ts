@@ -663,8 +663,9 @@ function reasoningRanges(
   limit: number,
   claimed?: ReadonlySet<number> | null,
 ): [number, number][] {
-  const framed = signature.builtIn && moduleFor(signature.name)?.readingRules?.hiddenRanges;
-  if (framed) return framed(lines, limit);
+  const rules = signature.builtIn ? moduleFor(signature.name)?.readingRules : undefined;
+  if (rules?.hiddenRanges) return rules.hiddenRanges(lines, limit);
+  const transcript = rules?.reasoningRows?.(lines);
   const ranges: [number, number][] = [];
   let i = 0;
   // A leading continuation can have lost its parent. On the two bar
@@ -675,6 +676,13 @@ function reasoningRanges(
     if (i > 0 && (i < limit || !barReader(signature))) ranges.push([0, i]);
   }
   while (i < limit) {
+    // A control quoted inside a known transcript cannot claim a prompt.
+    if (transcript?.has(i)) {
+      const start = i++;
+      while (i < limit && (transcript.has(i) || lines[i]!.wrapped)) i++;
+      ranges.push([start, i]);
+      continue;
+    }
     if (claimed?.has(i)) {
       i++;
       continue;
@@ -844,7 +852,7 @@ export type AgentResult =
 export function latestResult(lines: readonly StyledLine[], signature: CompiledSignature, viewportRows?: number): AgentResult {
   const rules = moduleFor(signature.name)?.readingRules;
   lines = transcript(lines, signature, Math.max(0, lines.length - (viewportRows ?? lines.length))).lines;
-  lines = contentRegion(lines, signature, viewportRows);
+  lines = signature.builtIn && rules?.resultRegion ? rules.resultRegion(lines) : contentRegion(lines, signature, viewportRows);
   const result = guarded<AgentResult>(signature, () => {
     const tidy = (text: string): string =>
       (signature.tidy === undefined ? text : text.replace(signature.tidy, '')).replace(/\s+$/u, '');

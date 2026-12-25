@@ -52,12 +52,16 @@ export interface ReadingRules {
     { top: number; first: number; bottom: number; busy: boolean; summary?: number } | undefined;
   /** Hidden row ranges for a reader that can positively identify only framed output. */
   hiddenRanges?: (lines: readonly StyledLine[], limit: number) => [number, number][];
+  /** Transcript rows identified by their enclosing layout, even when they resemble controls. */
+  reasoningRows?: (lines: readonly StyledLine[]) => ReadonlySet<number>;
   /** Earliest possible answer row for a completed turn with a distinct closing frame. */
   answerFloor?: (lines: readonly StyledLine[], limit: number) => number;
   /** Accept a closing summary immediately above an answer in a known turn. */
   trailerBeforeAnswer?: (line: StyledLine) => boolean;
   /** Prepare independently framed rows before reading answers or hiding reasoning. */
   contentRegion?: (lines: readonly StyledLine[]) => readonly StyledLine[];
+  /** A completed turn can establish boundaries that a screen filter cannot assume. */
+  resultRegion?: (lines: readonly StyledLine[]) => readonly StyledLine[];
   /** Rows owned by a live frame, even if its controls were painted on physical wraps. */
   claimPromptRows?: (lines: readonly StyledLine[], prompt: DetectedPrompt | null) => readonly [number, number] | null;
   composerSpan?: (rows: readonly string[]) => [number, number] | undefined;

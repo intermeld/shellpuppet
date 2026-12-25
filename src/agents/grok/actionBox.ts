@@ -12,7 +12,7 @@ function inkAt(line: StyledLine, column: number) {
 }
 
 /** A physical bar can be repainted on a row xterm still marks as wrapped. */
-function boxBody(line: Row | undefined): string | undefined {
+export function boxBody(line: Row | undefined): string | undefined {
   const value = text(line);
   if (!line || !/^ {2}│(?: {2}|$)/u.test(value)) return undefined;
   if (typeof line !== 'string') {

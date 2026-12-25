@@ -1356,22 +1356,19 @@ continuations stay hidden.
 Single-session prompt waits read the visible controls on the filtered screen.
 The footer counts radio rows, including a choice without a numeric shortcut.
 Its position in the returned options stays the same when the selection moves.
-Hiding wins over showing when reasoning
-and command text cannot be told apart, so plain command rows near `> ` command
-text, or a command whose footer a redraw has not yet painted, can stay hidden;
-rows carrying the box's own command marker always stay. The limits: a row
-shaped as a Grok option stays
-even when the reasoning drew it, because that shape is also a real option and
-the signature keeps it when detection claims nothing; a filled radio inside
-another program's reasoning stays, because that glyph is what shows a selector
-is live and dropping the claim would hide a real one; a blockquoted numbered
-list drawn as `│  > 1.` stays, because that row is also how the box draws its
-question and how a sign-in marker is drawn; a letter menu at the end of a
-reasoning block stays, because its letter keys are what show a selector is
-live and dropping the claim would hide a real one; a run of plain bar text
-stays with the reasoning when nothing closes it off, or when it carries no
-command evidence, because that run is the same shape as the reasoning. A wait
-result carries the
+Grok replaces its input when it asks permission. A box above a recognised
+input frame is part of the transcript and never offers a live question.
+When the choices, closing bar and key strip agree, the filter keeps the
+question, marked command rows, choices and bare borders of that complete
+box. Plain bar text inside the box and other bar rows above the input
+stay hidden. Without the input, a quote followed by code under a thinking
+heading stays hidden until a bare bar separates it from a possible question.
+Choices can establish a real box before that separator has been painted.
+
+Without a recognised input frame, a quoted numbered list drawn as `│  > 1.`,
+a filled radio or a letter menu can still look like live controls. These
+rows can stay visible. Plain command rows without a boundary or command
+evidence can stay hidden. A wait result carries the
 question and the options, not the rows the filter uses. A result is refused while a prompt sits unsent in the
 composer (Claude Code, Codex and Qoder, whose signatures tell typed text from the
 placeholder), and, for a program that always closes a finished turn with a summary line,
