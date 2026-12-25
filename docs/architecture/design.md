@@ -957,8 +957,9 @@ Some menus write spaces to the right edge on one repaint and erase them
 on another. The Grok, Hermes, OpenCode and MiMo boxes and the Claude Code,
 Codex, Qoder and Antigravity choosers ignore this ASCII padding when the
 original cells reach the margin. The choosers can also drop empty separator
-rows. A Grok radio box or permission button panel can omit a blank row
-directly above its choices. A confirmed terminal continuation keeps all
+rows. Claude Code and Grok ignore empty rows and bare vertical bars
+throughout the box. A permission button panel can omit a blank row directly above its choices.
+A confirmed terminal continuation keeps all
 the preceding spaces.
 
 Hard line breaks between content rows belong to the decision. This includes
