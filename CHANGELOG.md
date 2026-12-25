@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- A viewer resize keeps the waiting age and reminder clock when Claude Code wraps its folder trust question onto another line. (Fixes #322)
 - A viewer gaining or losing a row after a wider snapshot keeps the original notice and age when a folded Grok or Muse command still agrees with every visible part. (Fixes #471)
 - A Grok approval with a blank row above its title keeps one notice as the activity clock advances, with either a blank or a bar below the choices. (Fixes #558)
 - Claude Code keeps one waiting age and parent notice while a permission countdown, queue counter or surrounding activity changes. (Fixes #544)
