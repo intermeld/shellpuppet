@@ -1,9 +1,9 @@
-import { isSlashDraft } from '../input.js';
+import { countedPaste, isSlashDraft, matchesCountedPaste } from '../input.js';
 import { bodyStyles } from '../nudgeReading.js';
 import type { NudgeView } from '../types.js';
 import { matchesRuledDraft, readCodexInput, ruledDraftAction } from './nudge.js';
 
-export const pastePlaceholder = /^› (\[Pasted Content (?<chars>\d+(?:,\d{3})*) chars\])\s*$/u;
+export const pastePlaceholder = countedPaste('›');
 
 export function boxVisible(view: NudgeView): boolean {
   return readCodexInput(view).span !== undefined;
@@ -30,10 +30,8 @@ export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<st
   const placeholder = pastePlaceholder.exec(first.text);
   if (placeholder) {
     const label = placeholder[1]!;
-    if (input.length !== 1 || !previous || previous.has(label) || first.text !== '› ' + label || cursor.x !== first.text.length ||
-      !ink.length || !ink.every(style => style.fg === 'p6') || /\p{Cc}/u.test(body.replace(/[\r\n]/gu, ''))) return false;
-    const count = Number(placeholder.groups!['chars']!.replaceAll(',', ''));
-    return count === Array.from(body).length || count === Array.from(body.replaceAll('\r\n', '\n')).length;
+    return input.length === 1 && first.text === '› ' + label && cursor.x === first.text.length &&
+      ink.length > 0 && ink.every(style => style.fg === 'p6') && matchesCountedPaste(placeholder, body, previous);
   }
   return matchesRuledDraft(input, body, view, at);
 }

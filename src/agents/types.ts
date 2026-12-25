@@ -212,7 +212,7 @@ export interface AgentModule {
       maxWaitMs?: number;
       /** A composer replacement: group 1 is the placeholder; named group chars is its length, if shown. */
       pastePlaceholder?: RegExp;
-      /** Input for which this module accepts a paste placeholder as proof. */
+      /** Allow an ordinary composer (outside matchBox) to prove a paste for these bodies. */
       pastePlaceholderBody?: RegExp;
       /** Additional editor geometry recognised for plain-text submissions. */
       boxVisible?: (view: NudgeView) => boolean;

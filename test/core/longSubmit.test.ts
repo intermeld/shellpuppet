@@ -5,7 +5,7 @@ import { recordedSession } from '../integration/recorded-nudge.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function terminal(agent: 'mimo', cols: number, initial: string, rows = 24,
+async function terminal(agent: 'mimo' | 'muse', cols: number, initial: string, rows = 24,
   afterWrite?: (data: string) => string) {
   const f = recordedSession(agent, { cols, rows });
   Reflect.set(f.session, 'command', agent);
@@ -22,6 +22,9 @@ async function terminal(agent: 'mimo', cols: number, initial: string, rows = 24,
   });
   return { session: f.session, writes: f.writes, paint: f.bytes, clock };
 }
+
+const clear = '\x1b[2J\x1b[H';
+const at = (y: number, x = 0) => '\x1b[' + (y + 1) + ';' + (x + 1) + 'H';
 
 const sample = 'amber '.repeat(10) + 'violet';
 const narrow = [sample.slice(0, 47), sample.slice(48)];
@@ -144,3 +147,203 @@ it.each(['space', 'click', 'suffix'] as const)('holds a padded MiMo echo after a
   await input;
   expect(f.writes).not.toContain('\r');
 });
+
+const museBody = 'blue'.repeat(475);
+const museLabel = '[Pasted Content 1900 chars]';
+function voiceBox(value: string, x = value.length + 2, cols = 80) {
+  const title = '── Voice input (Alt+V to start) ';
+  const rule = (text = '') => '\x1b[2;38;2;103;108;116m' + text.padEnd(cols - 1, '─') + '\x1b[0m';
+  return clear + [rule(title), '❯ ' + value, rule()].join('\r\n') + at(1, x);
+}
+
+it('takes one Enter for a new counted Muse paste even when its label remains', async () => {
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''), 24, () => voiceBox(museLabel));
+  f.clock(() => {});
+  await f.session.writeWithResult(museBody, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + museBody + '\x1b[201~', '\r']);
+});
+
+it.each([
+  { count: '1,904', accept: true }, { count: '1903', accept: false },
+  { count: '1905', accept: false }, { count: '1902', accept: false },
+])('counts a Muse paste with CRLF and an astral character ($count)', async ({ count, accept }) => {
+  const body = museBody + '🪻a\r\n';
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''), 24,
+    data => voiceBox(data === '\r' ? '' : '[Pasted Content ' + count + ' chars]'));
+  f.clock(() => {});
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', ...(accept ? ['\r'] : [])]);
+});
+
+it.each([
+  'notes ' + museLabel, museLabel + ' notes', museLabel + museLabel,
+  museLabel + '\r\n  extra', museLabel + '\r\n', ' ' + museLabel,
+  '[Pasted Content 19 notes 00 chars]', '[Pasted Content 1899 chars]',
+  '\x1b[2m' + museLabel + '\x1b[0m',
+])('rejects an ambiguous Muse label (%#)', async value => {
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''), 24,
+    () => voiceBox(value, value.startsWith('\x1b') ? museLabel.length + 2 : value.length + 2));
+  f.clock(() => {});
+  await f.session.writeWithResult(museBody, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + museBody + '\x1b[201~']);
+});
+
+it.each(['earlier', 'unsettled', 'caret', 'frame', 'edited', 'approval', 'key', 'click'] as const)(
+  'holds a counted Muse label when interrupted or unproved (%s)', async state => {
+    const prior = state === 'earlier' ? at(12) + '❯ ' + museLabel + at(1, 2) : '';
+    const label = voiceBox(museLabel);
+    const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox('') + prior, 24, () => label);
+    if (state === 'unsettled') {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      f.session['lastChange'] = Date.now();
+    }
+    let key: Promise<string> | undefined;
+    f.clock(ms => {
+      if (ms !== 100) return;
+      if (state === 'click') key = f.session.write('\x1b[<0;3;2M', { terminalReport: true });
+      if (state === 'caret') f.paint(at(1, 2));
+      if (state === 'frame') f.paint(label.replace('Voice', 'Notes'));
+      if (state === 'edited') f.paint(voiceBox(museLabel + '!'));
+      if (state === 'approval') f.paint(at(5) + 'Would you like to run the following command?\r\n  Stage 1/2\r\n' +
+        '  inspect sample\r\n⟩ 1. Approve\r\n  2. Abort the entire command (esc)' + at(1, museLabel.length + 2));
+      if (state === 'key') key = f.session.write('x', { humanInput: true });
+    });
+    await f.session.writeWithResult(museBody, { submitMode: 'on' });
+    await key;
+    expect(f.writes).not.toContain('\r');
+  });
+
+it('accepts an automatic Muse paste with a line feed and one code point outside the basic plane', async () => {
+  const body = museBody + '\n🪻';
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''), 24,
+    data => voiceBox(data === '\r' ? '' : '[Pasted Content 1902 chars]'));
+  f.clock(() => {});
+  await f.session.writeWithResult(body, { submitMode: 'auto' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+});
+
+it.each([museLabel, 'notes'])('leaves an existing Muse draft alone (%#)', async draft => {
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(draft));
+  f.clock(() => {});
+  await f.session.writeWithResult(museBody, { submitMode: 'on' });
+  expect(f.writes).toEqual([]);
+});
+
+function museCount(n: number) {
+  const label = '[Pasted Content ' + n + ' chars]';
+  const row = '\x1b[1;38;2;202;211;217m' + label + '\x1b[0m';
+  return voiceBox(row, label.length + 2) + at(3, 44) + 'Paste again to expand for editing' + at(1, label.length + 2);
+}
+
+it.each(['on', 'auto'] as const)('follows a growing Muse count past the old cutoff with %s submission', async submitMode => {
+  const body = 'p'.repeat(900) + '\r\n' + 's'.repeat(900);
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''), 24, data => data === '\r' ? voiceBox('') : '');
+  let now = 0;
+  f.clock(ms => {
+    if (f.writes.includes('\r')) return;
+    now = ms;
+    if (ms < 1600) return;
+    // Muse reads 40 characters per poll. Pausing at 1801 cannot prove CRLF.
+    f.paint(museCount(ms >= 2850 ? 1802 : Math.min(1801, 1014 + (ms - 1600) / 50 * 40)));
+  });
+  await f.session.writeWithResult(body, { submitMode });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+  expect(now).toBe(3000);
+});
+
+it.each(['lower', 'over', 'another label', 'other text', 'lost focus', 'cleared', 'approval', 'key'] as const)(
+  'ends a growing Muse paste immediately on %s even if the right label returns', async state => {
+    const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''));
+    let now = 0;
+    let key: Promise<string> | undefined;
+    f.clock(ms => {
+      now = ms;
+      if (ms < 150) f.paint(museCount(1000 + ms));
+      else if (ms > 150) f.paint(museCount(1900));
+      else if (state === 'lower') f.paint(museCount(1099));
+      else if (state === 'over') f.paint(museCount(1901));
+      else if (state === 'another label') f.paint(voiceBox(museLabel + museLabel));
+      else if (state === 'other text') f.paint(voiceBox('notes'));
+      else if (state === 'lost focus') f.paint(at(3));
+      else if (state === 'cleared') f.paint(voiceBox(''));
+      else if (state === 'approval') f.paint(museCount(1150) + at(5) +
+        'Would you like to run the following command?\r\n  Stage 1/2\r\n  inspect sample\r\n⟩ 1. Approve\r\n  2. Abort the entire command (esc)' +
+        at(1, museLabel.length + 2));
+      else key = f.session.write('x', { humanInput: true });
+    });
+    await f.session.writeWithResult(museBody, { submitMode: 'on' });
+    await key;
+    expect(f.writes).not.toContain('\r');
+    expect(now).toBe(150);
+  });
+
+it.each(['stopped', 'creeping'] as const)('bounds a %s Muse paste', async state => {
+  const f = await terminal('muse', 80, '\x1b[?2004h' + voiceBox(''));
+  let now = 0;
+  f.clock(ms => {
+    now = ms;
+    f.paint(museCount(state === 'stopped' ? 1011 : 1011 + ms / 50));
+  });
+  await f.session.writeWithResult(museBody, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + museBody + '\x1b[201~']);
+  expect(now).toBe(state === 'stopped' ? 450 : 2400 + 3 * 1900);
+});
+
+function shortMuse(lines: string[]) {
+  return voiceBox(lines.join('\r\n  '), 2, 120) + at(lines.length, 2 + lines.at(-1)!.length);
+}
+
+for (const submitMode of ['auto', 'on'] as const) {
+  it.each([2, 3, 4, 5])('submits a visible %i-line Muse draft once (' + submitMode + ')', async count => {
+    const lines = count === 2 ? ['Sketch', 'Rose'] : ['Sketch', '', 'Rose', '    Iris', 'Water'].slice(0, count);
+    const body = lines.join(count === 4 ? '\r\n' : '\n');
+    const f = await terminal('muse', 120, '\x1b[?2004h' + shortMuse(['']), 34, () => shortMuse(lines));
+    f.clock(() => {});
+    await f.session.writeWithResult(body, { submitMode });
+    expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+  });
+}
+
+it('starts a fresh quiet period when Muse folds a visible draft directly to its final count', async () => {
+  const lines = Array<string>(12).fill('v'.repeat(100));
+  const body = lines.join('\n');
+  const f = await terminal('muse', 120, '\x1b[?2004h' + shortMuse(['']), 34,
+    data => shortMuse(data === '\r' ? [''] : lines));
+  let now = 0;
+  f.clock(ms => {
+    if (f.writes.includes('\r')) return;
+    now = ms;
+    if (ms === 350) f.paint(shortMuse(['[Pasted Content 1211 chars]']));
+  });
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+  expect(now).toBe(500);
+});
+
+it('submits a two-line Muse draft with a soft wrap before the hard break', async () => {
+  const first = 'r'.repeat(117);
+  const body = first + 'bud\nSecond';
+  const f = await terminal('muse', 120, '\x1b[?2004h' + shortMuse(['']), 34,
+    data => shortMuse(data === '\r' ? [''] : [first, 'bud', 'Second']));
+  f.clock(() => {});
+  await f.session.writeWithResult(body, { submitMode: 'on' });
+  expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+});
+
+it.each(['prefix', 'inside', 'suffix', 'lost line', 'wrong caret', 'dim', 'extra row'] as const)(
+  'withholds a changed visible Muse paste (%s)', async state => {
+    const lines = ['Rose', 'Iris', 'Lily'];
+    const body = lines.join('\n');
+    if (state === 'prefix') lines[0] = 'My Rose';
+    if (state === 'inside') lines[1] = 'Iris!';
+    if (state === 'suffix') lines[2] = 'Lily.';
+    if (state === 'lost line') lines.splice(1, 1);
+    if (state === 'extra row') lines.push('');
+    const draft = shortMuse(lines);
+    const f = await terminal('muse', 120, '\x1b[?2004h' + shortMuse(['']), 34, () =>
+      state === 'wrong caret' ? draft + at(2, 2) :
+      state === 'dim' ? draft.replace('Iris', '\x1b[2mIris\x1b[0m') : draft);
+    f.clock(() => {});
+    await f.session.writeWithResult(body, { submitMode: 'auto' });
+    expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~']);
+  });

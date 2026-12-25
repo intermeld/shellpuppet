@@ -525,8 +525,11 @@ A person can see the session and type as soon as it starts.
   `escape`, wait, retry".
 - **Muse Code:** it can think for minutes before its first tool call. Wait for
   the busy line to clear before reading `terminal_result`; a `◆ Worked for`
-  line is optional. The submitting Enter was swallowed on every observed turn,
-  including `/exit`; a second Enter submitted. `terminal_result` reports
+  line is optional. In 1.4.14 the submitting Enter was swallowed on every
+  observed turn, including `/exit`. A second Enter submitted. In 1.5.5 the
+  count in `[Pasted Content N chars]` grows as the paste arrives. A character
+  outside the basic plane counts once and CRLF counts twice. Only the final
+  count in an otherwise empty editor can authorise one Enter. `terminal_result` reports
   `prompt-typed`, and a wait returns `prompt-typed`, when Muse is idle and text
   remains in the composer. Check the input and any selected completion
   before pressing Enter again. For a slash command the daemon sends one

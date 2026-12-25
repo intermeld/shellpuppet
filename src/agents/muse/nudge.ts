@@ -1,9 +1,9 @@
 import type { StyledLine } from '../../core/renderer.js';
-import { isSlashDraft } from '../input.js';
-import { bodyStyles, lastMatchingRow, readingReadiness } from '../nudgeReading.js';
+import { countedPaste, freshPasteCount, isSlashDraft } from '../input.js';
+import { bodyStyles, lastMatchingRow, matchesMultilineBox, readingReadiness } from '../nudgeReading.js';
 import { matchingRuleInk, paintedCaret, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
-import { BOTTOM_RULE, commandList, foreground, TOP_RULE, voiceFrame } from './input.js';
+import { BOTTOM_RULE, commandList, foreground, MUSE_SUBMIT_DELAY_MS, TOP_RULE, voiceFrame } from './input.js';
 import { reading } from './reading.js';
 
 /** Grey hint recorded on an idle Muse Code 1.4.14 composer. */
@@ -47,6 +47,60 @@ function readEditor(view: NudgeView) {
 
 export function readMuseInput(view: NudgeView) {
   return readEditor(editor(view).view);
+}
+
+export const pastePlaceholder = countedPaste('❯');
+
+/** Only an isolated label in the focused Voice editor can stand for a paste. */
+function pasteCount(view: NudgeView, body: string, previous: ReadonlySet<string> | null): number | false | undefined {
+  if (!view.rows.some(row => row.includes('[Pasted Content '))) return undefined;
+  const { span, busy } = readMuseInput(view);
+  if (!span) return undefined;
+  const row = span.marker.row;
+  const line = view.styled?.[row];
+  if (!line) return false;
+  const label = pastePlaceholder.exec(line.text);
+  if (!label) return line.text.includes('[Pasted Content ') ? false : undefined;
+  if (busy || view.viewerEchoPending || span.trimmedContent || span.frame.bottom !== row + 1 ||
+    span.cursor.y !== row || span.cursor.x !== line.text.length || line.text.slice(2) !== label[1] ||
+    commandList(view.rows, view.styled, view.viewportCols)) return false;
+  const ink = bodyStyles(line);
+  const rule = foreground(view.styled?.[row - 1], 0);
+  return ink.length > 0 && ink.every(style => !style.dim && !style.inverse && (!rule || style.fg !== rule)) &&
+    freshPasteCount(label, body, previous);
+}
+
+/** Muse paints a growing count. Only an increase can renew the short wait.
+ * At 40 to 60 characters per 50 ms poll, 3 ms per code point allows for
+ * slower intake without letting one extra character renew the wait forever. */
+export function musePasteWait(body: string, previous: ReadonlySet<string>, deadline: number) {
+  const total = Array.from(body).length;
+  const limit = deadline + 3 * total;
+  let last = 0;
+  return {
+    deadline,
+    get counting() { return last > 0; },
+    get partial() { return last > 0 && last < total; },
+    observe(view: NudgeView, now: number): boolean {
+      const count = pasteCount(view, body, previous);
+      if (count === undefined) return last === 0;
+      if (!count || count < last || count > total || now >= this.deadline) return false;
+      if (count > last) {
+        this.deadline = Math.min(limit, Math.max(count === total ? deadline : 0, now + MUSE_SUBMIT_DELAY_MS));
+        last = count;
+      }
+      return true;
+    },
+  };
+}
+
+export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null): boolean | undefined {
+  const count = pasteCount(view, body, previous);
+  if (count !== undefined) return count === Array.from(body).length;
+  if (!/[\r\n]/u.test(body)) return undefined;
+  const { span, busy } = readMuseInput(view);
+  return !!span && !busy && !commandList(view.rows, view.styled, view.viewportCols) &&
+    matchesMultilineBox(view, span, body);
 }
 
 export function readiness(screen: NudgeView): NudgeReadiness {
