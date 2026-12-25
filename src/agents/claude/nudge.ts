@@ -11,7 +11,7 @@ const RULE_INK = '#888888';
 const PLAIN_RULE = /^─{10,}$/u;
 const TITLED_RULE = /^(─{10,}) \S(?:.*\S)? (─+)$/u;
 const PROMPT = /^❯(?:[ \u00a0]|$)/u;
-const COMPLETION = /^[✻✽✶✢✳·*] (?:.+ · done \d{1,2}:\d{2}|Worked for (?:\d+h )?(?:\d+m )?\d+s)$/u;
+export const COMPLETION = /^[✻✽✶✢✳·*] (?:.+ · done \d{1,2}:\d{2}|Worked for (?:\d+h )?(?:\d+m )?\d+s)$/u;
 
 /** A Claude editor may start with a plain rule or a grey rule carrying its title. */
 export function claudeEditorTopRule(text: string): boolean {

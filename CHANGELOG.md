@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Claude Code choosers followed by a later turn above the input box no longer restart waiting or send a parent notice. (Fixes #517)
 - Claude Code no longer reports a numbered answer above its input box as a waiting question when a scroll hint or an inline chevron is visible. (Fixes #456)
 - A viewer resize keeps the waiting age and reminder clock when Claude Code wraps its folder trust question onto another line. (Fixes #322)
 - A viewer gaining or losing a row after a wider snapshot keeps the original notice and age when a folded Grok or Muse command still agrees with every visible part. (Fixes #471)

@@ -45,7 +45,7 @@ import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
-import { numberedReply } from '../agents/claude/prompts.js';
+import { answeredChooser, numberedReply } from '../agents/claude/prompts.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, NudgeView, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
@@ -208,7 +208,7 @@ function isYesNo(text: string): boolean {
  * Returns null when the screen looks busy or shows no prompt shape.
  */
 export function detectPrompt(screen: string, agent = 'generic', viewportRows?: number, styled?: readonly StyledLine[], observe = true,
-  readCells?: () => readonly PromptCellRow[] | undefined, cols?: number): DetectedPrompt | null {
+  readCells?: () => readonly PromptCellRow[] | undefined, cols?: number, purpose: 'report' | 'submit' = 'report'): DetectedPrompt | null {
   let original = screen.split('\n');
   const panel = agent === 'grok' ? grokPanel(original) : undefined;
   if (panel) {
@@ -226,7 +226,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
       rows: [panel.start, panel.end], basis: 'frame' };
     if (panel) {
       const masked = withoutClaudePanel((styled ?? original.map(text => ({ text, spans: [] }))));
-      return detectPrompt(masked.map(line => line.text).join('\n'), agent, viewportRows, masked, observe, undefined, cols);
+      return detectPrompt(masked.map(line => line.text).join('\n'), agent, viewportRows, masked, observe, undefined, cols, purpose);
     }
     styled = styled?.map(clearWrapAfterBlank);
     const read = readCells;
@@ -239,7 +239,7 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   let captured: readonly PromptCellRow[] | undefined;
   const cellsForPrompt = () => captured ??= readCells?.();
   const readRows: ReadPromptRows = (rows, first, last) => logicalPromptRows(rows, first, last, styled, cellsForPrompt());
-  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, false, readRows, cols);
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, purpose, readRows, cols);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
@@ -272,8 +272,8 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
       rows = styled.map(line => line.text);
     } else styled = styled?.map(clearWrapAfterBlank);
   }
-  const prompt = detectPlainPrompt(rows, module.name, viewportRows, styled, true, module.nudge?.queuedLine !== undefined,
-    undefined, cols);
+  const prompt = detectPlainPrompt(rows, module.name, viewportRows, styled, true,
+    module.nudge?.queuedLine ? 'queue' : 'submit', undefined, cols);
   return prompt !== null && !(module.name === 'claude' && editor && supersededClaudeMenu(prompt, editor));
 }
 
@@ -282,11 +282,15 @@ export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView, st
   if (!prompt.optionRows) return false;
   const end = completedBeforeEditor(view, startingEdit);
   return end !== undefined && prompt.rows[1] < end && !detectPlainPrompt(view.rows.slice(end), 'claude',
-    view.viewportRows, view.styled?.slice(end).map(clearWrapAfterBlank), false, true, undefined, view.viewportCols);
+    view.viewportRows, view.styled?.slice(end).map(clearWrapAfterBlank), false, 'queue', undefined, view.viewportCols);
 }
 
+// Reporting can recognise history from the drawing alone. Submission
+// still requires the focused editor and echo checks in supersededClaudeMenu.
+type PromptPurpose = 'report' | 'submit' | 'queue';
+
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
-  styled: readonly StyledLine[] | undefined, observe: boolean, guardBusyMenu = false,
+  styled: readonly StyledLine[] | undefined, observe: boolean, purpose: PromptPurpose,
   readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
@@ -333,7 +337,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   for (const shape of shapes) {
     if (shape.kind !== 'menu') continue;
     const prompt = shape.detect(raw, lines, tail, busy, viewportRows, styled, row =>
-      detectPlainPrompt(raw.slice(row + 1), agent, viewportRows, styled?.slice(row + 1), false, guardBusyMenu, undefined, cols) !== null);
+      detectPlainPrompt(raw.slice(row + 1), agent, viewportRows, styled?.slice(row + 1), false, purpose, undefined, cols) !== null);
     if (prompt !== null) return prompt;
   }
 
@@ -368,7 +372,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
       const end = block.rows.at(-1)!.line.index;
       if ((ownedComposer && ownedComposer[0] > end) || raw.slice(end + 1).some(row => /^ {5}(?:> \S|Worked for )/u.test(row))) continue;
     }
-    const prompt = livePrompt(block, tail, raw, rows, busy, guardBusyMenu, agent, readRows, ownedComposer?.[0]);
+    const prompt = livePrompt(block, tail, raw, rows, busy, purpose, agent, readRows, ownedComposer?.[0]);
     if (prompt !== null) return prompt;
   }
 
@@ -690,7 +694,7 @@ function trustContinuations(raw: string[], workspace: number, choices: number) {
  * prompt as the consumer should see it.
  */
 function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRows[], busy: (text: string) => boolean,
-  guardBusyMenu: boolean, agent: string, readRows?: ReadPromptRows, claudeInput?: number): DetectedPrompt | null {
+  purpose: PromptPurpose, agent: string, readRows?: ReadPromptRows, claudeInput?: number): DetectedPrompt | null {
   const { rows, kind } = block;
   const blockStart = rows[0]!.line.index;
   const blockEnd = rows[rows.length - 1]!.line.index;
@@ -703,12 +707,14 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
   );
   // Input delivery must also hold for a focused numbered menu drawn directly
   // above the spinner. Reporting a prompt keeps its usual transcript boundary.
-  const menuAboveSpinner = guardBusyMenu && kind === 'numbered' && hasMarker &&
+  const menuAboveSpinner = purpose === 'queue' && kind === 'numbered' && hasMarker &&
     below[0] !== undefined && busy(below[0].text);
   if (!menuAboveSpinner && below.some(line => busy(line.text))) return null;
   const hasPressEnter = below.some((line) => shapes.some(shape => shape.footer?.test(line.text)));
-  if (agent === 'claude' && kind === 'numbered' && !hasPressEnter && claudeInput !== undefined &&
-      blockEnd < claudeInput && numberedReply(raw, rows.map(row => row.line.index))) return null;
+  if (purpose === 'report' && agent === 'claude' && claudeInput !== undefined && blockEnd < claudeInput && kind !== 'key-hint') {
+    if (kind === 'numbered' && !hasPressEnter && numberedReply(raw, rows.map(row => row.line.index))) return null;
+    if (answeredChooser(raw, blockEnd, claudeInput)) return null;
+  }
   const nothingBelow = below.every((line) => RULE_LINE.test(line.text));
   // A question mark above the bare bar that closes an older Grok command is
   // reasoning. The command below that bar is claimed on its own, further down.
