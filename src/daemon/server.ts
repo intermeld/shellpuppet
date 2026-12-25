@@ -2634,7 +2634,11 @@ export class Daemon {
         freeCwd = choice.cwd;
       } else {
         if (folderName === undefined) {
-          json(res, 400, { error: `folder (string) is required for profile "${profileName}".` });
+          const field = profile.anyFolder ? 'folderPath' : 'folder';
+          const error = profile.anyFolder && profile.folderRoots.length > 0
+            ? `Supply folderPath or folder with rootIndex for profile "${profileName}".`
+            : `${field} (string) is required for profile "${profileName}".`;
+          json(res, 400, { error });
           return;
         }
         if (typeof folderName !== 'string') {

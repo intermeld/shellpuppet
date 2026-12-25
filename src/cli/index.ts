@@ -42,6 +42,16 @@ import type { StallState, StartReadyResult } from '../core/types.js';
 import { installDesktopShortcut, uninstallDesktopShortcut, userShortcutOptions } from './desktopShortcut.js';
 import type { Logger, SessionSummary } from '../core/types.js';
 
+const LAYOUT_USAGE = `shellpuppet dashboard layout [--operation ID | --saved] [--json]
+
+Show the live dashboard windows, their sessions in order and the window for new sessions.
+The live layout is always printed as JSON.
+
+  --operation ID  Include the outcome of an open or close operation.
+  --saved         Read the saved layout without starting the daemon.
+                  Use this option separately from --operation.
+  --json          With --saved, include private resume IDs, folders and agent identities.`;
+
 const USAGE = `ShellPuppet: drive a real terminal session; humans watch and type via the viewer.
 
 Usage:
@@ -150,7 +160,7 @@ Usage:
       the human needs one. --read-only grants watching without typing, and the
       daemon enforces it rather than the page.
   shellpuppet dashboard                             Open the dashboard in its own window
-  shellpuppet dashboard layout [--saved] [--operation ID] [--json]
+  shellpuppet dashboard layout [--operation ID | --saved] [--json]
   shellpuppet dashboard open|close|add|remove|reorder|designate [WINDOW] [SESSION]
       Changes accept --instance ID --revision N and --operation-id ID. Add and reorder accept --before SESSION.
       One window for every session, in ShellPuppet's isolated browser profile.
@@ -378,7 +388,8 @@ async function main(): Promise<void> {
     verb === '-h' ||
     parsed.flags.get('help') === true
   ) {
-    console.log(USAGE);
+    const layout = verb === 'dashboard' && parsed.positionals[0] === 'layout';
+    console.log(layout ? LAYOUT_USAGE : USAGE);
     process.exit(verb === undefined ? 2 : 0);
   }
   if (verb === '--version' || verb === 'version') {
