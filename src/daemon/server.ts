@@ -6096,15 +6096,19 @@ export class Daemon {
     const viewInput = old?.preview?.canToggle && preview?.canToggle && old.input !== input &&
       session.onlyReportViewInput?.(old.input, input);
     // A disclosure key can reveal a drawing already cached at another
-    // width. Only bridge a shortened command across widths without input.
+    // width. Never bridge shortened commands across a resize with input.
     const shortened = old?.decision?.command?.tail !== undefined || decision?.command?.tail !== undefined;
     const sameInput = old && (old.input === input || ((!shortened || old.cols === cols) &&
       (viewInput || (old.multipleOptions && session.onlyReportNavigation?.(old.input, input)))));
     const previousAtWidth = old?.decisionsByWidth.get(cols);
-    const matched = old?.decision && decision && (previousAtWidth !== undefined
-      ? decisionAtKnownWidth(old.decision, decision, previousAtWidth)
-      : old.cols > 0 && cols > 0 && old.signature === prompt.signature &&
-        decisionAtNewWidth(old.decision, decision));
+    // A viewer gaining a row can reveal more of a folded command even
+    // at a width we have seen. Compare it with all the evidence retained
+    // from wider views. A repaint alone cannot authorise a new preview.
+    const exact = old?.decision && decision && previousAtWidth !== undefined &&
+      decisionAtKnownWidth(old.decision, decision, previousAtWidth);
+    const reflow = old && (previousAtWidth === undefined || (old.resize !== resize && old.input === input));
+    const matched = exact || (reflow && old.decision && decision && old.cols > 0 && cols > 0 &&
+      old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision));
     const sameDecision = matched ||
       (kind === 'permission' && prompt.signature === 'claude-plan-panel' &&
         old?.signature === prompt.signature && old?.decision === undefined && decision === undefined);
