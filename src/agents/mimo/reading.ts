@@ -1,3 +1,4 @@
+import type { StyledLine } from '../../core/renderer.js';
 import type { AgentSignature } from '../../core/reasoning.js';
 import { COMPLETED_REPLY } from '../structuralInput.js';
 
@@ -11,6 +12,30 @@ const mutedThought = { text: '^ {5,}[^\\s▣]', lead: { fg: ['#808080'] } };
 export function interruptVisible(footer: readonly string[]): boolean {
   return footer.some(row => interrupt.test(row)) ||
     (/\be?esc\b/u.test(footer[0] ?? '') && /\binterrupt\b/u.test(footer[1] ?? ''));
+}
+
+const WELCOME = 'Type your message... (type / for commands)';
+
+/** MiMo can put the caret on the blank immediately before a grey follow-up.
+ * Omit the caret check when only deciding whether the ink proves a draft. */
+export function idleHint(row: StyledLine | undefined, start: number, body: string, before?: boolean): boolean {
+  if (!row || !body) return false;
+  const shortcut = /\S {2}\(Tab to accept\)$/u.exec(body);
+  // The shortcut and suggestion share the editor's grey ink even when the
+  // gutter loses its colour. A short hint can lack the shortcut altogether.
+  const gutter = row.spans.find(span => span.from <= start - 3 && span.to > start - 3)?.fg;
+  if (before !== undefined && !shortcut && body !== WELCOME &&
+      gutter !== '#fb8147' && gutter !== '#ff8040' && gutter !== '#808080') return false;
+  if (before && (!shortcut || row.text[start - 1] !== ' ')) return false;
+  const gap = shortcut ? start + shortcut.index + 1 : -1;
+  let index = 0;
+  for (let at = start; at < start + body.length; at++) {
+    if (at === gap || at === gap + 1) continue;
+    while (index < row.spans.length && row.spans[index]!.to <= at) index++;
+    const span = row.spans[index];
+    if (!span || span.from > at || span.fg !== '#808080') return false;
+  }
+  return true;
 }
 
 export const reading: AgentSignature = {

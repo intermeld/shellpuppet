@@ -6,6 +6,7 @@ import { detectPrompt } from '../../src/core/promptDetector.js';
 import { barComposerGeometry, readBarInput } from '../../src/agents/barNudge.js';
 import { opencode } from '../../src/agents/opencode/index.js';
 import { mimo } from '../../src/agents/mimo/index.js';
+import { suggestionBeforeEdit } from '../../src/agents/mimo/nudge.js';
 import type { NudgeView } from '../../src/agents/types.js';
 import { barFrame, colours, completed, ink, question, type BarAgent, type BarOptions } from '../fixtures/opencodeMimoFrames.js';
 
@@ -140,6 +141,49 @@ it.each([
   expect(nudgeVerdict(mimo, { ...busy, whenBusy: 'queue' }).ready).toBe(false);
 });
 
+const shortHint = 'ok  (Tab to accept)';
+const hintPadding = ink(colours.typed, ' '.repeat(47));
+
+it.each([
+  { text: shortHint, x: 5, spaces: 47 },
+  { text: shortHint, x: 4, spaces: 47 },
+  { text: 'Check the indigo flowers in the next row before counting them', x: 5, spaces: 6 },
+])('recognises only the grey MiMo suggestion before painted spaces (%#)', async ({ text, x, spaces }) => {
+  const options = { cols: 80, x, body: grey(text) + ink(colours.typed, ' '.repeat(spaces)) };
+  const view = await capture('mimo', options);
+  expect(nudgeVerdict(mimo, view)).toEqual({ ready: true });
+  expect(suggestionBeforeEdit(view)).toBe(text);
+  expect(mimo.nudge!.readiness({ ...view, exactEmpty: true })).toBe('ready');
+  expect(mimo.nudge!.readiness({ ...view, proveDraft: true, whenBusy: 'queue' })).toBe('unknown');
+  expect(ready('mimo', { ...view, expectedDraft: text })).toBe(false);
+  const active = await capture('mimo', { ...options, busy: true });
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'queue' })).toBe('draft');
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'queue', reminderDisplacement: true })).toBe('busy');
+});
+
+it.each([
+  { body: shortHint + hintPadding },
+  { body: 'o' + grey(shortHint.slice(1)) + hintPadding },
+  { body: grey(shortHint) + hintPadding + 'x' },
+  { body: grey(shortHint) + hintPadding + '\u00a0' },
+  { body: grey(shortHint) + hintPadding, x: 6 },
+  { body: [grey(shortHint) + hintPadding, ''] },
+])('protects ambiguous MiMo text beside painted spaces (%#)', async ({ body, x }) => {
+  const options = { cols: 80, body, x: x ?? 5 };
+  const view = await capture('mimo', options);
+  expect(suggestionBeforeEdit(view)).toBeUndefined();
+  expect(mimo.nudge!.readiness(view)).toBe('draft');
+  expect(mimo.nudge!.readiness({ ...view, proveDraft: true, whenBusy: 'queue' })).toBe('draft');
+  const active = await capture('mimo', { ...options, busy: true });
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'queue', reminderDisplacement: true })).toBe('draft');
+});
+
+it('keeps painted spaces behind an OpenCode suggestion', async () => {
+  const body = grey('Ask anything… "Review the notebook"') + hintPadding;
+  const view = await capture('opencode', { body, x: 5 });
+  expect(opencode.nudge!.readiness(view)).toBe('draft');
+});
+
 it('finds the MiMo welcome editor by column with moving cells to its left', async () => {
   const options = { cols: 180, indent: 52, end: 127, prior: [], x: 55,
     margin: ['  ✦', '    界 ✧', '✶', '   ✦', '         ✧'],
@@ -188,6 +232,40 @@ it.each(['opencode', 'mimo'] as const)('%s requires the complete visible editor 
     wrapped: [foot - 4, foot - 2, foot - 1, foot, foot + 1].includes(index),
     wrapPadding: [foot, foot + 1].includes(index) ? 53 : 0 }));
   expect(ready(agent, { ...partial, styled: wrapped, expectedDraft: line, requireDraftEnd: true })).toBe(false);
+});
+
+const padding = ' '.repeat(70);
+
+it('treats one painted MiMo row as empty at its start, including during a turn', async () => {
+  const options = { cols: 80, body: padding, x: 5 };
+  const idle = await capture('mimo', options);
+  expect(mimo.nudge!.inputProof!(idle).span?.occupied).toBe(false);
+  expect(mimo.nudge!.readiness({ ...idle, exactEmpty: true })).toBe('ready');
+  expect(mimo.nudge!.readiness({ ...idle, expectedDraft: line })).toBe('draft');
+  expect(mimo.nudge!.readiness({ ...idle, cursorHidden: true })).toBe('unknown');
+  const active = await capture('mimo', { ...options, busy: true });
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'queue' })).toBe('queue');
+  expect(mimo.nudge!.readiness({ ...active, whenBusy: 'skip' })).toBe('busy');
+  expect(mimo.nudge!.readiness({ ...active, exactEmpty: true })).toBe('busy');
+  const wrapped = await capture('mimo', { ...options, footer: '   · esc 2K/800K (1%) · $0.01 tab switch ctrl+p',
+    after: ['   interrupt  mode  settings'] });
+  expect(mimo.nudge!.readiness(wrapped)).toBe('busy');
+});
+
+it.each([
+  { body: padding, x: 4 }, { body: padding, x: 6 }, { body: padding, x: 75 },
+  { body: [padding, padding], x: 5 }, { body: padding + 'x', x: 5 }, { body: padding + '\u00a0', x: 5 },
+])('preserves a MiMo draft with a displaced caret, extra row or non-space (%#)', async options => {
+  const view = await capture('mimo', { cols: 80, ...options });
+  expect(mimo.nudge!.inputProof!(view).span?.occupied).toBe(true);
+  expect(mimo.nudge!.readiness({ ...view, proveDraft: true, whenBusy: 'queue' })).toBe('draft');
+  expect(nudgeVerdict(mimo, { ...view, mailbox: true })).toEqual({ ready: false, reason: 'draft' });
+});
+
+it('keeps a painted row of spaces in OpenCode even at the first column', async () => {
+  const view = await capture('opencode', { cols: 80, body: padding, x: 5 });
+  expect(opencode.nudge!.inputProof!(view).span?.occupied).toBe(true);
+  expect(opencode.nudge!.readiness(view)).toBe('draft');
 });
 
 it.each(['opencode', 'mimo'] as const)('%s holds an ambiguous trailing typed space', async agent => {

@@ -43,7 +43,7 @@ it.each(['mail', 'scheduled'])('delivers MiMo %s after a subsecond turn without 
 });
 
 const idleScreens = (['mail', 'scheduled', 'direct'] as const).flatMap(route =>
-  (['recovery', 'suggestion', 'welcome'] as const).map(screen => ({ route, screen })));
+  (['recovery', 'suggestion', 'welcome', 'padded', 'padded suggestion'] as const).map(screen => ({ route, screen })));
 
 it.each(idleScreens)('submits MiMo $route once from the $screen screen', async ({ route, screen }) => {
   const fixture = recordedSession('mimo', { cols: 180, rows: 24 });
@@ -52,7 +52,11 @@ it.each(idleScreens)('submits MiMo $route once from the $screen screen', async (
   const welcome = { prior: [], indent: 52, end: 127 };
   const base = screen === 'welcome' ? welcome : screen === 'recovery'
     ? { prior: ['     ▣  Build · Local      ↻ /recover    ⎘ copy', ''] } : {};
-  if (screen === 'suggestion') {
+  if (screen === 'padded') {
+    paint({ body: ' '.repeat(70), x: 5 });
+  } else if (screen === 'padded suggestion') {
+    paint({ body: ink(colours.grey, 'ok  (Tab to accept)') + ink(colours.typed, ' '.repeat(47)), x: 5 });
+  } else if (screen === 'suggestion') {
     paint({ body: ink(colours.grey, 'Review the notebook') + '  ' + ink(colours.grey, '(Tab to accept)'), x: 4 });
   } else if (screen === 'welcome') {
     paint({ ...welcome, margin: [' ✧', '  ✦', '', '   ✶', ' ✧'], x: 55,

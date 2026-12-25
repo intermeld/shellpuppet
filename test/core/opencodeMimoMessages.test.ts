@@ -238,8 +238,9 @@ it('keeps MiMo draft and caret protection after a shortcut rename', () => {
   expect(mimo.nudge!.readiness({ ...view, rows, cursor: { x: 4, y: view.cursor!.y } })).not.toBe('ready');
   const physical = { text: '  ┃     ', spans: [{ from: 5, to: 8, fg: '#eeeeee', bg: null,
     bold: false, dim: false, italic: false, inverse: false }] };
-  expect(mimo.nudge!.readiness({ ...view, rows, cursor: { x: 5, y: view.cursor!.y },
-    untrimmedRow: y => y === view.cursor!.y ? physical : undefined })).toBe('draft');
+  const painted = { ...view, rows, untrimmedRow: (y: number) => y === view.cursor!.y ? physical : undefined };
+  expect(mimo.nudge!.readiness(painted)).toBe('ready');
+  expect(mimo.nudge!.readiness({ ...painted, cursor: { x: 6, y: view.cursor!.y } })).toBe('draft');
   const running = ['     ▣  Build · MiMo-Example', ...rows];
   expect(mimo.nudge!.readiness({ ...view, rows: running, cursor: { x: 5, y: view.cursor!.y + 1 },
     whenBusy: 'skip' })).toBe('ready');

@@ -1,11 +1,10 @@
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 import { barFrame, barHintInk, barObservation, readBarEditor, readBarInput } from '../barNudge.js';
 import { matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
-import { interruptVisible } from './reading.js';
+import { idleHint, interruptVisible } from './reading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 
-const WELCOME = 'Type your message... (type / for commands)';
 // ConPTY can retain isolated letters from the idle controls on this row.
 const BUSY_CONTROLS = /^ {3}[˙·∙🛸 ]+(?:e +)?esc interrupt +(?:s +)?tab switch mode +ctrl\+p settings(?: +[ets])*$/u;
 const USAGE = String.raw`\d+(?:\.\d+)?[KMGB]?/\d+(?:\.\d+)?[KMGB]?↓? \(\d+%\) · \$\d+(?:\.\d+)?`;
@@ -51,26 +50,10 @@ export function idlePane(view: NudgeView): string | undefined {
   return JSON.stringify([rows, span.cursor]);
 }
 
-/** MiMo can put the caret on the blank immediately before a grey follow-up.
- * Omit the caret check when only deciding whether the ink proves a draft. */
-function idleHint(row: StyledLine | undefined, start: number, body: string, before?: boolean): boolean {
-  if (!row || !body) return false;
-  const shortcut = /\S {2}\(Tab to accept\)$/u.exec(body);
-  // The shortcut and suggestion share the editor's grey ink even when the
-  // gutter loses its colour. A short hint can lack the shortcut altogether.
-  const gutter = row.spans.find(span => span.from <= start - 3 && span.to > start - 3)?.fg;
-  if (before !== undefined && !shortcut && body !== WELCOME &&
-      gutter !== '#fb8147' && gutter !== '#ff8040' && gutter !== '#808080') return false;
-  if (before && (!shortcut || row.text[start - 1] !== ' ')) return false;
-  const gap = shortcut ? start + shortcut.index + 1 : -1;
-  let index = 0;
-  for (let at = start; at < start + body.length; at++) {
-    if (at === gap || at === gap + 1) continue;
-    while (index < row.spans.length && row.spans[index]!.to <= at) index++;
-    const span = row.spans[index];
-    if (!span || span.from > at || span.fg !== '#808080') return false;
-  }
-  return true;
+/** Remember only the grey suggestion in the focused editor before a direct write. */
+export function suggestionBeforeEdit(view: NudgeView): string | undefined {
+  const editor = readBarEditor(view, 'mimo');
+  if (!('reason' in editor) && !editor.busy && !view.viewerEchoPending) return editor.suggestion;
 }
 
 /** Read the inset input rows between the two empty gutter rows. */
@@ -97,8 +80,8 @@ export function readiness(view: NudgeView): NudgeReadiness {
   }
   // A submission check needs the running state even if the editor could take a queued message.
   if (busy && (view.exactEmpty || view.whenBusy === 'skip' || !controlInk(footer, view.styled?.[frame + 1]))) return 'busy';
-  const draftAtEnd = cursor?.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
   const expected = view.expectedDraft;
+  const draftAtEnd = cursor?.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
   if ((view.requireDraftEnd || (cursor && expected !== undefined)) && !draftAtEnd) return 'draft';
   if (expected !== undefined) {
     const width = bodyLimit - start;
@@ -115,6 +98,6 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if (view.reminderDisplacement && busy &&
     pieces.every((piece, i) => !piece || idleHint(view.styled?.[first + i], offsets[i]!, piece))) return 'busy';
   if (busy) return view.whenBusy === undefined ? 'busy' : 'draft';
-  if (pieces.length !== 1 || (cursor && cursor.x !== start && cursor.x !== start - 1)) return 'draft';
-  return idleHint(view.styled?.[first], offsets[0]!, body, !!cursor && cursor.x < start) ? 'ready' : 'draft';
+  if (cursor) return editor.suggestion ? 'ready' : 'draft';
+  return pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body, false) ? 'ready' : 'draft';
 }
