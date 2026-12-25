@@ -167,6 +167,16 @@ export const permissionCountdown: NonNullable<AgentModule['permissionCountdown']
  */
 export const pointerRows: PromptShape = { kind: 'rows', pointer: /^(\s*)([❯>])\s+(\S.*)$/ };
 
+/** In Claude's indented reply body a chevron in prose is not option
+ * focus. Read back to the start of that same body. A cropped reply or
+ * a list with its own pointed option keeps the normal chooser rules. */
+export function numberedReply(rows: readonly string[], options: readonly number[]): boolean {
+  if (!options.every(i => /^ {2,}\d+\. +\S/u.test(rows[i]!))) return false;
+  let start = options.at(-1)!;
+  while (start > 0 && (!rows[start - 1]!.trim() || rows[start - 1]!.startsWith('  '))) start--;
+  return start <= options[0]! && /^● \S/u.test(rows[start - 1] ?? '');
+}
+
 const DRAFT_INSTRUCTION = 'Send or clear your message to answer';
 const DRAFT_FOOTER = DRAFT_INSTRUCTION + ' · ctrl+s to stash';
 

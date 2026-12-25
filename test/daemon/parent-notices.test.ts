@@ -1593,6 +1593,17 @@ function paintedCountdown(duration: string, margin = ' ') {
   return margin + warningInk + '⚠ ' + claudeCountdown(duration) + '\x1b[0m';
 }
 
+it('sends no waiting notice for a numbered Claude answer above its empty editor', () => {
+  const f = fixture(), child = f.child(), rule = '─'.repeat(80);
+  for (const time of [5000, 10000, 15000]) {
+    f.time(time);
+    child.show(['  ↓ Jump to bottom (ctrl+end)', '● Which sites changed?', '  1. The meadow',
+      '     - Follow Trails › North', '  2. The lake', rule, '❯', rule].join('\n'), 'claude');
+  }
+  expect(child.age()).toBeUndefined();
+  expect(f.history()).toEqual([]);
+});
+
 function claudeDialog(cols = 140) {
   const f = fixture(), child = renderedChild(f, 'claude', cols), renderer = child['renderer'];
   cleanups.push(() => { void renderer.dispose(); });
