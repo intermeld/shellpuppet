@@ -967,10 +967,18 @@ labels in their displayed order. Changing a written space or moving a hard
 break starts a new episode, even when the new drawing has a different width.
 Repeated scans of that drawing keep the episode and its original waiting age.
 A changing OpenCode footer and Claude Code's automatic-block countdown lie
-outside the permission decision (#425). Claude's warning glyph and full
-sentence must have the theme's warning colour at the question's left margin,
-above the numbered choices and separated from the request body. Text-only
-screens keep every row, including command continuations that quote the warning.
+outside the permission decision (#425). In Claude's numbered permission
+dialog the first non-empty row below the nearest full-width rule names
+the request. An intervening editor, table, reply or another question
+prevents that reading. The final label ends the request. Aligned
+continuations belong to their paragraph or label. The rule length, key
+strip, heading's queue counter and surrounding activity can change
+independently. Older layouts without the rule still use their recognised
+controls.
+The warning glyph and countdown, with or without the unattended-session
+explanation, must have the theme's warning colour at the question's left
+margin above the choices and be separated from the request body. Text-only
+screens keep the warning, including command continuations that quote it.
 
 When the captured column counts differ, the daemon can compare rows after
 joining terminal-confirmed soft wraps. Every character, each remaining row

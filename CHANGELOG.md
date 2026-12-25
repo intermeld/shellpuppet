@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Claude Code keeps one waiting age and parent notice while a permission countdown, queue counter or surrounding activity changes. (Fixes #544)
 - `hideReasoning` now hides Grok's thinking block and spinner even when only some rows fill the terminal width. (Fixes #613)
 - ShellPuppet cleans up abandoned screenshot profiles after an interrupted process record or a reused process ID, and releases the stop listener when a browser connection times out. (Fixes #603)
 - `schedule list` now explains whether a prompt was skipped because the session had displayed nothing yet or because the agent's input box could not be recognised. (Fixes #354)
