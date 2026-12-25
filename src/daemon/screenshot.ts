@@ -17,7 +17,7 @@
  * Daemon-side only; logging through the injected logger.
  */
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -140,6 +140,39 @@ const PROFILE_REMOVAL_WAIT_MS = 1_000;
  */
 export const STALE_PROFILE_AGE_MS = 10 * 60_000;
 
+// A clock jump can age even a running capture. Remember our children and
+// the result of the one ownership check for each ambiguous leftover.
+const profileUsers = new Map<string, number[] | null>();
+const PROFILE_GRACE_MS = 24 * 60 * 60_000;
+
+/** Check the random folder name in Chromium's --user-data-dir argument.
+ * This also covers interrupted writes and PID-only records from 0.5.28.
+ * Only the first sweep after a day asks Windows for process information.
+ * Subsequent sweeps use the existing signal-zero check on matching PIDs.
+ */
+function findProfileUsers(name: string): Promise<number[]> {
+  const windows = process.platform === 'win32';
+  const program = windows
+    ? path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : '/bin/ps';
+  const args = windows
+    ? ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_Process -Filter "CommandLine LIKE \'%$env:SP_CAPTURE_NAME%\'" ' +
+      '-Property ProcessId -ErrorAction Stop | ForEach-Object { $_.ProcessId }']
+    : ['-axww', '-o', 'pid=,command='];
+  return new Promise((resolve, reject) => {
+    execFile(program, args, { windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+      env: windows ? { ...process.env, SP_CAPTURE_NAME: name } : { LC_ALL: 'C' } }, (error, output) => {
+      if (error) return reject(new Error('Could not list processes.', { cause: error }));
+      if (!windows && !output.trim()) return reject(new Error('Missing process list.'));
+      const rows = output.split(/\r?\n/).filter(row => windows ? !!row.trim() : row.includes(name));
+      const pids = rows.map(row => Number(row.trim().split(/\s+/)[0]));
+      if (pids.some(pid => !Number.isInteger(pid) || pid <= 0)) return reject(new Error('Invalid process list.'));
+      resolve(pids);
+    });
+  });
+}
+
 /** A daemon can stop before its browser. A stored PID is only for a liveness check. */
 async function profileMayBeInUse(dir: string): Promise<boolean> {
   const file = path.join(dir, BROWSER_PID);
@@ -167,8 +200,10 @@ export async function removeCaptureProfile(
   profileDir: string,
   logger: Logger,
   retryDelaysMs: readonly number[] = PROFILE_RETRY_DELAYS_MS,
-  remove: (dir: string) => Promise<void> = (dir) =>
-    fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 }),
+  remove: (dir: string) => Promise<void> = async dir => {
+    if (!fs.lstatSync(path.dirname(dir)).isDirectory()) throw new Error('Invalid capture profile root.');
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  },
 ): Promise<boolean> {
   const attempt = async (left: readonly number[]): Promise<boolean> => {
     try {
@@ -217,7 +252,10 @@ export async function sweepCaptureProfiles(
   onSkipped?: (eligibleAt: number) => void,
 ): Promise<number> {
   let entries: fs.Dirent[];
+  let parent: fs.Stats;
   try {
+    parent = await fs.promises.lstat(root);
+    if (!parent.isDirectory()) return 0;
     entries = await fs.promises.readdir(root, { withFileTypes: true });
   } catch {
     return 0; // No captures yet.
@@ -227,16 +265,35 @@ export async function sweepCaptureProfiles(
     if (!entry.isDirectory() || !PROFILE_NAME.test(entry.name)) continue;
     const dir = path.join(root, entry.name);
     try {
-      const { mtimeMs } = await fs.promises.stat(dir);
+      const folder = await fs.promises.lstat(dir);
+      if (!folder.isDirectory()) continue;
+      const { mtimeMs } = folder;
       if (now - mtimeMs < minAgeMs) {
         onSkipped?.(mtimeMs + minAgeMs);
         continue;
       }
-      if (await profileMayBeInUse(dir)) {
+      let users = profileUsers.get(dir);
+      if (users === null) continue; // Failed lookup. Leave it for the next daemon start.
+      if (!users && await profileMayBeInUse(dir)) {
+        if (now - mtimeMs < PROFILE_GRACE_MS) {
+          onSkipped?.(mtimeMs + PROFILE_GRACE_MS);
+          continue;
+        }
+        profileUsers.set(dir, null);
+        users = await findProfileUsers(entry.name);
+        profileUsers.set(dir, users);
+      }
+      if (users?.some(pid => !observedProcessExit(pid, null))) {
         onSkipped?.(now + 5 * 60_000);
         continue;
       }
+      // The process check can take seconds. Refuse a replacement or a fresh write.
+      const current = await fs.promises.lstat(root);
+      if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) continue;
+      const last = await fs.promises.lstat(dir);
+      if (!last.isDirectory() || last.dev !== folder.dev || last.ino !== folder.ino || last.mtimeMs !== mtimeMs) continue;
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      profileUsers.delete(dir);
       removed += 1;
     } catch {
       logger.warn('leftover capture profile not removed');
@@ -580,6 +637,7 @@ function connect(endpoint: string, deadline: number, stop?: AbortSignal): Promis
     stop?.addEventListener('abort', onStop, { once: true });
     const timer = setTimeout(
       () => {
+        stop?.removeEventListener('abort', onStop);
         ws.terminate();
         reject(new Error('DevTools did not accept the connection in time.'));
       },
@@ -754,8 +812,9 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   const timings: Record<string, number> = {};
   if (browserRestartMs !== undefined) timings['browserRestartMs'] = browserRestartMs;
   const setupCommands: SetupCommandTrace[] = [];
-  const profileRoot = options.profileRoot ?? os.tmpdir();
+  const profileRoot = options.profileRoot ?? fs.realpathSync(os.tmpdir());
   fs.mkdirSync(profileRoot, { recursive: true });
+  if (!fs.lstatSync(profileRoot).isDirectory()) throw new Error('Invalid capture profile root.');
   const profileDir = fs.mkdtempSync(path.join(profileRoot, PROFILE_PREFIX));
   // Reserve the record before spawning. An interrupted write must leave a
   // protected profile even if the next daemon cannot identify the browser.
@@ -769,6 +828,8 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
   );
   timings['browserSpawnMs'] = Date.now() - started;
   if (child.pid !== undefined) {
+    profileUsers.set(profileDir, [child.pid]);
+    child.once('exit', () => profileUsers.delete(profileDir));
     try { fs.writeFileSync(pidFile, String(child.pid) + '\n'); }
     catch { logger.warn('could not record the capture browser process for the profile sweep'); }
   }
@@ -1028,11 +1089,10 @@ async function captureInBrowser(options: CaptureOptions, started: number, browse
       logger.warn('capture browser exit was not observed after SIGKILL; leaving its profile for the next sweep');
       child.stderr?.destroy();
       child.unref();
-    } else if (stalled !== undefined) {
-      await requireRemovedProfile(profileDir, logger, started, deadline, timings);
     } else {
-      // Keep the final capture outcome while slow removal finishes in the background.
-      await removeCaptureProfile(profileDir, logger);
+      profileUsers.delete(profileDir);
+      if (stalled !== undefined) await requireRemovedProfile(profileDir, logger, started, deadline, timings);
+      else await removeCaptureProfile(profileDir, logger);
     }
   }
   // Never overlap browsers or renew the original capture budget.

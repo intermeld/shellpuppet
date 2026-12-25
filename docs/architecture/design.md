@@ -2513,9 +2513,12 @@ setting, never their values. Free-form client starts retain their usual environm
   attempt starts the retry timer, first for 30 seconds and then for 5 minutes. The daemon sweeps
   what is still left as it next starts: only folders with that name, and only those
   untouched for 10 minutes. Each new profile records the browser's process ID.
-  The sweep keeps the folder if it cannot confirm that process has gone and
-  checks again after five minutes. One timer covers the earliest check for
-  both recent and busy folders.
+  The sweep keeps a profile with an incomplete record or an occupied process ID
+  for 24 hours after its last change. It then checks once for the profile's
+  random folder name in browser command lines, including when the process ID
+  has been reused. It checks matching processes and the daemon's own running
+  browsers for exit every five minutes. If the lookup fails, the folder stays
+  for the next daemon start. One timer covers the earliest check.
 - The viewer link carries a one-use grant, exchanged at page load for an `HttpOnly` cookie
   scoped to that one session, so the page itself holds no credential (§3.1, §4.1).
 - New sessions open in the dashboard by default (`viewer.launchMode: "dashboard"`).
