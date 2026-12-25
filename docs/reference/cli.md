@@ -11,11 +11,17 @@ auto and explicit submit type the body, wait for the exact line or a
 recognised paste placeholder in a readable composer, and check again just
 before sending Enter separately on the input queue. Codex waits at least
 1,200 ms or 3 ms per character, whichever is longer, with up to five more seconds for
-paint and quiet. A placeholder must be new and match the body's character
-count. An absent draft, prompt or intervening input withholds Enter and the
-legacy result reports `submitted: false`. Outside Codex, a draft still present
-after Enter may receive one guarded retry. The text is never typed twice. `--verify`
-checks visible text, which may have cleared after submission.
+paint and quiet. Codex and Muse Code require a new label with a matching
+character count when they fold a paste. Muse Code counts each Unicode
+code point once, including both parts of CRLF. A growing count extends
+the wait within a length-based limit. A short multiline Muse draft must
+be visible in full, including blank lines and indentation.
+
+If the draft is absent, a prompt opens or other input arrives, Enter is
+withheld and the legacy result reports `submitted: false`. Codex drafts,
+folded pastes and multiline Muse drafts receive at most one Enter. Other drafts still present
+after Enter may receive one guarded retry. The text is never typed twice.
+`--verify` checks visible text, which may have cleared after submission.
 
 New clients send `X-ShellPuppet-Submit: auto|on|off` when `/health` advertises
 `inputSubmitMode: 1`. CLI JSON includes `outcome` alongside the legacy fields.

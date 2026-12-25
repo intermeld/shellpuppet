@@ -57,12 +57,19 @@ agent starts, `submit: true` writes the text followed by Enter and reports
 submit type the body, wait for the exact line or a recognised paste placeholder,
 and check again immediately before sending Enter separately on the same input
 queue. Codex waits at least 1,200 ms or 3 ms per character, whichever is
-longer, with up to five more seconds for paint and quiet. A
-placeholder must be new since this write and match the body's character count.
+longer, with up to five more seconds for paint and quiet. Codex and Muse Code
+require a new label with a matching character count when they fold a paste.
+Muse Code counts each Unicode code point once, including both parts of
+CRLF. A growing count extends the wait within a length-based limit.
+A short multiline Muse draft must be visible in full, including blank
+lines and indentation.
+
 If the draft is absent, a prompt opens or other input arrives, Enter is withheld
-and the legacy result reports `submitted: false`. Outside Codex, a draft still
-present after Enter may receive one guarded retry. The tool never retypes the line. `verify`
-checks visible text, which may already have cleared on submission.
+and the legacy result reports `submitted: false`. Codex drafts, folded pastes and multiline Muse drafts
+receive at most one Enter. Other drafts still present after Enter may
+receive one guarded retry.
+The tool never retypes the line. `verify` checks visible text, which may
+already have cleared on submission.
 
 New clients send `X-ShellPuppet-Submit: auto|on|off` to a daemon advertising
 `inputSubmitMode: 1` in `/health`. The JSON body remains `{data, verify?}`,

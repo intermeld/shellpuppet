@@ -1256,8 +1256,15 @@ change in between, would be mistaken for it. Programs paint a paste within
 milliseconds, so this is accepted as a limitation. If this check fails, no Enter is sent and the result
 reports `submitted: false`. The submit key is otherwise written separately
 on the ordered input chain. Muse keeps its 400 ms minimum delay for both
-automatic and explicit Enter. A repaint outside the editor leaves a stable
-draft's quiet period intact. After Enter, an ordinary draft that remains
+automatic and explicit Enter. Muse Code 1.5.5 increases the count while
+reading a paste. It counts Unicode code points, including both characters
+of CRLF. A rising partial count renews the wait for 400 ms at a time,
+up to 3 ms per code point beyond the ordinary 2,400 ms deadline. A
+decreasing or excessive count, a changed editor, a question or a person's
+key ends the wait. Only the exact count held for 150 ms can authorise Enter
+for a folded Muse paste. For visible multiline text, Muse checks all rows,
+including blank rows, indentation and the final caret. A repaint outside
+the editor leaves a stable visible draft's quiet period intact. After Enter, an ordinary draft that remains
 unchanged can receive one further Enter, subject to the same checks.
 A changed composer, prompt or later input prevents a retry. For an exact
 slash command in Muse Code, Claude Code, Codex, Grok or Hermes, send Enter

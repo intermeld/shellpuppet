@@ -6,6 +6,24 @@ export function isSlashDraft(body: string): boolean {
   return body.trimStart().startsWith('/');
 }
 
+/** The prompt marker differs, but the paste label and its count are shared. */
+export function countedPaste(marker: '›' | '❯'): RegExp {
+  const prefix = marker === '›' ? '› ' : '❯[ \u00a0]';
+  return new RegExp('^' + prefix + String.raw`(\[Pasted Content (?<chars>\d+(?:,\d{3})*) chars\])\s*$`, 'u');
+}
+
+/** A count can describe a partial paste. Only a fresh label can prove progress. */
+export function freshPasteCount(match: RegExpExecArray, body: string, previous: ReadonlySet<string> | null): number | false {
+  if (!previous || previous.has(match[1]!) || /\p{Cc}/u.test(body.replace(/[\r\n]/gu, ''))) return false;
+  return Number(match.groups!['chars']!.replaceAll(',', ''));
+}
+
+/** Codex can turn CRLF into LF. Muse counts both code points even during a paste. */
+export function matchesCountedPaste(match: RegExpExecArray, body: string, previous: ReadonlySet<string> | null): boolean {
+  const count = freshPasteCount(match, body, previous);
+  return count === Array.from(body).length || count === Array.from(body.replaceAll('\r\n', '\n')).length;
+}
+
 /** A framed input row can span several physical rows before the lower rule. */
 export function framedComposerVisible(reading: AgentSignature, view: NudgeView, footer?: RegExp): boolean {
   if (!reading.composer.text || !reading.frame?.text) return false;

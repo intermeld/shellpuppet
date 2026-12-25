@@ -19,6 +19,7 @@ import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { clearedCommand, commandPanelOpened, slashCommand, slashSelection } from '../agents/slashCommand.js';
 import { suggestionBeforeEdit as mimoSuggestionBeforeEdit } from '../agents/mimo/nudge.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
+import { musePasteWait } from '../agents/muse/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { completeClaudeQuestion } from '../agents/claude/prompts.js';
@@ -3667,7 +3668,7 @@ export class Session implements WaitTarget {
       }
     }
     if (submit?.pastePlaceholder !== undefined && placeholdersBefore !== null &&
-      submit.pastePlaceholderBody?.test(body) !== false) {
+      submit.pastePlaceholderBody?.test(body) === true) {
       for (const line of this.renderer.styledLines().lines) {
         const match = submit.pastePlaceholder.exec(line.text);
         if (match?.[1] === undefined || !this.nudgeReadyWithLine(match[1])) continue;
@@ -3696,19 +3697,27 @@ export class Session implements WaitTarget {
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
     startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true,
     mimoSuggestion?: string):
-    Promise<boolean | { command: string; revision: number }> {
+    Promise<boolean | { command?: string; revision: number }> {
     const submit = this.agentModule?.input?.submit;
     const quietMs = submit?.quietMs ?? 150;
     const command = direct && body.startsWith('/') && slashCommand(this.agent, body);
     let sawList = false;
     const deadline = startedAt + minimumMs +
       (submit?.maxWaitMs ?? TYPED_SUBMIT_WAIT_MS);
+    const paste = direct && this.agent === 'muse' && placeholdersBefore && !isSlashDraft(body)
+      ? musePasteWait(body, placeholdersBefore, deadline) : undefined;
     let visibleSince: number | null = null;
     for (;;) {
-      const drained = await this.flushOutputBefore(deadline);
+      const drained = await this.flushOutputBefore(paste?.deadline ?? deadline);
       if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
       if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
-      const visible = this.typedDraftVisible(body, placeholdersBefore, direct, mimoSuggestion);
+      if (paste) {
+        const counting = paste.counting;
+        if (!paste.observe(this.nudgeView(), performance.now()) || this.questionOpen()) return false;
+        // Folding straight to the final count cannot inherit the text's quiet time.
+        if (!counting && paste.counting) visibleSince = null;
+      }
+      const visible = !paste?.partial && this.typedDraftVisible(body, placeholdersBefore, direct, mimoSuggestion);
       const selected = command ? slashSelection(this.agent, this.nudgeView()) : undefined;
       // The first echo can precede the list. Once a list has appeared,
       // only a matching choice can authorise Enter, even across a redraw.
@@ -3718,9 +3727,10 @@ export class Session implements WaitTarget {
       // composer draft stays put. Only loss of that draft restarts its settle time.
       visibleSince = visible && (!sawList || selected === command) ? (visibleSince ?? now) : null;
       if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) {
+        if (paste && visible === 'box') return { revision: drained };
         return command ? { command, revision: drained } : true;
       }
-      if (now >= deadline) return false;
+      if (now >= (paste?.deadline ?? deadline)) return false;
       await this.pauseSubmit(NUDGE_SUBMIT_POLL_MS);
     }
   }
@@ -4112,7 +4122,9 @@ export class Session implements WaitTarget {
         ? (this.powerShellOwner ? powerShellEcho : this.shellInputEcho(body)) : undefined;
       // Without a settled screen before the body, no placeholder can prove this write:
       // only the exact typed line can.
-      const placeholdersBefore = readableComposer && settledBefore
+      const placeholdersBefore = readableComposer && settledBefore &&
+        (this.agent !== 'muse' || (!prefix && !nudge &&
+          module?.nudge?.readiness({ ...this.nudgeView(), whenBusy: 'skip' }) === 'ready'))
         ? this.visiblePastePlaceholders() : null;
       this.submitGuard?.signal.throwIfAborted();
       if (nudge) {
@@ -4223,12 +4235,12 @@ export class Session implements WaitTarget {
           readableComposer = true;
         }
         let typedDraftSeen = false;
-        let slash: { command: string; revision: number } | undefined;
+        let settled: { command?: string; revision: number } | undefined;
         if (readableComposer) {
           const seen = await this.waitForTypedDraft(expected, placeholdersBefore, bodyWrittenAt,
             delayMs, bodyInputVersion, queuedInputVersion, !nudge, mimoSuggestion);
           typedDraftSeen = !!seen;
-          if (typeof seen === 'object') slash = seen;
+          if (typeof seen === 'object') settled = seen;
         } else {
           await this.pauseSubmit(delayMs);
         }
@@ -4272,10 +4284,9 @@ export class Session implements WaitTarget {
         }
         if ((readableComposer && typedDraftSeen) || (automaticSubmit && !readableComposer && this.renderer.hasPendingWrites)) {
           const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
-          // A new list can arrive during this last drain. Never carry a
-          // settled slash decision across a different terminal repaint.
+          // A new command list or a different folded paste can arrive during the last drain.
           typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites &&
-            (!slash || slash.revision === drained);
+            (!settled || settled.revision === drained);
           if (!readableComposer && !typedDraftSeen) {
             holdInput('line-not-seen');
             return screen;
@@ -4293,6 +4304,13 @@ export class Session implements WaitTarget {
         if (questionText !== undefined && this.renderer.hasPendingWrites) await this.flushQueuedOutputBefore();
         if (questionText !== undefined && !this.questionAllowsText(questionText, expected)) {
           holdInput('prompt-showing', 'A question is open. Enter was withheld; use a displayed answer or terminal_key.');
+          return screen;
+        }
+        // Viewer clicks are terminal reports. They advance the write queue even
+        // though they do not count as typing and can still be waiting for this slot.
+        const guardedPaste = this.agent === 'muse' && proof === 'box' && placeholdersBefore;
+        if (guardedPaste && (settled?.revision !== this.outputVersion || this.writeQueueVersion !== queuedWriteVersion)) {
+          holdInput('line-not-seen', lineNotSeen);
           return screen;
         }
         // A viewer click can move the caret without counting as typed input.
@@ -4317,7 +4335,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         // A paste placeholder can authorise the key but cannot identify a command.
-        const command = proof === true ? slash?.command : undefined;
+        const command = proof === true ? settled?.command : undefined;
         const exactCommand = command && module?.nudge?.readiness({
           ...this.nudgeView(), expectedDraft: expected, requireDraftEnd: true,
         }) === 'ready' ? command : undefined;
