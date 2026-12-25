@@ -6,6 +6,7 @@ import { emptyBoxRow, normalise, reportRegion, type ReadPromptRows } from '../..
 import { stringWidth } from '../../core/stringWidth.js';
 import { lastMatchingRow } from '../nudgeReading.js';
 import { enterFooter } from '../codex/prompts.js';
+import { COMPLETION } from './nudge.js';
 
 // Both the warning glyph and the sentence use Claude Code's warning foreground.
 export const countdownStart = /^( *)⚠\uFE0F? Claude\b/u;
@@ -175,6 +176,32 @@ export function numberedReply(rows: readonly string[], options: readonly number[
   let start = options.at(-1)!;
   while (start > 0 && (!rows[start - 1]!.trim() || rows[start - 1]!.startsWith('  '))) start--;
   return start <= options[0]! && /^● \S/u.test(rows[start - 1] ?? '');
+}
+
+const CONTROL = /^ *(?:(?:press +)?enter to (?:submit|select|confirm|continue)|esc to cancel)\b/iu;
+
+/** Start after the final option, including any descriptions between
+ * choices in the drawing. A control strip closes the last description.
+ * Without a strip only a separate turn at the left margin can close it. */
+export function answeredChooser(rows: readonly string[], last: number, editor: number): boolean {
+  const end = editor - 1; // Upper rule of the recognised input box.
+  let after = last + 1;
+  for (let i = after; i < end; i++) {
+    if (CONTROL.test(rows[i]!)) {
+      after = i + 1;
+      break;
+    }
+  }
+  const closed = after > last + 1;
+  for (let i = after; i < end; i++) {
+    const line = rows[i]!.trimEnd();
+    if (!line) continue;
+    if (!closed && line.startsWith(' ')) continue;
+    // Stop at the next drawing. Never search through a panel or an
+    // unrecognised footer for a transcript symbol further down.
+    return /^● \S/u.test(line) || COMPLETION.test(line) || (closed && /^ {2}⎿ +\S/u.test(line));
+  }
+  return false;
 }
 
 const DRAFT_INSTRUCTION = 'Send or clear your message to answer';

@@ -3724,13 +3724,20 @@ export class Session implements WaitTarget {
     return submit?.delayMs !== undefined && submit.matches?.(data) === true;
   }
 
+  private inputQuestion(screen: string) {
+    if (this.agent === 'muse') return detectPrompt(screen, this.agent, this.renderer.rows,
+      this.renderer.styledLines().lines, false, undefined, this.renderer.cols);
+    if (this.agent !== 'claude') return this.answerablePrompt(screen, Date.now(), undefined, false);
+    if (this.stallState?.reason === 'server-lost') return null;
+    return detectPrompt(screen, this.agent, this.renderer.rows, this.renderer.promptStyles(screen.split('\n')),
+      false, () => this.renderer.promptRows(), this.renderer.cols, 'submit');
+  }
+
   /** A question can already take Enter before the scanner reports it.
    * A plan has a separate, guarded editor for replies. */
   private questionOpen({ screen = this.getScreen(false), expectedDraft, startingEdit = false }:
     { screen?: string; expectedDraft?: string; startingEdit?: boolean } = {}): boolean {
-    if (this.agent === 'muse') return detectPrompt(screen, this.agent, this.renderer.rows,
-      this.renderer.styledLines().lines, false, undefined, this.renderer.cols) !== null;
-    const prompt = this.answerablePrompt(screen, Date.now(), undefined, false);
+    const prompt = this.inputQuestion(screen);
     if (!prompt || this.planPanelOpen()) return false;
     return this.agent !== 'claude' || !supersededClaudeMenu(prompt, { ...this.nudgeView(), expectedDraft }, startingEdit);
   }
@@ -3741,10 +3748,7 @@ export class Session implements WaitTarget {
     const screen = this.getScreen(false);
     if (!this.questionOpen({ screen, expectedDraft, startingEdit })) return true;
     if (this.shellPromptBeforeAgent()) return true;
-    const prompt = this.agent === 'muse'
-      ? detectPrompt(screen, this.agent, this.renderer.rows, this.renderer.styledLines().lines, false,
-        undefined, this.renderer.cols)
-      : this.answerablePrompt(screen, Date.now(), undefined, false);
+    const prompt = this.inputQuestion(screen);
     return prompt !== null && canTypeQuestionAnswer(text, prompt, screen, this.agent);
   }
 

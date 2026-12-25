@@ -1604,6 +1604,18 @@ it('sends no waiting notice for a numbered Claude answer above its empty editor'
   expect(f.history()).toEqual([]);
 });
 
+it('keeps answered Claude choosers out of the waiting list and reports a new chooser', () => {
+  const f = fixture(), child = f.child(), rule = '─'.repeat(80);
+  const menu = ['Which trail?', '❯ 1. Western', '  2. Eastern', 'Enter to select'];
+  const answered = [...menu, '', '● The western trail is open.', '✻ Cooked for 3s · done 10:15'];
+  child.show([...answered, rule, '❯', rule].join('\n'), 'claude');
+  expect(child.age()).toBeUndefined();
+  expect(f.history()).toEqual([]);
+  child.show([...answered, '', ...menu, rule, '❯', rule].join('\n'), 'claude');
+  expect(child.age()).toBe(0);
+  expect(f.history().map(m => m.notice?.phase)).toEqual(['first']);
+});
+
 function claudeDialog(cols = 140) {
   const f = fixture(), child = renderedChild(f, 'claude', cols), renderer = child['renderer'];
   cleanups.push(() => { void renderer.dispose(); });
