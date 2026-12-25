@@ -45,6 +45,7 @@ import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
+import { numberedReply } from '../agents/claude/prompts.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, NudgeView, PromptRows } from '../agents/types.js';
 import { logicalPromptRows, identifyPermissionPreview, identifyVisibleDecision, reportRegion, normalise, radioLabel, SELECTED_OPTION_MARKER, type PromptCellRow, type ReadPromptRows } from './promptText.js';
@@ -706,6 +707,8 @@ function livePrompt(block: Block, tail: Line[], raw: string[], shapes: PromptRow
     below[0] !== undefined && busy(below[0].text);
   if (!menuAboveSpinner && below.some(line => busy(line.text))) return null;
   const hasPressEnter = below.some((line) => shapes.some(shape => shape.footer?.test(line.text)));
+  if (agent === 'claude' && kind === 'numbered' && !hasPressEnter && claudeInput !== undefined &&
+      blockEnd < claudeInput && numberedReply(raw, rows.map(row => row.line.index))) return null;
   const nothingBelow = below.every((line) => RULE_LINE.test(line.text));
   // A question mark above the bare bar that closes an older Grok command is
   // reasoning. The command below that bar is claimed on its own, further down.
