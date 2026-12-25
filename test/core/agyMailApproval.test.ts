@@ -11,6 +11,34 @@ async function finish(operation: Promise<unknown>) {
   await result;
 }
 
+it('holds queued mail for a feedback survey and only submits the mail once the editor returns', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const f = recordedSession('agy', { cols: 129, rows: 32 });
+  const mail = recordedMailbox(f.session, Date.now);
+  const paint = (rows: string[]) => f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n'));
+  paint(['  Done', '', 'Was the route helpful?', '1. Yes   2. Partly   3. No   0. Skip', '? for shortcuts']);
+  await finish(f.session.snapshot());
+  const id = mail.send();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect.soft(await f.deliver()).toEqual({ outcome: 'wait', reason: 'prompt' });
+  await finish(mail.tick());
+  expect(f.writes).toEqual([]);
+  expect(mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id)).toEqual([id]);
+
+  const rule = '─'.repeat(129);
+  const editor = (body: string) => {
+    paint(['  Done', rule, '> ' + body, rule, '? for shortcuts']);
+    f.bytes('\x1b[3;' + (body.length + 3) + 'H');
+  };
+  editor('');
+  await finish(f.session.snapshot());
+  f.observed.write = data => editor(data === '\r' ? '' : data);
+  await vi.advanceTimersByTimeAsync(6000);
+  await finish(mail.tick());
+  expect(f.writes).toEqual([expect.stringContaining(id), '\r']);
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
+});
+
 interface Example {
   name: string;
   busy?: boolean;

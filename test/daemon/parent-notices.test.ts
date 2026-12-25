@@ -1184,6 +1184,22 @@ it('reports Antigravity folder trust once per question through navigation and re
   } finally { await renderer.dispose(); }
 });
 
+it('lists Antigravity survey answers and names the survey without copying screen text to the parent', () => {
+  const f = fixture(), child = f.child();
+  const question = 'Was the sample useful?';
+  const options = ['1. Very', '2. Partly', '3. ' + f.privateText, '0. Skip'];
+  const show = (status: string) => child.show([question, options.join('   '), '? for shortcuts    ' + status].join('\n'), 'agy');
+  show('auto');
+  f.time(10000);
+  show('manual');
+  expect(f.daemon['listWithPrompts']()[0]?.waitingOnPrompt).toMatchObject({ question, options, waitingMs: 5000 });
+  expect(f.history()).toHaveLength(1);
+  expect(f.inbox()[0]?.notice?.kind).toBe('prompt');
+  expect(f.inbox()[0]?.text).toContain('Antigravity feedback survey');
+  expect(f.inbox()[0]?.text).not.toContain(f.privateText);
+  expect(f.inbox()[0]?.text).not.toContain(question);
+});
+
 function grokApproval(cols = 110) {
   const f = fixture(), child = renderedChild(f, 'grok', cols);
   Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });

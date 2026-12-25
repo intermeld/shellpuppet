@@ -1048,7 +1048,7 @@ export class Daemon {
           if (report?.serial !== e.serial || report.missing) return false;
         }
         const body = noticeBody(meta, { id: child.id, label: child.label || null, cwd: child.cwd,
-          agent: child.agent, kind: e.kind, ageMs: age, options: e.options,
+          agent: child.agent, kind: e.kind, ageMs: age, options: e.options, survey: e.survey,
           unreadableReason: e.unreadableReason }, recipient.id);
         if (this.messageIds && !this.messageIds.ready) {
           // Parent notices send synchronously and retry on their existing timer.
@@ -6181,7 +6181,7 @@ export class Daemon {
   }
 
   private openNotice(session: Session, serial: number, kind: PauseKind, since: number,
-    originalTime: number, options?: readonly string[]): void {
+    originalTime: number, notice?: DetectedPrompt['notice']): void {
     if (session.parent && this.mailbox.claimExpired(session.parent)) this.lapseClaim(session.parent);
     if (session.parent && this.startingIds.has(session.id) && !this.liveParent(session.parent)) this.unlinkParent(session, session.parent);
     if (session.parent === undefined) {
@@ -6190,7 +6190,7 @@ export class Daemon {
         ageMs: Math.max(0, this.monotonic() - since), reason: 'no-live-parent' });
     }
     this.notices.open({ child: session.id, recipient: session.parent ?? null, parentRevision: session.parentRevision,
-      kind, serial, since, originalTime, options });
+      kind, serial, since, originalTime, options: notice?.options, survey: notice?.survey });
   }
 
   private refreshWaitingReport(child: Session): void {
@@ -6269,7 +6269,7 @@ export class Daemon {
       input, resize, decisionResize: resize, multipleOptions: prompt.options.length > 1,
       missing: false, carryUntil: 0, decisionsByWidth } as const;
     this.waitingReports.set(session.id, report);
-    this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
+    this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice);
     return report;
   }
 

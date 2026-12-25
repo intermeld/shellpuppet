@@ -54,6 +54,38 @@ describe('prompt shapes by resolved agent', () => {
   });
 });
 
+describe('Antigravity feedback survey', () => {
+  const question = 'How did the map look?';
+  const choices = '1. Clear   2. Too small   3. Hard to read   0. Pass';
+  const footer = '? for shortcuts                    auto · Example · high';
+  const frame = [question, choices, footer];
+  const rule = '─'.repeat(80);
+  const editor = [rule, '> ', rule];
+  const read = (rows: string[], agent = 'agy') => detectPrompt(rows.join('\n'), agent, 24);
+
+  it('reads four answers on the same physical row without relying on their wording', () => {
+    expect(read(['  Finished.', '', ...frame, ''])).toMatchObject({ question,
+      options: ['1. Clear', '2. Too small', '3. Hard to read', '0. Pass'], optionRows: [3, 3, 3, 3], rows: [2, 3] });
+    expect(read(['Would another route help?', '0) Later  1) East  2) North  3) South', '? for shortcuts'])?.options)
+      .toEqual(['0) Later', '1) East', '2) North', '3) South']);
+  });
+
+  it('rejects replies, history, an existing editor, ambiguous numbering and missing controls', () => {
+    for (const rows of [
+      ['  ' + question, '  ' + choices, footer], ['Example below', ...frame],
+      [...frame, '  Continuing the reply'], [...frame, ...editor, footer],
+      [rule, '> ' + question, '  ' + choices, rule, footer], [...editor, '', ...frame],
+      [question, choices], [question, choices, 'esc to cancel'], [question, choices, '', footer],
+      [question, choices.replace('0.', '4.'), footer], [question, choices.replace('2.', '1.'), footer],
+      [question, choices.replace('Too small', ''), footer], [question, choices.replace('2.', '2)'), footer],
+      [question, choices + '  4. More', footer], [question, '1. Clear  2. Small  0. Pass', footer],
+    ]) expect(read(rows), rows.join('\n')).toBeNull();
+  });
+
+  it.each(AGENT_MODULES.map(module => module.name).filter(name => name !== 'agy'))(
+    'leaves the same rows alone for %s', agent => { expect(read(frame, agent)).toBeNull(); });
+});
+
 describe('permission buttons', () => {
   const buttons = ['Allow once', 'Always allow', 'Reject'];
   it.each([0, 1, 2, -1, -2])('marks only a single fully highlighted button (selection %i)', async selection => {
