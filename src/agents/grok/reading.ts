@@ -3,13 +3,17 @@ import type { AgentSignature } from '../../core/reasoning.js';
 /**
  * Grok draws its permission box behind the same bar as its reasoning: a
  * question row (`> `), a command's rows (`│` starts one, `:` continues it)
- * and option rows (`1 (○)`). No Grok reasoning rule starts or continues on
- * them, so a permission box keeps every row of its own, whatever wording
- * its question is asked in.
+ * and option rows (`1 (○)`). These exceptions apply only where the layout
+ * leaves room for a box. Above an input, only marked rows of a complete
+ * box with its own key strip are kept, and the box is never a live prompt.
  */
-const GROK_BOX_ROW = ' {2}(?:> |\\d+ \\([○•●]\\) |[│:])';
+const GROK_BOX_ROW = ' {2}(?:> |(?:\\d+| ) \\([○•●]\\) |[│:])';
 // The reply shares the transcript indent across themes. Its closing row is required below.
-const ANSWER = { text: '^ {5}(?!Worked for )[^\\s♦>]' };
+export const answerStart = /^ {5}(?!Worked for )[^\s♦>]/u;
+export const turnStart = /^ {5}>(?: |$)/u;
+const ANSWER = { text: answerStart.source };
+export const spinner = /^ {3}[|/\\-] \S/u;
+export const barText = new RegExp(`^ {2}│(?!${GROK_BOX_ROW}) {2,}\\S`, 'u');
 
 export const reading: AgentSignature = {
   // Grok Build 1.0.70, with the square composer frame seen in 1.0.89. While the model thinks, its
@@ -23,10 +27,10 @@ export const reading: AgentSignature = {
   programs: ['grok'],
   measured: 'Grok Build 1.0.70',
   composer: { text: '^ {2}│ >' },
-  chrome: [{ text: '^ {2}[╭┌]' }, { text: '^ {3}[|/\\\\-] \\S' }, { text: '^ {3}\\S.*shift\\+tab', }],
+  chrome: [{ text: '^ {2}[╭┌]' }, { text: spinner.source }, { text: '^ {3}\\S.*shift\\+tab', }],
   frame: { text: '^ {2}[╭╰┌└]' },
   busy: [{ text: '^ {3}[|/\\\\-] .* \\d+(?:\\.\\d+)?s\\s*$' }, { text: '^ {2}│ {2}♦ Thinking…' }],
-  turn: { text: '^ {5}> \\S' },
+  turn: { text: turnStart.source },
   reasoning: [
     {
       start: { text: '^ {2}│ {2}♦ Thinking' },
@@ -34,10 +38,10 @@ export const reading: AgentSignature = {
     },
     // The spinner's label can be the model's own words about what it is
     // doing; it goes too, and the busy state still shows in the result.
-    { start: { text: '^ {3}[|/\\\\-] \\S' } },
+    { start: { text: spinner.source } },
     // The bar on its own: the heading may have scrolled away.
     {
-      start: { text: `^ {2}│(?!${GROK_BOX_ROW}) {2}\\S` },
+      start: { text: barText.source },
       continues: { text: `^ {2}│(?!${GROK_BOX_ROW})` },
     },
   ],

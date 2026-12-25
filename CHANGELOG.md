@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `hideReasoning` now hides Grok's thinking block and spinner even when only some rows fill the terminal width. (Fixes #613)
+
 ## [0.5.28] - 2026-12-25
 
 Claude Code is recognised as ready in every approval mode, and an answer given by number is reported correctly (#598, #596). Long lines with file paths, web addresses or hyphenated words are now sent in Muse Code and Grok (#597).

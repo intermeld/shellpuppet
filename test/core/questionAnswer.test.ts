@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codex } from '../../src/agents/codex/index.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { canTypeQuestionAnswer } from '../../src/core/questionAnswer.js';
+import { hideReasoning, signatureFor } from '../../src/core/reasoning.js';
 import { trackReadiness, waitUntilReady } from '../../src/core/readiness.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
 import type { WaitTarget } from '../../src/core/waiter.js';
@@ -145,6 +146,48 @@ describe('viewer keys during typed screen checks', () => {
     expect(result.writeWithheld).toBeUndefined();
     expect(f.writes).toEqual(['message']);
   }, 4_000);
+});
+
+describe.each(['20;20;20', '64;64;64', ''])('a Grok box quoted above the input with background %s', colour => {
+  it.each([true, false])('keeps the release input checks with a thinking heading: %s', async thinking => {
+    const rule = '─'.repeat(77);
+    const box = ['  │', '  │  >  Check the samples?', '  │  │ echo sample', '  │  plain sample', '  │',
+      '  │  1 (○) Always allow', '  │  2 (•) Yes, proceed', '  │  3 (○) No, reject', '  │'];
+    const lead = thinking ? ['  │  ♦ Thinking…', '  │  invented first'] : ['     Quoted from a sample'];
+    const page = ['     > Ask', ...lead, ...box, '  1/3:select  │  Tab:next option',
+      '  ┌' + rule + '┐', '  │ > '.padEnd(80) + '│', '  └' + rule + '┘', '', '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
+    const drawing = page.map(row => {
+      const ink = box.includes(row) ? colour : '20;20;20';
+      return colour ? '\x1b[48;2;' + ink + 'm' + row.padEnd(83) + '\x1b[0m' : row.padEnd(83);
+    }).join('') + '\x1b[' + String(page.length - 3) + ';7H';
+    const draw = async () => {
+      const f = fixture('grok', { cols: 83, rows: 25 });
+      await f.paint(drawing);
+      return f;
+    };
+    const { session, writes } = await draw();
+    const lines = session['renderer'].styledLines().lines;
+    const filtered = hideReasoning(lines, signatureFor('grok')!)!;
+    const styles = filtered.rows.map((r, i) => filtered.markers[i] ? { text: filtered.lines[i]!, spans: [] } : lines[r]!);
+    for (const rows of [lines, styles]) {
+      const text = rows.map(row => row.text).join('\n');
+      expect.soft(detectPrompt(text, 'grok')).toBeNull();
+      expect.soft(detectPrompt(text, 'grok', 25, rows)).toBeNull();
+    }
+    expect.soft(filtered.lines.join('\n')).not.toMatch(/plain sample|invented/);
+    expect.soft(session.answerablePrompt(session.getScreen())).toBeNull();
+    expect.soft(session.nudgeState(Date.now() + 5_000, 'skip', true)).toMatchObject({
+      ready: false, reason: thinking ? 'busy' : 'input-box-not-found',
+    });
+    await session.writeWithResult('See item 2', { submitMode: 'off' });
+    expect.soft(writes).toEqual(['See item 2']);
+    const answer = await draw();
+    vi.useFakeTimers();
+    const pending = answer.session.writeWithResult('2', { submitMode: 'on' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(submitOutcome(await pending, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(answer.writes).toEqual(['2']);
+  });
 });
 
 describe('typed answers to a live question', () => {
