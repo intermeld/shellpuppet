@@ -1736,6 +1736,22 @@ it('ignores empty bars and gaps between parts of a Claude permission at a known 
   rows.splice(8, 0, '   ', ' │');
   rows.splice(-3, 0, ' │');
   expect(await draw(100, 30, rows)).toBe(2000);
+  rows.splice(rows.indexOf(' ❯ 1. Yes'), 0, ' │', '');
+  rows.splice(rows.indexOf(' PowerShell command'), 0, '');
+  rows.splice(rows.findIndex(row => row.startsWith('      "sample')), 0, ' │');
+  expect(await draw(100, 30, rows)).toBe(4000);
+  expect(await draw(122, 30, ruledPermission(122, 30, 0))).toBe(6000);
+});
+
+it('ignores a full row of written spaces before the Claude question across widths', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rows = (width: number) => ['Bash command', '  print example', ' '.repeat(width) + 'Do you want to proceed?',
+    '❯ 1. Yes', '  2. No'];
+  expect(await draw(100, 30, rows(0))).toBe(0);
+  expect(await draw(100, 30, rows(100))).toBe(2000);
+  expect(await draw(122, 30, rows(122))).toBe(4000);
+  expect(await draw(100, 30, rows(0))).toBe(6000);
+  expect(notices()).toEqual(['first']);
 });
 
 it('bounds the Claude permission at its title and controls while the warning counts down', async () => {
@@ -2413,6 +2429,22 @@ it('keeps a clipped Grok command waiting until a visible ending contradicts it',
   expect(age()).toBe(0);
 });
 
+it.each(['', '  │'])('keeps the activity above a separated Grok title out of the approval with edge %j', async edge => {
+  const { f, scan, age } = grokApproval();
+  const draw = (tick: number, command = 'inspect sample', label = 'Remember this choice') => [
+    '  ⠋ Checking files ' + tick + 's  6m' + tick + 's ↓80k', '',
+    '  │  >  Check the generated files', '  │  │ ' + command, '  │  … Ctrl+F to expand',
+    '  │  Approval required', '  │  2 (•) Yes, proceed', '  │  3 (○) No, reject', '  │    (○) ' + label,
+    edge, '  2/3:select  │  Tab:next option  │  Ctrl+f:expand  │  Ctrl+c:cancel [unified]',
+  ];
+  await scan(5000, draw(13));
+  await scan(10000, draw(18));
+  expect(age()).toBe(5000);
+  await scan(10100, draw(18, 'inspect samples'));
+  await scan(10200, draw(18, 'inspect samples', 'Remember this folder'));
+  expect(f.history().map(m => m.notice?.episode)).toEqual([1, 2, 3]);
+});
+
 it.each(['  │', ''])('keeps a clipped Grok box with edge %j waiting through ten activity scans', async edge => {
   const { f, child, scan, age } = grokApproval(112);
   const frame = (time: number, target = 'summary') => [
@@ -2430,6 +2462,33 @@ it.each(['  │', ''])('keeps a clipped Grok box with edge %j waiting through te
   await scan(55000, frame(55, 'detail'));
   expect(f.history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(age()).toBe(0);
+});
+
+function grokFolder(cols: number, height: number, step: number) {
+  const command = '  │  │ Remove-Item -LiteralPath', path = 'D:/example/garden/no-such-folder -Recurse -Force';
+  return ['   ♦ Remove the sample folder… ' + step + '.0s           7.5s ↓21.6k [↓][stop]', '',
+    ...(height === 24 ? [] : ['  │']), '  │  >  Remove the sample folder',
+    ...(cols === 83 ? [command + '·', '  │  : ' + path] : [command + ' ' + path]),
+    '  │  ←/→ widen/narrow scope · e edit pattern', ...(height > 25 || cols > 83 ? ['  │'] : []),
+    '  │  Auto-review blocked this action.  Ctrl+F to view explanation',
+    '  │  1 (○) Always allow: Remove-Item -LiteralPath', '  │  3 (•) Yes, proceed',
+    '  │  4 (○) No, reject (type to add feedback)', '  │  5 (○) Never allow: Remove-Item -LiteralPath',
+    "  │    (○) Yes, and don't ask again for anything (always-approve mode)", '',
+    '  1/5:select  │  Tab:next option  │  ←/→:scope  │  e:edit pattern' +
+      (cols > 83 ? '  │  Ctrl+f:expand' : '') + '       [unified]'];
+}
+
+it('ignores separators inside the Grok drawing but keeps a literal middle dot', async () => {
+  const { draw, notices } = approvalScans('grok', 83);
+  const rows = grokFolder(83, 25, 0);
+  expect(await draw(83, 25, rows)).toBe(0);
+  rows.splice(5, 0, '  │', '');
+  rows.splice(-4, 0, '', '  │');
+  rows.splice(-1, 0, '  │');
+  expect(await draw(83, 25, rows)).toBe(2000);
+  const changed = rows.map(row => row.replace('folder -Recurse', 'folder·-Recurse'));
+  expect(await draw(83, 25, changed)).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
 });
 
 it('counts one first notice while a Grok activity row ticks and another when the command changes', async () => {

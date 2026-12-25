@@ -1,7 +1,7 @@
 import type { AgentModule } from '../types.js';
 import { actionBoxFooter } from './actionBox.js';
 import { supersedesGrokBox } from './nudge.js';
-import { reportRegion } from '../../core/promptText.js';
+import { emptyBoxRow, reportRegion } from '../../core/promptText.js';
 import { stringWidth } from '../../core/stringWidth.js';
 
 const BAR = /^ {2}│(?: {2}| *$)/u;
@@ -23,6 +23,7 @@ function commandRows(rows: readonly string[], top: number, end: number, atMargin
   let last = first - 1;
   for (let row = first; row < end; row++) {
     const line = rows[row]!;
+    if (emptyBoxRow(line)) continue;
     if (FOLDED.test(line)) {
       if (omitted !== undefined) return;
       omitted = row;
@@ -53,11 +54,13 @@ function boxStart(rows: readonly string[], first: number, atMargin: (row: number
       i = top - 1;
       continue;
     }
-    // Older drawings share the bar with thinking. Use the separator above
-    // the first question, never a later question inside the command.
+    // The first question can open directly below a blank or a bare bar.
+    // Trust that boundary regardless of the spinner above it. A later
+    // question inside the command cannot start another box.
     if (COMMAND.test(line) || line.includes('$')) break;
     if (QUESTION.test(line)) {
       if (i > top && rows[i - 1]!.trimEnd() === '  │') top = i - 1;
+      else if (i > top && !rows[i - 1]!.trim()) top = i;
       break;
     }
   }
@@ -98,19 +101,22 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
 
   // Follow the radios to their closing edge. Status rows on either side of
   // the key strip can change independently, even with the title off screen.
+  const total = Number(count[1]);
   let bottom = first, choices = 0;
   for (; bottom < footerRow; bottom++) {
     const line = rows[bottom]!.trimEnd();
-    if (line === '  │' || line === '') break;
+    if (emptyBoxRow(line)) {
+      if (choices === total || !rows.slice(bottom + 1, footerRow).some(row => RADIO.test(row))) break;
+      continue;
+    }
     if (RADIO.test(line)) choices++;
     else if (BAR.test(line) || !atMargin(bottom)) return;
   }
   // If the pane starts amongst the choices, keep the entire visible
   // suffix, including a partial label. The total still distinguishes menus.
-  const total = Number(count[1]);
   const clippedChoices = choices < total && rows.slice(0, first).every(line => line.trim() && !BAR.test(line));
   if (bottom === footerRow || (!clippedChoices && choices !== total) ||
-      rows.slice(bottom + 1, footerRow).some(line => BAR.test(line) || supersedesGrokBox(line))) return;
+      rows.slice(bottom + 1, footerRow).some(line => !emptyBoxRow(line) && (BAR.test(line) || supersedesGrokBox(line)))) return;
 
   const top = boxStart(rows, first, atMargin, clippedChoices);
   const region = reportRegion(prompt.options, top, bottom - 1, 'grok', clippedChoices ? count[1] : undefined);
