@@ -17,6 +17,7 @@
 import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '../agents/index.js';
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { clearedCommand, commandPanelOpened, slashCommand, slashSelection } from '../agents/slashCommand.js';
+import { suggestionBeforeEdit as mimoSuggestionBeforeEdit } from '../agents/mimo/nudge.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
@@ -3650,7 +3651,8 @@ export class Session implements WaitTarget {
   }
 
   /** The exact draft or a new, length-matched paste placeholder. */
-  private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true): boolean | 'box' {
+  private typedDraftVisible(body: string, placeholdersBefore: ReadonlySet<string> | null, direct = true,
+    mimoSuggestion?: string): boolean | 'box' {
     if (this.panelOpen()) return this.panelOwnDraft(body);
     const submit = this.agentModule?.input?.submit;
     const readBox = direct ? this.plainTextBoxReader(body) : undefined;
@@ -3674,7 +3676,10 @@ export class Session implements WaitTarget {
           (shownChars === undefined || Number(shownChars.replaceAll(',', '')) === Array.from(body).length);
       }
     }
-    return this.nudgeReadyWithLine(body);
+    if (this.nudgeReadyWithLine(body)) return true;
+    // Only this direct write can account for spaces left by the suggestion.
+    // Never use that evidence to retry Enter or to clear an interrupted edit.
+    return mimoSuggestion && this.nudgeReadyWithLine(body, false, undefined, mimoSuggestion) ? 'box' : false;
   }
 
   /** A viewer edit can be waiting behind the current input slot before the PTY sees it. */
@@ -3689,7 +3694,8 @@ export class Session implements WaitTarget {
 
   /** A paste is ready only after its draft has appeared and output has settled. */
   private async waitForTypedDraft(body: string, placeholdersBefore: ReadonlySet<string> | null,
-    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true):
+    startedAt: number, minimumMs: number, bodyInputVersion: number, queuedInputVersion: number, direct = true,
+    mimoSuggestion?: string):
     Promise<boolean | { command: string; revision: number }> {
     const submit = this.agentModule?.input?.submit;
     const quietMs = submit?.quietMs ?? 150;
@@ -3702,7 +3708,7 @@ export class Session implements WaitTarget {
       const drained = await this.flushOutputBefore(deadline);
       if (drained === undefined || this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) return false;
       if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
-      const visible = this.typedDraftVisible(body, placeholdersBefore, direct);
+      const visible = this.typedDraftVisible(body, placeholdersBefore, direct, mimoSuggestion);
       const selected = command ? slashSelection(this.agent, this.nudgeView()) : undefined;
       // The first echo can precede the list. Once a list has appeared,
       // only a matching choice can authorise Enter, even across a redraw.
@@ -4123,6 +4129,8 @@ export class Session implements WaitTarget {
       // both the submit check and any cleanup if the viewer interrupts us.
       this.viewerEchoPending = !nudge && this.outputAtViewerInput !== undefined &&
         (this.outputAtViewerInput === outputBeforeBody || this.renderer.hasPendingWrites);
+      const mimoSuggestion = this.agent === 'mimo' && canOwnBody && !nudge && !prefix && !isSlashDraft(body)
+        ? mimoSuggestionBeforeEdit(this.nudgeView()) : undefined;
       let acceptedChars = 0;
       let bodyComplete = false;
       try {
@@ -4218,7 +4226,7 @@ export class Session implements WaitTarget {
         let slash: { command: string; revision: number } | undefined;
         if (readableComposer) {
           const seen = await this.waitForTypedDraft(expected, placeholdersBefore, bodyWrittenAt,
-            delayMs, bodyInputVersion, queuedInputVersion, !nudge);
+            delayMs, bodyInputVersion, queuedInputVersion, !nudge, mimoSuggestion);
           typedDraftSeen = !!seen;
           if (typeof seen === 'object') slash = seen;
         } else {
@@ -4281,10 +4289,15 @@ export class Session implements WaitTarget {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
           return screen;
         }
-        const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge);
+        const proof = typedDraftSeen && this.typedDraftVisible(expected, placeholdersBefore, !nudge, mimoSuggestion);
         if (questionText !== undefined && this.renderer.hasPendingWrites) await this.flushQueuedOutputBefore();
         if (questionText !== undefined && !this.questionAllowsText(questionText, expected)) {
           holdInput('prompt-showing', 'A question is open. Enter was withheld; use a displayed answer or terminal_key.');
+          return screen;
+        }
+        // A viewer click can move the caret without counting as typed input.
+        if (this.agent === 'mimo' && proof === 'box' && this.writeQueueVersion !== queuedWriteVersion) {
+          holdInput('line-not-seen', lineNotSeen);
           return screen;
         }
         if (readableComposer && !proof) {

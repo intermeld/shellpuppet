@@ -1,7 +1,7 @@
 import type { CompiledSignature } from '../core/reasoning.js';
 import type { StyledLine } from '../core/renderer.js';
 import { columnOffset, stringWidth } from '../core/stringWidth.js';
-import { interruptVisible, UNTIMED_REPLY } from './mimo/reading.js';
+import { idleHint as mimoHint, interruptVisible, UNTIMED_REPLY } from './mimo/reading.js';
 import type { InputProof } from './structuralInput.js';
 import { laterCompletedReply, laterWidget } from './structuralInput.js';
 import type { NudgeView } from './types.js';
@@ -108,12 +108,28 @@ export function readBarEditor(view: NudgeView, agent = 'opencode') {
   });
   const offsets = editable.map(({ row, from }) => columnOffset(view.rows[row]!, from - 3) + 3);
   const pieces = editable.map(({ row }, i) => barInputText(view, row, offsets[i]!, end));
-  const occupied = trimmedContent || pieces.some(piece => piece !== '') ||
-    editable.some(cell => main(cell.row) !== layout.prefix);
   const cursor = view.cursor;
   const focused = cursor && !view.cursorHidden && !layout.decorated && cursor.y > top && cursor.y < foot - 2 &&
     cursor.x >= gutter.length && cursor.x < end;
-  return { top, foot, gutter, end, editable, busy, occupied, trimmedContent, offsets, pieces,
+  // MiMo paints the field to its edge in text ink. At the start, only an
+  // empty row or a proved grey suggestion can have padding. After a direct
+  // edit over that suggestion, preserve every cell up to the final caret.
+  let suggestion: string | undefined;
+  if (agent === 'mimo' && focused && !trimmedContent && cursor?.y === foot - 3) {
+    const column = cursor.x - editable[0]!.from;
+    const last = pieces.at(-1)!;
+    if (pieces.length === 1 && (column === 0 || column === -1)) {
+      const text = last.replace(/ +$/u, '');
+      if (mimoHint(view.styled?.[cursor.y], offsets[0]!, text, column < 0)) suggestion = text;
+      if (suggestion || (!text && column === 0)) pieces[0] = text;
+    } else if (view.expectedDraft && view.suggestionBeforePaste && !busy) {
+      const at = columnOffset(last, column);
+      if (/^ +$/u.test(last.slice(at))) pieces[pieces.length - 1] = last.slice(0, at);
+    }
+  }
+  const occupied = trimmedContent || pieces.some(piece => piece !== '') ||
+    editable.some(cell => main(cell.row) !== layout.prefix);
+  return { top, foot, gutter, end, editable, busy, occupied, trimmedContent, offsets, pieces, suggestion,
     cursor: focused ? cursor : undefined };
 }
 
