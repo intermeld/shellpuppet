@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
@@ -188,6 +188,17 @@ afterEach(() => {
   // A simulated browser that never exits deliberately leaves its profile behind.
   for (const dir of testProfiles.splice(0)) {
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('detaches the stop listener after each timed-out DevTools connection', async () => {
+  const { signal } = new AbortController();
+  connectDelayMs = 20_000;
+  for (let i = 0; i < 4; i++) {
+    const result = captureViewer({ ...shot, timeoutMs: 1_000, stop: signal }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(await result).toMatchObject({ stage: 'DevTools connection' });
+    expect.soft(getEventListeners(signal, 'abort')).toHaveLength(0);
   }
 });
 

@@ -47,6 +47,15 @@ function link(target: string, at: string): void {
 }
 
 describe('sweepCaptureProfiles and links', () => {
+  it('does not enter a replacement link at the private profile root', async () => {
+    const outside = path.join(tempDir, 'outside');
+    const protectedDir = precious(path.join('outside', 'shellpuppet-capture-Lnk002'));
+    const root = path.join(tempDir, 'capture-profiles');
+    link(outside, root);
+    expect(await sweepCaptureProfiles(root, NULL_LOGGER)).toBe(0);
+    expect(fs.readFileSync(path.join(protectedDir, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+
   it('does not delete through a link named as a capture profile', async () => {
     const root = path.join(tempDir, 'home1', 'capture-profiles');
     fs.mkdirSync(root, { recursive: true });

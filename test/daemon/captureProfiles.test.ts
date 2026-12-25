@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_CAPTURE_TIMEOUT_MS,
   STALE_PROFILE_AGE_MS,
@@ -19,6 +19,13 @@ import {
   sweepCaptureProfiles,
 } from '../../src/daemon/screenshot.js';
 import type { Logger } from '../../src/core/types.js';
+
+type Lookup = (file: string, args: string[], options: unknown, done: (error: Error | null, text?: string) => void) => void;
+const lookup = vi.hoisted(() => vi.fn<Lookup>());
+vi.mock('node:child_process', async original => ({
+  ...await original<typeof import('node:child_process')>(), execFile: lookup,
+}));
+afterEach(() => { vi.restoreAllMocks(); lookup.mockReset(); });
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellpuppet-profiles-'));
 afterAll(() => {
@@ -148,6 +155,60 @@ describe('sweepCaptureProfiles', () => {
     }
     expect(await sweepCaptureProfiles(root, logger, 0, Date.now() + 60_000, again)).toBe(0);
     expect(again).toHaveBeenCalledTimes(5);
+  });
+
+  const day = 24 * 60 * 60_000;
+  function interrupted(name: string, record: string) {
+    const root = captureProfileRoot(path.join(tempDir, name));
+    const dir = profileLike(path.join(root, 'shellpuppet-capture-' + name));
+    const file = path.join(dir, '.shellpuppet-browser.pid');
+    fs.writeFileSync(file, record);
+    return { root, dir, file, written: fs.statSync(dir).mtimeMs };
+  }
+
+  it.each(['empty1', 'denied', 'reused', 'cutoff'])('checks %s only when the grace period ends', async name => {
+    const { root, dir, written } = interrupted(name, name === 'empty1' ? '' : name === 'cutoff' ? '42' : String(process.pid) + '\n');
+    const { logger } = recordingLogger();
+    const again = vi.fn();
+    lookup.mockImplementation((_file, _args, _options, done) =>
+      done(null, process.platform === 'win32' ? '' : String(process.pid) + ' different program\n'));
+    if (name === 'denied') vi.spyOn(fs.promises, 'readFile').mockRejectedValue(Object.assign(new Error(), { code: 'EACCES' }));
+    expect(await sweepCaptureProfiles(root, logger, STALE_PROFILE_AGE_MS, written + day - 1, again)).toBe(0);
+    expect.soft(again).toHaveBeenCalledWith(written + day);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(await sweepCaptureProfiles(root, logger, STALE_PROFILE_AGE_MS, written + day)).toBe(1);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('keeps a live browser even with an empty record and a clock jump, without repeated lookups', async () => {
+    const { root, dir, written } = interrupted('active', '');
+    const { logger } = recordingLogger();
+    const again = vi.fn();
+    lookup.mockImplementation((_file, _args, _options, done) =>
+      done(null, String(process.pid) + (process.platform === 'win32' ? '\r\n' : ' browser --user-data-dir=' + dir + '\n')));
+    expect(await sweepCaptureProfiles(root, logger, STALE_PROFILE_AGE_MS, written - day, again)).toBe(0);
+    expect(again).toHaveBeenCalledWith(written + STALE_PROFILE_AGE_MS);
+    expect(lookup).not.toHaveBeenCalled();
+    for (const age of [2 * day, 3 * day]) {
+      expect(await sweepCaptureProfiles(root, logger, STALE_PROFILE_AGE_MS, written + age, again)).toBe(0);
+      expect(again).toHaveBeenLastCalledWith(written + age + 300_000);
+    }
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it('keeps the folder on an inconclusive process check and does not poll it', async () => {
+    const { root, dir, written } = interrupted('failed', 'invalid');
+    const { logger } = recordingLogger();
+    const again = vi.fn();
+    lookup.mockImplementation((_file, _args, _options, done) => done(new Error('unavailable')));
+    for (const age of [day, 2 * day]) {
+      expect(await sweepCaptureProfiles(root, logger, STALE_PROFILE_AGE_MS, written + age, again)).toBe(0);
+    }
+    expect(again).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(fs.existsSync(dir)).toBe(true);
   });
 
   it('waits far longer than any capture can run before taking a folder for a leftover', () => {
