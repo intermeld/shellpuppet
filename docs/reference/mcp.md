@@ -64,8 +64,20 @@ CRLF. A growing count extends the wait within a length-based limit.
 A short multiline Muse draft must be visible in full, including blank
 lines and indentation.
 
+Claude Code can fold a bracketed paste to a numbered label. The focused
+box must start quiet and empty. A dim suggestion alone counts as empty
+when the caret is at its start. The box must then show only a new label
+with the caret at its end. The expansion hint must have its own row
+below the box, possibly after custom status rows. The label gives the
+number of line breaks for folded multiline text and no count for one
+line. It cannot verify the hidden words or their length. A viewer click,
+other input or a redraw while checking the label withholds Enter.
+With `submit: true`, multiline Claude Code text requires bracketed paste
+and either this label or the complete visible draft.
+
 If the draft is absent, a prompt opens or other input arrives, Enter is withheld
-and the legacy result reports `submitted: false`. Codex drafts, folded pastes and multiline Muse drafts
+and the legacy result reports `submitted: false`. Codex drafts, folded pastes,
+multiline Muse drafts and explicitly submitted multiline Claude Code drafts
 receive at most one Enter. Other drafts still present after Enter may
 receive one guarded retry.
 The tool never retypes the line. `verify` checks visible text, which may

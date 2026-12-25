@@ -1250,21 +1250,30 @@ was visible before the body, or whose displayed character count differs from
 the body, is not proof. A placeholder is taken as this write's only if no input
 was written and nothing was painted for one second before the body, so an
 earlier paste is not still painting. Without that, only the exact typed line is
-proof. The placeholder carries no identity: an earlier paste that painted its
-placeholder more than a second late, with exactly this body's size and no screen
-change in between, would be mistaken for it. Programs paint a paste within
-milliseconds, so this is accepted as a limitation. If this check fails, no Enter is sent and the result
-reports `submitted: false`. The submit key is otherwise written separately
+proof. Codex and Muse Code show a character count. Claude Code shows a
+paste number, plus a line break count for a folded multiline body. For
+Claude Code, require one bracketed paste into a focused empty box. A dim
+suggestion alone with the caret at its start counts as empty for this
+check. The number must be absent from the whole earlier viewport. The
+expansion hint must occupy its own row below the box, possibly after
+custom status rows. The caret must follow the sole label. Accept an omitted count only
+for a single line. The paint must stay unchanged through the final check,
+and even a queued mouse report invalidates this proof. No label proves
+the hidden content. A very late earlier paste with matching visible details
+could be mistaken for the new one. If the check fails, no Enter is sent and
+the result reports `submitted: false`. The submit key is otherwise written separately
 on the ordered input chain. Muse keeps its 400 ms minimum delay for both
 automatic and explicit Enter. Muse Code 1.5.5 increases the count while
 reading a paste. It counts Unicode code points, including both characters
-of CRLF. A rising partial count renews the wait for 400 ms at a time,
-up to 3 ms per code point beyond the ordinary 2,400 ms deadline. A
-decreasing or excessive count, a changed editor, a question or a person's
-key ends the wait. Only the exact count held for 150 ms can authorise Enter
-for a folded Muse paste. For visible multiline text, Muse checks all rows,
-including blank rows, indentation and the final caret. A repaint outside
-the editor leaves a stable visible draft's quiet period intact. After Enter, an ordinary draft that remains
+of CRLF. A rising partial count
+renews the wait for 400 ms at a time, up to 3 ms per code point beyond
+the ordinary 2,400 ms deadline. A decreasing or excessive count, a changed
+editor, a question or a person's key ends the wait. Only the exact count
+held for 150 ms can authorise Enter for a folded Muse paste. For visible
+multiline text, Muse and Claude Code use their own editor frames and
+the same row checks, including blank rows, indentation and the final caret.
+A repaint outside the editor leaves a stable visible draft's quiet period
+intact. After Enter, an ordinary draft that remains
 unchanged can receive one further Enter, subject to the same checks.
 A changed composer, prompt or later input prevents a retry. For an exact
 slash command in Muse Code, Claude Code, Codex, Grok or Hermes, send Enter
