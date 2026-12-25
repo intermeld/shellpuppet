@@ -10,6 +10,7 @@ export interface NoticeFields {
   kind: Kind;
   ageMs: number;
   options?: readonly string[];
+  survey?: true;
   unreadableReason?: UnreadableReason;
 }
 
@@ -90,6 +91,7 @@ export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, rec
       ? 'the session screen could not be read' : fields.unreadableReason === 'input-box-cursor-outside'
         ? 'the cursor is outside the session input box and its idle status row'
         : 'the session input box could not be found');
+  if (fields.survey) parts.push('Antigravity feedback survey');
   if (fields.options?.length) {
     const labels = JSON.stringify(fields.options.map(field));
     if (Buffer.byteLength(labels) <= 2048) parts.push('options ' + labels);
@@ -104,6 +106,7 @@ interface Episode {
   serial: number;
   kind: Kind;
   options?: readonly string[];
+  survey?: true;
   unreadableReason?: UnreadableReason;
   since: number;
   originalTime: number;

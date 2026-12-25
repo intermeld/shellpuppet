@@ -46,6 +46,7 @@ import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
+import { feedbackSurvey } from '../agents/agy/prompts.js';
 import { answeredChooser, numberedReply } from '../agents/claude/prompts.js';
 import { claudePanel, clearWrapAfterBlank, withoutClaudePanel } from '../agents/claude/panel.js';
 import type { AgentModule, NudgeView, PromptRows } from '../agents/types.js';
@@ -62,7 +63,7 @@ export class MusePromptSettler extends MuseMenuSettler {
 
 export interface DetectedPrompt {
   /** Fixed notice fields supplied only by the recognising module. */
-  notice?: { kind: 'permission'; options?: readonly string[] };
+  notice?: { kind: 'permission' | 'prompt'; options?: readonly string[]; survey?: true };
   /** Best-effort headline for the prompt (e.g. "Permission Required"). */
   question: string;
   /** The visible options, in screen order, markers stripped. */
@@ -329,6 +330,11 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const tail = (ownedComposer
     ? lines.filter(line => line.index < ownedComposer[0] || line.index > ownedComposer[1])
     : lines).slice(-TAIL_WINDOW);
+  // Shared menu shapes run for every agent. This footer belongs to Antigravity alone.
+  if (agent === 'agy' && !ownedComposer) {
+    const survey = feedbackSurvey(tail);
+    if (survey) return survey;
+  }
   const framedAgent = agent === 'codex' ? 'codex' : 'qoder';
   const framedSpans = agent === 'codex' || agent === 'qoder' || agent === 'generic'
     ? ruledComposerSpans(raw, framedAgent, cols, styled) : [];
