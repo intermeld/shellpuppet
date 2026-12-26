@@ -1424,6 +1424,28 @@ line in ordinary text ink can belong to the transcript when the editor
 colours are distinct. An unfamiliar or monochrome list still needs one
 clear mark on the exact command. Keep the choices visible when hiding
 reasoning and keep the draft occupied for mail.
+
+OpenCode and MiMo Code also use that single Enter for a bare slash
+command. A single-line box must hold exactly the typed command. Between
+the full-height left gutter and the right border, each row of the attached
+list has one background across the command, description and padding.
+The description may be blank. Exactly one entry must contrast with the
+text row and with the common background of any other entries. OpenCode
+marks that row's left edge in the box's edge colour. MiMo uses the same
+edge throughout. Its unselected names share the typed text's foreground
+and background. Only the selected name changes colour. Both marks must
+agree even for a list with one or two entries.
+
+The terminal cursor must be visible at the end of the command. A hidden
+or missing cursor breaks the quiet period without extending the deadline.
+The cursor, command, selection, descriptions and list geometry must
+settle together for 150 ms.
+MiMo's stars outside the box can move throughout. A viewer key, queued
+click, new question or repaint during the final check prevents Enter.
+A bare command without its list could be a prefix such as `/ex`.
+Withhold Enter in that case. An argument or path such as `/export notes.md`
+or `/tmp/x` uses the ordinary draft and caret checks with the list closed.
+
 Report `submitted` if the composer clears or the
 command opens its own panel. A busy indicator or transcript echo alone
 cannot confirm a command. Other agent text keeps the legacy screen inference

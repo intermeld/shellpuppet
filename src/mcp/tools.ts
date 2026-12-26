@@ -625,6 +625,8 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         'At a launcher shell prompt, omitted submit types only. With submit:true, send text and Enter separately after the ' +
         'agent\'s submit pause. A draft may receive one guarded retry. Muse Code, Claude Code, Codex, Grok and Hermes ' +
         'take one Enter for an exact slash command and report submitted when the box clears or its panel opens. ' +
+        'OpenCode and MiMo Code do the same for a bare slash command when the settled list selects it exactly ' +
+        'and the cursor is visible at the end of the command. ' +
         'Check the session before resending an unconfirmed line. Set verify:true to check ' +
         'the text actually appeared on screen: TUIs silently swallow input while loading MCP ' +
         'servers and when a suggestion panel has stolen focus. Verify waits longer for longer ' +

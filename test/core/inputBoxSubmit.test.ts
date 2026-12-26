@@ -198,7 +198,7 @@ it('submits plain text wrapped after a hyphen in the OpenCode box', async () => 
   expect(f.writes).toEqual([body, '\r']);
 });
 
-it.each(['/quit', '/qu'])('withholds Enter with a single OpenCode suggestion for %s', async body => {
+it.each(['/quit', '/qu'])('withholds Enter with a single OpenCode suggestion without a painted box background for %s', async body => {
   const f = await terminal('opencode', 80, opencode(80, ['']));
   f.clock(() => f.paint(opencode(80, [body], ['› /quit         Exit the app'])));
   await f.session.writeWithResult(body, { submitMode: 'on' });
@@ -270,12 +270,12 @@ it.each(['codex', 'opencode'])('keeps the %s menu unproven after cropping its fi
   expect(match(cropped, body, new Set())).toBeUndefined();
 });
 
-it('uses the ordinary OpenCode submit and retry when the entire menu is cropped away', async () => {
+it('holds a bare OpenCode command when the entire menu is cropped away', async () => {
   const f = await terminal('opencode', 80, opencode(80, [''], [], []), 8);
   f.clock(() => f.paint(opencode(80, ['/models'], [], [])));
   const result = await f.session.writeWithResult('/models', { submitMode: 'on' });
-  expect(f.writes).toEqual(['/models', '\r', '\r']);
-  expect(result.submitRetried).toBe(true);
+  expect(f.writes).toEqual(['/models']);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
 });
 
 it('checks the Codex highlight above a wrapped command description', async () => {
@@ -323,13 +323,13 @@ for (const popup of [true, false]) {
   });
 }
 
-it.each(['/quit', '/compact'])('retains the ordinary retry for %s on a bare OpenCode session bar', async body => {
+it.each(['/quit', '/compact'])('withholds %s on a bare OpenCode session bar without a list', async body => {
   const frame = (value: string) => opencode(80, [value], [], []).replace('   2.4.5', '');
   const f = await terminal('opencode', 80, frame(''));
   f.clock(() => f.paint(frame(body)));
   const result = await f.session.writeWithResult(body, { submitMode: 'on' });
-  expect(f.writes).toEqual([body, '\r', '\r']);
-  expect(result.submitRetried).toBe(true);
+  expect(f.writes).toEqual([body]);
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
 });
 
 it.each(['codex', 'opencode'])('defers every slash prefix in the %s box, including paths and arguments', async agent => {
