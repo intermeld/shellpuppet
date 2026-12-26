@@ -81,7 +81,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   // A submission check needs the running state even if the editor could take a queued message.
   if (busy && (view.exactEmpty || view.whenBusy === 'skip' || !controlInk(footer, view.styled?.[frame + 1]))) return 'busy';
   const expected = view.expectedDraft;
-  const draftAtEnd = cursor?.y === frame - 3 && cursor.x === start + stringWidth(pieces.at(-1)!);
+  const draftAtEnd = cursor?.y === first + pieces.length - 1 && cursor.x === start + stringWidth(pieces.at(-1)!);
   if ((view.requireDraftEnd || (cursor && expected !== undefined)) && !draftAtEnd) return 'draft';
   if (expected !== undefined) {
     const width = bodyLimit - start;
@@ -93,7 +93,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const body = pieces[0]!;
   if (pieces.length === 1 && body === '' && cursor?.x === start) return busy ? 'queue' : 'ready';
   // A blank box or a suggestion can hold mail without proving a personal draft.
-  if (view.proveDraft && (pieces.every(piece => piece === '') ||
+  if (view.proveDraft && (editor.suggestion || pieces.every(piece => piece === '') ||
       (pieces.length === 1 && idleHint(view.styled?.[first], offsets[0]!, body)))) return 'unknown';
   if (view.reminderDisplacement && busy &&
     pieces.every((piece, i) => !piece || idleHint(view.styled?.[first + i], offsets[i]!, piece))) return 'busy';

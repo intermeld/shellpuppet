@@ -18,6 +18,7 @@ export interface BarOptions {
   body?: string | string[];
   bodyInk?: string;
   x?: number;
+  y?: number;
   busy?: boolean;
   footer?: string;
   after?: string[];
@@ -55,7 +56,13 @@ export function barFrame(agent: BarAgent, options: BarOptions = {}) {
   options.starColumns?.forEach((column, i) => {
     rows[prior.length + i] += `\x1b[${column + 1}G✦`;
   });
-  const cursor = { x: options.x ?? indent.length + 3 + body.at(-1)!.length, y: prior.length + body.length };
+  const cursor = { x: options.x ?? indent.length + 3 + body.at(-1)!.length, y: options.y ?? prior.length + body.length };
   return { cols, cursor, bytes: '\x1b[2J\x1b[H' + rows.join('\r\n') +
     `\x1b[${cursor.y + 1};${cursor.x + 1}H` };
+}
+
+/** MiMo Code 0.1.18 draws the start box beside a moving illustration. */
+export function mimoWelcome(cols: number, body: string | string[], x = 11): BarOptions {
+  return { cols, indent: 8, end: cols - 8, prior: [], margin: [' ✦', '  界', '   ✧'],
+    body, x, y: 1, mode: 'Build · MiMo-Local Xiaomi', footer: '   tab switch mode  ctrl+p settings' };
 }

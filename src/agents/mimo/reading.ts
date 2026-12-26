@@ -16,6 +16,11 @@ export function interruptVisible(footer: readonly string[]): boolean {
 
 const WELCOME = 'Type your message... (type / for commands)';
 
+/** Preserve physical breaks as evidence of which rows the hint occupied. */
+export function wrappedWelcome(parts: readonly string[]): boolean {
+  return parts.length > 1 && parts.join(' ') === WELCOME;
+}
+
 /** MiMo can put the caret on the blank immediately before a grey follow-up.
  * Omit the caret check when only deciding whether the ink proves a draft. */
 export function idleHint(row: StyledLine | undefined, start: number, body: string, before?: boolean): boolean {

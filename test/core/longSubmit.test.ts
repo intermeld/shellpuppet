@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { submitOutcome } from '../../src/core/session.js';
-import { barFrame, colours, completed, ink } from '../fixtures/opencodeMimoFrames.js';
+import { barFrame, colours, completed, ink, mimoWelcome } from '../fixtures/opencodeMimoFrames.js';
 import { recordedSession } from '../integration/recorded-nudge.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -81,6 +81,27 @@ it.each(['changed', 'caret', 'hint', 'key'] as const)('withholds during a MiMo r
   expect(f.writes).toEqual(state === 'key' ? [sample, '\x15', 'x'] : [sample]);
   expect(submitOutcome(result)).toEqual({ outcome: 'withheld',
     reason: state === 'key' ? 'other-input-arrived' : 'line-not-seen' });
+});
+
+const narrowHint = ['Type your message... (type /', 'for commands)'];
+it.each([
+  { cols: 50, body: 'Indigo' }, { cols: 48, body: 'Indigo   ' },
+  { cols: 50, body: ['Indigo   ', '   '] }, { cols: 54, body: ['Indigo', ''] },
+  { cols: 50, body: ['Indigo', ' x'], withheld: true },
+  { cols: 50, body: ['Indigo', '\u00a0'], withheld: true },
+  { cols: 50, body: ['Indigo', '', ''], withheld: true },
+  { cols: 50, body: ['Indigo ', '   '], x: 18, withheld: true },
+  { cols: 50, body: ['Indigo', '   '], blankBefore: true, withheld: true },
+  { cols: 50, body: ['Indigo', '   '], typedBefore: true, withheld: true },
+])('checks a direct write over the narrow MiMo welcome screen (%#)', async ({ cols, body, x, withheld, blankBefore, typedBefore }) => {
+  const parts = cols === 54 ? ['Type your message... (type / for', 'commands)'] : narrowHint;
+  const start = barFrame('mimo', { ...mimoWelcome(cols, blankBefore ? '' : parts),
+    bodyInk: typedBefore ? colours.typed : colours.grey }).bytes;
+  const f = await terminal('mimo', cols, start, 24, data => barFrame('mimo',
+    data === '\r' ? mimoWelcome(cols, '') : mimoWelcome(cols, body, x ?? 17)).bytes);
+  f.clock(() => {});
+  await f.session.writeWithResult('Indigo', { submitMode: 'on' });
+  expect(f.writes).toEqual(typedBefore ? [] : withheld ? ['Indigo'] : ['Indigo', '\r']);
 });
 
 const followUp = 'Could you help me count the marigolds in tray six?  (Tab to accept)';
