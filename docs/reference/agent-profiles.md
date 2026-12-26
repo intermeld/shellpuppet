@@ -232,13 +232,25 @@ a running turn. A prompt, dialog or settled stall holds the message.
 Grok's square framed input box can have a blank status row and a release
 channel at the right of its footer. After a turn, the shortcut hints share
 that footer row. At start-up the channel can appear alone or beside the build
-version. The right bar can sit one cell inside the welcome frame after typing.
+version. At some widths the welcome panel starts five spaces in, just like
+an unfinished answer. In that layout ShellPuppet checks the panel borders,
+shortcuts and footer. The gaps between the panel and the sides of the input
+frame must agree to within one cell. Delivery requires a visible cursor at
+the start of the empty input. When the welcome menu takes focus, Grok Build
+2.0.25 hides the cursor and shows `Type a message…` in the box.
+
+The start-up tip can wrap onto a second row. Its wording and punctuation
+do not affect delivery to an idle editor. As text appears, Grok can hide
+the welcome panel and leave the tip and channel in place. The send keys
+can also replace the channel and the right bar can move one cell inwards.
+For mail, scheduled prompts and typed text, ShellPuppet checks the exact
+line and the cursor at its end before sending Enter.
+
 A visible turn needs its own completion row. A timed cancellation in Grok
 2.0.25 closes the turn for input. A live spinner or cancel control still
 signals work in progress. Status and notice rows outside
 the frame do not remove readiness. During a turn, the cancel control and
-`Enter:send now` on the empty editor allow another message to queue. ShellPuppet
-waits for the exact line and its end caret before sending Enter.
+`Enter:send now` on the empty editor allow another message to queue.
 
 | Busy composer | Submit | Visible confirmation |
 | --- | --- | --- |
