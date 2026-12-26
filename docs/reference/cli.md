@@ -52,7 +52,12 @@ JSON `reason` also explains an automatic decision for a named agent.
 `agent-submit-unsupported` means that agent has no automatic submit reader.
 For slash commands in Muse Code, Claude Code, Codex, Grok and Hermes, the
 daemon checks the exact command, sends Enter once and reports `submitted`
-if the input clears or a new panel identifies the command. Other agent
+if the input clears or a new panel identifies the command. OpenCode and
+MiMo Code do the same for a bare slash command when the settled list
+selects exactly the command in the box and the terminal cursor is
+visible at its end. The highlight must agree with the OpenCode edge
+or the MiMo Code command name colour. Enter stays withheld for a
+prefix or a missing or ambiguous selection. Other agent
 input can still report `unconfirmed` even when legacy `submitted` is true.
 Check the session before resending an unconfirmed line.
 
