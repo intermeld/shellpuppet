@@ -56,6 +56,9 @@ function fixture(areas: WindowBounds[]): SavedDashboardLayout {
 
 // Run on an interactive desktop. Use only a private, fresh profile.
 it('places three normal and two maximised app windows across the available displays', async context => {
+  if (process.platform === 'linux' && !process.env['DISPLAY'] && !process.env['WAYLAND_DISPLAY']) {
+    context.skip('Real app windows need a display: neither DISPLAY nor WAYLAND_DISPLAY is set.');
+  }
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
   const home = makeTempHome('shellpuppet-placement-browser-');
