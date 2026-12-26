@@ -1,13 +1,23 @@
 # CLI reference
 
-`type <id> <text>` submits by default for a live built-in agent whose
-policy-visible launch command matches its program list. `--no-enter` types
-only, and `--enter` explicitly requests Enter for any session. An interactive
-shell remains auto off, even if an agent is later started inside it.
-ShellPuppet's own one-shot launch wrapper is eligible. At the shell prompt
-before the declared agent starts, `--enter` writes the text followed by Enter
-and reports `submitted` when both writes succeed. In an agent composer,
-auto and explicit submit type the body, wait for the exact line or a
+`type <id> <text>` submits by default when the launch command matches a
+built-in agent. ShellPuppet's own one-shot launch wrapper qualifies. When
+you start a launcher such as `pwsh -File start-agent.ps1`, name the agent
+at start (for example `--agent opencode`). Automatic submit then requires
+the agent's recognised input box to have focus when the text is typed.
+A shell prompt or an old box above it gets text only. The daemon checks
+focus again before Enter and any retry. If the box lacks focus or cannot
+be recognised, the reply says `not-requested (agent-input-not-focused)`.
+The terminal cursor must be on an editable row. In Hermes it may start
+on the visible status row immediately below the idle input box. Before
+Enter it must be back in the box at the echoed draft. A painted caret
+alone can linger after the program exits. Codex also needs a visible
+cursor and, for an editor without rules, its status or shortcuts footer.
+
+`--no-enter` types only. `--enter` explicitly requests Enter for any session.
+At the shell prompt before the declared agent starts, `--enter` writes the
+text followed by Enter and reports `submitted` when both writes succeed.
+In an agent composer, auto and explicit submit type the body, wait for the exact line or a
 recognised paste placeholder in a readable composer, and check again just
 before sending Enter separately on the input queue. Codex waits at least
 1,200 ms or 3 ms per character, whichever is longer, with up to five more seconds for
@@ -37,7 +47,9 @@ after Enter may receive one guarded retry. The text is never typed twice.
 
 New clients send `X-ShellPuppet-Submit: auto|on|off` when `/health` advertises
 `inputSubmitMode: 1`. CLI JSON includes `outcome` alongside the legacy fields.
-`withheld` has a fixed reason; `not-requested` means policy selected off.
+`withheld` has a fixed reason. `not-requested` means submit was off. The
+JSON `reason` also explains an automatic decision for a named agent.
+`agent-submit-unsupported` means that agent has no automatic submit reader.
 For slash commands in Muse Code, Claude Code, Codex, Grok and Hermes, the
 daemon checks the exact command, sends Enter once and reports `submitted`
 if the input clears or a new panel identifies the command. Other agent

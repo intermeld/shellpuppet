@@ -5,11 +5,12 @@ import { grok } from '../../src/agents/grok/index.js';
 import { preparedInput } from '../../src/client/input.js';
 import { EncodedJson, request } from '../../src/client/http.js';
 import { Session, submitOutcome } from '../../src/core/session.js';
+import { frame } from '../integration/nudge-frame.js';
 
 const sessions: Session[] = [];
 const line = 'Reply with the word ok.';
 
-function fixture(command: string, agent: string, shell = false, echo: boolean | string = false, platform: 'linux' | 'win32' = 'linux') {
+function fixture(command: string, agent: string | undefined, shell = false, echo: boolean | string = false, platform: 'linux' | 'win32' = 'linux') {
   let exit!: (event: { exitCode: number }) => void;
   let output!: (data: string) => void;
   const writes: string[] = [];
@@ -78,17 +79,32 @@ describe('marked submit policy', () => {
     expect(f.writes).toEqual([paste]);
   });
 
-  it('checks the draft once Codex paints its composer in the shell and keeps auto off', async () => {
+  it('requires draft proof for both automatic and explicit submit in a launched Codex editor', async () => {
     const f = fixture('pwsh', 'codex', true, 'codex');
     await f.paint('PS D:\\work> ');
     await f.session.writeWithResult('codex', { submitMode: 'on' });
     await f.paint('\x1b[2J\x1b[H› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n  ? for shortcuts\x1b[1;3H');
     const auto = await f.session.writeWithResult(line, { submitMode: 'auto' });
-    expect(auto.submitApplied).toBe(false);
+    expect(auto.submitApplied).toBe(true);
+    expect(submitOutcome(auto, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
     const explicit = await f.session.writeWithResult(line, { submitMode: 'on' });
     expect(submitOutcome(explicit, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
     expect(f.writes).toEqual(['codex', '\r', line, line]);
-  }, 10_000);
+  }, 18_000);
+
+  it.each(['opencode', undefined])('uses a live OpenCode box on Windows only with an explicit agent (%s)', async agent => {
+    const f = fixture('pwsh', agent, true, false, 'win32');
+    const paint = (text = '') => f.paint(frame('opencode', 80, 'word', text));
+    await paint();
+    vi.spyOn(f.pty, 'write').mockImplementation(text => {
+      f.writes.push(text);
+      void paint(text === '\r' ? '' : text);
+    });
+    const result = await f.session.writeWithResult(line, { submitMode: 'auto' });
+    expect(f.writes).toEqual(agent ? [line, '\r'] : [line]);
+    expect(result.submitApplied).toBe(!!agent);
+    expect(result.submitReason).toBeUndefined();
+  });
 
   it('guards a matching foreground agent while it is still painting its first frame', async () => {
     const f = fixture('pwsh', 'codex', true);
@@ -163,7 +179,7 @@ describe('marked submit policy', () => {
     } finally { clock.mockRestore(); }
   });
 
-  it('uses the policy-visible command for a one-shot wrapper and ignores an agent typed in a shell', async () => {
+  it('uses the policy-visible command for a one-shot wrapper and types only in a blank shell', async () => {
     const wrapped = fixture('codex', 'codex', true);
     const shell = fixture('pwsh', 'codex', true);
     const input = (s: Session) => vi.spyOn(s as unknown as { writeInput: (...args: never[]) => Promise<string | null> }, 'writeInput')

@@ -119,7 +119,9 @@ Usage:
       reasoning. --hide-reasoning is accepted but changes nothing: result
       always leaves reasoning out. Exits 3, with the reason on stderr, while
       the agent is still working or when no answer is recognised.
-  shellpuppet type <id> <text> [--enter|--no-enter] [--verify] Type text; known agents submit by default.
+  shellpuppet type <id> <text> [--enter|--no-enter] [--verify]
+      Built-in agents submit by default on direct launch. Through a launcher,
+      name the agent at start and type while its input box has focus.
                                                     --no-enter types without submitting; --enter submits explicitly.
                                                     Submission waits for a painted draft and quiet
                                                     screen, then checks again before Enter.
