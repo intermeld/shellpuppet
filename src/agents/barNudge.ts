@@ -33,7 +33,7 @@ export interface BarInputProof extends InputProof {
 }
 
 /** Full-width repaints can mark every row as wrapped, with different padding. */
-function barLayout(view: NudgeView, agent: string) {
+function barLayout(view: NudgeView, agent: string, mode?: 'command') {
   const bar = barFrame(view, agent);
   const failed = (reason: NonNullable<InputProof['reason']>) => ({ reason, busy: false });
   if (!bar) return failed('frame');
@@ -51,8 +51,10 @@ function barLayout(view: NudgeView, agent: string) {
     const text = view.rows[row]!;
     return text.slice(left ? columnOffset(text, left) : 0, columnOffset(text, end)).trimEnd();
   };
-  let top = foot - 2;
-  while (top > 0 && main(top - 1).startsWith(prefix)) top--;
+  // A slash list sits immediately above a single-line editor and shares
+  // its gutter. Only the command reader separately verifies that list.
+  let top = mode === 'command' ? foot - 4 : foot - 2;
+  if (mode !== 'command') while (top > 0 && main(top - 1).startsWith(prefix)) top--;
   // Only MiMo's inset welcome editor has stars right up against its edge.
   const outside = (row: number) => left > 2 ? '' : view.rows[row]!.slice(columnOffset(view.rows[row]!, end));
   if (foot - top < 4 || main(top) !== prefix || main(foot - 2) !== prefix ||
@@ -96,8 +98,8 @@ function barLayout(view: NudgeView, agent: string) {
 }
 
 /** A captured viewport can establish the editor contents without a terminal cursor. */
-export function readBarEditor(view: NudgeView, agent = 'opencode') {
-  const layout = barLayout(view, agent);
+export function readBarEditor(view: NudgeView, agent = 'opencode', mode?: 'command') {
+  const layout = barLayout(view, agent, mode);
   if ('reason' in layout) return layout;
   const { top, foot, gutter, end, editable, tail, main } = layout;
   const footer = tail[0] ?? '';

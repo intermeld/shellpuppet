@@ -7,6 +7,9 @@ import { lastMatchingRow } from './nudgeReading.js';
 /** Only these editors can prove a slash command before and after Enter.
  * Paths, indented text and a bare slash keep their ordinary treatment. */
 export function slashCommand(agent: string, body: string): string | undefined {
+  // The bar editors close the list for arguments and paths. Keep the
+  // ordinary caret and draft checks for those complete lines.
+  if (agent === 'opencode' || agent === 'mimo') return /^\/[\w-]+(?:[.:][\w-]+)*$/u.test(body) ? body : undefined;
   if (!['muse', 'claude', 'codex', 'grok', 'hermes'].includes(agent)) return;
   return /^(\/[\w-]+(?:[.:][\w-]+)*)(?: +\S[^\r\n]*)?$/u.exec(body)?.[1];
 }

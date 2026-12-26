@@ -104,7 +104,13 @@ off. For a named agent the structured `reason` explains an automatic decision.
 `agent-submit-unsupported` means the agent has no automatic submit reader.
 Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` for
 an exact slash command when the composer clears or a new panel identifies
-the command. The daemon sends Enter once for these commands. Other agent
+the command. The daemon sends Enter once for these commands. OpenCode and MiMo Code also
+send one Enter for a bare slash command once the box and the selected
+entry both match it, the list has settled and the terminal cursor is
+visible at the end of the command. The highlight must agree with the
+OpenCode edge or the MiMo Code command name colour. A prefix such as `/ex` with
+`/exit` selected stays in the box. Commands with arguments and paths use
+the ordinary input checks with the list closed. Other agent
 input can report `unconfirmed` even when the legacy `submitted` field is true.
 A busy hint or transcript echo alone cannot confirm a command. Check the session
 before resending an unconfirmed line. `verified` describes text visibility.
