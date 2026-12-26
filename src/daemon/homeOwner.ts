@@ -66,7 +66,7 @@ function portIsFree(port: number): Promise<boolean> {
 /** Return when this exact cleanup marker can be retired. A probe failure alone
  * cannot prove that a process which is still holding its port has exited. */
 async function waitForCleanup(home: VerifiedHome, marker: string, pid: number, port: number,
-  deadline: number, wait: boolean): Promise<void> {
+  deadline: number, wait: boolean, checkStarting: () => void): Promise<void> {
   const entry = join('daemon-owner', marker);
   let recorded: string;
   try { recorded = readHomeRecord(home, entry); }
@@ -74,6 +74,7 @@ async function waitForCleanup(home: VerifiedHome, marker: string, pid: number, p
   if (recorded && !/^start-v1:[a-f0-9]{64}$/.test(recorded)) throw new Error('Unrecognised cleanup owner identity.');
   let nextLookup = 0;
   for (;;) {
+    checkStarting();
     const now = performance.now();
     if (recorded && now < deadline && now >= nextLookup) {
       const current = await removalIdentity(pid, Math.ceil(deadline - now)).catch(() => null);
@@ -86,6 +87,7 @@ async function waitForCleanup(home: VerifiedHome, marker: string, pid: number, p
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new DiscoveryCleanupError(home.homePath);
     await new Promise(resolve => setTimeout(resolve, Math.min(20, remaining)));
+    checkStarting();
     if (!processExists(pid) || await portIsFree(port)) return;
   }
 }
@@ -96,18 +98,27 @@ export interface HomeOwner {
 }
 
 export async function acquireHomeOwner(home: VerifiedHome, port: number, instanceId: string,
-  purpose: 'daemon' | 'removal' = 'daemon'): Promise<HomeOwner> {
+  purpose: 'daemon' | 'removal' = 'daemon', pending?: { cancel?: () => void }): Promise<HomeOwner> {
   const base = home.homePath;
   const directory = join(base, 'daemon-owner');
   const staging = join(base, 'daemon-owner.' + instanceId);
   const marker = [process.pid, port, instanceId, ...(purpose === 'removal' ? ['removal'] : [])].join('.');
   const identity = purpose === 'removal' ? await removalIdentity(process.pid, CLEANUP_WAIT_MS) : '';
   let cleanupDeadline: number | undefined;
+  let cancelled = false;
+  const checkStarting = () => {
+    if (cancelled) throw new Error('Daemon stopped during startup.');
+  };
+  const discard = () => { home.verifiedHome(); retire(staging, marker); };
   home.verifiedHome();
   mkdirSync(staging, { mode: 0o700 });
+  // A port or cleanup probe can outlast stop(). Release only our private
+  // staging marker during shutdown and never resume the takeover afterwards.
+  if (pending) pending.cancel = () => { cancelled = true; discard(); };
   try {
     writeFileSync(join(staging, marker), identity, { flag: 'wx', mode: 0o600 });
     for (;;) {
+      checkStarting();
       home.verifiedHome();
       try {
         renameSync(staging, directory);
@@ -162,20 +173,22 @@ export async function acquireHomeOwner(home: VerifiedHome, port: number, instanc
         const oldPort = Number(fields[2]);
         // Our own successful bind may already prove this old port was free.
         const live = port !== oldPort && processExists(pid) && !(await portIsFree(oldPort));
+        checkStarting();
         home.verifiedHome();
         if (live) {
           if (!fields[4]) throw new AlreadyRunningError({ pid, port: oldPort });
           cleanupDeadline ??= performance.now() + CLEANUP_WAIT_MS;
-          await waitForCleanup(home, incumbent, pid, oldPort, cleanupDeadline, purpose === 'daemon');
+          await waitForCleanup(home, incumbent, pid, oldPort, cleanupDeadline, purpose === 'daemon', checkStarting);
+          checkStarting();
           home.verifiedHome();
         }
         retire(directory, incumbent, true);
       }
     }
   } finally {
+    if (pending) delete pending.cancel;
     // On success the staging directory was renamed.
-    home.verifiedHome();
-    retire(staging, marker);
+    if (!cancelled) discard();
   }
 }
 
