@@ -8,7 +8,7 @@ import { opencode } from '../../src/agents/opencode/index.js';
 import { mimo } from '../../src/agents/mimo/index.js';
 import { suggestionBeforeEdit } from '../../src/agents/mimo/nudge.js';
 import type { NudgeView } from '../../src/agents/types.js';
-import { barFrame, colours, completed, ink, question, type BarAgent, type BarOptions } from '../fixtures/opencodeMimoFrames.js';
+import { barFrame, colours, completed, ink, mimoWelcome, question, type BarAgent, type BarOptions } from '../fixtures/opencodeMimoFrames.js';
 
 async function capture(agent: BarAgent, options: BarOptions = {}) {
   const frame = barFrame(agent, options);
@@ -182,6 +182,68 @@ it('keeps painted spaces behind an OpenCode suggestion', async () => {
   const body = grey('Ask anything… "Review the notebook"') + hintPadding;
   const view = await capture('opencode', { body, x: 5 });
   expect(opencode.nudge!.readiness(view)).toBe('draft');
+});
+
+const welcome = 'Type your message... (type / for commands)';
+const wrapped = ['Type your message... (type /', 'for commands)'];
+
+it.each([46, 48, 50, 54, 56, 58, 60, 64])('reads the grey MiMo welcome hint at %i columns', async cols => {
+  const parts = cols === 46 ? ['Type your message... (type', '/ for commands)'] :
+    cols <= 50 ? wrapped : cols < 64 ? ['Type your message... (type / for', 'commands)'] : [welcome];
+  const view = await capture('mimo', { ...mimoWelcome(cols, parts), bodyInk: colours.grey });
+  expect(mimo.nudge!.inputProof!(view).span?.marker).toEqual({ row: 1, column: 11 });
+  expect(nudgeVerdict(mimo, view)).toEqual({ ready: true });
+  expect(mimo.nudge!.readiness({ ...view, exactEmpty: true })).toBe('ready');
+  expect(mimo.nudge!.readiness({ ...view, proveDraft: true, whenBusy: 'queue' })).toBe('unknown');
+  expect(suggestionBeforeEdit(view)).toBe(parts.join('\n'));
+  expect(suggestionBeforeEdit({ ...view, viewerEchoPending: true })).toBeUndefined();
+});
+
+it('keeps the narrow edge exception specific to a complete inset MiMo welcome box', async () => {
+  const start = mimoWelcome(46, '');
+  const view = await capture('mimo', start);
+  expect(ready('mimo', view)).toBe(true);
+  expect(ready('opencode', view)).toBe(false);
+  expect(barComposerGeometry(view.rows, view.styled, 'mimo')).toBeUndefined();
+  for (const options of [mimoWelcome(45, ''), { ...start, cols: 50 }, { ...start, indent: 7 },
+    { ...start, indent: 2, x: 5, end: 39, margin: [] }]) {
+    expect(mimo.input!.composerVisible!(await capture('mimo', options))).toBe(false);
+  }
+});
+
+it.each([
+  wrapped, [grey(wrapped[0]!), wrapped[1]!], [wrapped[0]!, grey(wrapped[1]!)],
+  [grey(wrapped[0]!), grey('for ') + 'c' + grey('ommands)')],
+  [grey('Type your message... (typ'), grey('e / for commands)')],
+  [grey(wrapped[0]!), grey('for commands)!')], [grey(wrapped[0]!), grey(wrapped[1]!), ''],
+  [grey('Try the other route'), grey('tomorrow  (Tab to accept)')],
+])('protects a personal or unrecognised wrapped MiMo draft (%#)', async (...parts) => {
+  const view = await capture('mimo', mimoWelcome(50, parts));
+  expect(mimo.nudge!.readiness(view)).toBe('draft');
+  expect(suggestionBeforeEdit(view)).toBeUndefined();
+});
+
+it('ignores a blank second row only after the wrapped hint was proved', async () => {
+  const view = await capture('mimo', mimoWelcome(50, ['Indigo   ', '   '], 17));
+  const check = { ...view, expectedDraft: 'Indigo', requireDraftEnd: true };
+  expect(ready('mimo', { ...check, suggestionBeforePaste: wrapped.join('\n') })).toBe(true);
+  for (const suggestionBeforePaste of [undefined, null, welcome, shortHint, 'some\nother hint']) {
+    expect(ready('mimo', { ...check, suggestionBeforePaste })).toBe(false);
+  }
+  for (const after of [['Indigo!', '   '], ['Indigo', 'x'], ['Indigo', '  ', ' ']]) {
+    expect(ready('mimo', { ...check, ...await capture('mimo', mimoWelcome(50, after, 17)),
+      suggestionBeforePaste: wrapped.join('\n') })).toBe(false);
+  }
+});
+
+it('requires the visible caret on the first cell of the wrapped MiMo hint', async () => {
+  const view = await capture('mimo', { ...mimoWelcome(50, wrapped), bodyInk: colours.grey });
+  for (const altered of [{ cursor: { x: 10, y: 1 } }, { cursor: { x: 12, y: 1 } },
+    { cursor: { x: 11, y: 2 } }, { cursorHidden: true }, { cursor: undefined }, { styled: undefined }]) {
+    const changed = { ...view, ...altered };
+    expect(ready('mimo', changed)).toBe(false);
+    expect(suggestionBeforeEdit(changed)).toBeUndefined();
+  }
 });
 
 it('finds the MiMo welcome editor by column with moving cells to its left', async () => {

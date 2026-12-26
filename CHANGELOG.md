@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- MiMo Code now accepts typing over its wrapped grey start hint in narrow terminals and checks the complete draft before Enter. (Fixes #619)
 - On Windows, dashboards reopened after a restart return to their previous display, position and size, and maximised windows reopen maximised or fill the screen. On other systems or if placement fails, windows stay on the display where the browser opens them, and `dashboard layout` reports this for each window. (Fixes #528)
 - Saved dashboard layouts now remember window size, last normal bounds and maximisation across a clean stop. (Fixes #570)
 - Sessions keep their dashboard window and position in the list even if closing them all takes longer than 15 minutes. Run `daemon prepare-restart` before closing the first session to reserve up to 200 places for two hours. (#570)

@@ -295,6 +295,19 @@ If it cannot establish ownership in time, it releases input and records
 The agent decides when to read its queue. The wake-up only choice
 (`messaging.nudgeWhenBusy` set to `"hold"`) keeps a nudge waiting until idle.
 
+MiMo Code 0.1.18 draws its welcome box eight columns from each side of a
+narrow terminal. With both margins and the complete frame visible, ShellPuppet
+recognises a box as narrow as 30 columns between the margins. The start hint
+`Type your message... (type / for commands)` can wrap at a space. Every
+visible character must be grey (`#808080`), with the caret on the first cell
+and no other content. Other wrapped text, including a suggestion ending in
+`(Tab to accept)`, holds input. After a direct write over the verified hint,
+only spaces may remain on its old second row. The complete typed text and
+the caret at its end must still match before Enter. If the mode line below
+the box also wraps (below about 50 columns with the default model),
+ShellPuppet cannot recognise the box, so it types a direct message but
+withholds Enter.
+
 OpenCode reads the Build or Plan composer up to its right edge, including when
 the standard sidebar shares those rows. In OpenCode 2.4.5, a path in a typed
 plain-text prompt can wrap after a slash, backslash or hyphen when the next

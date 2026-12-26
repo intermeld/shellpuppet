@@ -1,7 +1,7 @@
 import type { CompiledSignature } from '../core/reasoning.js';
 import type { StyledLine } from '../core/renderer.js';
 import { columnOffset, stringWidth } from '../core/stringWidth.js';
-import { idleHint as mimoHint, interruptVisible, UNTIMED_REPLY } from './mimo/reading.js';
+import { idleHint as mimoHint, interruptVisible, UNTIMED_REPLY, wrappedWelcome } from './mimo/reading.js';
 import type { InputProof } from './structuralInput.js';
 import { laterCompletedReply, laterWidget } from './structuralInput.js';
 import type { NudgeView } from './types.js';
@@ -36,13 +36,15 @@ export interface BarInputProof extends InputProof {
 function barLayout(view: NudgeView, agent: string) {
   const bar = barFrame(view, agent);
   const failed = (reason: NonNullable<InputProof['reason']>) => ({ reason, busy: false });
-  if (!bar || bar.end < 40) return failed('frame');
+  if (!bar) return failed('frame');
   const { foot, gutter, end } = bar;
   // MiMo paints the welcome screen beside the editor. Measure each row
   // from the closing edge's column, even when the margin has wide glyphs.
   const left = agent === 'mimo' ? gutter.length - 1 : 0;
-  // Keep the minimum edge width of the ordinary two-column inset.
-  if (end - left < 38) return failed('frame');
+  // Only the measured MiMo start box has eight cells on both sides.
+  // Without the viewport width, keep the ordinary closing edge checks.
+  const narrowWelcome = agent === 'mimo' && left === 8 && view.viewportCols === end + 8;
+  if (narrowWelcome ? end - left < 30 : end < 40 || end - left < 38) return failed('frame');
   const prefix = gutter.slice(left);
   const inset = prefix + '  ';
   const main = (row: number) => {
@@ -115,16 +117,27 @@ export function readBarEditor(view: NudgeView, agent = 'opencode') {
   // empty row or a proved grey suggestion can have padding. After a direct
   // edit over that suggestion, preserve every cell up to the final caret.
   let suggestion: string | undefined;
-  if (agent === 'mimo' && focused && !trimmedContent && cursor?.y === foot - 3) {
-    const column = cursor.x - editable[0]!.from;
-    const last = pieces.at(-1)!;
-    if (pieces.length === 1 && (column === 0 || column === -1)) {
-      const text = last.replace(/ +$/u, '');
+  if (agent === 'mimo' && focused && !trimmedContent && cursor) {
+    const first = editable[0]!;
+    const column = cursor.x - first.from;
+    const welcomeStart = first.from > 5 && cursor.y === first.row;
+    if (welcomeStart && column === 0 && wrappedWelcome(pieces) &&
+        pieces.every((piece, i) => mimoHint(view.styled?.[first.row + i], offsets[i]!, piece))) {
+      suggestion = pieces.join('\n');
+    } else if (pieces.length === 1 && (column === 0 || column === -1)) {
+      const text = pieces[0]!.replace(/ +$/u, '');
       if (mimoHint(view.styled?.[cursor.y], offsets[0]!, text, column < 0)) suggestion = text;
       if (suggestion || (!text && column === 0)) pieces[0] = text;
     } else if (view.expectedDraft && view.suggestionBeforePaste && !busy) {
-      const at = columnOffset(last, column);
-      if (/^ +$/u.test(last.slice(at))) pieces[pieces.length - 1] = last.slice(0, at);
+      // A direct edit can leave the second hint row painted with spaces.
+      // A one-row suggestion cannot account for a second editable row.
+      if (welcomeStart && pieces.length === 2 && /^ *$/u.test(pieces[1]!) &&
+          wrappedWelcome(view.suggestionBeforePaste.split('\n'))) pieces.pop();
+      if (cursor.y === first.row + pieces.length - 1) {
+        const last = pieces.at(-1)!;
+        const at = columnOffset(last, column);
+        if (/^ +$/u.test(last.slice(at))) pieces[pieces.length - 1] = last.slice(0, at);
+      }
     }
   }
   const occupied = trimmedContent || pieces.some(piece => piece !== '') ||
