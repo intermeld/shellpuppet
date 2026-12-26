@@ -25,15 +25,22 @@ interface DecisionRegion {
   rule?: string;
   /** Stable text of a recognised first row with a changing counter. */
   heading?: string;
+  /** The top description in a scrolling Claude permission lost its left space. */
+  restoreMargin?: boolean;
   /** Continuations drawn by the application, with the label column left empty. */
   continuations?: Map<number, number>;
   /** A full-width rule can establish the margin for a text-only reader. */
   margin?: number;
   /** The omission row separates the visible ends. A clipped start puts it just above the pane. */
-  command?: { first: number; last: number; omitted?: number };
+  command?: { first: number; last: number; omitted?: number; indent?: string; gutter?: boolean };
   incomplete?: boolean;
 }
 const regions = new WeakMap<readonly string[], DecisionRegion>();
+
+const claudeCommands = new WeakMap<readonly string[], { region: DecisionRegion; partial: boolean; warning?: Region }>();
+export function reportClaudeCommand(options: readonly string[], region: DecisionRegion, partial: boolean, warning?: Region): void {
+  claudeCommands.set(options, { region, partial, warning });
+}
 
 export interface PermissionPreview { canToggle: boolean }
 const previews = new WeakMap<readonly string[], PermissionPreview>();
@@ -69,6 +76,13 @@ export interface VisibleDecision extends DecisionFields {
    * supply the same reading alongside its ordinary terminal wrap evidence. */
   besidePanel?: true;
   paintedBox?: DecisionFields;
+  claude?: {
+    fields: Field[]; command: Command; titled: boolean; partial: boolean; gutter: boolean;
+    /** The latest permission rows, excluding a verified countdown even on a clipped screen. */
+    visible: string;
+    /** Preserve actual line boundaries while the column count is unchanged. */
+    width: number; printed: Command;
+  };
 }
 const decisions = new WeakMap<readonly string[], VisibleDecision>();
 
@@ -148,6 +162,25 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
   const decision = readDecision(prompt, rows, wraps, cells, agent, countdown, cols);
   if (!decision) return;
   decisions.set(prompt.options, decision);
+  const claude = claudeCommands.get(prompt.options);
+  if (claude?.region.command && claude.region.margin) {
+    const alternate = readDecision(prompt, rows, wraps, cells, agent, countdown ?? claude.warning, cols, claude.region);
+    if (alternate?.command) {
+      const { head, tail } = alternate.command;
+      // A shared prefix could conceal a different target. Require a visible
+      // ending with command data, even if the top has scrolled out of sight.
+      if (tail === undefined ? head.trim() : /[\p{L}\p{N}][^\p{L}\p{N}]+[\p{L}\p{N}]/u.test(tail)) {
+        const { first, last, omitted, gutter } = claude.region.command;
+        const lines = (from: number, to: number) => from > to ? '' : rows.slice(from, to + 1)
+          .filter(row => !emptyBoxRow(row)).map(row => '\n' + (gutter ? row.replace(/^ │/u, '│') : row) + '\n').join('');
+        const printed = omitted === undefined ? { head: lines(first, last) } :
+          { head: lines(first, omitted - 1), tail: lines(omitted + 1, last) };
+        decision.claude = { visible: alternate.exact, fields: alternate.fields.filter(field => field.kind !== 'padding'),
+          command: alternate.command,
+          titled: claude.region.heading !== undefined, partial: claude.partial, gutter: !!gutter, width: claude.region.margin, printed };
+      }
+    }
+  }
   if (besidePanel) {
     decision.besidePanel = true;
     return;
@@ -169,9 +202,8 @@ export function identifyVisibleDecision(prompt: DetectedPrompt, rows: readonly s
 }
 
 function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: readonly Wrap[] | undefined,
-  cells: readonly PromptCellRow[] | undefined, agent: string, countdown?: Region, cols?: number): VisibleDecision | undefined {
-  const { options } = prompt;
-  const region = regions.get(options);
+  cells: readonly PromptCellRow[] | undefined, agent: string, countdown?: Region, cols?: number,
+  region = regions.get(prompt.options)): VisibleDecision | undefined {
   const [first, end] = region?.bounds ?? prompt.rows;
   let last = end;
   // Public snapshots can omit trailing rows made entirely of written spaces.
@@ -206,6 +238,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     const cell = cells?.[row];
     const physical = cell && (row >= rows.length || matchesCell(rows[row]!, cell.text, choice)) ? cell : undefined;
     let text = (row === first ? region?.heading : undefined) ?? physical?.text ?? rows[row]!;
+    if (row === 0 && region?.restoreMargin) text = ' ' + text;
     // Ignore empty gutters and blank rows throughout both drawings.
     // Retain a written blank that filled the margin as wrap evidence,
     // separate from the question it pushed onto the next row.
@@ -233,7 +266,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     if (edgePadding && (text === '' || text.endsWith(' '))) {
       // Keep the actual spaces before a terminal wrap or another Muse
       // argument slice. Only the command can break early between words.
-      const sliced = span && row > span.last && region?.continuations?.has(row + 1);
+      const sliced = span && !span.gutter && row > span.last && region?.continuations?.has(row + 1);
       const wrapsNext = row < last && (cells?.[row + 1]?.afterBlankWrap || confirmedBreak(row + 1, first, rows, wraps, cells));
       if (!sliced && !wrapsNext) {
         // Muse also pads the last argument row short of the margin.
@@ -248,7 +281,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     physicalRows.push(text);
     const indent = region?.continuations?.get(row);
     const inCommand = span && row >= span.first && row <= span.last;
-    if (inCommand && row === span.first) fields.push({ kind: 'command', text: '' });
+    if (inCommand && row === span.first) fields.push({ kind: 'command', text: span.indent ?? '' });
     if (inCommand && row === span.omitted) continue;
     let join = soft ? '' : '\n';
     if (!soft && indent !== undefined && previous && !choice && text.startsWith(' '.repeat(indent))) {
@@ -261,6 +294,13 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     }
     if (inCommand && command) {
       const part = span.omitted !== undefined && row > span.omitted ? 'tail' : 'head';
+      if (span.gutter) {
+        // Strip only the gutter. A single space after the bar starts
+        // a command line. A wrap supplies its own word separator.
+        text = text.replace(/^ ?│ /u, '');
+        join = text.startsWith(' ') ? '' : '\n';
+        if (!join && command[part]?.endsWith(' ')) text = text.slice(1);
+      }
       if (drawing === 'grok' && /^ {2}│ {2}[│:] /u.test(text)) {
         if (text[5] === ':') {
           // Only a continuation of this command can turn the painted
@@ -271,6 +311,9 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
         text = text.slice(7);
       }
       const start = row === span.first || (span.omitted !== undefined && row === span.omitted + 1);
+      // Retain the command margin as a field. At a cut the first visible
+      // row needs the same one space as an aligned continuation above it.
+      if (start && span.indent && text.startsWith(span.indent)) text = ' ' + text.slice(span.indent.length);
       command[part] += (start ? '' : join) + text;
     } else if (join !== '\n' && previous && previous.kind !== 'command') previous.text += join + text;
     else fields.push({ kind: choice ? 'choice' : 'data', text });
@@ -299,6 +342,45 @@ function commonCommand(a: Command, b: Command): Command | undefined {
   const head = a.head.length > b.head.length ? a.head : b.head;
   const tail = a.tail.length > b.tail.length ? a.tail : b.tail;
   if (head.startsWith(a.head) && head.startsWith(b.head) && tail.endsWith(a.tail) && tail.endsWith(b.tail)) return { head, tail };
+}
+
+/** Compare a clipped, folded or wrapped Claude command against the rows seen
+ * during this wait. Only the start of a drawing without its title can be
+ * absent. The command boundary, explanation, question and choices line up
+ * from the bottom. Keep this evidence even on an exact repaint. */
+export function sameClaudeCommand(old: VisibleDecision, next: VisibleDecision, resized = false): VisibleDecision | undefined {
+  const a = old.claude, b = next.claude;
+  if (!a || !b || a.gutter !== b.gutter) return;
+  // A complete command can still have a gutter on every wrapped row.
+  if (!a.partial && !b.partial && (!a.gutter || a.width === b.width)) return;
+  const [long, short] = a.fields.length >= b.fields.length ? [a, b] : [b, a];
+  const offset = long.fields.length - short.fields.length;
+  if (offset && short.titled) return;
+  // The retained evidence can be longer than an exact repaint of a clipped
+  // view. Losing a heading or more command rows needs a resize of its own.
+  if (!resized && !b.titled && a.visible !== b.visible) {
+    if (a.fields.length > b.fields.length) return;
+    if (b.command.tail !== undefined && (a.command.head.length > b.command.head.length ||
+        (a.command.tail?.length ?? 0) > b.command.tail.length)) return;
+  }
+  if (!short.fields.every((field, i) => field.kind === long.fields[offset + i]!.kind &&
+      field.text === long.fields[offset + i]!.text)) return;
+  const printed = a.width === b.width ? commonCommand(a.printed, b.printed) : b.printed;
+  if (!printed) return;
+  // Even across widths a fold can only shorten a line at a word boundary.
+  const left = a.command.head, right = b.command.head;
+  const [prefix, longer] = left.length < right.length ? [left, right] : [right, left];
+  if (prefix && longer.length > prefix.length && !/\s/u.test(prefix.at(-1)! + longer[prefix.length])) return;
+  if (a.gutter) {
+    // A clipped ending must start at a line break or include the whole
+    // run of spaces. A suffix alone could hide a changed leading space.
+    const x = a.command.tail ?? left, y = b.command.tail ?? right;
+    const [ending, text] = x.length < y.length ? [x, y] : [y, x];
+    const before = text.at(-ending.length - 1);
+    if (before && (ending.startsWith(' ') ? before === ' ' : before !== '\n')) return;
+  }
+  const command = commonCommand(a.command, b.command);
+  if (command) return { ...next, claude: { ...b, fields: long.fields, titled: long.titled, command, printed } };
 }
 
 export function decisionAtNewWidth(old: VisibleDecision, next: VisibleDecision): VisibleDecision | undefined {

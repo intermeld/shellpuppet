@@ -1651,7 +1651,7 @@ function approvalScans(agent: 'claude' | 'grok', width: number) {
     time += 2000;
     return f.daemon['listWithPrompts']()[0]?.waitingOnPrompt?.waitingMs;
   };
-  return { draw, child, notices: () => f.history().map(m => m.notice?.phase) };
+  return { f, draw, child, notices: () => f.history().map(m => m.notice?.phase) };
 }
 
 const claudeSizes = [[100, 30], [100, 29], [100, 30], [122, 30], [100, 31], [100, 30]] as const;
@@ -1667,6 +1667,365 @@ function ruledPermission(cols: number, height: number, step: number) {
     ' Do you want to proceed?', ' ❯ 1. Yes', ...(cols === 100 ? [option, '      ' + sample] : [option + ' ' + sample]),
     '   3. No', '', ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel'];
 }
+
+function tallClaude(cols: number, command: string[], title = 'Bash command') {
+  const divider = '╌'.repeat(cols);
+  return ['─'.repeat(cols), ' ' + title, ' Prepare the seed catalogue', divider, ...command, divider, '',
+    ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel'];
+}
+
+const seedRows = Array.from({ length: 20 }, (_, index) => ' sort plot-' + index + '.txt >> catalogue.txt');
+
+function notesPermission(cols: number, source = 'public-notes.txt') {
+  return tallClaude(cols, [' copy ' + source + ' /tmp/result.txt', ...seedRows.slice(0, 17)]);
+}
+
+it('opens a new Claude wait when a different command loses its start without a resize', async () => {
+  const { draw, child, notices } = approvalScans('claude', 100);
+  const original = notesPermission(100);
+  const clipped = notesPermission(100, 'private-notes.txt').slice(-18);
+  expect(clipped).toEqual(original.slice(-18));
+  expect(await draw(100, 30, original)).toBe(0);
+  const revision = child.reportResizeRevision;
+  const ages = [await draw(100, 30, clipped), await draw(100, 30, clipped)];
+  expect(child.reportResizeRevision).toBe(revision);
+  expect(ages).toEqual([0, 2000]);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('requires another resize to lose more rows of an already clipped Claude command', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rows = notesPermission(100);
+  expect(await draw(100, 30, rows.slice(-19))).toBe(0);
+  expect(await draw(100, 30, rows.slice(-18))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('starts a new Claude wait if only the heading disappears without a resize', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rows = notesPermission(100);
+  expect(await draw(100, 30, rows)).toBe(0);
+  expect(await draw(100, 30, rows.slice(2))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it.each(['rows', 'columns', 'wider read'])('keeps a Claude wait across a cut by %s and repeated scans', async change => {
+  const { f, child, draw, notices } = approvalScans('claude', 100);
+  expect(await draw(100, 30, notesPermission(100))).toBe(0);
+  const revision = child.reportResizeRevision;
+  if (change === 'wider read') {
+    const response = Object.assign(new EventEmitter(), { writeHead: vi.fn(), end: vi.fn<(body: string) => void>() });
+    const path = '/sessions/' + child.id + '/snapshot?wider=160x50';
+    await f.daemon['handleClientRequest']({ method: 'GET', headers: {} } as IncomingMessage,
+      response as unknown as ServerResponse, new URL(path, 'http://localhost'), ['sessions', child.id, 'snapshot'], 'client');
+    expect(response.writeHead).toHaveBeenCalledWith(200, expect.anything());
+    expect(JSON.parse(response.end.mock.calls[0]![0])).toMatchObject({ cols: 160, rows: 50, restored: true });
+    expect([child.cols, child.rows]).toEqual([100, 30]);
+  }
+  const cols = change === 'columns' ? 80 : 100;
+  const height = change === 'rows' ? 18 : 30;
+  const clipped = notesPermission(cols).slice(-18);
+  expect(await draw(cols, height, clipped)).toBe(2000);
+  expect(child.reportResizeRevision).toBeGreaterThan(revision);
+  expect(await draw(cols, height, clipped)).toBe(4000);
+  expect(await draw(cols, height, clipped)).toBe(6000);
+  expect(await draw(100, 30, notesPermission(100))).toBe(8000);
+  expect(notices()).toEqual(['first']);
+});
+
+it('counts a resize since the last Claude sighting even across a blank repaint', async () => {
+  const { f, child, draw, notices } = approvalScans('claude', 100);
+  expect(await draw(100, 30, notesPermission(100))).toBe(0);
+  await resizeBeforeScan(f, child, 6500, 100, 18);
+  await child['renderer'].write('\x1b[2J\x1b[H');
+  await f.daemon['scanForPromptStalls']();
+  expect(await draw(100, 18, notesPermission(100).slice(-18))).toBe(2000);
+  expect(notices()).toEqual(['first']);
+});
+
+it('keeps a tall Claude request as the rule, title and command rows scroll off and return', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const sizes = [[100, 50], [100, 31], [100, 30], [100, 29], [100, 30], [100, 31],
+    [100, 22], [100, 23], [100, 22], [80, 22], [160, 50], [80, 30], [100, 50]] as const;
+  for (const [step, [cols, height]] of sizes.entries()) {
+    expect(await draw(cols, height, tallClaude(cols, seedRows))).toBe(step * 2000);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+it('compares both ends across Claude folds and word wrapping, including redraws without a resize', async () => {
+  const { draw, notices } = approvalScans('claude', 80);
+  const command = ' catalogue --source north-plot.txt --destination greenhouse.txt --include fresh-seeds.txt';
+  const frame = (cols: number, hidden: number) => tallClaude(cols, [
+    ...(cols === 80 ? [command.slice(0, command.indexOf(' --include')), ' --include fresh-seeds.txt'] : [command]),
+    ...seedRows.slice(0, 12 - hidden), ...(hidden ? [' … ' + hidden + ' more lines'] : []), ...seedRows.slice(12),
+  ]);
+  for (const [step, [cols, height, hidden]] of ([[80, 22, 12], [80, 23, 11], [80, 23, 12],
+    [100, 30, 6], [160, 50, 0], [100, 30, 5], [80, 22, 12]] as const).entries()) {
+    expect(await draw(cols, height, frame(cols, hidden))).toBe(step * 2000);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+it.each(['clipped', 'folded'])('remembers a Claude command through repeated %s views', async view => {
+  const { draw, child, notices } = approvalScans('claude', 100);
+  const short = view === 'clipped' ? seedRows : [seedRows[0]!, ' 11 more lines', ...seedRows.slice(12)];
+  expect(await draw(100, 50, tallClaude(100, seedRows))).toBe(0);
+  expect(await draw(100, 22, tallClaude(100, short))).toBe(2000);
+  await child.write('\x1b[B', { humanInput: true });
+  expect(await draw(100, 22, tallClaude(100, short))).toBe(4000);
+  const changed = seedRows.map((line, index) => index === 3 ? ' sort lake.txt >> catalogue.txt' : line);
+  expect(await draw(100, 50, tallClaude(100, changed))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('does not identify a Claude command by a shared beginning and generic choices alone', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  for (const hidden of [6, 5]) {
+    expect(await draw(100, 22, tallClaude(100, [...seedRows.slice(0, 4), ' ' + hidden + ' more lines']))).toBe(0);
+  }
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('starts a fresh wait after a Claude answer even when the next drawing arrives within the scan', async () => {
+  const { draw, child, notices } = approvalScans('claude', 100);
+  expect(await draw(100, 22, tallClaude(100, seedRows))).toBe(0);
+  await child.write('\r', { humanInput: true });
+  expect(await draw(100, 22, tallClaude(100, seedRows))).toBe(0);
+  await child.write('1', { humanInput: true });
+  const different = seedRows.map((line, i) => i === 3 ? ' sort secret-plot.txt >> catalogue.txt' : line);
+  expect(await draw(100, 23, tallClaude(100, different))).toBe(0);
+  expect(notices()).toEqual(['first', 'first', 'first']);
+});
+
+it('uses the indented command and cancel control when an older Claude title scrolls away', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const frame = [' Bash command', '', ...seedRows.map(line => '  ' + line), '',
+    ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel'];
+  for (const [step, height] of [50, 27, 22, 23, 22, 30].entries()) {
+    expect(await draw(100, height, frame)).toBe(step * 2000);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+it('retains the Claude operation through a clipped view even if the choices are unchanged', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  expect(await draw(100, 50, tallClaude(100, seedRows))).toBe(0);
+  expect(await draw(100, 22, tallClaude(100, seedRows))).toBe(2000);
+  expect(await draw(100, 50, tallClaude(100, seedRows, 'PowerShell command'))).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it('checks the operands, description, question and choices around a Claude omission', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const rows = tallClaude(100, [' plot north', ' … +6 more lines (ctrl+o to expand)', ' sort catalogue.txt']);
+  const changed = [
+    [' plot north', ' plot northeast'],
+    [' plot north', ' plot north --dry-run'],
+    [' sort catalogue.txt', ' sort  catalogue.txt'],
+    [' Prepare the seed catalogue', ' Prepare the fruit catalogue'],
+    [' Do you want to proceed?', ' Allow this command?'],
+    ['   2. No', '   2. No, and explain'],
+  ] as const;
+  expect(await draw(100, 22, rows)).toBe(0);
+  for (const [before, after] of changed) {
+    expect(await draw(100, 23, rows.map(row => row === before ? after : row))).toBe(0);
+    expect(await draw(100, 22, rows)).toBe(0);
+  }
+  expect(notices()).toHaveLength(1 + 2 * changed.length);
+});
+
+it('keeps omission-like command data and rejects an uninformative closing row', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  for (const count of [3, 4]) {
+    const body = [' sort garden.txt', ' echo ' + count + ' more lines', ' sort catalogue.txt'];
+    expect(await draw(100, 30, tallClaude(100, body))).toBe(0);
+  }
+  for (const count of [5, 6]) {
+    const body = [' for file in *.txt', ' … ' + count + ' more lines', ' done'];
+    expect(await draw(100, 30, tallClaude(100, body))).toBe(0);
+  }
+  expect(notices()).toEqual(['first', 'first', 'first', 'first']);
+});
+
+it('keeps the verified Claude countdown outside a command whose title has scrolled away', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  for (const [step, height] of [50, 22, 22, 23, 50].entries()) {
+    const rows = tallClaude(100, seedRows);
+    rows.splice(rows.indexOf(' Do you want to proceed?'), 0, paintedCountdown((50 - step) + 's'), '');
+    expect(await draw(100, height, rows)).toBe(step * 2000);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+it('keeps confirmed terminal wraps in a tall Claude command across widths', async () => {
+  const { draw, notices } = approvalScans('claude', 80);
+  const command = [...seedRows, ' print "' + 'orchard-'.repeat(16) + '"'];
+  const sizes = [[80, 22], [160, 50], [100, 22], [80, 22], [160, 50]] as const;
+  for (const [step, [cols, height]] of sizes.entries()) {
+    expect(await draw(cols, height, tallClaude(cols, command))).toBe(step * 2000);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+const crops = ['pea', 'apple', 'maple', 'bay', 'beet', 'fig', 'peach', 'elm'];
+const catalogue = 'node -e "require(\'node:util\').format(\'fresh-seed-catalogue-from-the-old north-glasshouse-' +
+  Array.from({ length: 92 }, (_, i) => crops[i % crops.length]! + (i + 1)).join(' ') + '\')"';
+
+function wordRows(text: string, width: number, label = '', indent = '') {
+  const rows = [label];
+  for (const word of text.split(' ')) {
+    const line = rows.at(-1)!;
+    if (line.length + word.length >= width) rows.push(indent + word);
+    else rows[rows.length - 1] = line + (line ? ' ' : '') + word;
+  }
+  return rows;
+}
+
+function cataloguePermission(cols: number, height: number, repeat: boolean, command = catalogue) {
+  const divider = '╌'.repeat(cols);
+  const label = "   2. Yes, and don't ask again for:";
+  const controls = [divider, '', ' Do you want to proceed?', ' ❯ 1. Yes',
+    ...(repeat ? [...wordRows(command, cols - 1, label, '      '), '   3. No'] :
+      [label + ' node *', '   3. Yes, and switch to auto mode', '   4. No']),
+    ' ↑ ' + (height + cols) + ' more lines', ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel'];
+  const words = command.split('\n').flatMap(line => {
+    const indent = /^ */u.exec(line)![0];
+    return wordRows(line.slice(indent.length), cols - 7).map((part, i) => (i ? ' │  ' : ' │ ' + indent) + part);
+  });
+  const rows = ['─'.repeat(cols), ' Bash command', ' Print the catalogue', divider,
+    ...words, ...controls].slice(-height);
+  rows[0] = rows[0]!.replace(/^ /u, '');
+  return rows;
+}
+
+it.each([
+  [100, 8, 83, 97],
+  [122, 7, 48, 119],
+] as const)('reproduces the short Claude permission at %i columns', (cols, count, min, max) => {
+  const rows = cataloguePermission(cols, 24, false);
+  const divider = '╌'.repeat(cols);
+  expect(rows.slice(0, 4)).toEqual(['─'.repeat(cols), ' Bash command', ' Print the catalogue', divider]);
+  expect(rows[4 + count]).toBe(divider);
+  expect(rows[6 + count]).toBe(' Do you want to proceed?');
+  const command = rows.slice(4, rows.lastIndexOf(divider));
+  expect(command).toHaveLength(count);
+  expect(command[0]).toMatch(/^ │ node -e "require/u);
+  expect(command.slice(1).every(row => /^ │ {2}\S/u.test(row))).toBe(true);
+  expect(command.every(row => row === row.trimEnd())).toBe(true);
+  const widths = command.map(row => row.length);
+  expect([Math.min(...widths), Math.max(...widths)]).toEqual([min, max]);
+  const clipped = cataloguePermission(cols, 18, false);
+  expect(clipped[0]).toBe(cols === 122 ? 'Print the catalogue' : divider);
+  expect(clipped.slice(clipped.indexOf(divider) + 1, clipped.lastIndexOf(divider))).toEqual(command);
+});
+
+it.each([18, 24])('keeps the short Claude permission on width changes at %i rows', async height => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const ages = [];
+  for (const cols of [100, 122, 100]) ages.push(await draw(cols, height, cataloguePermission(cols, height, false)));
+  expect(ages).toEqual([0, 2000, 4000]);
+  expect(notices()).toEqual(['first']);
+});
+
+it('keeps the Claude description when only its left margin scrolls away', async () => {
+  const { draw, notices } = approvalScans('claude', 122);
+  expect(await draw(122, 24, cataloguePermission(122, 24, false))).toBe(0);
+  const clipped = cataloguePermission(122, 18, false);
+  expect(await draw(122, 18, clipped)).toBe(2000);
+  expect(await draw(122, 19, cataloguePermission(122, 19, false))).toBe(4000);
+  expect(await draw(122, 24, cataloguePermission(122, 24, false))).toBe(6000);
+  clipped[0] = 'Replace the catalogue';
+  expect(await draw(122, 18, clipped)).toBe(0);
+  expect(notices()).toEqual(['first', 'first']);
+});
+
+it.each([17, 18, 24])('preserves leading command spaces after the Claude gutter at %i rows', async height => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const frame = (cols: number, spaces: number) =>
+    cataloguePermission(cols, height, false, ' '.repeat(spaces) + catalogue);
+  expect(await draw(122, height, frame(122, 0))).toBe(0);
+  expect(await draw(100, height, frame(100, 1))).toBe(0);
+  expect(await draw(122, height, frame(122, 1))).toBe(2000);
+  expect(await draw(100, height, frame(100, 2))).toBe(0);
+  expect(await draw(122, height, frame(122, 2))).toBe(2000);
+  expect(await draw(100, height, frame(100, 1))).toBe(0);
+  expect(await draw(122, height, frame(122, 0))).toBe(0);
+  expect(notices()).toEqual(['first', 'first', 'first', 'first', 'first']);
+});
+
+it('keeps a one-space Claude command line separate from a wrapped or joined word', async () => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const frame = (cols: number, separator: string, height = 24) =>
+    cataloguePermission(cols, height, false, catalogue.replace(' apple90', separator + 'apple90'));
+  expect(await draw(100, 24, frame(100, '\n'))).toBe(0);
+  expect(await draw(122, 24, frame(122, '\n'))).toBe(2000);
+  expect(await draw(100, 24, frame(100, ' '))).toBe(0);
+  const clipped = frame(122, '\n', 10);
+  expect(clipped[0]).toMatch(/^│ apple90/u);
+  expect(await draw(122, 10, clipped)).toBe(0);
+  expect(await draw(100, 24, frame(100, '\n'))).toBe(2000);
+  expect(await draw(122, 10, clipped)).toBe(4000);
+  expect(await draw(100, 24, frame(100, ''))).toBe(0);
+  expect(notices()).toEqual(['first', 'first', 'first', 'first']);
+});
+
+it.each([true, false])('keeps one Claude wait when the command wraps with a repeated option (%s)', async repeat => {
+  const { draw, notices } = approvalScans('claude', 100);
+  const sizes = [[100, 18], [100, 17], [100, 18], [122, 18], [100, 19], [100, 18],
+    [80, 22], [100, 18], [122, 18], [160, 18], [122, 18], [100, 18], [80, 22]] as const;
+  const ages = [];
+  for (const [cols, height] of sizes) {
+    ages.push(await draw(cols, height, cataloguePermission(cols, height, repeat)));
+  }
+  expect(ages).toEqual(sizes.map((_, step) => step * 2000));
+  expect(notices()).toEqual(['first']);
+});
+
+it.each([true, false])('keeps a ruled Claude command across widths with padded choice rows (repeat %s)', async repeat => {
+  const { draw, notices } = approvalScans('claude', 80);
+  for (const [step, cols] of [80, 100, 122, 160, 122, 100, 80].entries()) {
+    const rows = cataloguePermission(cols, 30, repeat).map(row => row.padEnd(cols));
+    expect(await draw(cols, 30, rows)).toBe(2000 * step);
+  }
+  expect(notices()).toEqual(['first']);
+});
+
+it('reads the repeated Claude command in full at both widths and retains the visible command ending', () => {
+  for (const [cols, count] of [[100, 2], [122, 4]] as const) {
+    const rows = cataloguePermission(cols, 18, true);
+    expect(rows.indexOf('╌'.repeat(cols))).toBe(count);
+    const prompt = detectPrompt(rows.join('\n'), 'claude', 18, undefined, false, undefined, cols)!;
+    const reading = visibleDecision(prompt.options)?.claude;
+    expect(reading?.fields.filter(field => field.kind === 'choice').map(field => field.text)).toEqual([
+      '   1. Yes', "   2. Yes, and don't ask again for: " + catalogue, '   3. No',
+    ]);
+    expect(catalogue.endsWith(reading!.command.tail!)).toBe(true);
+  }
+});
+
+it.each([true, false])('starts another Claude wait for a changed row with a repeated option (%s)', async repeat => {
+  const { draw, child, notices } = approvalScans('claude', 100);
+  const original = cataloguePermission(100, 18, repeat);
+  const other = cataloguePermission(122, 18, repeat);
+  const changed = (row: string) => row.replace('apple90', 'apple99');
+  const divider = other.lastIndexOf('╌'.repeat(122));
+  const frames = [
+    other.map((row, i) => i < divider ? changed(row) : row),
+    other.map((row, i) => i < divider ? row.replace('apple90', ' apple90') : row),
+    other.map(row => repeat ? row.replace(/\bapple2\b/u, 'appleX') : row.replace('node *', 'node a*')),
+    other.map(row => row.replace(repeat ? '3. No' : 'auto mode', repeat ? '3. No, cancel' : 'plan mode')),
+  ];
+  expect(await draw(100, 18, original)).toBe(0);
+  for (const frame of frames) {
+    expect(frame).not.toEqual(other);
+    expect(await draw(122, 18, frame)).toBe(0);
+    expect(await draw(100, 18, original)).toBe(0);
+  }
+  await child.write('\r', { humanInput: true });
+  expect(await draw(122, 18, other)).toBe(0);
+  expect(notices()).toHaveLength(2 + 2 * frames.length);
+});
 
 it('keeps the ruled Claude command as the viewer and its permission countdown change', async () => {
   const { draw, child, notices } = approvalScans('claude', 100);

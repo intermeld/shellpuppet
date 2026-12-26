@@ -1067,6 +1067,47 @@ explanation, must have the theme's warning colour at the question's left
 margin above the choices and be separated from the request body. Text-only
 screens keep the warning, including command continuations that quote it.
 
+A tall Claude Code command can lose its heading, the start of the command
+or a run of rows marked by `N more lines` (#616). A second reading uses
+the full-width dashed dividers around the command, or the older indented
+command and its cancel control. It compares the visible rows from the
+bottom, including the question, all choices and any explanation below
+the command. Only a drawing missing its heading can omit earlier fields.
+The detector and the question shown to a caller keep their ordinary reading.
+
+Claude draws a vertical bar and one space before a command and a second
+space on word wraps. Strip just the bar and its single space. Keep any
+leading spaces on the first line. Treat a later row with only one space
+after the bar as a new command line. This is an assumption for commands
+containing line breaks. At a cut, a visible ending must start on a line
+boundary or include the whole run of spaces before the first visible word.
+
+The top row can lose one space before the bar, title or description as
+the request scrolls. Allow that margin change only at the top. Compare
+whole rows at a fixed width. Across widths rejoin the words, keeping
+quotes and internal spaces. If the second choice repeats the command,
+compare its complete text as well as the visible command ending. A short
+permission pattern such as `node *` cannot stand in for the command.
+A scroll count below the choices is outside the question.
+
+When a drawing without a title loses earlier rows, a matching ending
+keeps the wait only if the terminal changed size since the last sighting.
+A temporary wider read counts even after the original grid returns.
+An exact repeat of the visible rows keeps the wait. If a new question
+and a resize occur between the same two scans and the visible rows
+match, the screen cannot distinguish the replacement from a crop.
+
+Claude can fold the command again without a resize while the title
+remains visible. With no intervening input the daemon compares both
+visible ends and retains the longest evidence, including any complete
+command and heading seen earlier in the wait. At the same width the
+visible command lines must agree as whole rows. Across widths the
+comparison also uses the wrap evidence described below. A shared
+beginning alone cannot identify the request. A missing ending, a bare
+closing word, a conflicting operand or a different choice leaves the
+normal comparison in charge. An answer starts a fresh wait even if
+the next question has already appeared at the next scan.
+
 When the captured column counts differ, the daemon can compare rows after
 joining terminal-confirmed soft wraps. Every character, each remaining row
 boundary, the choice roles, the prompt family and the detector signature must
