@@ -29,6 +29,7 @@ import {
   wsUpgradeStatus,
 } from './helpers.js';
 import type { ApiResult, TestDaemon } from './helpers.js';
+import { finishIdleNodes, idleNodeArgs, stopAfterIdleNodes } from './idle-node.js';
 
 let td: TestDaemon;
 const auditRecords: { actor: string; action: string; session?: string; meta?: Record<string, unknown> }[] = [];
@@ -47,11 +48,14 @@ afterEach(async () => {
   const listed = await api(td.port, td.token, '/sessions');
   expect(listed.status, JSON.stringify(listed.body)).toBe(200);
   const sessions = listed.body['sessions'] as { id: string; pid: number; exited: boolean }[];
-  for (let index = 0; index < sessions.length; index += 4) {
-    const removed = await Promise.all(sessions.slice(index, index + 4).map(async session => ({
-      session, response: await api(td.port, td.token, `/sessions/${session.id}`, { method: 'DELETE' }),
-    })));
-    for (const result of removed) expect(result.response.status, JSON.stringify(result)).toBe(200);
+  try { await finishIdleNodes(td); }
+  finally {
+    for (let index = 0; index < sessions.length; index += 4) {
+      const removed = await Promise.all(sessions.slice(index, index + 4).map(async session => ({
+        session, response: await api(td.port, td.token, `/sessions/${session.id}`, { method: 'DELETE' }),
+      })));
+      for (const result of removed) expect(result.response.status, JSON.stringify(result)).toBe(200);
+    }
   }
   const remaining = await api(td.port, td.token, '/sessions');
   expect(remaining.status, JSON.stringify(remaining.body)).toBe(200);
@@ -67,7 +71,7 @@ async function startNodeSession(marker: string): Promise<{ id: string; viewerUrl
   const started = await api(td.port, td.token, '/sessions', {
     body: {
       command: process.execPath,
-      args: ['-e', `console.log('${marker}'); setInterval(() => {}, 200)`],
+      args: idleNodeArgs(td, marker),
       shell: false,
       label: marker,
     },
@@ -196,7 +200,7 @@ describe('session lifecycle over HTTP', () => {
       const started = await api(daemon.port, daemon.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('launch-opened'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(daemon, 'launch-opened'),
           shell: false,
         },
       });
@@ -215,7 +219,7 @@ describe('session lifecycle over HTTP', () => {
       const viewer = await connectWsWithCookie(daemon.port, body.id, cookie);
       viewer.close();
     } finally {
-      await daemon.stop();
+      await stopAfterIdleNodes(daemon);
     }
   });
 
@@ -231,7 +235,7 @@ describe('session lifecycle over HTTP', () => {
       const started = await api(daemon.port, daemon.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('no-viewer'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(daemon, 'no-viewer'),
           shell: false,
           openViewer: false,
         },
@@ -250,7 +254,7 @@ describe('session lifecycle over HTTP', () => {
       expect(refused.status).toBe(400);
       expect(String(refused.body['error'])).toContain('openViewer');
     } finally {
-      await daemon.stop();
+      await stopAfterIdleNodes(daemon);
     }
   });
 
@@ -273,7 +277,7 @@ describe('session lifecycle over HTTP', () => {
       const started = await api(daemon.port, daemon.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('launch-none'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(daemon, 'launch-none'),
           shell: false,
         },
       });
@@ -294,7 +298,7 @@ describe('session lifecycle over HTTP', () => {
       const viewer = await connectWsWithCookie(daemon.port, body.id, cookie);
       viewer.close();
     } finally {
-      await daemon.stop();
+      await stopAfterIdleNodes(daemon);
     }
   });
 
@@ -308,7 +312,7 @@ describe('session lifecycle over HTTP', () => {
       const started = await api(daemon.port, daemon.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('launch-failed'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(daemon, 'launch-failed'),
           shell: false,
         },
       });
@@ -321,7 +325,7 @@ describe('session lifecycle over HTTP', () => {
       expect(body.viewer.reason).toContain('no browser today');
       expect(body.viewerUrl).toContain('/view?s=');
     } finally {
-      await daemon.stop();
+      await stopAfterIdleNodes(daemon);
     }
   });
 
@@ -360,7 +364,7 @@ describe('session lifecycle over HTTP', () => {
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: 'node',
-        args: ['-e', "console.log('bare-name-resolved'); setInterval(() => {}, 200)"],
+        args: idleNodeArgs(td, 'bare-name-resolved'),
         shell: false,
       },
     });
@@ -1123,7 +1127,7 @@ describe('the shared-session guarantee (§6)', () => {
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: process.execPath,
-        args: ['-e', "console.log('history-before-join'); setInterval(() => {}, 200)"],
+        args: idleNodeArgs(td, 'history-before-join'),
         shell: false,
       },
     });
@@ -1332,7 +1336,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     passive.close();
 
     const held = await api(td.port, td.token, '/sessions', { body: {
-      command: process.execPath, args: ['-e', "setInterval(() => {}, 200)"], shell: false,
+      command: process.execPath, args: idleNodeArgs(td), shell: false,
       label: 'wider-held', hold: true,
     } });
     expect(held.status).toBe(200);
@@ -1506,7 +1510,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: process.execPath,
-        args: ['-e', "console.log('held-start'); setInterval(() => {}, 200)"],
+        args: idleNodeArgs(td, 'held-start'),
         shell: false,
         label: 'geometry-on-connect-held',
         cols: 120,
@@ -1638,7 +1642,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: process.execPath,
-        args: ['-e', "console.log('hold-me'); setInterval(() => {}, 200)"],
+        args: idleNodeArgs(td, 'hold-me'),
         shell: false,
         label: 'hold-me',
         cols: 120,
@@ -1776,7 +1780,7 @@ describe('policy enforcement at the API (§4.3)', () => {
       const allowed = await api(restricted.port, restricted.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', 'setInterval(() => {}, 200)'],
+          args: idleNodeArgs(restricted),
           shell: false,
         },
       });
@@ -1785,14 +1789,14 @@ describe('policy enforcement at the API (§4.3)', () => {
       const overCap = await api(restricted.port, restricted.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', 'setInterval(() => {}, 200)'],
+          args: idleNodeArgs(restricted),
           shell: false,
         },
       });
       expect(overCap.status).toBe(403);
       expect(String(overCap.body['error'])).toContain('limit');
     } finally {
-      await restricted.stop();
+      await stopAfterIdleNodes(restricted);
     }
   });
 });
@@ -1910,7 +1914,7 @@ describe('screenshots without a browser (§5)', () => {
       const started = await api(shooter.port, shooter.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('shot-seam'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(shooter, 'shot-seam'),
           shell: false,
         },
       });
@@ -1927,7 +1931,7 @@ describe('screenshots without a browser (§5)', () => {
       expect(shot.body['lines']).toEqual(['photographed']);
       expect(seen).toEqual([{ readOnly: true, control: 'adopt' }]);
     } finally {
-      await shooter.stop();
+      await stopAfterIdleNodes(shooter);
     }
   });
 
@@ -1958,7 +1962,7 @@ describe('screenshots without a browser (§5)', () => {
       const started = await api(shooter.port, shooter.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('shot-revoke'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(shooter, 'shot-revoke'),
           shell: false,
         },
       });
@@ -1977,7 +1981,7 @@ describe('screenshots without a browser (§5)', () => {
       await stillWatching.waitForControl((c) => c['type'] === 'identity');
       stillWatching.close();
     } finally {
-      await shooter.stop();
+      await stopAfterIdleNodes(shooter);
     }
   });
 
@@ -2001,7 +2005,7 @@ describe('screenshots without a browser (§5)', () => {
       const started = await api(shooter.port, shooter.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('shot-budget'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(shooter, 'shot-budget'),
           shell: false,
         },
       });
@@ -2022,7 +2026,7 @@ describe('screenshots without a browser (§5)', () => {
       expect((await shoot({ timeoutMs: '5000' })).status).toBe(400);
       expect(budgets).toHaveLength(2);
     } finally {
-      await shooter.stop();
+      await stopAfterIdleNodes(shooter);
     }
   });
 
@@ -2039,7 +2043,7 @@ describe('screenshots without a browser (§5)', () => {
       const started = await api(shooter.port, shooter.token, '/sessions', {
         body: {
           command: process.execPath,
-          args: ['-e', "console.log('shot-none'); setInterval(() => {}, 200)"],
+          args: idleNodeArgs(shooter, 'shot-none'),
           shell: false,
         },
       });
@@ -2050,7 +2054,7 @@ describe('screenshots without a browser (§5)', () => {
       expect(shot.status).toBe(503);
       expect(String(shot.body['error'])).toContain('No Chromium-family browser');
     } finally {
-      await shooter.stop();
+      await stopAfterIdleNodes(shooter);
     }
   });
 });
