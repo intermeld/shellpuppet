@@ -329,6 +329,18 @@ owner may read and edit the file between stop and start (`dashboard layout
 --saved` reads it without auto-start). The existing restart snapshot and ADR-011
 permission remain the route to relaunching programs.
 
+**Long shutdowns.** A client token and matching daemon instance allow
+`POST /daemon/prepare-restart` with `instanceId` and boolean `cancel`.
+The daemon keeps the newest 200 natural exits after preparation for up to
+two hours in memory. Renewal resets the deadline. Capture predecessor fields
+before retiring the mailbox participant. After the ordinary 15-minute grace,
+release all session resources and replace the ID in its ordered list with
+a private reservation. It follows handoffs and parking, stays invisible and
+cannot match until saved at clean stop. Dismissing an exited pane releases
+its place. Cancellation, expiry and eviction affect only extra retention.
+Audit the instance, action, count, deadline and oldest eviction without names.
+No change to idle shutdown, restart holds, launch grants or the live snapshot.
+
 The replacement daemon reopens empty windows in creation order with their
 saved designation. A successful start with a previous instance and session ID
 uses that exact address. Otherwise two rules apply.

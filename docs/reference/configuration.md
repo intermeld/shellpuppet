@@ -1224,6 +1224,7 @@ does not see what you, or an agent, type after the shell is up.
 | `~/.shellpuppet/daemon-owner/` | Exclusive record publisher, identified by pid, listening port and instance id |
 | `~/.shellpuppet/session-sequence.json`, `session-sequence.backup.json` | Last reserved session number and its independent recovery copy |
 | `~/.shellpuppet/restart-source.json` | Credential-free predecessor id used to verify restart recovery after a crash |
+| `~/.shellpuppet/dashboard-layout.json` | Private window order, places and designation saved at clean stop. See [closing programs one by one](cli.md#closing-programs-one-by-one) |
 | `~/.shellpuppet/previous-sessions.json` | Latest restart record for live profile sessions, written before shutdown from their latest reported conversation ids |
 | `~/.shellpuppet/launcher-claims.json` | Granted outside claim names, ids, last activity and proof digests |
 | `~/.shellpuppet/audit.log` | Action audit (JSONL, append-only) |

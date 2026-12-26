@@ -788,3 +788,52 @@ it('publishes a changed line on rename and rejects a stale dismissal of differen
     await td.stop();
   }
 }, 180_000);
+
+it('prepares a clean PC restart, reaps panes, then restores on a new port with no live snapshot', async () => {
+  const home = makeTempHome('shellpuppet-prepared-');
+  const urls: string[] = [];
+  const options = placesOptions(home, placesProfile(home), urls);
+  const env = outsideSessionEnv(home);
+  const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(process.execPath,
+    [join(repoRoot, 'dist', 'cli', 'index.js'), 'daemon', ...args, '--json'], { env })).stdout) as Record<string, unknown>;
+  const peers: PlacesPeer[] = [];
+  let td = await startTestDaemon(options);
+  try {
+    const oldPort = td.port;
+    await api(td.port, td.token, '/dashboard/open', { body: {} });
+    const peer = await placesConnect(td, urls[0]!, undefined, 'w-restart');
+    peers.push(peer);
+    const body = { instanceId: randomUUID(), cancel: false };
+    expect((await api(td.port, null, '/daemon/prepare-restart', { body, headers: { cookie: peer.cookie } })).status).toBe(401);
+    expect((await api(td.port, td.token, '/daemon/prepare-restart', { body })).status).toBe(409);
+    expect(await cli('prepare-restart')).toMatchObject({ preparation: { count: 0 } });
+    expect(await cli('prepare-restart', '--cancel')).toEqual({ preparation: null });
+    await cli('prepare-restart');
+    const first = await placesLaunch(td, peer, { profile: 'worker', name: 'alpha' });
+    const second = await placesLaunch(td, peer, { profile: 'worker', name: 'beta' });
+    expect((await api(td.port, td.token, '/daemon/shutdown', { body: { reopenDashboards: true } })).status).toBe(409);
+    await placesCloseSessions(td, [first, second]);
+    await td.daemon['manager'].reapExited(0);
+    expect((await read(td)).windows[0]?.entries).toEqual([]);
+    expect(await cli('prepare-restart')).toMatchObject({ preparation: { count: 2 } });
+    expect(await cli('status')).toMatchObject({ preparation: { count: 2 } });
+    expect(peer.frames.some(f => (f['preparation'] as { count?: number } | null)?.count === 2)).toBe(true);
+    expect((await api(td.port, td.token, '/daemon/shutdown', { body: { reopenDashboards: true } })).status).toBe(200);
+    await td.daemon.stop();
+    expect(JSON.parse(readFileSync(join(home, 'previous-sessions.json'), 'utf8'))).toMatchObject({ sessions: [] });
+    expect(readFileSync(join(home, 'audit.log'), 'utf8')).toContain('"action":"renew"');
+    urls.length = 0;
+    td = await startTestDaemon(options);
+    expect(td.port).not.toBe(oldPort);
+    const restored: PlacesPeer[] = [];
+    await placesRestored(td, urls, 1, restored);
+    peers.push(...restored);
+    expect((await read(td)).windows[0]?.awaitingRelaunch).toEqual(['alpha', 'beta']);
+    const b = await placesLaunch(td, restored[0]!, { profile: 'worker', name: 'beta' });
+    const a = await placesLaunch(td, restored[0]!, { profile: 'worker', name: 'alpha' });
+    expect((await read(td)).windows[0]?.sessions).toEqual([a, b]);
+  } finally {
+    for (const peer of peers) peer.ws.terminate();
+    await td.stop();
+  }
+}, 120_000);

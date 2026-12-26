@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readHomeRecord, type VerifiedHome } from './paths.js';
 
 export const DASHBOARD_LAYOUT_FILE = 'dashboard-layout.json';
+export const PREPARE_RESTART_MS = 2 * 60 * 60_000;
 const MAX_LAYOUT_BYTES = 8_000_000;
 export const windowIdSchema = z.string().max(100).regex(/^[a-z0-9]+-[a-z0-9]+(?:-[1-9][0-9]*)?$/);
 const sessionIdSchema = z.string().regex(/^s[0-9]+$/).max(100);
@@ -30,13 +31,13 @@ const predecessorSchema = z.object({
   labelExplicit: z.boolean().optional(), labelGenerated: z.boolean().optional(), dismissed: z.literal(true).optional(),
 }).strict();
 export type DashboardPredecessor = z.infer<typeof predecessorSchema>;
-type Entry = { sessionId: string; filledFrom?: string } | DashboardPredecessor;
+type Entry = { sessionId: string; filledFrom?: string } | DashboardPredecessor | { reservedId: string };
 
 function slotKey(slot: { previousSessionId: string; fromInstanceId: string }): string {
   return `${slot.fromInstanceId}/${slot.previousSessionId}`;
 }
 
-function publicEntry(entry: Entry) {
+function publicEntry(entry: Exclude<Entry, { reservedId: string }>) {
   return 'sessionId' in entry ? { sessionId: entry.sessionId } : {
     previousSessionId: entry.previousSessionId, fromInstanceId: entry.fromInstanceId,
     name: entry.name, label: entry.label, profile: entry.profile, wasLive: entry.wasLive,
@@ -162,6 +163,10 @@ export const dashboardChangeSchema = z.discriminatedUnion('op', [
 ]);
 export type DashboardChange = z.infer<typeof dashboardChangeSchema>;
 
+function publicEntries(entries: Entry[]) {
+  return entries.flatMap(entry => 'reservedId' in entry ? [] : [publicEntry(entry)]);
+}
+
 function currentIds(entries: Entry[]): string[] {
   return entries.flatMap(entry => 'sessionId' in entry ? [entry.sessionId] : []);
 }
@@ -171,6 +176,54 @@ export class DashboardLayout {
   readonly windows = new Map<string, LayoutWindow>();
   private parked: Entry[] = [];
   private readonly dismissedEnded = new Set<string>();
+  // In exit order, including panes still in their ordinary reading grace.
+  private readonly retained = new Map<string, Place>();
+  private preparedUntil = 0;
+
+  forgetExit(id: string): void {
+    if (this.retained.delete(id)) this.pruneReservations();
+  }
+
+  get preparation() {
+    return this.preparedUntil ? { until: new Date(this.preparedUntil).toISOString(), count: this.retained.size } : null;
+  }
+
+  prepareRestart(now: number): void {
+    this.expirePreparation(now);
+    this.preparedUntil = now + PREPARE_RESTART_MS;
+  }
+
+  expirePreparation(now: number): boolean {
+    if (!this.preparedUntil || now < this.preparedUntil) return false;
+    this.cancelPreparation();
+    return true;
+  }
+
+  cancelPreparation(): void {
+    this.preparedUntil = 0;
+    this.retained.clear();
+    this.pruneReservations();
+  }
+
+  private pruneReservations(): void {
+    for (const list of this.lists()) {
+      for (let i = list.length - 1; i >= 0; --i) {
+        const entry = list[i]!;
+        if ('reservedId' in entry && !this.retained.has(entry.reservedId)) list.splice(i, 1);
+      }
+    }
+  }
+
+  /** Capture before mailbox retirement. No session, credentials or terminal are retained. */
+  retainExit(place: Place): string | undefined {
+    if (!this.preparedUntil || place.wasLive || this.dismissedEnded.has(place.previousSessionId)) return;
+    this.retained.set(place.previousSessionId, place);
+    if (this.retained.size <= 200) return;
+    const oldest = this.retained.keys().next().value!;
+    this.retained.delete(oldest);
+    this.pruneReservations();
+    return oldest;
+  }
   designated: string | null = null;
   revision = 0;
   readonly warnings: string[] = [];
@@ -233,11 +286,11 @@ export class DashboardLayout {
     return { version: 1, daemonInstanceId: this.instanceId, revision: this.revision, newSessionsWindow: this.designated,
       windows: [...this.windows.values()].map(window => {
         const visible = this.visible(window, hidden);
-        return { id: window.id, state: window.state, entries: window.entries.map(publicEntry),
+        return { id: window.id, state: window.state, entries: publicEntries(window.entries),
           sessions: currentIds(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
           awaitingRelaunch: visible.map(p => p.name || p.label || p.previousSessionId),
           ...(includeKeys ? { awaitingRelaunchKeys: visible.map(slotKey) } : {}) };
-      }), parked: this.parked.map(publicEntry), restoreWarnings: [...this.warnings] };
+      }), parked: publicEntries(this.parked), restoreWarnings: [...this.warnings] };
   }
 
   entries(id: string): string[] { return currentIds(this.windows.get(id)?.entries ?? []); }
@@ -350,7 +403,11 @@ export class DashboardLayout {
     for (const list of this.lists()) {
       for (let index = list.length - 1; index >= 0; index--) {
         const entry = list[index]!;
-        if ('sessionId' in entry && !current.has(entry.sessionId)) { list.splice(index, 1); this.changed(); }
+        if ('sessionId' in entry && !current.has(entry.sessionId)) {
+          if (this.retained.has(entry.sessionId)) list[index] = { reservedId: entry.sessionId };
+          else list.splice(index, 1);
+          this.changed();
+        }
       }
     }
     const placed = new Set(this.lists().flatMap(currentIds));
@@ -362,6 +419,7 @@ export class DashboardLayout {
     const source = this.lists().find(list => currentIds(list).includes(session));
     if (!source) return false;
     source.splice(source.findIndex(entry => 'sessionId' in entry && entry.sessionId === session), 1);
+    this.retained.delete(session);
     this.dismissedEnded.add(session);
     this.changed();
     return true;
@@ -437,7 +495,8 @@ export class DashboardLayout {
 
   save(reopen: boolean, metadata: (session: string) => DashboardPredecessor | undefined, now: number): SavedDashboardLayout {
     const convert = (entries: Entry[]) => entries.flatMap(entry => {
-      const slot = 'sessionId' in entry ? metadata(entry.sessionId) : entry;
+      const slot = 'reservedId' in entry ? this.retained.get(entry.reservedId)
+        : 'sessionId' in entry ? this.retained.get(entry.sessionId) ?? metadata(entry.sessionId) : entry;
       return slot ? [slot] : [];
     });
     return { version: 1, outgoingInstanceId: this.instanceId, savedAt: new Date(now).toISOString(), restorePending: reopen,
