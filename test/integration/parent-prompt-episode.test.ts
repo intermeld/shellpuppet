@@ -327,13 +327,15 @@ it('keeps the Claude trust episode and reminder clock through lasting viewer res
 });
 
 it('keeps one OpenCode permission episode through a minute of changing footer frames', async () => {
-  const { session, scan, history, age } = await start('opencode');
+  const { id, session, scan, history, age } = await start('opencode');
   const episode = history()[0]!.notice!.episode;
   for (let i = 0; i < 13; i++) {
     const footer = session.getScreen().split('\n').at(-1);
     await eventually(() => session.getScreen().split('\n').at(-1) !== footer);
     time += 5000;
-    await scan();
+    // A scan can land halfway through a repaint. The daemon looks again
+    // within a second, so do the same before the clock moves on.
+    await eventually(async () => { await scan(); return td.daemon['waitingReports'].get(id)?.missing === false; });
     td.daemon['notices'].tick();
   }
   expect({ age: await age(), history: history().map(m => [m.notice?.phase, m.notice?.episode]) })
