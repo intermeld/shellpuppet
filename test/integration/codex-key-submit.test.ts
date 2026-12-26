@@ -103,6 +103,33 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
     expect(f.writes[1]!.at - askedAt).toBeLessThan(immediateLimit);
   });
 
+it('keeps modified arrows in CSI form in application cursor mode and audits the requested names', async () => {
+  const f = await composer();
+  f.paint('\x1b[?1h' + picker);
+  await session['renderer'].flush();
+  const names = ['shift+left', 'alt+up', 'ctrl+right'];
+  for (const name of names) expect((await key(name)).body).toEqual({ ok: true, key: name });
+  const invalid = await key('shift+unknown');
+  expect(invalid.status).toBe(400);
+  for (const name of names) expect(invalid.body['error']).toContain(name);
+  expect(f.writes.map(w => w.data)).toEqual(['\x1b[1;2D', '\x1b[1;3A', '\x1b[1;5C']);
+  expect(f.audit.mock.calls.filter(call => call[1] === 'key').map(call => call[3])).toEqual(names.map(key => ({ key })));
+});
+
+it('protects a viewer draft from modified arrows just as it does from plain arrows', async () => {
+  const f = await composer();
+  await session.write('personal', { humanInput: true });
+  await session['renderer'].flush();
+  for (const name of ['left', 'shift+left', 'ctrl+down', 'alt+right']) {
+    const result = await key(name);
+    expect(result.status).toBe(409);
+    const held = { outcome: 'withheld', reason: 'draft', acceptedChars: 0 };
+    expect(result.body).toMatchObject(held);
+    expect(f.audit.mock.calls.at(-1)?.[3]).toMatchObject({ key: name, ...held });
+  }
+  expect(f.writes.map(w => w.data)).toEqual(['personal']);
+});
+
 it('keeps an agent key behind a message that is being submitted', async () => {
   const f = await composer();
   const sending = type('on');
@@ -187,8 +214,8 @@ it('keeps combined Codex submission timing without repeating Enter', async () =>
   expect(result.body).not.toHaveProperty('submitRetried');
 });
 
-it('returns the paste warning through both the CLI and MCP', async () => {
-  await composer();
+it('returns the paste warning and sends modified arrows through both the CLI and MCP', async () => {
+  const f = await composer();
   const env = { ...process.env, SHELLPUPPET_HOME: td.home };
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [join(repoRoot, 'dist/cli/index.js'), ...args], { env });
   const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
@@ -212,5 +239,9 @@ it('returns the paste warning through both the CLI and MCP', async () => {
     clock.mockReturnValue(3000);
     expect((await enter()).content).toEqual([{ type: 'text', text: 'Sent enter.' }]);
     expect((await cli('key', 's1', 'enter')).stdout.trim()).toBe('sent enter');
+    expect((await cli('key', 's1', 'ctrl+left')).stdout.trim()).toBe('sent ctrl+left');
+    const arrow = await client.callTool({ name: 'terminal_key', arguments: { session: 's1', key: 'shift+left' } });
+    expect(arrow.content).toEqual([{ type: 'text', text: 'Sent shift+left.' }]);
+    expect(f.writes.slice(-2).map(w => w.data)).toEqual(['\x1b[1;5D', '\x1b[1;2D']);
   } finally { await client.close(); }
 });

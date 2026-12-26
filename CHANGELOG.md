@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- `terminal_key` and `shellpuppet key` now accept Shift, Ctrl or Alt with any arrow key, including `shift+left` to take back a queued message in Codex. (Fixes #147)
 - Opening Messages hides the terminals even when a pane is enlarged. Closing Messages brings back the enlarged pane. (Fixes #365)
 - Muse Code permission questions now show all choices and alert the parent session even when a line in the command looks like a menu choice or a divider. (Fixes #629)
 
