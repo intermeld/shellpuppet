@@ -14,12 +14,13 @@ import {
   connectWsWithCookie,
   eventually,
   makeTempHome,
+  readyMailbox,
   redeemViewerUrl,
   repoRoot,
   startTestDaemon,
 } from './helpers.js';
 import type { TestDaemon, WsClient } from './helpers.js';
-import { idleNodeArgs, stopAfterIdleNodes } from './idle-node.js';
+import { finishIdleNodes, idleNodeArgs, stopAfterIdleNodes } from './idle-node.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Logger } from '../../src/core/types.js';
 
@@ -43,18 +44,52 @@ function readAudit(home: string): AuditLine[] {
 }
 
 const daemons: TestDaemon[] = [];
+// Only the audit cases with identical settings share a home. A daemon
+// becomes available to another test only after its cleanup has passed.
+const available = new Map<boolean, TestDaemon>();
+let active: { captureContent: boolean; td: TestDaemon } | undefined;
+
 async function auditedDaemon(captureContent: boolean): Promise<TestDaemon> {
-  const home = makeTempHome('shellpuppet-audit-');
-  const td = await startTestDaemon({
-    home,
-    audit: createAuditor(home, { captureContent }),
-  });
-  daemons.push(td);
+  let td = available.get(captureContent);
+  if (td) available.delete(captureContent);
+  else {
+    const home = makeTempHome('shellpuppet-audit-');
+    td = await startTestDaemon({ home, audit: createAuditor(home, { captureContent }) });
+  }
+  active = { captureContent, td };
   return td;
 }
 
 afterEach(async () => {
   while (daemons.length > 0) await stopAfterIdleNodes(daemons.pop()!);
+  if (!active) return;
+  const { captureContent, td } = active;
+  active = undefined;
+  try {
+    await finishIdleNodes(td);
+    const manager = td.daemon['manager'];
+    for (const { id } of manager.list()) {
+      const deleted = await api(td.port, td.token, `/sessions/${id}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(200);
+    }
+    await eventually(() => td.daemon.connectedSockets === 0);
+    expect(manager.size()).toBe(0);
+    expect(td.daemon.connectedSockets).toBe(0);
+    expect(td.daemon.waitsPolling).toBe(0);
+    // Initial message id recovery can read the log. Let it finish before
+    // clearing this test's file so whole-log assertions stay independent.
+    await readyMailbox(td);
+    fs.truncateSync(auditLogPath(td.home));
+    expect(readAudit(td.home)).toEqual([]);
+    available.set(captureContent, td);
+  } catch (error) {
+    await td.stop();
+    throw error;
+  }
+});
+
+afterAll(async () => {
+  for (const td of available.values()) await td.stop();
 });
 
 async function startSpin(
