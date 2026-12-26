@@ -607,7 +607,7 @@ describe('MCP adapter', () => {
     })) as TextResult;
     expect(listed.isError).toBe(true);
     expect(resultText(listed)).toContain(
-      "Unknown parameters 'all', 'verbose'. This tool takes: hideReasoning, previous, waitingOnly.",
+      "Unknown parameters 'all', 'verbose'. This tool takes: hideReasoning, previous, waitingOnly, unchangedForMinutes.",
     );
 
     await client.callTool({ name: 'terminal_kill', arguments: { session: id } });
