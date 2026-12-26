@@ -19,6 +19,7 @@ import {
   startTestDaemon,
 } from './helpers.js';
 import type { TestDaemon, WsClient } from './helpers.js';
+import { idleNodeArgs, stopAfterIdleNodes } from './idle-node.js';
 import { NULL_LOGGER } from '../../src/core/types.js';
 import type { Logger } from '../../src/core/types.js';
 
@@ -53,7 +54,7 @@ async function auditedDaemon(captureContent: boolean): Promise<TestDaemon> {
 }
 
 afterEach(async () => {
-  while (daemons.length > 0) await daemons.pop()?.stop();
+  while (daemons.length > 0) await stopAfterIdleNodes(daemons.pop()!);
 });
 
 async function startSpin(
@@ -63,7 +64,7 @@ async function startSpin(
   const started = await api(td.port, td.token, '/sessions', {
     body: {
       command: process.execPath,
-      args: ['-e', 'setInterval(() => {}, 200)'],
+      args: idleNodeArgs(td),
       shell: false,
     },
     ...(actor !== undefined ? { headers: { 'x-shellpuppet-actor': actor } } : {}),
@@ -454,7 +455,7 @@ describe('session environment hygiene (§4.6)', () => {
       expect((await api(leaky.port, null, '/environment')).status).toBe(401);
       // Nor can a viewer link: viewers reach only their page and its socket.
       const started = await api(leaky.port, leaky.token, '/sessions', {
-        body: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], shell: false },
+        body: { command: process.execPath, args: idleNodeArgs(leaky), shell: false },
       });
       const grant = new URL(String(started.body['viewerUrl'])).searchParams.get('vt');
       expect(grant).toBeTruthy();
@@ -546,7 +547,7 @@ describe('audit log: viewer link and picture events', () => {
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: process.execPath,
-        args: ['-e', 'setInterval(() => {}, 200)'],
+        args: idleNodeArgs(td),
         shell: false,
       },
     });
