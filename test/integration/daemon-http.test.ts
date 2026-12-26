@@ -1728,11 +1728,13 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
   it('a watcher present when the program exits is told in a control frame, before it types', async () => {
     // The late joiner above learns from its identity frame. A page that was
     // already watching is told the moment the process goes, rather than only
-    // when it types and is refused.
+    // when it types and is refused. Keep the process alive until the
+    // watcher confirms it has joined, even on a slow runner.
+    const exitFile = path.join(td.home, 'exit-after-identity');
     const started = await api(td.port, td.token, '/sessions', {
       body: {
         command: process.execPath,
-        args: ['-e', "console.log('going'); setTimeout(() => process.exit(3), 4000)"],
+        args: ['-e', "console.log('going'); setInterval(() => { if (require('node:fs').existsSync(process.argv[1])) process.exit(3); }, 50)", exitFile],
         shell: false,
         label: 'watcher-present-at-exit',
       },
@@ -1743,6 +1745,7 @@ describe('viewer assets and the WS frame protocol (§5)', () => {
     try {
       const identity = await watcher.waitForControl((c) => c['type'] === 'identity');
       expect(identity['exited']).toBe(false);
+      fs.writeFileSync(exitFile, '', { flag: 'wx' });
       const exited = await watcher.waitForControl((c) => c['type'] === 'exited');
       expect(exited['exitCode']).toBe(3);
       await watcher.waitForData('[process exited: 3]');
