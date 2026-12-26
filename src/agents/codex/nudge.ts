@@ -150,7 +150,7 @@ function dimInk(line: StyledLine): boolean {
 }
 
 /** The input marker also occurs in transcripts and custom shell prompts. */
-export function composerVisible(view: NudgeView): boolean {
+export function composerVisible(view: NudgeView, requireFooter = false): boolean {
   if (ruledCandidate(view)) return readCodexInput(view).span !== undefined;
   const { cursor, styled } = view;
   if (!cursor || !styled) return false;
@@ -158,7 +158,7 @@ export function composerVisible(view: NudgeView): boolean {
   while (at >= 0 && (styled[at]!.wrapped || !/^›(?: |$)/u.test(styled[at]!.text))) at--;
   const editor = styled[at];
   if (!editor) return false;
-  if (cursor.y === at && editor.text === '› ' + PLACEHOLDER && dimInk(editor)) return true;
+  if (!requireFooter && cursor.y === at && editor.text === '› ' + PLACEHOLDER && dimInk(editor)) return true;
   for (let i = at + 1; i < styled.length; i++) {
     const row = styled[i]!;
     if (!row.wrapped && (MODEL_STATUS.test(row.text) || BUSY_SHORTCUTS.test(row.text) || SHORTCUTS.test(row.text))) {
@@ -167,6 +167,7 @@ export function composerVisible(view: NudgeView): boolean {
     }
     if (!row.wrapped && row.text.trim() && !row.text.startsWith('  ')) return false;
   }
+  if (requireFooter) return false;
   // A short viewport can end inside the editor, before the blank spacer and footer.
   // Codex paints its own continuation indent. A shell wrapping a glyph prompt does not.
   return cursor.y > at && cursor.y < styled.length && cursor.x >= 2 &&

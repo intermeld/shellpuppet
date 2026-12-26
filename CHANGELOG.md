@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- `terminal_type` and `shellpuppet type` now submit through a launcher when the named agent's input box has focus, and explain when automatic submit is off. (Fixes #583)
 - `shellpuppet list` and `terminal_list` now show how long each live screen has stayed unchanged and can filter by that age, so you can spot sessions that may need attention. (Fixes #285)
 - `terminal_key` and `shellpuppet key` now accept Shift, Ctrl or Alt with any arrow key, including `shift+left` to take back a queued message in Codex. (Fixes #147)
 - Opening Messages hides the terminals even when a pane is enlarged. Closing Messages brings back the enlarged pane. (Fixes #365)

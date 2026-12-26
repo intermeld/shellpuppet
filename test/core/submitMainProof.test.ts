@@ -4,7 +4,7 @@ import { codex } from '../../src/agents/codex/index.js';
 import { grok } from '../../src/agents/grok/index.js';
 import { Session } from '../../src/core/session.js';
 
-it('submits by default only for a matching built-in launch', async () => {
+it('submits by default for a matching built-in launch', async () => {
   const pty = { pid: 0, cols: 80, rows: 24, process: 'fixture', handleFlowControl: false,
     onData() { return { dispose() {} }; }, onExit() { return { dispose() {} }; },
     write() {}, resize() {}, kill() {}, clear() {}, pause() {}, resume() {} } satisfies IPty;

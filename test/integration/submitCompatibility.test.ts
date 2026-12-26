@@ -147,7 +147,8 @@ it('defaults a new client to auto while explicit false keeps the PTY text alone'
   for (const args of [['type', 's1', 'sample', '--json'], ['type', 's1', 'sample', '--no-enter', '--json']]) {
     writes.length = 0;
     const cli = await exec(process.execPath, [join(clientDist, 'cli/index.js'), ...args], { env: env() });
-    expect(JSON.parse(cli.stdout)).toEqual({ ok: true, bytes: 6, outcome: 'not-requested' });
+    expect(JSON.parse(cli.stdout)).toEqual({ ok: true, bytes: 6, outcome: 'not-requested',
+      ...(!args.includes('--no-enter') && { reason: 'agent-submit-unsupported' }) });
     expect(writes).toEqual(['sample']);
   }
   writes.length = 0;
@@ -284,4 +285,42 @@ it.each([
       ...(submitted !== undefined ? { submitted } : {}), ...(submitRetried ? { submitRetried } : {}),
       ...(message ? { message } : {}) });
   } finally { write.mockRestore(); }
+});
+
+it('reports why a named launcher only typed, then submits in the live editor through CLI and MCP', async () => {
+  if (legacy) return;
+  const f = recordedSession('opencode', { cols: 100, rows: 24, command: 'pwsh', args: ['-File', 'start-agent.ps1'], shell: true });
+  const previous = session;
+  session = f.session;
+  const audit = vi.spyOn(td.daemon['audit'], 'record');
+  const cli = (...flags: string[]) => exec(process.execPath,
+    [join(clientDist, 'cli/index.js'), 'type', 's1', 'sample', ...flags], { env: env() });
+  const tool = () => client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: 'sample' } });
+  try {
+    const screen = (text = '') => frame('opencode', 100, 'word', text);
+    f.bytes(screen() + '\x1b[10;1HPS D:\\sample> ');
+    const outcome = { outcome: 'not-requested', reason: 'agent-input-not-focused' };
+    const typed = { ok: true, bytes: 6, ...outcome };
+    const explanation = 'Submit outcome: not-requested (agent-input-not-focused).';
+    expect((await cli()).stdout).toContain(explanation);
+    expect(JSON.parse((await cli('--json')).stdout)).toEqual(typed);
+    const result = await tool();
+    expect(result.structuredContent).toEqual(typed);
+    expect(JSON.stringify(result.content)).toContain(explanation);
+    expect(audit.mock.calls.filter(call => call[1] === 'input').at(-1)?.[3]).toEqual({
+      chars: 6, submitMode: 'auto', ...outcome,
+    });
+    expect(f.writes).toEqual(['sample', 'sample', 'sample']);
+
+    // The next input sees a launched editor in the very same session.
+    f.bytes(screen());
+    f.observed.write = data => f.bytes(screen(data === '\r' ? '' : data));
+    const sent = { ok: true, bytes: 7, outcome: 'unconfirmed' };
+    expect(JSON.parse((await cli('--json')).stdout)).toMatchObject(sent);
+    expect((await tool()).structuredContent).toMatchObject(sent);
+    expect(f.writes.slice(3)).toEqual(['sample', '\r', 'sample', '\r']);
+  } finally {
+    audit.mockRestore();
+    session = previous;
+  }
 });

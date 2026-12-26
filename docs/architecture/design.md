@@ -1259,10 +1259,18 @@ ambiguous in clients that do not, so the prefix stays.
 | `terminal_reassign` | Hand a child to another live session | `session`, `parent`, `instanceId`, `expectedParentRevision`, `requestId` |
 
 New clients request `auto` when `submit` is omitted. The daemon resolves it in
-the session queue only when the live policy-visible launched command matches a
-built-in agent module. ShellPuppet's own one-shot wrapper qualifies; an
-interactive shell or interpreter supplied as the command does not. Explicit
-false types only, and explicit true requests Enter for any session. The
+the session queue. A matching built-in launch command qualifies, including
+ShellPuppet's own one-shot wrapper. For a different command, only an agent
+explicitly named at start can qualify. After pending output and viewer edits,
+its input reader must locate the editor at the terminal cursor. A painted
+caret left above a shell prompt cannot give that permission. Hermes can
+start with the visible cursor on the idle box's own status row, directly
+below the lower rule with no further output underneath. The cursor must
+move to the echoed draft before Enter. Unruled Codex requires its footer
+below the cursor. The launcher path checks the exact
+draft or paste label and focus before Enter, including any retry. It never
+uses the shell echo to authorise an automatic Enter. Explicit false types
+only, and explicit true requests Enter for any session. The
 `inputSubmitMode: 1` health capability and `X-ShellPuppet-Submit: auto|on|off`
 header carry this choice outside the unchanged JSON body. An older daemon
 refuses omitted submit before writing, while explicit values use the old
@@ -2362,7 +2370,9 @@ reporting marker adds `submit: true`, the derived outcome and any fixed refusal
 reason. An absent or false legacy marker leaves only length, even when the data
 ends in Enter. A new client's `X-ShellPuppet-Submit: auto|on|off` header instead
 records `submitMode` and the derived outcome for every marked request. Explicit
-`off` and an ineligible `auto` record `not-requested`; a guard refusal records
+`off` and an ineligible `auto` record `not-requested`. For a named agent,
+an ineligible `auto` also records `agent-input-not-focused` or
+`agent-submit-unsupported`. A guard refusal records
 `withheld` and its fixed reason. A rejected auto preflight records no input
 entry. Viewer keystrokes also record only length. Typed secrets and screen
 output stay out of the log under both capture settings.
