@@ -139,6 +139,8 @@ export interface ProfileOrigin {
 
 /** One session's public state, as returned by `terminal_list`. */
 export interface SessionSummary {
+  /** Sampled age of the visible text on live /sessions rows only. */
+  unchangedMs?: number;
   /** Live messaging name, when the daemon has registered this session. */
   name?: string;
   id: string;
@@ -215,6 +217,24 @@ export function howSessionEnded(exitCode: number | null): string {
 export function listedState(session: { exited: boolean; exitCode: number | null }): string {
   if (!session.exited) return 'live';
   return session.exitCode === null ? 'ended(output failed)' : `exited(${String(session.exitCode)})`;
+}
+
+export const MAX_UNCHANGED_MINUTES = Math.floor(Number.MAX_SAFE_INTEGER / 60_000);
+
+export function unchangedMinutes(value: string): number | undefined {
+  const minutes = Number(value);
+  return /^\d+$/u.test(value) && minutes > 0 && minutes <= MAX_UNCHANGED_MINUTES ? minutes : undefined;
+}
+
+/** Keep recent updates out of the compact CLI and MCP lists. */
+export function unchangedLabel(ms?: number): string {
+  if (ms === undefined || ms < 60_000) return '';
+  const minutes = Math.floor(ms / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const parts = [];
+  if (hours) parts.push(String(hours) + 'h');
+  if (minutes % 60) parts.push(String(minutes % 60) + 'm');
+  return '  unchanged ' + parts.join(' ');
 }
 
 /** Cursor position within the visible viewport. */
