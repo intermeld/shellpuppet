@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- A new Grok session now receives messages, scheduled prompts and typed text while its welcome screen is showing, whatever the window width or start-up tip. (Fixes #584)
 - MiMo Code now accepts typing over its wrapped grey start hint in narrow terminals and checks the complete draft before Enter. (Fixes #619)
 - On Windows, dashboards reopened after a restart return to their previous display, position and size, and maximised windows reopen maximised or fill the screen. On other systems or if placement fails, windows stay on the display where the browser opens them, and `dashboard layout` reports this for each window. (Fixes #528)
 - Saved dashboard layouts now remember window size, last normal bounds and maximisation across a clean stop. (Fixes #570)

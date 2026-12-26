@@ -1,7 +1,56 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
 import { eventually } from './helpers.js';
 import { besidePanel, sideTurn } from '../fixtures/grokPanel.js';
+import { grokWelcome } from '../fixtures/grokWelcome.js';
+
+async function welcomeSession(cols: number, folds = false) {
+  const hint = [folds ? 'Tip: Try a small project. Explore the examples.' : 'Make a fresh start'];
+  const empty = grokWelcome(cols, hint);
+  const f = recordedSession('grok', { cols, rows: empty.viewportRows + 1 });
+  const paint = (draft = '', selected = false) => {
+    const folded = folds && !!draft;
+    const sendKeys = !!draft && !folded;
+    const inset = sendKeys ? 1 : 0;
+    // At 80 columns the message wraps just before the right bar.
+    const width = cols - empty.cursor.x - 3 - inset;
+    const body = draft.length > width ? draft.slice(0, width) + '\n' + draft.slice(width) : draft;
+    const { rows, cursor } = grokWelcome(cols, hint, body, { folded, inset, sendKeys });
+    const page = rows.join('\r\n');
+    f.bytes('\x1b[2J\x1b[H' + (selected ? page.replace('Open notebook', '\x1b[7mOpen notebook\x1b[0m') : page) +
+      `\x1b[${cursor.y + 1};${cursor.x + 1}H`);
+  };
+  paint();
+  await f.session.snapshot();
+  return { ...f, paint };
+}
+
+describe.each([129, 100, 80, 160])('Grok welcome at %i columns', cols => {
+  it.each([
+    ['mail', false], ['schedule', false], ['type', false],
+    ['mail', true], ['schedule', true], ['type', true],
+  ] as const)('submits %s once with panel folding set to %s', async (route, folds) => {
+    const f = await welcomeSession(cols, folds);
+    f.observed.write = data => f.paint(data === '\r' ? '' : data);
+    const line = route === 'mail' ? batch.line : 'Check the sample.';
+    if (route === 'mail') {
+      await f.expectSent();
+    } else if (route === 'schedule') {
+      expect(await recordedMailbox(f.session).due('skip', line)).toMatchObject({ outcome: 'sent', route: 'typed' });
+    } else {
+      expect((await f.session.writeWithResult(line, { submitMode: 'on' })).submitted).toBe(true);
+    }
+    expect(f.writes).toEqual([line, '\r']);
+  });
+});
+
+it('withholds Enter when a menu takes focus during a scheduled paste', async () => {
+  const f = await welcomeSession(129);
+  f.observed.write = data => f.paint(data, true);
+  const result = await recordedMailbox(f.session).due();
+  expect(result.outcome).not.toBe('sent');
+  expect(f.writes).toEqual(['scheduled reminder']);
+});
 
 it('delivers one nudge beside a changing Grok panel after seeing the exact draft', async () => {
   const f = recordedSession('grok', { cols: 160, rows: 14 });

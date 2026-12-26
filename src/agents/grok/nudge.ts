@@ -1,7 +1,8 @@
 import { stringWidth } from '../../core/stringWidth.js';
-import { cursorTail, lastMatchingRow, matchesWrappedDraft } from '../nudgeReading.js';
+import { cursorTail, lastMatchingRow, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
 import { matchingRuleInk, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
+import { welcomePanel } from './welcome.js';
 
 const FRAME = {
   top: (text: string) => /^ {2}(?:┌─+┐|╭─+╮)$/u.test(text),
@@ -84,16 +85,27 @@ export function readiness(view: NudgeView): NudgeReadiness {
   const busyEmpty = after.some(row => CANCEL.test(row));
   const busyTyped = after.some(row => QUEUE.test(row));
   const closed = lastMatchingRow(before, CLOSED);
-  if (!busy && closed < 0 && before.some(row => /^ {5}\S/u.test(row))) return 'unknown';
+  // Check for a centred welcome panel only where its indent would
+  // otherwise count as an unfinished answer.
+  const answer = !busy && closed < 0 ? before.findIndex(row => /^ {5}\S/u.test(row)) : -1;
+  if (answer >= 0) {
+    const frameWidth = stringWidth(view.rows[span.frame.top]!);
+    if (!welcomePanel(view, before, answer, frameWidth)) return 'unknown';
+    // The channel lines up with the right corner. The send keys can
+    // replace it as the editor paints the draft, including an inset bar.
+    const footer = after[1]?.trimEnd();
+    if (span.trimmedContent || after[0]?.trim() !== '' || !footer || !onlyBlankRowsAfter(after, 1)) return 'unknown';
+    const channel = /^ {2}.* \[(?:unified|stable)\]$/u.test(footer) && !/│|\bEnter:/iu.test(footer) &&
+      stringWidth(footer) === frameWidth;
+    if (!channel && !SEND.test(footer)) return 'unknown';
+  }
+  // Activity alongside a start-up tip is ambiguous. On an idle screen
+  // the editor keeps focus even when typing folds the panel away.
+  if (busy && closed < 0 && !before.some(row => TURN.test(row)) && before.some(row => TIP.test(row)) &&
+    after.some(row => row.endsWith('[unified]'))) return 'unknown';
   // Only blank rows, two-column status messages and Grok's hints can follow the summary.
   if (!busy && closed >= 0 && before.slice(closed + 1).some(row =>
     row.trim() && !/^ {2}\S/u.test(row) && !TIP.test(row))) return 'unknown';
-  // The unified welcome has one hint. A second instruction may own focus.
-  if (closed < 0 && !before.some(row => TURN.test(row)) && after.some(row => row.endsWith('[unified]'))) {
-    const tip = lastMatchingRow(before, TIP);
-    if (tip >= 0 && (busy || /\. \S|[?:]$/u.test(before[tip]!) ||
-      before.slice(tip + 1).some(row => /^ {3}\S.*:$/u.test(row)))) return 'unknown';
-  }
   const right = stringWidth(view.rows[at]!.trimEnd()) - 1;
   const pieces: string[] = [];
   for (let y = at; y < edge; y++) {

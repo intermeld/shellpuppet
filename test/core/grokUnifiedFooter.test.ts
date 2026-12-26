@@ -141,11 +141,18 @@ describe('Grok unified-channel footer', () => {
 
   for (const cols of [80, 112] as const) {
     for (const margin of [0, 2]) {
-      it(`holds a question after the welcome tip at ${cols} columns with margin ${margin}`, () => {
-        const screen = view(cols, 'welcome', '', false, margin);
-        const rows = [...screen.rows];
-        rows[1] = '   Enter your sample access code:';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
+      it.each([
+        ['a second instruction', 'Tip: Open a sample. Type YES to approve this action.', ''],
+        ['a question mark', 'Tip: Approve this action?', ''],
+        ['a colon on the resume hint', 'Coming from another tool? Enter your access code:', ''],
+        ['a colon below the tip', 'Tip: Open a sample.', '   Enter your sample access code:'],
+      ])(`follows editor focus with %s at ${cols} columns with margin ${margin}`, (_, tip, next) => {
+        const focused = view(cols, 'welcome', '', false, margin);
+        const menu = view(cols, 'welcome', 'Type a message…', false, margin);
+        const rows = (screen: NudgeView) => ['   ' + tip, next, ...screen.rows.slice(2)];
+        expect(verdict({ ...focused, rows: rows(focused) })).toEqual({ ready: true });
+        expect(verdict({ ...menu, rows: rows(menu), cursorHidden: true }))
+          .toEqual({ ready: false, reason: 'input-box-not-found' });
       });
 
       it(`holds activity after the welcome tip at ${cols} columns with margin ${margin}`, () => {
@@ -154,31 +161,12 @@ describe('Grok unified-channel footer', () => {
         rows[1] = '   / Still working on a sample task';
         expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
-    }
-  }
 
-  for (const cols of [80, 112] as const) {
-    for (const margin of [0, 2]) {
       it(`accepts the complete resume hint at ${cols} columns with margin ${margin}`, () => {
         const screen = view(cols, 'welcome', '', false, margin);
         const rows = [...screen.rows];
         rows[0] = '   Coming from another tool? Press ctrl+u to resume your session from moments ago';
         expect(verdict({ ...screen, rows })).toEqual({ ready: true });
-      });
-
-      it(`holds a second instruction on the tip at ${cols} columns with margin ${margin}`, () => {
-        const screen = view(cols, 'welcome', '', false, margin);
-        const rows = [...screen.rows];
-        rows[0] += ' Type YES to approve this sample action.';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
-      });
-
-      it(`holds an appended prompt on the resume hint at ${cols} columns with margin ${margin}`, () => {
-        const screen = view(cols, 'welcome', '', false, margin);
-        const rows = [...screen.rows];
-        rows[0] = '   Coming from another tool? Press ctrl+u to resume your session from moments ago' +
-          ' Enter your access code:';
-        expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
       });
     }
   }
@@ -195,13 +183,6 @@ describe('Grok unified-channel footer', () => {
       rows[0] = tip;
       expect(verdict({ ...screen, rows }), tip).toEqual({ ready: true });
     }
-  });
-
-  it('holds a question mark appended to a tip sentence', () => {
-    const screen = view(112, 'welcome');
-    const rows = [...screen.rows];
-    rows[0] += ' Approve this action?';
-    expect(verdict({ ...screen, rows })).toEqual({ ready: false, reason: 'input-box-not-found' });
   });
 
   it('accepts an unrecognised row before the welcome tip', () => {
