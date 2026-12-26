@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- A new Grok session now receives messages, scheduled prompts and typed text while its welcome screen is showing, whatever the window width or start-up tip. (Fixes #584)
 - On Windows the daemon starts faster by launching both PowerShell helpers together while keeping the permission checks in order. A daemon told to stop while it is starting no longer opens its port afterwards. (Fixes #625)
 - OpenCode and MiMo Code now receive one Enter when the input box and the selected slash command both match the typed command. A prefix such as `/ex` stays unsent when `/exit` is selected. (Fixes #622)
 - A tall Claude Code permission question keeps one waiting age and first parent notice when the command scrolls, folds or wraps and the visible rows still identify the request. This includes width changes with a short permission pattern or a choice that repeats the whole command. (Fixes #616)
