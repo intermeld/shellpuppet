@@ -172,6 +172,7 @@ Usage:
       While a pane fits the grid to a person's window, use snap --wider,
       find or result to read it. Pass --hold to keep a fixed size.
   shellpuppet kill <id>                             Kill the session and its process tree
+  shellpuppet daemon prepare-restart [--cancel]      Keep places for two hours from now, renew or cancel
   shellpuppet daemon status|start|stop|restart      Manage the shared daemon
       stop/restart: --reopen-dashboards records a request to reopen saved dashboards at the next start.
       start/restart: --direct starts without daemon.startWith.
@@ -1298,7 +1299,25 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
     finally { observer.abort(); }
   };
 
+  if (sub !== 'prepare-restart' && parsed.flags.has('cancel')) fail(2, '--cancel applies only to daemon prepare-restart.');
+  type Preparation = { until: string; count: number };
+  function describe(prep: Preparation): string {
+    return `Keeping ${String(prep.count)} exited places until ${prep.until}. Cancel with shellpuppet daemon prepare-restart --cancel.`;
+  }
   switch (sub) {
+    case 'prepare-restart': {
+      if (parsed.positionals.length !== 1 || [...parsed.flags.keys()].some(key => !['cancel', 'json'].includes(key))) {
+        fail(2, 'Use daemon prepare-restart [--cancel] [--json].');
+      }
+      const connection = await discoverDaemon({ logger: stderrLogger });
+      if (!connection?.instanceId) fail(1, 'No running daemon with a known instance.');
+      const result = await call(connection, 'POST', '/daemon/prepare-restart',
+        { instanceId: connection.instanceId, cancel: parsed.flags.has('cancel') }, daemonOnly);
+      const prep = result['preparation'] as Preparation | null;
+      if (wantJson) printJson(result);
+      else console.log(prep ? describe(prep) : 'Restart preparation cancelled.');
+      return;
+    }
     case 'status': {
       const hold = readRestartHold(shellpuppetHome(), stderrLogger);
       const holdRemainingSeconds = hold === null ? undefined : Math.max(1, Math.ceil((hold.expiresAt - Date.now()) / 1000));
@@ -1333,7 +1352,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       })
         .then((response) =>
           response.status === 200 ? (response.body as {
-            mode: string; exposed: string[]; configReload?: ConfigReloadStatus; pendingConsoleHostReleases?: number;
+            preparation?: Preparation; mode: string; exposed: string[]; configReload?: ConfigReloadStatus; pendingConsoleHostReleases?: number;
             supervision?: { reminderMinutes: number };
           }) : undefined,
         )
@@ -1348,6 +1367,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
           startedWrapped,
           ...(holdRemainingSeconds !== undefined ? { holdRemainingSeconds } : {}),
           ...(environment !== undefined ? { sessionEnv: { mode: environment.mode, exposed: environment.exposed } } : {}),
+          ...(environment?.preparation ? { preparation: environment.preparation } : {}),
           ...(environment?.supervision ? { supervision: environment.supervision } : {}),
           ...(environment?.configReload ? { configReload: environment.configReload } : {}),
           ...(pendingReleases !== undefined ? { pendingConsoleHostReleases: pendingReleases } : {}),
@@ -1360,6 +1380,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
             (environment !== undefined ? `, session environment ${environment.mode}` : '') +
             (pendingReleases !== undefined ? `, pending console host releases: ${String(pendingReleases)}` : ''),
         );
+        if (environment?.preparation) console.log(describe(environment.preparation));
         if (environment?.supervision) console.log('Parent reminders every ' + String(environment.supervision.reminderMinutes) + ' minutes.');
         const reload = environment?.configReload;
         if (reload) {
@@ -1474,7 +1495,7 @@ async function daemonVerb(parsed: ParsedArgs, wantJson: boolean): Promise<void> 
       return;
     }
     default:
-      fail(2, 'daemon needs one of: status, start, stop [--force] [--hold [seconds]] [--reopen-dashboards], restart [--force] [--reopen-dashboards]');
+      fail(2, 'daemon needs one of: status, start, prepare-restart [--cancel], stop [--force] [--hold [seconds]] [--reopen-dashboards], restart [--force] [--reopen-dashboards]');
   }
 }
 

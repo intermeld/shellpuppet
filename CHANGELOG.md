@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Sessions keep their dashboard window and position in the list even if closing them all takes longer than 15 minutes. Run `daemon prepare-restart` before closing the first session to reserve up to 200 places for two hours. (#570)
 - Claude Code now receives one Enter for a complete visible multiline draft or a new numbered paste label in a previously empty input box. (Fixes #562)
 - Muse Code now submits short multiline drafts, including blank and indented lines, and waits for a growing paste label to reach its exact character count before sending Enter once. (Fixes #529)
 - MiMo Code now recognises field padding after a grey suggestion, a typed line or a cleared input. (Fixes #591)

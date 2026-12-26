@@ -410,6 +410,28 @@ uses the earlier listener completion rule. `daemon restart` still waits for
 listener closure rather than process exit. The daemon's session tree cleanup
 is bounded; stop does not claim that every descendant was observed exiting.
 
+### Closing programs one by one
+
+1. Before closing the first program, run `shellpuppet daemon prepare-restart`.
+   Keep the dashboards open. Closing a window transfers or parks its places.
+2. Close programs normally. Exited panes disappear after 15 minutes. Dismissing
+   an exited pane yourself gives up its place. The dashboard and
+   `shellpuppet daemon status` show the deadline and number retained.
+3. Run `shellpuppet daemon restart --reopen-dashboards`. For a PC restart,
+   run `shellpuppet daemon stop --reopen-dashboards`, wait for completion,
+   reboot, then run `shellpuppet daemon start`.
+4. Launch each program again in any order. If all exited, `previous` is empty
+   by design. The dashboard places are saved separately. For duplicate labels
+   use the exact previous instance and session IDs described below.
+
+Repeat `shellpuppet daemon prepare-restart` to renew for two hours from now.
+Use `shellpuppet daemon prepare-restart --cancel` to discard extra reservations.
+Preparation needs a running daemon and its client token. It reserves the latest
+200 natural exits from then on, oldest evicted first. A refused stop leaves it
+active. Expiry, cancellation or a crash loses the extra reservations.
+
+### Restarting with live programs
+
 Run `shellpuppet daemon restart --force` to record live profile sessions and
 end them before restarting. A stop with `--hold` also requests a record.
 

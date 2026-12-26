@@ -1501,7 +1501,9 @@
       const awaiting = ownWindow?.awaitingRelaunch ?? [];
       recoveryKeys = ownWindow?.awaitingRelaunchKeys ?? [];
       const warnings = frame.layout?.restoreWarnings ?? [];
-      recovery.textContent = [awaiting.length ? `Previous sessions awaiting relaunch (${awaiting.join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
+      const prep = frame.preparation;
+      const message = prep ? `Keeping ${prep.count} exited places until ${new Date(prep.until).toLocaleString()}. Keep dashboards open. Dismissing an exited pane releases its place. Cancel with shellpuppet daemon prepare-restart --cancel.` : '';
+      recovery.textContent = [message, awaiting.length ? `Previous sessions awaiting relaunch (${awaiting.join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
       recoveryDismiss.hidden = awaiting.length === 0;
       recoveryRow.hidden = recovery.textContent === '';
       reportPlacement();

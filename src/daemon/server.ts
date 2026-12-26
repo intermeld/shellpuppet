@@ -134,7 +134,7 @@ import { ViewerSync } from './viewerSync.js';
 import { startSocketHeartbeat } from './socketHeartbeat.js';
 import type { SocketHeartbeat } from './socketHeartbeat.js';
 import { SessionFeed } from './sessionFeed.js';
-import { DashboardLayout, DASHBOARD_LAYOUT_FILE, dashboardChangeSchema, readSavedDashboardLayout, placementSchema, windowIdSchema } from './dashboardLayout.js';
+import { DashboardLayout, PREPARE_RESTART_MS, DASHBOARD_LAYOUT_FILE, dashboardChangeSchema, readSavedDashboardLayout, placementSchema, windowIdSchema } from './dashboardLayout.js';
 import type { DashboardChange, DashboardPredecessor, SavedDashboardLayout } from './dashboardLayout.js';
 import type { FeedFrame, FeedSummary } from './sessionFeed.js';
 import {
@@ -875,6 +875,7 @@ export class Daemon {
   private publishedState: DaemonState | null = null;
   private readonly instanceId = randomUUID();
   private readonly dashboardLayout = new DashboardLayout(this.instanceId);
+  private preparationTimer?: NodeJS.Timeout;
   /** The pid of another running daemon already reported as owning daemon.json. */
   private foreignOwnerReported: number | null = null;
   private promptScanTimer: NodeJS.Timeout | null = null;
@@ -1685,6 +1686,9 @@ export class Daemon {
     // awaits the one real shutdown.
     if (opts.consoleHostDeadline !== undefined) this.shortenHostSweep?.(opts.consoleHostDeadline);
     if (this.stopPromise === null) {
+      this.expireRestartPreparation();
+      clearTimeout(this.preparationTimer);
+      if (this.dashboardLayout.preparation) this.auditPreparation('stop');
       this.stopping = true;
       this.captureStop.abort();
       this.cancelLayoutOperations('daemon-stopping');
@@ -3288,14 +3292,15 @@ export class Daemon {
         await this.handleDashboardKill(req, res, segments[1] ?? '');
         return;
       }
-      // A dashboard cookie on any other route, and any other dashboard path,
-      // is a refusal. An ordinary missing client token is not: that 401 is
-      // what every unauthenticated API call already gets.
+      // Audit a refused preparation once, even when a dashboard cookie
+      // was presented. Never take an actor label from an unauthenticated request.
       if (
         this.dashboardCookiePresented(req.headers.cookie) ||
         url.pathname.startsWith('/dashboard')
       ) {
         this.auditDashboardRefusal(req, 'unauthenticated');
+      } else if (req.method === 'POST' && url.pathname === '/daemon/prepare-restart') {
+        this.auditDashboardRefusal(req, 'unauthenticated', 'client');
       }
       json(res, 401, { error: 'Unauthorised: a valid client token is required.' });
       return;
@@ -4023,11 +4028,20 @@ export class Daemon {
     this.mailbox.register({ kind: 'session', id: session.id, name, role: session.role });
     if (autoSuffixed) this.autoSuffixedSessionNames.add(session);
     if (NAME_PATTERN.test(session.label)) session.label = name;
-    session.onExit(() => {
+    const ended = () => {
+      if (!this.stopping && !session.isKilled && this.dashboardLayout.preparation) {
+        this.expireRestartPreparation();
+        const metadata = this.dashboardPredecessor(session.id);
+        const evicted = metadata && this.dashboardLayout.retainExit(metadata);
+        if (evicted) this.auditPreparation('evicted-oldest', undefined, evicted);
+      }
       this.endMailboxParticipant(session.id);
+    };
+    session.onExit(() => {
+      ended();
       if (!this.stopping && this.layoutReady) this.publishDashboardWindows();
     });
-    if (session.exited) this.endMailboxParticipant(session.id);
+    if (session.exited) ended();
   }
 
   private isReservedClaimName(name: string): boolean {
@@ -4244,6 +4258,34 @@ export class Daemon {
         json(res, 200, { schedules: this.promptScheduler.list() });
         return;
       }
+      if (url.pathname === '/daemon/prepare-restart' && req.method === 'POST') {
+        const body = await readBody(req).catch((error: unknown) => {
+          this.auditPreparation('refused', actor);
+          throw error;
+        });
+        if (this.stopping || body['instanceId'] !== this.instanceId || typeof body['cancel'] !== 'boolean') {
+          this.auditPreparation('refused', actor);
+          json(res, 409, { error: 'Supply the current running daemon instance and a cancellation flag.' });
+          return;
+        }
+        this.expireRestartPreparation();
+        clearTimeout(this.preparationTimer);
+        if (body['cancel']) {
+          this.auditPreparation('cancel', actor);
+          this.dashboardLayout.cancelPreparation();
+        } else {
+          const action = this.dashboardLayout.preparation ? 'renew' : 'start';
+          this.dashboardLayout.prepareRestart(this.now());
+          this.auditPreparation(action, actor);
+          this.preparationTimer = setTimeout(() => {
+            this.expireRestartPreparation(Infinity);
+            this.publishDashboardWindows();
+          }, PREPARE_RESTART_MS).unref();
+        }
+        this.publishDashboardWindows();
+        json(res, 200, { preparation: this.dashboardLayout.preparation });
+        return;
+      }
       if (url.pathname === '/daemon/stop-info' && req.method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
         const completion = { version: 1,
@@ -4281,6 +4323,7 @@ export class Daemon {
         const force = asBoolean(body['force']) ?? false;
         const live = this.manager.liveCount();
         if (live > 0 && !force) {
+          if (this.dashboardLayout.preparation) this.auditPreparation('stop-refused', actor);
           json(res, 409, {
             error:
               `Refusing to stop: ${String(live)} live session(s). ` +
@@ -4304,7 +4347,8 @@ export class Daemon {
       if (req.method === 'GET' && segments.length === 1 && segments[0] === 'environment') {
         const report = this.environmentReport();
         json(res, 200, url.searchParams.get('include') === 'config' ? {
-          ...report, configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
+          ...report, ...(this.dashboardLayout.preparation ? { preparation: this.dashboardLayout.preparation } : {}),
+          configReload: this.reload?.status, messagingEnabled: this.reload?.state.messaging.enabled === true,
           ...(process.platform === 'win32' ? { pendingConsoleHostReleases: pendingConsoleHostReleases() } : {}),
           supervision: { reminderMinutes: this.reload?.state.config.supervision?.reminderMinutes ?? 15 },
         } : report);
@@ -5592,6 +5636,7 @@ export class Daemon {
   private async killSession(id: string): Promise<void> {
     // A process-tree kill can take seconds. Retire its notices before yielding.
     this.mailbox.withdrawNotices('child-ended', { child: id });
+    this.dashboardLayout.forgetExit(id);
     await this.manager.kill(id);
     this.dropSessionArtifacts(id);
   }
@@ -5753,6 +5798,7 @@ export class Daemon {
       return session;
     } catch (error) {
       if (finalAttempt) {
+        this.dashboardLayout.forgetExit(session.id);
         if (this.manager.get(session.id) === finalAttempt) await this.manager.kill(session.id);
         else await finalAttempt.kill();
       }
@@ -6539,6 +6585,20 @@ export class Daemon {
       .map(([socket, window]) => ({ socket, id: window.id, pair: this.dashboardPair(window), focused: window.focused }));
   }
 
+  private auditPreparation(action: string, actor?: string, session?: string): void {
+    this.audit.record(actor ?? 'daemon', 'dashboard-prepare-restart', session,
+      { instance: this.instanceId, action, ...this.dashboardLayout.preparation },
+      this.callerContext.getStore(), actor ? 'client' : 'daemon');
+  }
+
+  private expireRestartPreparation(now = this.now()): void {
+    const previous = this.dashboardLayout.preparation;
+    if (!this.dashboardLayout.expirePreparation(now)) return;
+    clearTimeout(this.preparationTimer);
+    this.audit.record('daemon', 'dashboard-prepare-restart', undefined,
+      { instance: this.instanceId, action: 'expiry', ...previous }, undefined, 'daemon');
+  }
+
   private dashboardPredecessor(id: string): DashboardPredecessor | undefined {
     const session = this.manager.get(id);
     if (!session) return undefined;
@@ -6815,7 +6875,7 @@ export class Daemon {
     this.dashboardDesignated = windows.find(window => window.id === this.dashboardLayout.designated)?.pair ?? null;
     const frame = JSON.stringify({ type: 'window-state', designated: this.dashboardDesignated,
       windows: roster, assignments: Object.fromEntries(this.dashboardAssignments),
-      revision: this.dashboardLayout.revision, layout: this.readDashboardLayout(true),
+      revision: this.dashboardLayout.revision, layout: this.readDashboardLayout(true), preparation: this.dashboardLayout.preparation,
       gestures: Object.fromEntries(windows.map(window => [window.pair, this.dashboardWindowIds.get(window.socket)!.gesture])),
       ...(move === undefined ? {} : { move }) });
     for (const window of windows) window.socket.send(frame);

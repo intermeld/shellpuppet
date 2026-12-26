@@ -1095,3 +1095,54 @@ it('keeps two same-label sessions in one folder from taking each other, and list
   expect(layout.read(id => id === 's11' ? one : undefined).windows.map(window => window.awaitingRelaunch))
     .toEqual([[], ['shared']]);
 });
+
+it('preserves 30 places in five windows across staggered exits and reverse relaunches', () => {
+  const layout = new DashboardLayout(old);
+  const ids = Array.from({ length: 30 }, (_, i) => 's' + String(i + 1));
+  for (let i = 0; i < 5; i++) layout.register('w-' + String(i), i);
+  ids.forEach((id, i) => layout.add(id, 'w-' + String(i % 5)));
+  const order = layout.read().windows.map(window => window.sessions);
+  layout.prepareRestart(0);
+  ids.forEach((id, i) => {
+    const now = i * 65_000;
+    expect(layout.expirePreparation(now)).toBe(false);
+    layout.retainExit({ ...predecessor(id, null, 'thread-' + id), wasLive: false });
+    layout.syncSessions(ids.slice(Math.max(0, i - 13)));
+  });
+  layout.syncSessions([]);
+  expect(layout.read().windows.flatMap(w => w.entries)).toEqual([]);
+  expect(layout.match('s90', predecessor('s90', null, 'thread-s1'))).toBeUndefined();
+  const next = new DashboardLayout(randomUUID());
+  next.restore(parseDashboardLayout(JSON.stringify(layout.save(true, () => undefined, 31 * 60_000))));
+  for (const id of [...ids].reverse()) expect(next.match(id, predecessor(id, null, 'thread-' + id))).toBeDefined();
+  expect(next.read().windows.map(w => w.sessions)).toEqual(order);
+});
+
+it('bounds parked reservations in exit order, renews, cancels and expires without clearing ordinary panes', () => {
+  const layout = new DashboardLayout(old);
+  layout.prepareRestart(0);
+  for (let i = 201; i > 0; i--) {
+    const id = 's' + String(i);
+    layout.add(id);
+    expect(layout.retainExit({ ...predecessor(id, id), wasLive: false })).toBe(i === 1 ? 's201' : undefined);
+    layout.syncSessions([]);
+  }
+  layout.prepareRestart(60_000);
+  expect(layout.expirePreparation(7_200_000)).toBe(false);
+  expect(layout.preparation?.count).toBe(200);
+  expect(layout.save(true, () => undefined, 0).parked[0]?.previousSessionId).toBe('s200');
+  layout.register('w-one', 1);
+  layout.add('s202');
+  expect(layout.expirePreparation(7_260_000)).toBe(true);
+  expect(layout.save(true, () => undefined, 0).windows[0]?.entries).toEqual([]);
+  expect(layout.entries('w-one')).toEqual(['s202']);
+  layout.prepareRestart(8_000_000);
+  layout.retainExit({ ...predecessor('s202', null), wasLive: false });
+  layout.dismissEnded('s202');
+  expect(layout.preparation?.count).toBe(0);
+  layout.add('s203');
+  layout.retainExit({ ...predecessor('s203', null), wasLive: false });
+  layout.syncSessions([]);
+  layout.cancelPreparation();
+  expect(layout.save(true, () => undefined, 0).windows[0]?.entries).toEqual([]);
+});
