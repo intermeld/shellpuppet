@@ -393,7 +393,7 @@ describe('the cookie kills only with the proof and the right origin', () => {
 });
 
 describe('human controls in the browser', () => {
-  it('mounts a pane assigned while Messages was open when the user returns to the terminals', async (context) => {
+  it('mounts a new pane after Messages closes and preserves its enlarged view across another visit', async (context) => {
     if (!browser) { context.skip(); return; }
     const daemon = await startPageDaemon();
     const timeoutMs = 120_000;
@@ -412,6 +412,21 @@ describe('human controls in the browser', () => {
           return card?.getBoundingClientRect().height > 0 && card.querySelector('.pane-size')?.textContent.includes('×') &&
             !!card.querySelector('.xterm textarea');
         })()`) === true, timeoutMs);
+        expect(await evaluate(`(() => {
+          const panes = document.getElementById('panes');
+          const messages = document.getElementById('messages-view');
+          const toggle = document.getElementById('messages-toggle');
+          const card = ${card};
+          card.querySelector('.pane-head [aria-label="Enlarge"]').click();
+          const enlarged = () => panes.dataset.layout === 'enlarged' &&
+            panes.firstElementChild === card && card.getBoundingClientRect().height > 0;
+          if (!enlarged()) return false;
+          toggle.click();
+          const reading = getComputedStyle(panes).display === 'none' &&
+            card.getClientRects().length === 0 && messages.getBoundingClientRect().height > 0;
+          toggle.click();
+          return reading && messages.getClientRects().length === 0 && enlarged();
+        })()`)).toBe(true);
       },
     });
   }, 180_000);

@@ -699,6 +699,8 @@ the MCP server on stderr, and by the CLI on a start that names a variable.
 ## Messages between sessions
 
 The dashboard's Messages button opens a live, newest-first history of all sessions' messages.
+Messages hides the terminals. Closing it brings back the same layout, including
+any pane you enlarged.
 Select a row to read its text, or filter by a session or configured group. A pane's
 message count opens that session's history; the count clears when its messages are read
 or cannot be delivered. Counts refresh together after a burst of updates, while the
