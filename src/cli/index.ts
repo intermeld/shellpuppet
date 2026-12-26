@@ -123,7 +123,7 @@ Usage:
                                                     screen, then checks again before Enter.
                                                     If the draft is absent, Enter is not sent.
                                                     --verify re-reads the screen.
-  shellpuppet key <id> <name>                       Press a key (enter, escape, ctrl+c, f1…)
+  shellpuppet key <id> <name>                       Press a key (enter, escape, ctrl+c, f1, shift+left…)
   shellpuppet wait <id> [--text <s>|--regex <r>|--quiet <ms>|--prompt|--stalled]
                         [--timeout <ms>] [--debounce <ms>] [--match-after-input true|false]
                         [--hide-reasoning]

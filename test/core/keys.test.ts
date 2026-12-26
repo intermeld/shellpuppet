@@ -16,6 +16,18 @@ describe('keyToBytes', () => {
     ['down', '\x1b[B'],
     ['right', '\x1b[C'],
     ['left', '\x1b[D'],
+    ['shift+up', '\x1b[1;2A'],
+    ['shift+down', '\x1b[1;2B'],
+    ['shift+right', '\x1b[1;2C'],
+    ['shift+left', '\x1b[1;2D'],
+    ['alt+up', '\x1b[1;3A'],
+    ['alt+down', '\x1b[1;3B'],
+    ['alt+right', '\x1b[1;3C'],
+    ['alt+left', '\x1b[1;3D'],
+    ['ctrl+up', '\x1b[1;5A'],
+    ['ctrl+down', '\x1b[1;5B'],
+    ['ctrl+right', '\x1b[1;5C'],
+    ['ctrl+left', '\x1b[1;5D'],
     ['arrow_up', '\x1b[A'],
     ['arrow_down', '\x1b[B'],
     ['arrow_right', '\x1b[C'],
@@ -55,12 +67,16 @@ describe('keyToBytes', () => {
 
   it('is case-insensitive and whitespace-tolerant', () => {
     expect(keyToBytes('Enter')).toBe('\r');
+    expect(keyToBytes(' Shift+Left ')).toBe('\x1b[1;2D');
     expect(keyToBytes(' CTRL+C ')).toBe('\x03');
     expect(keyToBytes('F5')).toBe('\x1b[15~');
   });
 
   it('returns null for unknown names rather than writing garbage', () => {
     expect(keyToBytes('bogus')).toBeNull();
+    expect(keyToBytes('constructor')).toBeNull();
+    expect(keyToBytes('ctrl+alt+up')).toBeNull();
+    expect(keyToBytes('shift+enter')).toBeNull();
     expect(keyToBytes('ctrl+1')).toBeNull();
     expect(keyToBytes('ctrl+cc')).toBeNull();
     expect(keyToBytes('f0')).toBeNull();
@@ -75,6 +91,9 @@ describe('knownKeys', () => {
     const keys = knownKeys();
     expect(keys).toContain('enter');
     expect(keys).toContain('shift+tab');
+    for (const modifier of ['shift', 'alt', 'ctrl']) {
+      for (const arrow of ['up', 'down', 'right', 'left']) expect(keys).toContain(modifier + '+' + arrow);
+    }
     expect(keys).toContain('ctrl+<a-z>');
     expect(keys).toContain('f1-f12');
     // Every concrete name in the list must actually resolve.

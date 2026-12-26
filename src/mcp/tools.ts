@@ -700,7 +700,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         'the app is idle.',
       inputSchema: params({
         session: z.string().describe('Session id.'),
-        key: z.string().describe('Key name, e.g. enter, escape, up, ctrl+c, f5, shift+tab.'),
+        key: z.string().describe('Key name, e.g. enter, escape, up, ctrl+c, f5, shift+tab. Prefix any arrow with shift+, ctrl+ or alt+, e.g. shift+left.'),
       }),
     },
     async ({ session, key }) =>

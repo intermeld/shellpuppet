@@ -71,6 +71,10 @@ checks. ShellPuppet sends Enter at most once per paste. A separate
 If the Codex paste window is still open after typing, the result warns that
 Codex may absorb the key. CLI JSON includes the warning in `warning`.
 
+Use `shift+`, `ctrl+` or `alt+` with `up`, `down`, `left` or `right`. For
+example, `shellpuppet key s1 shift+left` takes a queued message back for
+editing in Codex. Each command sends a single key without Enter.
+
 ## Starting a supervised session
 
 A delegate started by an agent takes its verified calling session or outside

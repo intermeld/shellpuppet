@@ -150,6 +150,13 @@ composer checks. ShellPuppet sends Enter at most once per paste. A separate
 immediately. If the Codex paste window is still open after typing, the tool
 warns that Codex may absorb the key.
 
+`terminal_key` accepts `shift+`, `ctrl+` or `alt+` before any of `up`,
+`down`, `left` and `right`. For example, `shift+left` takes a queued
+message back for editing in Codex. Modified arrows protect a viewer's draft
+just as plain arrows do. They can edit text, so using one may restart
+the waiting time for a question. They keep their xterm CSI sequences in
+application cursor mode.
+
 ## Session messages
 
 Messaging starts off. The MCP server offers the `session_*` tools throughout

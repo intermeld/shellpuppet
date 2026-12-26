@@ -22,6 +22,19 @@ const NAMED_KEYS: Readonly<Record<string, string>> = {
   down: '\x1b[B',
   right: '\x1b[C',
   left: '\x1b[D',
+  // xterm uses CSI with a modifier even in application cursor mode (DECCKM).
+  'shift+up': '\x1b[1;2A',
+  'shift+down': '\x1b[1;2B',
+  'shift+right': '\x1b[1;2C',
+  'shift+left': '\x1b[1;2D',
+  'alt+up': '\x1b[1;3A',
+  'alt+down': '\x1b[1;3B',
+  'alt+right': '\x1b[1;3C',
+  'alt+left': '\x1b[1;3D',
+  'ctrl+up': '\x1b[1;5A',
+  'ctrl+down': '\x1b[1;5B',
+  'ctrl+right': '\x1b[1;5C',
+  'ctrl+left': '\x1b[1;5D',
   arrow_up: '\x1b[A',
   arrow_down: '\x1b[B',
   arrow_right: '\x1b[C',
@@ -57,8 +70,7 @@ const FUNCTION_KEYS: Readonly<Record<number, string>> = {
 export function keyToBytes(key: string): string | null {
   const name = key.toLowerCase().trim();
 
-  const named = NAMED_KEYS[name];
-  if (named !== undefined) return named;
+  if (Object.hasOwn(NAMED_KEYS, name)) return NAMED_KEYS[name]!;
 
   // ctrl+a … ctrl+z → 0x01 … 0x1a
   const ctrl = /^ctrl\+([a-z])$/.exec(name);
