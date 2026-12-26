@@ -139,6 +139,9 @@ listener proof before accepting the replacement.
 Windows timeout messages name the client's last observable stage: its home
 permission check, waiting to spawn, or waiting for health. The daemon logs
 completion of its independent home permission check in `daemon.log`.
+On Windows the daemon starts both PowerShell helpers together and waits for the
+home helper to exit successfully before verifying the directory, taking the usual
+directory and file snapshots and sending the first configuration request.
 
 After binding its HTTP listener, the daemon claims the private home by renaming
 a non-empty directory to `daemon-owner`. Its single file name identifies the

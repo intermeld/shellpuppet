@@ -689,16 +689,12 @@ function startShapeError(body: JsonBody): string | null {
   return null;
 }
 
-async function readBootConfig(requestedHome: string) {
+async function readBootConfig(requestedHome: string, permissions = new ConfigPermissions(requestedHome)) {
   // Windows home preparation creates an empty audit.log even on the first run.
   const newAuditPlaceholder = process.platform === 'win32' && !fs.existsSync(path.join(requestedHome, 'audit.log'));
-  const permissions = new ConfigPermissions(requestedHome);
-  const home = await permissions.secureHome();
+  const { home, read } = await permissions.readBoot();
   try {
-    const candidate = await permissions.read().then(
-      read => parseConfigCandidate(read.text),
-      () => unavailableConfig('Could not verify permissions or read config.json.'),
-    );
+    const candidate = read ? parseConfigCandidate(read.text) : unavailableConfig('Could not verify permissions or read config.json.');
     permissions.verifiedHome();
     return { home, permissions, candidate, newAuditPlaceholder };
   } catch (error) {
@@ -756,6 +752,7 @@ export class Daemon {
   private configWatcher?: ConfigWatcher;
   private configPermissions?: ConfigPermissions;
   private preparedBoot?: Awaited<ReturnType<typeof readBootConfig>>;
+  private readingBootConfig = false;
   private readonly server: http.Server;
   /** Protocol accepted by dashboard authentication for this specific upgrade. */
   private readonly dashboardUpgradeProtocols = new WeakMap<http.IncomingMessage, string>();
@@ -844,6 +841,7 @@ export class Daemon {
   private readonly browserChildren = new BrowserChildren();
   private placementBatch?: DashboardPlacementBatch;
   private placing?: Promise<string | undefined>;
+  private startCalled = false;
   private stopping = false;
   /**
    * Per-session prompt tracking for stall alerts: the signature of the prompt
@@ -877,6 +875,7 @@ export class Daemon {
   private readonly captureStop = new AbortController();
   private statePublishRunning = false;
   private homeOwner?: HomeOwner;
+  private readonly pendingHomeOwner: { cancel?: () => void } = {};
   private claimsRestored = false;
   /** What this daemon published in daemon.json, once it has claimed it. */
   private publishedState: DaemonState | null = null;
@@ -1230,9 +1229,18 @@ export class Daemon {
 
   private async prepareConfig() {
     const standalone = this.preparedBoot;
-    const { permissions, candidate, newAuditPlaceholder } = standalone ?? await readBootConfig(this.options.home);
-    this.preparedBoot = undefined;
+    // Expose the ACL worker to stop() as soon as embedded boot begins.
+    const permissions = standalone?.permissions ?? new ConfigPermissions(this.options.home);
     this.configPermissions = permissions;
+    let result = standalone;
+    if (!result) {
+      this.readingBootConfig = true;
+      try { result = await readBootConfig(this.options.home, permissions); }
+      finally { this.readingBootConfig = false; }
+    }
+    const { candidate, newAuditPlaceholder } = result;
+    this.preparedBoot = undefined;
+    if (this.stopping) return { diagnostics: [], newAuditPlaceholder };
     const home = permissions.verifiedHome();
     // Embedded callers can supply initial live settings independently of the file.
     const boot = standalone ? candidate : { ...candidate, config: { ...candidate.config,
@@ -1303,6 +1311,9 @@ export class Daemon {
   }
 
   async start(): Promise<{ port: number; token: string }> {
+    // Reject before entering the failure handler, which can stop the first start.
+    if (this.startCalled || this.stopping) throw new Error('A daemon instance can only be started once.');
+    this.startCalled = true;
     try {
       return await readingContext.run(this.readings, () => this.startInHome());
     } catch (error) {
@@ -1352,8 +1363,8 @@ export class Daemon {
       const running = await this.incumbentRunning(existing);
       permissions.verifiedHome();
       if (running) throw new AlreadyRunningError(existing);
-      if (this.stopping) throw new Error('Daemon stopped during startup.');
     }
+    if (this.stopping) throw new Error('Daemon stopped during startup.');
 
     const refusePending = (socket: import('node:net').Socket): void => { socket.destroy(); };
     if (this.options.afterPublish) this.server.on('connection', refusePending);
@@ -1404,7 +1415,7 @@ export class Daemon {
     // claims and publishing shutdown records. This also serialises takeovers.
     let messageIds: MessageIds;
     try {
-      this.homeOwner = await acquireHomeOwner(permissions, state.port, this.instanceId);
+      this.homeOwner = await acquireHomeOwner(permissions, state.port, this.instanceId, 'daemon', this.pendingHomeOwner);
       if (this.stopping) throw new Error('Daemon stopped during startup.');
       const file = inspectDaemonState(permissions);
       const running = file.kind === 'record' && await this.incumbentRunning(file.state);
@@ -1427,6 +1438,7 @@ export class Daemon {
       this.publishedState = state;
       if (this.options.afterPublish) {
         await this.options.afterPublish();
+        if (this.stopping) throw new Error('Daemon stopped during startup.');
         permissions.verifiedHome();
         this.server.off('connection', refusePending);
       }
@@ -1438,6 +1450,7 @@ export class Daemon {
         // Session creation retries the read before it can issue a number.
         this.logger.warn('Session id recovery pending.', { error: String(error) });
       }
+      if (this.stopping) throw new Error('Daemon stopped during startup.');
       messageIds = new MessageIds(permissions, () => {
         if (this.stopping) throw new HomeOwnershipError('The daemon is stopping. Reconnect and retry the send.');
         this.requireHomeOwner();
@@ -1698,6 +1711,13 @@ export class Daemon {
       clearTimeout(this.preparationTimer);
       if (this.dashboardLayout.preparation) this.auditPreparation('stop');
       this.stopping = true;
+      if (this.readingBootConfig && !this.server.listening && this.publishedState === null && !this.homeOwner) {
+        // Only the helpers have started. Leave the bounded home check to
+        // start() so it can identify an incumbent before the stop guard.
+        this.configPermissions!.stopAclReader();
+        this.stopPromise = Promise.resolve().then(() => { this.logger.info('daemon stopped'); });
+        return this.stopPromise;
+      }
       this.captureStop.abort();
       this.cancelLayoutOperations('daemon-stopping');
       for (const window of [...this.dashboardLayout.windows.values()]) if (window.state !== 'open') this.dashboardLayout.close(window.id);
@@ -1710,6 +1730,7 @@ export class Daemon {
       this.promptScheduler.stop();
       this.configWatcher?.stop();
       this.configPermissions?.close();
+      if (this.pendingHomeOwner.cancel) this.writeShutdownRecord('daemon-owner', this.pendingHomeOwner.cancel, 'release');
       this.shutdownRecords = this.saveShutdownRecords(opts);
       this.stopPromise = this.doStop(opts.consoleHostDeadline);
     }

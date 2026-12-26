@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { configPath, ensureWatchedHome, HomeIdentityError, windowsHomeFailure, windowsReaderLine } from './paths.js';
@@ -64,13 +65,30 @@ export class ConfigPermissions {
   private reply?: (line?: string, failure?: HomeIdentityError) => void;
   private secured?: { directory: string; spelling: string; stat: fs.BigIntStats };
   private aclReader?: ChildProcessWithoutNullStreams;
+  private awaitingBootCheck = false;
   private aclOutput = '';
-  private aclSequence = 0;
+  private aclSequence?: number;
   private readonly aclReplies = new Map<string, {
     resolve(value: string): void; reject(error: HomeIdentityError): void; timer: NodeJS.Timeout;
   }>();
 
   constructor(private readonly home: string) {}
+
+  /** Only daemon boot starts the reader early. A lost reader must fail this read. */
+  async readBoot(): Promise<{ home: string; read: ConfigRead | undefined }> {
+    this.awaitingBootCheck = process.platform === 'win32';
+    try {
+      const home = await this.secureHome();
+      const read = await this.read().catch(() => undefined);
+      return { home, read };
+    } finally {
+      // A snapshot refusal can prevent the first request altogether.
+      if (this.awaitingBootCheck) {
+        this.awaitingBootCheck = false;
+        this.close();
+      }
+    }
+  }
 
   async secureHome(): Promise<string> {
     this.secured = undefined;
@@ -78,8 +96,15 @@ export class ConfigPermissions {
       const spelling = resolve(this.home);
       const secured = await ensureWatchedHome(this.home, (script, env) => {
         this.close();
-        this.startReader(env['SP_PRIVATE_HOME']!, script, env);
-        return this.waitForReply(WINDOWS_HOME_STARTUP_TIMEOUT_MS, 'PowerShell home ACL check');
+        const directory = env['SP_PRIVATE_HOME']!;
+        this.startReader(directory, script, env);
+        const reply = this.waitForReply(WINDOWS_HOME_STARTUP_TIMEOUT_MS, 'PowerShell home ACL check');
+        if (this.awaitingBootCheck) {
+          // Only start PowerShell. Its first ReadLine waits for check() after verification.
+          try { this.startAclReader(directory); }
+          catch { this.stopAclReader(windowsHomeFailure('PowerShell reader', 'could not start')); }
+        }
+        return reply;
       });
       // Normalising a path can collapse ".." across a symbolic link.
       // Use that spelling only if it reaches the directory we actually hardened.
@@ -192,6 +217,8 @@ if ($null -ne $line) {
       lost(code && /^[A-Z0-9_]+$/.test(code) ? `could not start (${code})` : 'could not start');
     });
     child.stdin.on('error', () => lost('input stream failed'));
+    child.stdout.on('error', () => lost('output stream failed'));
+    child.stderr.on('error', () => lost('output stream failed'));
     child.once('close', (code, signal) => {
       if (this.child !== child) return;
       this.child = undefined;
@@ -242,10 +269,26 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 }`;
     const child = this.aclReader = spawn(powershell(), argsFor(script),
       { windowsHide: true, env: aclEnv(directory), stdio: 'pipe' });
+    const lost = () => {
+      if (this.aclReader === child) this.stopAclReader(windowsHomeFailure('PowerShell reader', 'output stream failed'));
+    };
+    if (this.awaitingBootCheck) {
+      const early = () => { if (this.awaitingBootCheck) lost(); };
+      child.once('exit', early);
+      child.stdin.once('close', early);
+      child.stdout.once('end', early);
+      child.stdout.once('close', early);
+      child.stderr.once('data', early);
+      child.stderr.once('end', early);
+      child.stderr.once('close', early);
+    } else child.stdout.setEncoding('utf8');
     child.stderr.resume();
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
+    child.stderr.on('error', lost);
+    child.stdout.on('error', lost);
+    child.stdout.on('data', (chunk: string | Buffer) => {
       if (this.aclReader !== child) return;
+      // Before the request even one byte of a partial UTF-8 character is unsolicited.
+      if (this.awaitingBootCheck || typeof chunk !== 'string') { lost(); return; }
       this.aclOutput += chunk;
       if (this.aclOutput.length > 16_384) {
         this.stopAclReader(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
@@ -296,12 +339,15 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     return child;
   }
 
-  private stopAclReader(failure: HomeIdentityError): void {
+  /** Cancel the configuration read without interrupting a pending home verification. */
+  stopAclReader(failure?: HomeIdentityError): void {
     const child = this.aclReader;
     this.aclReader = undefined;
+    this.aclSequence = undefined;
     this.aclOutput = '';
     for (const pending of this.aclReplies.values()) {
       clearTimeout(pending.timer);
+      failure ??= windowsHomeFailure('PowerShell reader', 'reader closed before replying');
       pending.reject(failure);
     }
     this.aclReplies.clear();
@@ -310,8 +356,21 @@ while ($null -ne ($line = [Console]::ReadLine())) {
   }
 
   private async check(includeFile: boolean): Promise<void> {
-    const child = this.startAclReader(this.verifiedHome());
-    const id = String(++this.aclSequence);
+    const directory = this.verifiedHome();
+    const child = this.awaitingBootCheck ? this.aclReader : this.startAclReader(directory);
+    if (!child) throw new Error(permissionProblem);
+    if (this.awaitingBootCheck) {
+      // A paused pipe can already hold a prefix without having emitted data.
+      if (child.stdout.readableLength) {
+        this.stopAclReader(windowsHomeFailure('PowerShell reader', 'returned an invalid identity'));
+        throw new Error(permissionProblem);
+      }
+      child.stdout.setEncoding('utf8');
+      this.awaitingBootCheck = false;
+    }
+    // Bytes still in transit from before the request must not predict its id.
+    this.aclSequence ??= randomInt(2 ** 47, 2 ** 48);
+    const id = String(this.aclSequence++);
     const reply = new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => this.stopAclReader(windowsHomeFailure('PowerShell config ACL check',
         'timed out after 10 seconds')), 10_000).unref();
@@ -323,7 +382,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
   }
 
   close(failure?: HomeIdentityError): void {
-    this.stopAclReader(failure ?? windowsHomeFailure('PowerShell reader', 'reader closed before replying'));
+    this.stopAclReader(failure);
     const child = this.child;
     this.child = undefined;
     this.reply?.(undefined, failure);
