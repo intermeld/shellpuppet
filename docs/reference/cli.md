@@ -234,8 +234,41 @@ last normal bounds and maximised state where available. If the browser cannot
 report the state, a window covering the work area counts as maximised.
 While a dashboard is hidden or minimised, ordinary updates pause and a
 clean stop keeps its last complete reading.
-Browser restrictions and native Wayland may limit the readings. Automatic
-positioning follows in a later release.
+The daemon records a verified reply to a placement request immediately,
+even if another window covers the dashboard. `placementObservedAt` shows
+when the last measurement was accepted.
+
+When checking a restore, the daemon allows up to three CSS pixels of rounding
+in position and size. The layout shows the measured frame. The next restart
+uses the requested rectangle so rounding cannot build up. After that check,
+even a one-pixel move or resize updates the saved frame. A change of window
+state or display geometry also replaces the target. Maximised windows and
+windows filled to the work area keep their last normal bounds.
+
+With `--reopen-dashboards`, each newly opened dashboard tries to return to
+its saved rectangle. Placement on another display works on Windows only.
+If a display has gone or its scale has changed, the daemon fits the window to
+a current work area. Fitting a window to a differently sized display and
+back can lose a pixel through rounding.
+If a window opens minimised, the daemon waits up to three seconds for a
+usable position and size. If it cannot get them, the saved place remains
+available for the next restart. The first usable frame sets the baseline.
+From then on, moving or resizing the window cancels pending placement.
+The dashboard and its `placementResult` in `dashboard layout` report
+browser fallback or an unverified position. If the browser cannot restore
+the saved display or maximised state, the layout shows
+the measured result. Until the page is visible and confirms the change,
+a clean stop keeps the original target for the next restart. Browsers and
+desktop window managers can ignore requests. Existing personal tabs are
+left alone.
+
+On Windows a saved maximised dashboard can maximise while it or another
+verified dashboard from the same restart is in front. If you are working
+elsewhere, it fills the available area without taking keyboard focus.
+The dashboard reports “Fills the screen. Not maximised, to keep the keyboard
+where you are working.” It remembers the maximised state and the previous
+normal bounds for the next restart. Moving or resizing it updates the saved
+bounds as usual.
 
 ```text
 shellpuppet start [options] <command> [args...]

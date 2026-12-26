@@ -378,6 +378,74 @@ alone. Closing a window transfers its entries to the designated survivor or
 parks them. Reopening has a deadline per window. Failures appear in the
 layout, dashboard and local log.
 
+**Window placement after replay.** Only a fresh, reserved document registered
+through the one-use dashboard grant takes part. Keep its target separate from
+initial observations. The page watches for changes from registration, briefly
+sets a random title supplied over its authenticated socket and confirms its
+bounds again before a move. Match replies by socket and operation ID. A manual
+change cancels the attempt. End the title on completion, timeout or disconnect.
+Recheck the frame synchronously on receipt of each command, including before
+a browser move, even when a background page misses interval ticks. Ignore
+incomplete samples. If the first frame is unusable, acknowledge the request
+and let the existing watcher supply the first usable frame within the original
+three-second deadline. Use it as the baseline for the remaining checks.
+Distinguish an unanswered request from an unusable frame and a changed window.
+
+On Windows start one hidden PowerShell helper before opening windows with
+saved geometry. Run fixed source with bounded JSON pipe requests. Begin the
+first process proof as soon as the browser spawns. Open a synchronisation
+handle before querying the executable and profile. Query each process once
+per replay and reuse the evidence only while its handle remains unsignalled.
+Later launches can be short-lived forwarders. Query another PID only when a
+window's owner is an unproved live child. Allow 30 seconds for a process query
+and five for other helper requests. Each three-second document reply timer
+runs separately. Keep watching for manual changes while the proof runs.
+
+Require one visible, unowned top-level window, a fresh title, the PID of a
+still-running isolated browser child, its executable and exactly one matching
+profile argument. The desktop can see a new title later than the page. For
+either title challenge, poll every 100 ms for up to two seconds only while
+there is no match. Complete both checks before final document confirmation.
+Recheck handle, owner, title, buttons, normal or maximised
+state and unchanged native bounds before moving. Reject unproved handoffs.
+Discard the helper and handles on timeout, cancellation, shutdown or completion.
+
+Use logical desktop pixels only where the page and helper agree. Prefer the
+saved work area origin, otherwise the nearest current area to the old title.
+Map offsets and size proportionally to the available area, preserving signed
+origins. Fit every edge and recheck against live work areas. Use non-activating
+positioning and restore normal bounds before maximising. Allow activation only
+when the target is in front or the foreground window is an earlier proved
+dashboard of this replay. Require a fresh challenge on that document's original
+socket and recheck its handle and owner. Otherwise fill the work area without
+activation. Verify that fill against the page, keep its logical maximised state
+and preserve the last normal rectangle while the checked placement holds.
+
+On other systems or failed proof the registered page gets one browser attempt
+on its own display. Check the observed bounds within three CSS pixels, report
+the result per window and never chase a subsequent move.
+
+After either kind of move, allow 350 ms on the daemon clock for the frame
+to settle. Request a fresh measurement on the registered socket. Record
+verified geometry and observation time before publishing the outcome, even
+if the dashboard is covered. Passive reports pause while hidden. A missing
+or incomplete reading cannot replace the last complete observation.
+
+Keep the fitted target, normal bounds and fitting work area alongside the
+checked frame in memory. Save those targets so rounding between Windows
+and CSS pixels cannot accumulate across restarts. Compare subsequent page
+reports with the checked position, size and page-reported state exactly.
+A filled window can keep reporting normal while saved as maximised. Allow
+one CSS pixel of rounding per display origin, size or work area coordinate,
+always against the checked reading. If the frame, state or display changes
+beyond these rules, use the new measurement and stop treating a work-area
+fill as maximised. A normal window then supplies its own normal bounds.
+
+If a browser fallback misses the saved display or maximisation, report the actual
+frame but retain the prior target and its timestamp for the next clean save
+until a visible update confirms the change.
+No placement endpoint accepts coordinates from an agent.
+
 ### 2.4 Module layout
 
 ```

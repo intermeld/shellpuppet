@@ -90,6 +90,7 @@ import {
 } from './auth.js';
 import { AuditHistory, createAuditor, NULL_AUDITOR } from './audit.js';
 import { clientProof, validClientNonce } from './clientProof.js';
+import { BrowserChildren, DashboardPlacementBatch } from './dashboardPlacement.js';
 import { findBrowser, launchDashboard, launchViewer } from './viewerLauncher.js';
 import type { ViewerLaunchResult } from './viewerLauncher.js';
 import {
@@ -837,6 +838,9 @@ export class Daemon {
   private layoutReady = false;
   private restoringLayout = false;
   private savedLayoutRestore?: SavedDashboardLayout;
+  private readonly browserChildren = new BrowserChildren();
+  private placementBatch?: DashboardPlacementBatch;
+  private placing?: Promise<string | undefined>;
   private stopping = false;
   /**
    * Per-session prompt tracking for stall alerts: the signature of the prompt
@@ -2091,6 +2095,10 @@ export class Daemon {
     try {
       opened = await launch(pageUrl, this.configPermissions!.homePath, this.viewer, this.logger, {
         shouldLaunch: () => !this.stopping && current(),
+        onBrowserStarted: (child, executable, profile) => {
+          this.browserChildren.started(child, executable, profile);
+          if (child.pid && actor === 'daemon') this.placementBatch?.prime(child.pid);
+        },
       });
     } catch {
       // The thrown text can carry the URL. It is not logged and not returned.
@@ -5500,7 +5508,8 @@ export class Daemon {
       }
     } else {
       try {
-        opened = await launch(viewerUrl, this.configPermissions!.homePath, this.viewer, this.logger);
+        opened = await launch(viewerUrl, this.configPermissions!.homePath, this.viewer, this.logger,
+          { onBrowserStarted: this.browserChildren.started });
       } catch (error: unknown) {
         this.logger.warn('viewer launch failed', { id: session.id, error: String(error) });
         opened = {
@@ -6780,14 +6789,31 @@ export class Daemon {
 
   private async reopenDashboardLayout(generation: number): Promise<void> {
     const ids = [...this.dashboardLayout.windows.keys()];
+    if (ids.some(id => this.dashboardLayout.windows.get(id)?.placement)) {
+      this.placementBatch = new DashboardPlacementBatch(this.browserChildren);
+      this.placementBatch.warm();
+    }
     try {
       for (const id of ids) {
         if (this.stopping || generation !== this.layoutPersonGeneration) break;
         const change: DashboardChange = { op: 'open', daemonInstanceId: this.instanceId,
           expectedRevision: this.dashboardLayout.revision, operationId: randomUUID() };
         await this.beginLayoutOpen(change, 'daemon', undefined, id);
+        if (this.placing) {
+          const warning = await this.placing;
+          this.placing = undefined;
+          const window = this.dashboardLayout.windows.get(id);
+          if (window && !this.stopping) {
+            window.placementResult = warning ?? 'Restored';
+            this.audit.record('daemon', 'dashboard-placement', undefined,
+              { window: id, outcome: window.placementResult }, undefined, 'daemon');
+            this.publishDashboardWindows();
+          }
+        }
       }
     } finally {
+      this.placementBatch?.stop();
+      this.placementBatch = undefined;
       for (const id of ids) if (this.dashboardLayout.windows.get(id)?.state === 'opening') {
         this.dashboardLayout.close(id);
         this.layoutWarning(`Dashboard ${id} was not reopened.`);
@@ -6831,6 +6857,7 @@ export class Daemon {
 
   private cancelLayoutOperations(reason: string): void {
     this.layoutPersonGeneration++;
+    this.placementBatch?.stop();
     for (const [id, operation] of this.layoutOperations) if (operation.outcome === 'pending') this.finishLayoutOperation(id, 'cancelled', reason, false);
   }
 
@@ -6962,7 +6989,7 @@ export class Daemon {
       if (typeof frame !== 'object' || frame === null) return;
       const claim = frame as { type?: unknown; id?: unknown; instance?: unknown; focusedAt?: unknown;
         target?: unknown; source?: unknown; session?: unknown; before?: unknown; continuity?: unknown;
-        gesture?: unknown; placement?: unknown; operationId?: unknown; outcome?: unknown; slots?: unknown };
+        gesture?: unknown; canPlace?: unknown; placement?: unknown; operationId?: unknown; outcome?: unknown; slots?: unknown };
       const current = this.dashboardWindowIds.get(ws);
       if (current !== undefined) {
         const pair = this.dashboardPair(current);
@@ -7006,7 +7033,10 @@ export class Daemon {
             this.audit.record('dashboard', 'refuse', undefined, { reason: 'invalid-recovery-dismiss', window: current.id }, undefined, 'dashboard');
           }
           this.publishDashboardWindows();
+        } else if (claim.type === 'window-place-result') {
+          this.placementBatch?.receive(ws, claim);
         } else if (claim.type === 'window-placement') {
+          if (this.placementBatch?.busy(ws)) return;
           const placement = placementSchema.safeParse(claim.placement);
           if (placement.success) {
             if (this.dashboardLayout.observe(current.id, placement.data, this.now())) this.audit.record('dashboard', 'dashboard-placement-observed', undefined,
@@ -7083,6 +7113,17 @@ export class Daemon {
       this.dashboardWindowIds.set(ws, { id: claim.id, instance: claim.instance, focused, continuity: claim.continuity === true, gesture: 0 });
       this.dashboardDocumentFocus.set(proof, { id: claim.id, focused });
       this.dashboardLayout.register(claim.id, focused);
+      const saved = this.dashboardLayout.windows.get(claim.id)?.placement;
+      if (opening && reserved === claim.id && this.placementBatch && opening[1].actor === 'daemon' && saved &&
+          claim.canPlace === true && (saved.position || saved.normalBounds)) {
+        // Send before the first window-state. Early default bounds must not overwrite the saved target.
+        const id = claim.id;
+        this.placing = this.placementBatch.place(ws, saved, (observed, check) => {
+          if (!this.stopping && this.dashboardWindowIds.get(ws)?.id === id) {
+            this.dashboardLayout.observe(id, observed, this.now(), check);
+          }
+        });
+      }
       if (opening) this.finishLayoutOperation(opening[0], 'applied');
       else this.audit.record('dashboard', 'dashboard-open', undefined, { window: claim.id, reconnect: reconnect !== undefined }, undefined, 'dashboard');
       this.publishDashboardWindows();

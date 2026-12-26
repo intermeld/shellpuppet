@@ -240,6 +240,18 @@ make a reachable terminal safe.
   permissions and is editable by the local owner when stopped. The layout
   tools expose no resume IDs, folder paths, credentials or terminal contents
   from that record.
+- **Dashboard placement on Windows.** The daemon starts one hidden system
+  PowerShell helper during replay. A one-time random title on an authenticated
+  registered page identifies a candidate. The daemon checks the visible top-level
+  window's process against a live browser child, its executable and its isolated
+  profile. It keeps a Windows process handle across the query and checks that
+  the process is still running before each use. Each window needs its own proof.
+  Allowing focus to move between dashboards requires a fresh title check on
+  the previously verified foreground document from that replay. A title by
+  itself never authorises a move. The helper reads data over pipes and runs
+  fixed code. No browser command line, title challenge or native
+  window handle goes into the saved layout or audit log. An existing browser
+  process the daemon cannot prove falls back to page controls.
 - **DNS-rebinding defences.** Any website you visit can make your browser send
   requests to loopback ports. The daemon rejects requests whose `Host` header
   is not its own, rejects WebSocket upgrades from foreign `Origin`s and sends
