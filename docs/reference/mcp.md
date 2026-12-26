@@ -455,6 +455,17 @@ the existing failure response.
 
 ## Listing and waiting for stalled sessions
 
+After one minute `terminal_list` shows how long the visible text has stayed
+the same, for example `unchanged 2h 14m`. Pass `unchangedForMinutes: 15` to
+select only live sessions unchanged for at least 15 minutes. Use a positive
+whole number of minutes. This filter works with `waitingOnly` and
+`hideReasoning`. It is unavailable with `previous`.
+
+The daemon samples the visible text about every five seconds, ignoring
+identical redraws, cursor blinks and common spinner and clock updates.
+Brief changes can go unseen. A program can still be working behind a
+static screen. The age adds no screen content to the list.
+
 `terminal_list` shows `cwd` for each session, including in the
 `waitingOnly` view. It is the absolute folder where the session started.
 For a `terminal_start` call without `cwd`, this is the MCP server's working

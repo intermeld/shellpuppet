@@ -349,6 +349,18 @@ the viewport or `shellpuppet result <id>` for the latest answer. Pass
 resize works when nobody controls the grid and can release a held grid.
 It also works if the controlling pane goes 25 seconds without answering a ping.
 
+After a minute without a visible text change, `shellpuppet list` adds an age
+such as `unchanged 2h 14m`. Use `shellpuppet list --unchanged-for 15` to see
+only live sessions unchanged for at least 15 minutes. Supply a positive whole
+number of minutes. Combine it with `--waiting` to narrow the list further.
+
+The daemon samples the visible text about every five seconds. Repainting
+the same text, blinking the caret and common spinner and status clock updates
+leave the age alone. Changes between samples can go unseen. An unchanged
+screen is a reason to check a session, which may still be working.
+`--json` includes `unchangedMs` in milliseconds for live sessions, including
+values under one minute. It starts at zero until the first sample.
+
 `shellpuppet list --json` includes a `cwd` field for each session, including
 when filtered with `--waiting`. It is the absolute folder where the session
 started. For a CLI start without `--cwd`, this is the caller's working directory.

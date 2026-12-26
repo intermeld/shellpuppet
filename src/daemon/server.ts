@@ -66,7 +66,8 @@ import { WaitConditionError } from '../core/waiter.js';
 import { agentNames, filteredView, hideReasoning, latestResult, programName, signatureForSession } from '../core/reasoning.js';
 import type { CompiledSignature, FilteredLines } from '../core/reasoning.js';
 import type { Session } from '../core/session.js';
-import { START_PARENT_REFUSAL, validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
+import { ScreenAge } from './screenAge.js';
+import { START_PARENT_REFUSAL, unchangedMinutes, validResumeId, DEFAULT_WAIT_TIMEOUT_MS, isEnvName, MAX_BODY_BYTES, MAX_WAIT_TIMEOUT_MS, WAIT_POLL_INTERVAL_MS, howSessionEnded } from '../core/types.js';
 import type {
   Logger,
   PolicyConfig,
@@ -887,6 +888,7 @@ export class Daemon {
   private readonly promptGeometryGrace = new Map<string, PromptGeometryGrace>();
   private readonly promptObservedCols = new WeakMap<Session, number>();
   private readonly promptScans = new Map<string, Promise<void>>();
+  private readonly screenAge = new ScreenAge();
   private promptScanRunning = false;
   private stopPromise: Promise<void> | null = null;
   private readonly stopObservers = new Map<http.ServerResponse, number>();
@@ -2189,7 +2191,20 @@ export class Daemon {
       json(res, 400, { error: hide === null ? BAD_HIDE_REASONING : 'waitingOnly must be true or false.' });
       return;
     }
-    const sessions = waitingOnly ? this.waitingSessions(hide, { includeCwd: true }) : this.listWithPrompts(hide);
+    const values = url.searchParams.getAll('unchangedForMinutes');
+    const minutes = values.length === 0 ? 0 : unchangedMinutes(values[0]!);
+    if (values.length > 1 || minutes === undefined) {
+      json(res, 400, { error: 'unchangedForMinutes must be a single positive whole number of minutes.' });
+      return;
+    }
+    const rows = waitingOnly ? this.waitingSessions(hide, { includeCwd: true }) : this.listWithPrompts(hide);
+    const now = this.monotonic();
+    const sessions = rows.flatMap(row => {
+      const session = this.manager.get(row.id);
+      if (!session || session.exited) return minutes ? [] : [row];
+      const unchangedMs = this.screenAge.elapsed(session, now);
+      return unchangedMs >= minutes * 60_000 ? [{ ...row, unchangedMs }] : [];
+    });
     json(res, 200, { sessions, version: this.version, instanceId: this.instanceId });
   }
 
@@ -6094,6 +6109,7 @@ export class Daemon {
           return;
         }
       }
+      this.screenAge.observe(session, snapshot.screen, this.monotonic());
     } catch (error) {
       // One session's render fault must not blind the scan for every
       // session after it in list order. Its state waits for a healthier beat.
