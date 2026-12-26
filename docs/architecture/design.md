@@ -315,12 +315,17 @@ snapshot returns HTTP 200 with an empty array. A granted caller reads
 
 **Dashboard layout after a clean stop.** Under home ownership, before the
 listener and pane sockets close, write private `dashboard-layout.json` using
-atomic durable publication. The version 1 file contains the outgoing instance,
+atomic durable publication. The version 2 file contains the outgoing instance,
 saved time, windows in creation order, ordered predecessor entries, designation,
 parked entries and optional observed display and position. Each predecessor
 carries the old session ID, original instance, name, label, profile, agent,
-folder and validated resume ID if known. The record stores no terminal data or
-pane/window dimensions. A clean stop records the layout even without a reopen
+folder and validated resume ID if known. Placement may include outer size,
+normal bounds and state in CSS pixels. The viewer samples visible windows
+every two seconds and on settled resize. An explicit display state wins.
+Otherwise infer maximisation when bounds cover the entire work area. Keep the
+last normal rectangle. Read version 1 with size and state unknown. Ignore
+invalid geometry locally, reject invalid structure and limit records to 8 MB.
+No terminal data or pane dimensions are stored. A clean stop records the layout even without a reopen
 request. A refused stop writes nothing. `daemon restart --reopen-dashboards`
 or `daemon stop --reopen-dashboards` sets `reopenDashboards: true` in the shutdown
 request and records `restorePending: true`. The next daemon consumes that flag

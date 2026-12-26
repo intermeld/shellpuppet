@@ -1146,3 +1146,41 @@ it('bounds parked reservations in exit order, renews, cancels and expires withou
   layout.cancelPreparation();
   expect(layout.save(true, () => undefined, 0).windows[0]?.entries).toEqual([]);
 });
+
+it('saves v2 outer geometry, preserving normal bounds while maximised and reading legacy places', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  layout.add('s1');
+  const display = { width: 1280, height: 800, availLeft: -1280, availTop: 0, availWidth: 1280, availHeight: 750 };
+  const normal = { position: { x: -1000, y: 50 }, display, size: { width: 810, height: 553 }, state: 'normal' as const };
+  layout.observe('w-one', normal, 1);
+  layout.observe('w-one', { position: { x: -1280, y: 0 }, display, size: { width: 1280, height: 750 }, state: 'maximised' }, 2);
+  const saved = layout.save(true, id => predecessor(id, 'worker'), 2);
+  const parse = (value: unknown) => parseDashboardLayout(JSON.stringify(value));
+  expect(parse(saved)).toMatchObject({ version: 2, windows: [{ placement: {
+    state: 'maximised', normalBounds: { ...normal.position, ...normal.size },
+  } }] });
+  expect(parse({ ...saved, version: 1 }).windows[0]?.placement).toEqual({ position: { x: -1280, y: 0 }, display });
+  expect(() => parse({ ...saved, version: 3 })).toThrow();
+  for (const width of [-1, 0, 1e12, 1.1]) {
+    const bad = { ...normal, size: { width, height: 500 } };
+    const window = parse({ ...saved, windows: [{ ...saved.windows[0], placement: bad }] }).windows[0]!;
+    expect(window.placement).toBeNull();
+    expect(window.entries[0]?.previousSessionId).toBe('s1');
+  }
+});
+
+it('keeps the entire previous observation through incomplete position, size, display and state reports', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  const display = { width: 1280, height: 800, availLeft: -1280, availTop: 0, availWidth: 1280, availHeight: 750 };
+  const frame = { position: { x: -1280, y: 0 }, display, size: { width: 1280, height: 750 }, state: 'maximised' as const };
+  layout.observe('w-one', frame, 2);
+  const before = layout.save(true, () => undefined, 2).windows;
+  for (const partial of [{ position: { x: 0, y: 0 }, display }, { ...frame, position: null },
+    { ...frame, display: null }, { ...frame, display: { ...display, availLeft: undefined } },
+    { ...frame, state: 'unknown' as const }, { ...frame, state: undefined }]) {
+    expect(layout.observe('w-one', partial, 3)).toBe(false);
+    expect(layout.save(true, () => undefined, 4).windows).toEqual(before);
+  }
+});
