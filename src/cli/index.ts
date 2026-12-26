@@ -37,7 +37,7 @@ import type { ConfigReloadStatus } from '../daemon/configReload.js';
 import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
 import { agentNameFor } from '../core/reasoning.js';
 import { knownKeys } from '../core/keys.js';
-import { listedState, stallLine, startReadyLine, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { listedState, stallLine, startReadyLine, unchangedLabel, unchangedMinutes, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
 import type { StallState, StartReadyResult } from '../core/types.js';
 import { installDesktopShortcut, uninstallDesktopShortcut, userShortcutOptions } from './desktopShortcut.js';
 import type { Logger, SessionSummary } from '../core/types.js';
@@ -103,7 +103,9 @@ Usage:
       with an .exe or .com when each argument must arrive literally.
       Options go BEFORE the command; everything after the command is passed
       to the daemon unchanged (so its own --flags survive).
-  shellpuppet list [--waiting] [--hide-reasoning]   List sessions, or only waiting prompts
+  shellpuppet list [--waiting] [--hide-reasoning] [--unchanged-for MINUTES]
+      List sessions, optionally only waiting prompts or live sessions whose
+      visible text has stayed unchanged for at least MINUTES.
   shellpuppet snap <id> [--last <n>] [--hide-reasoning] [--wider COLSxROWS] [--wider-timeout <ms>]
                                                     Print the rendered screen
       --wider temporarily enlarges the grid, waits 250 ms of quiet (at most
@@ -224,6 +226,7 @@ const VALUE_FLAGS = new Set([
   'ready-text',
   'ready-quiet',
   'ready-timeout',
+  'unchanged-for',
   'last',
   'wider',
   'wider-timeout',
@@ -396,6 +399,12 @@ async function main(): Promise<void> {
   if (verb === '--version' || verb === 'version') {
     console.log(packageVersion());
     process.exit(0);
+  }
+
+  const unchangedFor = parsed.flags.get('unchanged-for');
+  if (unchangedFor !== undefined && (verb !== 'list' || typeof unchangedFor !== 'string' ||
+      unchangedMinutes(unchangedFor) === undefined)) {
+    fail(2, 'list --unchanged-for needs a positive whole number of minutes.');
   }
 
   if (verb === 'mcp') {
@@ -675,6 +684,7 @@ async function main(): Promise<void> {
       const query = new URLSearchParams();
       if (parsed.flags.get('hide-reasoning') === true) query.set('hideReasoning', '1');
       if (parsed.flags.get('waiting') === true) query.set('waitingOnly', '1');
+      if (unchangedFor !== undefined) query.set('unchangedForMinutes', unchangedFor);
       const result = await call(connection, 'GET', `/sessions${query.size > 0 ? `?${query.toString()}` : ''}`);
       if (wantJson) {
         printJson(result);
@@ -689,7 +699,7 @@ async function main(): Promise<void> {
       for (const s of sessions) {
         if (parsed.flags.get('waiting') === true) {
           const waiting = s as unknown as { id: string; label: string; question?: string; options?: string[]; selectedOption?: number; waitingMs: number };
-          console.log(`${waiting.id}  ${waiting.label}  WAITING ${String(Math.round(waiting.waitingMs / 1000))}s` + (waiting.question === undefined ? '' : `: ${waiting.question}`));
+          console.log(`${waiting.id}  ${waiting.label}  WAITING ${String(Math.round(waiting.waitingMs / 1000))}s${unchangedLabel(s.unchangedMs)}` + (waiting.question === undefined ? '' : `: ${waiting.question}`));
           for (const [index, option] of (waiting.options ?? []).entries()) console.log(`    ${index === waiting.selectedOption ? '* ' : '  '}${option}`);
           continue;
         }
@@ -699,7 +709,7 @@ async function main(): Promise<void> {
             `${s.stalled !== undefined ? stallLine(s.stalled) : s.ready ? 'ready' : 'NOT-READY'}  ${s.label}` +
             (s.agent !== null && s.agent !== undefined ? `  agent:${s.agent}` : '') +
             (s.parent !== undefined ? `  parent:${s.parent}` : s.parentStatus === 'unparented' && !s.exited ? '  UNPARENTED' : '') +
-            (s.parentRevision !== undefined ? '  parentRevision:' + String(s.parentRevision) : ''),
+            (s.parentRevision !== undefined ? '  parentRevision:' + String(s.parentRevision) : '') + unchangedLabel(s.unchangedMs),
         );
         const waiting = (s as SessionSummary & {
           waitingOnPrompt?: { question: string; selectedOption?: number; waitingMs: number };

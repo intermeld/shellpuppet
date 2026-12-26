@@ -1385,7 +1385,7 @@ submission cannot be confirmed.
 | `terminal_wait` | Wait for a screen condition, prompt or supported provider stall | `session` (id, list of ids or omitted for supervision), `text`\|`regex`\|`quiet` or `prompt` and/or `stalled`, `timeout`, `debounce`, `matchAfterInput`, `now`, `hideReasoning` |
 | `terminal_find` | Regex search the current screen, with line numbers | `session`, `pattern`, `hideReasoning` |
 | `terminal_result` | The answer that ended an agent CLI's latest turn, and nothing else | `session` |
-| `terminal_list` | List sessions and their state, or just waiting prompts | `waitingOnly`, `hideReasoning` |
+| `terminal_list` | List sessions and their state, or just waiting prompts | `waitingOnly`, `hideReasoning`, `unchangedForMinutes` |
 | `terminal_resize` | Set screen geometry | `session`, `cols`, `rows`, `hold` |
 | `terminal_screenshot` | Photograph the viewer as a browser draws it | `session`, `path`, `width`, `height`, `hideReasoning` |
 | `terminal_viewer_url` | Mint a fresh one-use viewer link | `session`, `readOnly` |
@@ -1606,6 +1606,21 @@ minute, then tried again, as an agent signature is: the budget is wall-clock tim
 ordinary pattern can overrun it once on a loaded machine.
 *Set aside:* reading any row of words two spaces apart as buttons, which would flag
 tables and status lines everywhere.
+
+The daemon uses the visible text already captured by the prompt scan
+(normally every five seconds) to measure how long each live screen has
+looked the same. It keeps a digest and a monotonic timestamp for each
+session. It ignores the cursor, colours, repeated redraws, common leading
+spinner frames and their elapsed times, and clock readings in the last
+non-blank row or a labelled status row. Other text changes restart the clock.
+A change that disappears between samples can go unseen. Output chunk
+handling and the quiet period used by input and readiness are unchanged.
+
+`GET /sessions` includes `unchangedMs` for live sessions from the first
+sample (zero before it). `unchangedForMinutes` selects live rows meeting
+the inclusive threshold, including in the waiting list. CLI and MCP show
+the age after one minute. This observation never sets the stalled state.
+
 `terminal_list` flags a session holding a prompt with how long it has waited,
 `terminal_wait` accepts `prompt: true` and returns when the session needs an answer, and
 the viewer badges the prompt and marks its window title.

@@ -170,7 +170,9 @@ describe('dashboard feed fields, direct triggers', () => {
     expect(snapshot?.type).toBe('snapshot');
     if (snapshot?.type === 'snapshot') {
       const fromFeed = snapshot.sessions.find((session) => session.id === id);
-      const fromList = (listed.body['sessions'] as { id: string }[]).find((session) => session.id === id);
+      const { unchangedMs, ...fromList } = (listed.body['sessions'] as { id: string; unchangedMs?: number }[]).find((session) => session.id === id)!;
+      // The age moves all the time, so only the list has it. It is never a change to publish.
+      expect(unchangedMs).toEqual(expect.any(Number));
       expect(fromFeed).toEqual(fromList);
     }
     lateUnsub();
@@ -227,13 +229,15 @@ describe('dashboard feed fields, direct triggers', () => {
     subscribe(fields, late)();
     const snapshot = late[1];
     const update = forSession(frames, id).at(-1);
-    const fromList = (listed.body['sessions'] as { id: string }[]).find((row) => row.id === id);
+    const { unchangedMs, ...fromList } = (listed.body['sessions'] as { id: string; unchangedMs?: number }[]).find((row) => row.id === id)!;
+    expect(unchangedMs).toEqual(expect.any(Number));
     const fromFeed = snapshot?.type === 'snapshot' ? snapshot.sessions.find((row) => row.id === id) : undefined;
     expect({ update, fromList, fromFeed }).toMatchObject({
       update: { type: 'session-updated', changed: ['cols', 'rows'], session: { ready: true, readyReason: 'not-tracked' } },
       fromList: { ready: true, readyReason: 'not-tracked' },
       fromFeed: fromList,
     });
+    expect(fromFeed).not.toHaveProperty('unchangedMs');
   });
 
   it('publishes ready and readyReason when the readiness condition settles, and not otherwise', async () => {

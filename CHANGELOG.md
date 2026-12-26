@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- `shellpuppet list` and `terminal_list` now show how long each live screen has stayed unchanged and can filter by that age, so you can spot sessions that may need attention. (Fixes #285)
 - `terminal_key` and `shellpuppet key` now accept Shift, Ctrl or Alt with any arrow key, including `shift+left` to take back a queued message in Codex. (Fixes #147)
 - Opening Messages hides the terminals even when a pane is enlarged. Closing Messages brings back the enlarged pane. (Fixes #365)
 - MiMo Code now accepts typing over its wrapped grey start hint in narrow terminals and checks the complete draft before Enter. (Fixes #619)
