@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- `terminal_key` and `shellpuppet key` now accept Shift, Ctrl or Alt with any arrow key, including `shift+left` to take back a queued message in Codex. (Fixes #147)
 - Opening Messages hides the terminals even when a pane is enlarged. Closing Messages brings back the enlarged pane. (Fixes #365)
 - MiMo Code now accepts typing over its wrapped grey start hint in narrow terminals and checks the complete draft before Enter. (Fixes #619)
 - On Windows, dashboards reopened after a restart return to their previous display, position and size, and maximised windows reopen maximised or fill the screen. On other systems or if placement fails, windows stay on the display where the browser opens them, and `dashboard layout` reports this for each window. (Fixes #528)
