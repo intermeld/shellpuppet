@@ -32,9 +32,16 @@ export function inputProof(view: NudgeView, frame = inputFrame(view)): InputProo
       (view.viewportCols !== undefined && stringWidth(view.rows[frame.bottom]!) > view.viewportCols)) {
     return { reason: 'viewport', busy: false };
   }
-  const caret = view.cursor?.y === frame.bottom + 1 && view.rows[frame.bottom + 1]?.startsWith(' ☤ ')
-    ? { x: 2, y: frame.first } : view.cursor;
-  return inputSpan(view, frame, frame.busy, caret, frame.busy ? 4 : 2, 0);
+  const status = frame.bottom + 1;
+  const resting = view.cursor?.y === status && view.rows[status]?.startsWith(' ☤ ');
+  const caret = resting ? { x: 2, y: frame.first } : view.cursor;
+  const proof = inputSpan(view, frame, frame.busy, caret, frame.busy ? 4 : 2, 0);
+  if (resting && proof.span && !proof.span.trimmedContent && !view.cursorHidden && !frame.busy &&
+      frame.first + 1 === frame.bottom && view.styled && idleHint(view.styled[frame.first]!) &&
+      !view.rows.slice(status + 1).some(row => row.trim())) {
+    proof.idleCursorRow = status;
+  }
+  return proof;
 }
 
 /** The progress caption and clocks animate independently of the input widget. */

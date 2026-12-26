@@ -4931,7 +4931,7 @@ export class Daemon {
         const reporting = written.writeWithheld ? submitOutcome(written)
           : submitMode === undefined ? submit ? submitOutcome(written) : undefined
           : submitMode === 'off' || (submitMode === 'auto' && !written.submitApplied)
-            ? { outcome: 'not-requested' as const }
+            ? { outcome: 'not-requested' as const, ...(written.submitReason && { reason: written.submitReason }) }
             : submitOutcome(written, true);
         const bytes = written.inputBytes ?? data.length;
         if (report !== null) {

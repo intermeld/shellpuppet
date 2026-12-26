@@ -13,7 +13,8 @@ const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [
   mimo: [95, 28], qoder: [80, 24], muse: [94, 47], opencode: [120, 34], generic: [80, 24] } as const;
 
 export function recordedSession(agent: keyof typeof sizes = 'claude',
-  options?: { cols: number; rows: number; waitReady?: boolean }, deps?: Pick<SessionDeps, 'activeMailIds'>) {
+  options?: { cols: number; rows: number; waitReady?: boolean; command?: string; args?: string[]; shell?: boolean },
+  deps?: Pick<SessionDeps, 'activeMailIds'>) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];

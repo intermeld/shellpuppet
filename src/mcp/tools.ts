@@ -620,7 +620,9 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     {
       title: 'Type text into the session',
       description:
-        'Type text into the PTY. Known agents submit by default. With submit:true, send text and Enter separately after the ' +
+        'Type text into the PTY. Built-in agents submit by default on direct launch. Through a launcher, ' +
+        'automatic submit requires an explicitly named agent and its recognised, focused input box when typing. ' +
+        'At a launcher shell prompt, omitted submit types only. With submit:true, send text and Enter separately after the ' +
         'agent\'s submit pause. A draft may receive one guarded retry. Muse Code, Claude Code, Codex, Grok and Hermes ' +
         'take one Enter for an exact slash command and report submitted when the box clears or its panel opens. ' +
         'Check the session before resending an unconfirmed line. Set verify:true to check ' +
@@ -636,7 +638,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       inputSchema: params({
         session: z.string().describe('Session id.'),
         text: z.string().describe('The text to type, exactly as given.'),
-        submit: z.boolean().optional().describe('Omit for automatic submit to known agents; true sends Enter explicitly, false types only.'),
+        submit: z.boolean().optional().describe('Omit for automatic submit on direct launch or in the named agent\'s focused box. True requests Enter, false types only.'),
         verify: z.boolean().optional().describe('Re-read the screen and report whether the text landed (recommended for TUIs).'),
       }),
     },

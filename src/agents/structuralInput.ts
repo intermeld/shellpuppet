@@ -17,6 +17,8 @@ export interface OwnedInputSpan {
 
 export interface InputProof {
   span?: OwnedInputSpan;
+  /** A recognised resting row outside the editable area, only before typing. */
+  idleCursorRow?: number;
   reason?: InputProofFailure;
   busy: boolean;
   competing?: { row: number; kind: 'dialog' | 'input' | 'turn' };
