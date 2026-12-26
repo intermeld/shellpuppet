@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { closeBounds, measured } from './windowPlacement.js';
 import { readHomeRecord, type VerifiedHome } from './paths.js';
 
 export const DASHBOARD_LAYOUT_FILE = 'dashboard-layout.json';
@@ -28,6 +29,13 @@ export const placementSchema = z.object({
   normalBounds: boundsSchema.optional(),
 }).strict();
 export type DashboardPlacement = z.infer<typeof placementSchema>;
+export type PlacementCheck = {
+  frame: WindowBounds;
+  normalBounds: WindowBounds;
+  area: WindowBounds;
+  filled?: boolean;
+  keepTarget?: boolean;
+};
 
 const predecessorSchema = z.object({
   previousSessionId: sessionIdSchema,
@@ -57,7 +65,34 @@ interface LayoutWindow {
   entries: Entry[];
   placement: DashboardPlacement | null;
   placementObservedAt?: string;
+  placementResult?: string;
+  /** Keep the fitted target while the page reports the same checked frame. */
+  restored?: PlacementCheck & { reportedState: DashboardPlacement['state']; display: DashboardPlacement['display'] };
+  /** Keep the intended display and state until a visible page confirms a fallback. */
+  fallbackTarget?: { placement: DashboardPlacement; placementObservedAt?: string };
   focused: number;
+}
+
+// Screen and ScreenDetailed can round a logical edge or extent differently.
+// Compare with the checked reading so successive one-pixel steps cannot add up.
+function sameDisplay(checked: DashboardPlacement['display'], current: DashboardPlacement['display']): boolean {
+  if (!checked || !current) return checked === current;
+  for (const key of ['left', 'top', 'width', 'height', 'availLeft', 'availTop', 'availWidth', 'availHeight'] as const) {
+    const before = checked[key], after = current[key];
+    if (before !== undefined && after !== undefined && Math.abs(before - after) > 1) return false;
+  }
+  return true;
+}
+
+function placementForSave(window: LayoutWindow): DashboardPlacement | null {
+  const { placement, restored } = window;
+  if (!placement || !restored) return placement;
+  const { frame, area } = restored;
+  // Keep the coordinate system used for fitting too. A rounded work area
+  // would scale the same target again at every restart.
+  return { ...placement, position: { x: frame.x, y: frame.y }, size: { width: frame.width, height: frame.height },
+    display: placement.display && { ...placement.display, availLeft: area.x, availTop: area.y,
+      availWidth: area.width, availHeight: area.height } };
 }
 
 const savedSchema = z.object({
@@ -303,6 +338,7 @@ export class DashboardLayout {
         const visible = this.visible(window, hidden);
         return { id: window.id, state: window.state, entries: publicEntries(window.entries),
           sessions: currentIds(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
+          ...(window.placementResult ? { placementResult: window.placementResult } : {}),
           awaitingRelaunch: visible.map(p => p.name || p.label || p.previousSessionId),
           ...(includeKeys ? { awaitingRelaunchKeys: visible.map(slotKey) } : {}) };
       }), parked: publicEntries(this.parked), restoreWarnings: [...this.warnings] };
@@ -386,21 +422,44 @@ export class DashboardLayout {
     return true;
   }
 
-  observe(id: string, placement: DashboardPlacement, now: number): boolean {
+  observe(id: string, placement: DashboardPlacement, now: number, check?: PlacementCheck): boolean {
     const window = this.windows.get(id);
     if (!window) return false;
     // Allow a first legacy position, but never replace a better reading with
     // a partial frame or advance its timestamp. Zero is a valid screen origin.
     const prior = window.placement;
+    // A filled window can report normal throughout, even though we save it as maximised.
+    const reportedState = placement.state;
+    if (check?.filled) placement = { ...placement, state: 'maximised' };
     if ((prior?.position && !placement.position) || (prior?.size && !placement.size) ||
         (prior?.display && !placement.display) ||
         (prior?.display?.availLeft !== undefined && placement.display?.availLeft === undefined) ||
         (prior?.display?.availTop !== undefined && placement.display?.availTop === undefined) ||
         (prior?.state && prior.state !== 'unknown' && (!placement.state || placement.state === 'unknown'))) return false;
-    // Merge on the daemon so a reload while maximised cannot lose the last
-    // normal rectangle. The page never needs to remember it between visits.
-    const normalBounds = placement.state === 'normal' && placement.position && placement.size
-      ? { ...placement.position, ...placement.size } : window.placement?.normalBounds;
+    // Report a checked browser fit now, but a covered page cannot confirm
+    // that a different display or a lost maximisation should become permanent.
+    window.fallbackTarget = prior && check?.keepTarget
+      ? { placement: prior, placementObservedAt: window.placementObservedAt } : undefined;
+    const bounds = measured(placement);
+    if (check) {
+      window.restored = { ...check, reportedState, display: placement.display && { ...placement.display } };
+    } else if (window.restored) {
+      // Even a one-pixel move or resize by the person replaces the target.
+      const previous = prior && measured(prior);
+      const { display } = window.restored;
+      if (!previous || !bounds || !closeBounds(bounds, previous, 0) ||
+          reportedState !== window.restored.reportedState || !sameDisplay(display, placement.display)) {
+        window.restored = undefined;
+      } else if (display && placement.display) {
+        // Screen details permission can supply the full origin after the check.
+        display.left ??= placement.display.left;
+        display.top ??= placement.display.top;
+      }
+    }
+    if (window.restored?.filled) placement = { ...placement, state: 'maximised' };
+    // A reload while maximised must retain the last normal rectangle.
+    const normalBounds = window.restored?.normalBounds ??
+      (placement.state === 'normal' && bounds ? bounds : prior?.normalBounds);
     if (normalBounds) placement = { ...placement, normalBounds };
     const changed = JSON.stringify(window.placement) !== JSON.stringify(placement);
     window.placement = placement;
@@ -529,7 +588,8 @@ export class DashboardLayout {
     });
     const record: SavedDashboardLayout = { version: 2, outgoingInstanceId: this.instanceId, savedAt: new Date(now).toISOString(), restorePending: reopen,
       newSessionsWindow: this.designated, windows: [...this.windows.values()].map(window => ({
-        id: window.id, entries: convert(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
+        id: window.id, entries: convert(window.entries),
+        ...(window.fallbackTarget ?? { placement: placementForSave(window), placementObservedAt: window.placementObservedAt }),
       })), parked: convert(this.parked) };
     if (Buffer.byteLength(JSON.stringify(record)) > MAX_LAYOUT_BYTES) throw new Error('Dashboard layout record is too large.');
     return record;

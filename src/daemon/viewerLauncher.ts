@@ -420,6 +420,8 @@ export interface LaunchDependencies {
   /** Test seams for the two sides of the shutdown race. */
   findBrowser?: typeof findBrowser;
   spawnIsolated?: (command: string, args: string[]) => Promise<SpawnOutcome>;
+  /** Register the live browser child without exposing its handle in public launch results. */
+  onBrowserStarted?: (child: ChildProcess, executable: string, profile: string) => void;
 }
 
 export async function launchViewer(
@@ -541,7 +543,9 @@ async function openIsolatedWindow(
   if (deps.shouldLaunch?.() === false) {
     return { launched: false, mode, reason: 'daemon is stopping' };
   }
-  const outcome = await (deps.spawnIsolated ?? spawnDetached)(browser, isolatedWindowArgs(url, profileDir));
+  const args = isolatedWindowArgs(url, profileDir);
+  const outcome = await (deps.spawnIsolated ? deps.spawnIsolated(browser, args) :
+    spawnDetached(browser, args, false, 0, child => deps.onBrowserStarted?.(child, browser, profileDir)));
   if (outcome.spawned) {
     logger.info(`${kind} window opened`, { browser, profileDir });
     return { launched: true, mode, browser };
@@ -675,6 +679,7 @@ function spawnDetached(
   args: string[],
   windowsVerbatimArguments = false,
   settleMs = 0,
+  onSpawn?: (child: ChildProcess) => void,
 ): Promise<SpawnOutcome> {
   return new Promise((resolve) => {
     let settled = false;
@@ -700,6 +705,7 @@ function spawnDetached(
     child.on('error', (error) => settle({ spawned: false, error: String(error) }));
     child.on('spawn', () => {
       if (settled) return;
+      onSpawn?.(child);
       if (settleMs <= 0) {
         settle({ spawned: true });
         return;

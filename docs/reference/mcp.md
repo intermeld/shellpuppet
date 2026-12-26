@@ -37,7 +37,8 @@ require the existing client token. The same operations are available through
 `GET /dashboard/layout` and `POST /dashboard/layout` (the latter requires an
 explicit UUID operation ID). Dashboard-cookie reads require the document proof,
 and the registered dashboard feed carries person gestures. All actions and
-refusals are audited. Window placement is observed only in this release.
+refusals are audited. After replay, `placementResult` reports each attempted
+placement. Layout changes cannot request desktop coordinates.
 
 After `daemon restart --reopen-dashboards`, windows reopen empty.
 A profile relaunch with `terminal_start` can select a saved place using

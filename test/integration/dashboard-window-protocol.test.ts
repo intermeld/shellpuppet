@@ -1,9 +1,14 @@
 /** The daemon owns the dashboard window roster and pane assignments. */
 import { expect, it, vi } from 'vitest';
 import * as http from 'node:http';
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { parseDashboardLayout } from '../../src/daemon/dashboardLayout.js';
+import { randomUUID } from 'node:crypto';
+import { writePrivateRecord } from '../../src/daemon/paths.js';
 import WebSocket from 'ws';
 import * as auth from '../../src/daemon/auth.js';
-import { api, connectWs, eventually, startTestDaemon, type TestDaemon } from './helpers.js';
+import { api, connectWs, eventually, makeTempHome, removeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
 
 type State = { type: 'window-state'; designated: string; windows: string[]; assignments: Record<string, string[]>; move?: { before?: string } };
 const pair = (id: string, instance: string) => JSON.stringify([id, instance]);
@@ -351,3 +356,60 @@ it('acknowledges an append when the requested anchor is absent', () =>
     await eventually(() => target.states.at(-1)?.assignments[target.pair]?.includes(sessionId) === true);
     expect(target.states.at(-1)?.move).toEqual({ target: target.pair, session: sessionId });
   }), 120_000);
+
+it('records a covered grant-bound reply and keeps its intended display through two replays', async () => {
+  const home = makeTempHome('shellpuppet-window-placement-');
+  const initial = { position: { x: 50, y: 70 }, size: { width: 800, height: 500 }, state: 'normal',
+    display: { width: 1600, height: 900, availLeft: 0, availTop: 0, availWidth: 1600, availHeight: 840 } };
+  const placement = { ...initial, position: { x: -1350, y: 100 }, display: { ...initial.display, availLeft: -1600 } };
+  writePrivateRecord(join(home, 'dashboard-layout.json'), { version: 2, outgoingInstanceId: randomUUID(),
+    savedAt: new Date().toISOString(), restorePending: true, newSessionsWindow: 'w-restore', parked: [],
+    windows: [{ id: 'w-restore', entries: [], placement }] });
+  try {
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      const urls: string[] = [];
+      const td = await startTestDaemon({ home, launcher: url => {
+        urls.push(url);
+        return Promise.resolve({ launched: true, mode: 'isolated-app' as const });
+      } });
+      let socket: WebSocket | undefined;
+      try {
+        await eventually(() => urls.length === 1);
+        const url = new URL(urls[0]!);
+        const grant = await navigation(td.port, url.pathname + url.search, 'none');
+        const cookie = grant.headers['set-cookie']![0]!.split(';')[0]!;
+        const next = new URL(grant.headers.location!, url);
+        const page = await navigation(td.port, next.pathname + next.search, 'same-origin', cookie);
+        const proof = /<meta name="sp-csrf" content="([^"]+)">/.exec(page.body)![1]!;
+        const ws = new WebSocket(`ws://127.0.0.1:${td.port}/dashboard/events`, ['sp-csrf.' + proof], { headers: {
+          cookie, origin: `http://127.0.0.1:${td.port}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'websocket',
+        } });
+        socket = ws;
+        const commands: { op: string; bounds?: object }[] = [];
+        ws.on('message', raw => {
+          const frame = JSON.parse(Buffer.from(raw as Buffer).toString('utf8')) as {
+            type: string; op: string; operationId: string; bounds?: { x: number; y: number };
+          };
+          if (frame.type !== 'window-place') return;
+          commands.push(frame);
+          if (frame.op === 'end') return;
+          ws.send(JSON.stringify({ type: 'window-placement', placement: initial }));
+          ws.send(JSON.stringify({ type: 'window-place-result', operationId: frame.operationId, outcome: 'ready',
+            placement: frame.op === 'observe' ? { ...initial, position: { x: 250, y: 100 } } : initial }));
+        });
+        await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+        ws.send(JSON.stringify({ type: 'window-register', id: 'w-restore', instance: 'i-restore', canPlace: true }));
+        await eventually(() => commands.some(c => c.op === 'end'));
+        expect(commands.map(c => c.op)).toEqual(['identify', 'fit', 'observe', 'end']);
+        expect(commands[1]?.bounds).toEqual({ x: 250, y: 100, width: 800, height: 500 });
+        const layout = await api(td.port, td.token, '/dashboard/layout');
+        // Like a covered document this socket sends no passive update after 'end'.
+        expect(layout.body['windows']).toMatchObject([{ id: 'w-restore', placementResult: 'Used browser placement on the current display.',
+          placementObservedAt: expect.any(String) as unknown, placement: { ...initial, position: { x: 250, y: 100 } } }]);
+        await td.daemon.stop({ restart: true, reopenDashboards: true });
+        const saved = parseDashboardLayout(readFileSync(join(home, 'dashboard-layout.json'), 'utf8'));
+        expect(saved.windows[0]?.placement).toEqual(placement);
+      } finally { socket?.terminate(); await td.daemon.stop(); }
+    }
+  } finally { removeTempHome(home); }
+}, 120_000);

@@ -359,6 +359,8 @@
   let screenDetails = null;
   let placementTimer = null;
   let placementResizeTimer;
+  let placementAttempt = null;
+  let foregroundProof = null;
   let pendingCloseCommand = null;
   let assigned = new Set();
   let receivedWindowState = false;
@@ -936,7 +938,7 @@
     const state = local.some(item => item.summary.stalled || item.summary.deliveryAbort) ? 'need attention' : 'waiting';
     attentionCount.textContent = count ? `${count} ${state}` : '';
     const focus = panes.get(selected);
-    document.title = `${count ? `${count} ${state} · ` : ''}${focus?.label.textContent || 'Dashboard'} · ShellPuppet`;
+    if (!placementAttempt?.title && !foregroundProof) document.title = `${count ? `${count} ${state} · ` : ''}${focus?.label.textContent || 'Dashboard'} · ShellPuppet`;
   }
   function select(id, focusTerminal = false) {
     if (!assigned.has(id) || !panes.has(id)) return;
@@ -1001,8 +1003,115 @@
     return { position, display, size, state };
   }
 
+  function placementSignature() {
+    const frame = ShellPuppetDashboardLayout.frameBounds(window);
+    return frame && JSON.stringify(frame);
+  }
+
+  function finishPlacement() {
+    if (!placementAttempt) return;
+    const attempt = placementAttempt;
+    placementAttempt = null;
+    clearInterval(attempt.watch);
+    clearTimeout(attempt.timeout);
+    if (attempt.title) updateAttention();
+    lastPlacement = '';
+    reportPlacement();
+  }
+
+  function watchPlacement() {
+    const attempt = placementAttempt;
+    if (!attempt || attempt.applying || attempt.changed) return;
+    const current = placementSignature();
+    if (!current) return;
+    // A minimised window has no useful starting bounds. The first usable
+    // frame becomes the baseline and any later change still cancels the move.
+    if (!attempt.start) attempt.start = current;
+    if (attempt.start !== current) {
+      attempt.changed = true;
+      if (attempt.title) {
+        attempt.title = '';
+        updateAttention();
+      }
+    }
+    attempt.retryIdentify?.();
+  }
+
+  function beginPlacement() {
+    const start = placementSignature();
+    placementAttempt = { start, changed: false, watch: setInterval(watchPlacement, 50),
+      // The first owner proof and a possible handoff each allow 30 s.
+      // Keep watching for a person's move during both, independently of page replies.
+      timeout: setTimeout(finishPlacement, 95_000) };
+  }
+
+  function clearForegroundProof() {
+    if (!foregroundProof) return;
+    clearTimeout(foregroundProof.timeout);
+    foregroundProof = null;
+    updateAttention();
+  }
+
+  function placementCommand(frame) {
+    if (frame.op === 'release') { clearForegroundProof(); return; }
+    if (frame.op === 'foreground' && !placementAttempt && reservedWindowId) {
+      clearForegroundProof();
+      foregroundProof = { timeout: setTimeout(clearForegroundProof, 15_000) };
+      document.title = frame.title;
+      feed.send(JSON.stringify({ type: 'window-place-result', operationId: frame.operationId,
+        outcome: 'ready', placement: measurePlacement() }));
+      return;
+    }
+    const attempt = placementAttempt;
+    if (!attempt) return;
+    if (frame.op === 'end') { finishPlacement(); return; }
+    function reply() {
+      if (placementAttempt !== attempt || feed?.readyState !== WebSocket.OPEN) return;
+      const placement = measurePlacement();
+      const outcome = attempt.changed ? 'changed' : placement ? 'ready' : 'unavailable';
+      if (frame.op === 'identify' && outcome === 'unavailable') {
+        // Acknowledge once now. The existing watcher can answer again until
+        // the daemon ends this request or we have a measurement.
+        if (attempt.retryIdentify) return;
+        attempt.retryIdentify = reply;
+      } else attempt.retryIdentify = null;
+      feed.send(JSON.stringify({ type: 'window-place-result', operationId: frame.operationId, outcome, placement }));
+      return outcome === 'ready';
+    }
+    // Hidden documents can miss interval ticks. Sample again synchronously
+    // before every decision, including confirm and the browser fallback.
+    watchPlacement();
+    if (frame.op === 'identify' && !attempt.identified) {
+      attempt.identified = true;
+      if (!attempt.changed && frame.title) document.title = attempt.title = frame.title;
+      // The daemon waits for the native title, independently of page timers.
+      reply();
+    } else if (frame.op === 'confirm') {
+      attempt.applying = true;
+      reply();
+    } else if (frame.op === 'observe') {
+      reply();
+    } else if (frame.op === 'fit' && !attempt.tried) {
+      attempt.tried = true;
+      const { x, y, width, height } = frame.bounds;
+      const { availLeft, availTop, availWidth, availHeight } = window.screen;
+      const current = placementSignature();
+      if (current && (attempt.start !== current || !(x >= availLeft && y >= availTop &&
+          x + width <= availLeft + availWidth && y + height <= availTop + availHeight))) attempt.changed = true;
+      // Acknowledge against the last pre-move frame. The daemon requests a
+      // separate observation once both the resize and the move have settled.
+      if (reply()) {
+        attempt.applying = true;
+        try {
+          window.resizeTo(width, height);
+          window.moveTo(x, y);
+        } catch { /* The next measurement reports what the browser allowed. */ }
+      }
+    }
+  }
+
   function reportPlacement() {
-    if (feed?.readyState !== WebSocket.OPEN || !receivedWindowState || document.hidden) return;
+    if (placementAttempt || feed?.readyState !== WebSocket.OPEN || !receivedWindowState || document.hidden) return;
     const placement = measurePlacement();
     if (!placement) return;
     const serialised = JSON.stringify(placement);
@@ -1449,6 +1558,7 @@
   function receive(frame) {
     if (frame?.type === 'profiles-changed') { void loadProfiles(); return; }
     if (!frame || typeof frame.type !== 'string') return;
+    if (frame.type === 'window-place') { placementCommand(frame); return; }
     if (frame.type === 'dashboard-stopped') {
       stopped = true;
       clearTimeout(retry);
@@ -1498,6 +1608,7 @@
       document.getElementById('start').disabled = launcher.hidden;
       let ids = Array.isArray(frame.assignments[ownPair()]) ? frame.assignments[ownPair()] : [];
       receivedWindowState = true;
+      if (placementAttempt && !placementAttempt.identified) finishPlacement();
       if (typeof frame.move?.session === 'string') {
         const id = frame.move.session;
         movedSessions.add(id);
@@ -1516,7 +1627,9 @@
       const warnings = frame.layout?.restoreWarnings ?? [];
       const prep = frame.preparation;
       const message = prep ? `Keeping ${prep.count} exited places until ${new Date(prep.until).toLocaleString()}. Keep dashboards open. Dismissing an exited pane releases its place. Cancel with shellpuppet daemon prepare-restart --cancel.` : '';
-      recovery.textContent = [message, awaiting.length ? `Previous sessions awaiting relaunch (${awaiting.join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
+      const result = ownWindow?.placementResult;
+      const placementWarning = result && result !== 'Restored' ? result : '';
+      recovery.textContent = [message, placementWarning, awaiting.length ? `Previous sessions awaiting relaunch (${awaiting.join(', ')}).` : '', ...warnings].filter(Boolean).join(' ');
       recoveryDismiss.hidden = awaiting.length === 0;
       recoveryRow.hidden = recovery.textContent === '';
       reportPlacement();
@@ -1577,8 +1690,10 @@
       }
       gestureSequence = 0;
       lastPlacement = '';
+      const canPlace = Boolean(reservedWindowId && !registered);
+      if (canPlace) beginPlacement();
       registered = true;
-      feed.send(JSON.stringify({ type: 'window-register', id: windowId, instance: windowInstance,
+      feed.send(JSON.stringify({ type: 'window-register', canPlace, id: windowId, instance: windowInstance,
         focusedAt: lastFocusedAt, continuity: true }));
       void observeScreens();
       clearInterval(placementTimer);
@@ -1590,6 +1705,8 @@
     feed.onclose = () => {
       connection.textContent = stopped ? 'Disconnected' : 'Reconnecting';
       receivedWindowState = false;
+      clearForegroundProof();
+      finishPlacement();
       daemonWindows = [];
       pendingWindowMoves.clear();
       pendingGestures.clear();
@@ -2025,8 +2142,12 @@
   browseFolder.addEventListener('click', () => { void browseForFolder(); });
   document.getElementById('start').addEventListener('click', startSelected);
   if (channel !== null) channel.onmessage = onWindowMessage;
-  document.addEventListener('visibilitychange', reportPlacement);
+  document.addEventListener('visibilitychange', () => {
+    watchPlacement();
+    reportPlacement();
+  });
   window.addEventListener('resize', () => {
+    watchPlacement();
     clearTimeout(placementResizeTimer);
     placementResizeTimer = setTimeout(reportPlacement, 120);
     if (root.clientWidth - 12 !== lastArrangedWidth || root.clientHeight - 12 !== lastArrangedHeight)
