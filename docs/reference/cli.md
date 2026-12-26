@@ -229,7 +229,11 @@ and optionally `--operation-id` for a selection made from an earlier read.
 Without those flags the CLI reads the current layout once for that change.
 A stale selection fails and the person's gestures cancel pending agent work.
 
-The layout reports observed position and display details where available.
+The layout reports observed position, outer size in CSS pixels, display,
+last normal bounds and maximised state where available. If the browser cannot
+report the state, a window covering the work area counts as maximised.
+While a dashboard is hidden or minimised, ordinary updates pause and a
+clean stop keeps its last complete reading.
 Browser restrictions and native Wayland may limit the readings. Automatic
 positioning follows in a later release.
 

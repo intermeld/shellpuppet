@@ -6956,7 +6956,7 @@ export class Daemon {
       try {
         const bytes = Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw as ArrayBuffer);
         // Window control frames are small: never parse anything larger.
-        if (bytes.length > 1024) return;
+        if (bytes.length > 4096) return;
         frame = JSON.parse(bytes.toString('utf8'));
       } catch { return; }
       if (typeof frame !== 'object' || frame === null) return;

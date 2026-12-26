@@ -677,7 +677,7 @@ describe('shellpuppet CLI', () => {
       expect(JSON.parse(restarted.stdout)).toMatchObject({ running: true });
       const layoutPath = path.join(jsonHome, 'dashboard-layout.json');
       await eventually(() => (JSON.parse(fs.readFileSync(layoutPath, 'utf8')) as { restorePending: boolean }).restorePending === false);
-      expect(JSON.parse(fs.readFileSync(layoutPath, 'utf8'))).toMatchObject({ version: 1, restorePending: false, windows: [] });
+      expect(JSON.parse(fs.readFileSync(layoutPath, 'utf8'))).toMatchObject({ version: 2, restorePending: false, windows: [] });
 
       const stopped = await cliFromHome(jsonHome, 'daemon', 'stop', '--reopen-dashboards', '--json');
       expect(stopped.code, whatHappened(stopped, jsonHome)).toBe(0);

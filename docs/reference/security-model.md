@@ -236,7 +236,7 @@ make a reachable terminal safe.
   binds the new document proof to that reservation. Dashboard-cookie layout
   reads require the same-origin document proof as session reads. A private
   `dashboard-layout.json` records order, designation, predecessor identity
-  and observed position/display for clean restart. It uses the home record
+  and observed window bounds, state and display for clean restart. It uses the home record
   permissions and is editable by the local owner when stopped. The layout
   tools expose no resume IDs, folder paths, credentials or terminal contents
   from that record.

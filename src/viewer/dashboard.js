@@ -358,6 +358,7 @@
   let lastPlacement = '';
   let screenDetails = null;
   let placementTimer = null;
+  let placementResizeTimer;
   let pendingCloseCommand = null;
   let assigned = new Set();
   let receivedWindowState = false;
@@ -979,19 +980,31 @@
     personGesture(intent, true);
   }
 
-  function reportPlacement() {
-    if (feed?.readyState !== WebSocket.OPEN || !receivedWindowState || document.hidden) return;
-    const finite = Number.isSafeInteger(window.screenX) && Number.isSafeInteger(window.screenY);
+  function measurePlacement() {
+    const frame = ShellPuppetDashboardLayout.frameBounds(window);
+    if (!frame) return null;
     const current = screenDetails?.currentScreen;
     const screen = current || window.screen;
     const display = [screen.width, screen.height, screen.availWidth, screen.availHeight].every(value => Number.isSafeInteger(value) && value > 0) ? {
       width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
       availLeft: Number.isSafeInteger(screen.availLeft) ? screen.availLeft : undefined,
       availTop: Number.isSafeInteger(screen.availTop) ? screen.availTop : undefined,
+      devicePixelRatio: current?.devicePixelRatio || window.devicePixelRatio,
       ...(current ? { label: String(current.label || '').slice(0, 200), left: current.left, top: current.top,
-        isPrimary: current.isPrimary, isInternal: current.isInternal, devicePixelRatio: current.devicePixelRatio } : {}),
+        isPrimary: current.isPrimary, isInternal: current.isInternal } : {}),
     } : null;
-    const placement = { position: finite ? { x: window.screenX, y: window.screenY } : null, display };
+    if (!display) return null;
+    const position = { x: frame.x, y: frame.y };
+    const size = { width: frame.width, height: frame.height };
+    const state = ShellPuppetDashboardLayout.displayState(frame, display,
+      value => window.matchMedia?.(`(display-state: ${value})`).matches);
+    return { position, display, size, state };
+  }
+
+  function reportPlacement() {
+    if (feed?.readyState !== WebSocket.OPEN || !receivedWindowState || document.hidden) return;
+    const placement = measurePlacement();
+    if (!placement) return;
     const serialised = JSON.stringify(placement);
     if (serialised === lastPlacement) return;
     lastPlacement = serialised;
@@ -2012,8 +2025,10 @@
   browseFolder.addEventListener('click', () => { void browseForFolder(); });
   document.getElementById('start').addEventListener('click', startSelected);
   if (channel !== null) channel.onmessage = onWindowMessage;
+  document.addEventListener('visibilitychange', reportPlacement);
   window.addEventListener('resize', () => {
-    reportPlacement();
+    clearTimeout(placementResizeTimer);
+    placementResizeTimer = setTimeout(reportPlacement, 120);
     if (root.clientWidth - 12 !== lastArrangedWidth || root.clientHeight - 12 !== lastArrangedHeight)
       arrange('window resize');
   });
@@ -2024,6 +2039,7 @@
     clearTimeout(ageRefreshTimer);
     clearTimeout(autoFitTimer);
     clearInterval(placementTimer);
+    clearTimeout(placementResizeTimer);
     window.cancelAnimationFrame(fontFitFrame);
     feed?.close();
     for (const item of panes.values()) deactivate(item);

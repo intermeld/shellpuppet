@@ -9,7 +9,11 @@ const MAX_LAYOUT_BYTES = 8_000_000;
 export const windowIdSchema = z.string().max(100).regex(/^[a-z0-9]+-[a-z0-9]+(?:-[1-9][0-9]*)?$/);
 const sessionIdSchema = z.string().regex(/^s[0-9]+$/).max(100);
 const instanceSchema = z.uuid();
-const coordinate = z.number().int().safe();
+const coordinate = z.number().int().min(-1_000_000).max(1_000_000);
+export const boundsSchema = z.object({
+  x: coordinate, y: coordinate, width: coordinate.positive(), height: coordinate.positive(),
+}).strict();
+export type WindowBounds = z.infer<typeof boundsSchema>;
 const displaySchema = z.object({
   label: z.string().max(200).optional(), left: coordinate.optional(), top: coordinate.optional(),
   width: coordinate.positive(), height: coordinate.positive(),
@@ -19,6 +23,9 @@ const displaySchema = z.object({
 export const placementSchema = z.object({
   position: z.object({ x: coordinate, y: coordinate }).strict().nullable(),
   display: displaySchema.nullable(),
+  size: z.object({ width: coordinate.positive(), height: coordinate.positive() }).strict().optional(),
+  state: z.enum(['normal', 'maximised', 'unknown']).optional(),
+  normalBounds: boundsSchema.optional(),
 }).strict();
 export type DashboardPlacement = z.infer<typeof placementSchema>;
 
@@ -54,10 +61,10 @@ interface LayoutWindow {
 }
 
 const savedSchema = z.object({
-  version: z.literal(1), outgoingInstanceId: instanceSchema, savedAt: z.iso.datetime(), restorePending: z.boolean(),
+  version: z.union([z.literal(1), z.literal(2)]), outgoingInstanceId: instanceSchema, savedAt: z.iso.datetime(), restorePending: z.boolean(),
   newSessionsWindow: windowIdSchema.nullable(),
   windows: z.array(z.object({ id: windowIdSchema, entries: z.array(predecessorSchema),
-    placement: placementSchema.nullable().catch(null), placementObservedAt: z.iso.datetime().optional() }).strict()).max(256),
+    placement: placementSchema.nullable().catch(null), placementObservedAt: z.iso.datetime().optional().catch(undefined) }).strict()).max(256),
   parked: z.array(predecessorSchema),
 }).strict().superRefine((value, context) => {
   const ids = value.windows.map(window => window.id);
@@ -133,7 +140,15 @@ export function publicSavedDashboardLayout(saved: SavedDashboardLayout) {
 }
 export function parseDashboardLayout(text: string): SavedDashboardLayout {
   if (Buffer.byteLength(text) > MAX_LAYOUT_BYTES) throw new Error('Dashboard layout record is too large.');
-  return cleanSavedLayout(savedSchema.parse(JSON.parse(text)));
+  const saved = savedSchema.parse(JSON.parse(text));
+  if (saved.version === 1) {
+    // Legacy records have position and display only. Never infer a saved size.
+    for (const window of saved.windows) if (window.placement) {
+      const { position, display } = window.placement;
+      window.placement = { position, display };
+    }
+  }
+  return cleanSavedLayout(saved);
 }
 
 export function readSavedDashboardLayout(home: VerifiedHome): SavedDashboardLayout {
@@ -374,6 +389,19 @@ export class DashboardLayout {
   observe(id: string, placement: DashboardPlacement, now: number): boolean {
     const window = this.windows.get(id);
     if (!window) return false;
+    // Allow a first legacy position, but never replace a better reading with
+    // a partial frame or advance its timestamp. Zero is a valid screen origin.
+    const prior = window.placement;
+    if ((prior?.position && !placement.position) || (prior?.size && !placement.size) ||
+        (prior?.display && !placement.display) ||
+        (prior?.display?.availLeft !== undefined && placement.display?.availLeft === undefined) ||
+        (prior?.display?.availTop !== undefined && placement.display?.availTop === undefined) ||
+        (prior?.state && prior.state !== 'unknown' && (!placement.state || placement.state === 'unknown'))) return false;
+    // Merge on the daemon so a reload while maximised cannot lose the last
+    // normal rectangle. The page never needs to remember it between visits.
+    const normalBounds = placement.state === 'normal' && placement.position && placement.size
+      ? { ...placement.position, ...placement.size } : window.placement?.normalBounds;
+    if (normalBounds) placement = { ...placement, normalBounds };
     const changed = JSON.stringify(window.placement) !== JSON.stringify(placement);
     window.placement = placement;
     window.placementObservedAt = new Date(now).toISOString();
@@ -499,10 +527,12 @@ export class DashboardLayout {
         : 'sessionId' in entry ? this.retained.get(entry.sessionId) ?? metadata(entry.sessionId) : entry;
       return slot ? [slot] : [];
     });
-    return { version: 1, outgoingInstanceId: this.instanceId, savedAt: new Date(now).toISOString(), restorePending: reopen,
+    const record: SavedDashboardLayout = { version: 2, outgoingInstanceId: this.instanceId, savedAt: new Date(now).toISOString(), restorePending: reopen,
       newSessionsWindow: this.designated, windows: [...this.windows.values()].map(window => ({
         id: window.id, entries: convert(window.entries), placement: window.placement, placementObservedAt: window.placementObservedAt,
       })), parked: convert(this.parked) };
+    if (Buffer.byteLength(JSON.stringify(record)) > MAX_LAYOUT_BYTES) throw new Error('Dashboard layout record is too large.');
+    return record;
   }
 
   restore(saved: SavedDashboardLayout): void {
