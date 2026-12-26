@@ -32,7 +32,10 @@ it('keeps MiMo mail waiting when a text redraw leaves the cursor on the footer',
   expect(f.writes).toEqual([]);
 });
 
-it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s composer', async agent => {
+it.each([
+  { agent: 'mimo', stalled: false }, { agent: 'mimo', stalled: true },
+  { agent: 'grok', stalled: false }, { agent: 'grok', stalled: true },
+] as const)('submits the notice once in the recorded $agent composer (stalled: $stalled)', async ({ agent, stalled }) => {
   const fixture = (file: string) => fs.readFileSync(new URL(`../fixtures/nudge/${file}.txt`, import.meta.url), 'utf8')
     .trimEnd().split(/\r?\n/u);
   const paint = (body: string) => {
@@ -57,7 +60,11 @@ it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s compos
     const { rows, caret } = paint(body);
     f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n') + caret);
   };
-  f.observed.write = data => draw(data === '\r' ? '' : data);
+  f.observed.write = data => {
+    draw(data === '\r' ? '' : data);
+    // Hold the whole process past the time allowed for the echo.
+    if (stalled && data !== '\r') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  };
   draw('');
   await f.settle();
   const permission = { kind: 'permission', phase: 'first' } as const;
@@ -65,7 +72,17 @@ it.each(['mimo', 'grok'] as const)('submits the notice in the recorded %s compos
     [{ id: 'm1', from: { id: 's2', name: 'X' } }, { id: 'm2', from: { id: 's3', name: 'Y' }, notice: permission }];
   const ids = entries.map(entry => entry.id);
   const line = buildNudge(entries);
-  const result = await f.session.deliverMailNudge({ line, ids }, () => f.session.lastChangeAt() + 2000);
+  const deliver = () => f.session.deliverMailNudge({ line, ids }, () => f.session.lastChangeAt() + 2000);
+  let result = await deliver();
+  if (stalled) {
+    expect(result.outcome).toBe('wait');
+    expect(f.writes).toEqual([line]);
+  }
+  // A slow machine can also use up that time. The next scan then sends Enter for the same line.
+  await eventually(async () => {
+    if (result.outcome === 'wait') result = await deliver();
+    return result.outcome !== 'wait';
+  });
   expect(result).toMatchObject({ outcome: 'sent', ids });
   expect(f.writes).toEqual([line, '\r']);
 });
