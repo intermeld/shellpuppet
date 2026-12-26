@@ -55,7 +55,7 @@ import { screenShows } from '../core/echo.js';
 import { RegexBudgetError } from '../core/regexBudget.js';
 import { dialogRuleRemoved } from '../core/dialogs.js';
 import { detectPrompt } from '../core/promptDetector.js';
-import { visibleDecision, decisionAtKnownWidth, decisionAtNewWidth, previewForReport, REPORT_REPAINT_GRACE_MS, type PermissionPreview, type VisibleDecision } from '../core/promptText.js';
+import { visibleDecision, decisionAtKnownWidth, decisionAtNewWidth, sameClaudeCommand, previewForReport, REPORT_REPAINT_GRACE_MS, type PermissionPreview, type VisibleDecision } from '../core/promptText.js';
 import { markFilteredSelectedOption } from '../core/selection.js';
 import type { StyledLine } from '../core/renderer.js';
 import { ParentNotices, heldMailNoticeBody, heldMailSummary, noticeBody } from './parentNotices.js';
@@ -743,6 +743,8 @@ export class Daemon {
   private readonly waitingReports = new Map<string, {
     serial: number; signature: string; decision?: VisibleDecision; cols: number; preview?: PermissionPreview; kind: PauseKind; since: number; originalTime: number;
     input: number; resize: number; resizedAt?: number; multipleOptions: boolean; missing: boolean; carryUntil: number;
+    // A blank repaint advances the geometry revision without sighting the question.
+    decisionResize: number;
     decisionsByWidth: Map<number, string>;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
@@ -6178,7 +6180,11 @@ export class Daemon {
     const exact = old?.decision && decision && previousAtWidth !== undefined &&
       decisionAtKnownWidth(old.decision, decision, previousAtWidth);
     const reflow = old && (previousAtWidth === undefined || (old.resize !== resize && old.input === input));
-    const matched = exact || (reflow && old.decision && decision && old.cols > 0 && cols > 0 &&
+    // Claude can fold a titled command in place. A newly clipped start
+    // needs a resize since the last sighting, including a temporary wider read.
+    const claude = old?.decision && decision && (old.input === input || exact) &&
+      sameClaudeCommand(old.decision, decision, old.decisionResize !== resize);
+    const matched = claude || exact || (reflow && old.decision && decision && old.cols > 0 && cols > 0 &&
       old.signature === prompt.signature && decisionAtNewWidth(old.decision, decision));
     const sameDecision = matched ||
       (kind === 'permission' && prompt.signature === 'claude-plan-panel' &&
@@ -6186,6 +6192,7 @@ export class Daemon {
     if (old && sameInput && old.kind === kind && (!old.missing || now < old.carryUntil) && sameDecision) {
       old.cols = cols;
       old.resize = resize;
+      old.decisionResize = resize;
       delete old.resizedAt;
       old.input = input;
       // Comparisons at new widths use the evidence from the most recent repaint.
@@ -6202,7 +6209,8 @@ export class Daemon {
     const decisionsByWidth = new Map<number, string>();
     if (decision) decisionsByWidth.set(cols, decision.exact);
     const report = { serial: ++this.serial, since: now, originalTime: this.now(), signature: prompt.signature, decision, cols, preview, kind,
-      input, resize, multipleOptions: prompt.options.length > 1, missing: false, carryUntil: 0, decisionsByWidth } as const;
+      input, resize, decisionResize: resize, multipleOptions: prompt.options.length > 1,
+      missing: false, carryUntil: 0, decisionsByWidth } as const;
     this.waitingReports.set(session.id, report);
     this.openNotice(session, report.serial, kind, now, report.originalTime, prompt.notice?.options);
     return report;
