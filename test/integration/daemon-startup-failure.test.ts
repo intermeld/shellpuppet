@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
-import { ConfigWatcher } from '../../src/daemon/configWatcher.js';
+import { ConfigPermissions, ConfigWatcher } from '../../src/daemon/configWatcher.js';
 import { daemonStatePath, readDaemonState, writePrivateRecord } from '../../src/daemon/paths.js';
 import { Daemon } from '../../src/daemon/server.js';
 import { makeTempHome, removeTempHome } from './helpers.js';
@@ -28,6 +30,41 @@ afterEach(async () => {
   daemon = undefined;
   home = undefined;
   vi.restoreAllMocks();
+});
+
+it.each([false, true])('rejects another start and releases the live daemon on stop (stale boot flag: %s)', async stale => {
+  home = makeTempHome('shellpuppet-startup-failure-');
+  daemon = new Daemon({ home, logger: NULL_LOGGER });
+  const { port } = await daemon.start();
+  const permissions = daemon['configPermissions'];
+  const owner = daemon['homeOwner']!;
+  const record = readFileSync(daemonStatePath(home), 'utf8');
+  const boot = vi.spyOn(ConfigPermissions.prototype, 'readBoot').mockRejectedValue(new Error('Unexpected second boot read'));
+
+  await expect(daemon.start()).rejects.toThrow('A daemon instance can only be started once.');
+  expect(boot).not.toHaveBeenCalled();
+  expect(daemon['configPermissions']).toBe(permissions);
+  expect(daemon['readingBootConfig']).toBe(false);
+  expect(await acceptsConnection(port)).toBe(true);
+  expect(readFileSync(daemonStatePath(home), 'utf8')).toBe(record);
+  expect(owner.held()).toBe(true);
+
+  // Also exercise the independent shutdown guard with the flag seen in the review.
+  if (stale) daemon['readingBootConfig'] = true;
+  await daemon.stop();
+  expect(daemon['captureStop'].signal.aborted).toBe(true);
+  expect(daemon['server'].listening).toBe(false);
+  expect(await acceptsConnection(port)).toBe(false);
+  expect(existsSync(daemonStatePath(home))).toBe(false);
+  expect(daemon['homeOwner']).toBeUndefined();
+  expect(owner.held()).toBe(false);
+  expect(existsSync(join(home, 'daemon-owner'))).toBe(false);
+
+  await expect(daemon.start()).rejects.toThrow('A daemon instance can only be started once.');
+  expect(boot).not.toHaveBeenCalled();
+  expect(daemon['configPermissions']).toBe(permissions);
+  expect(daemon['readingBootConfig']).toBe(stale);
+  expect(existsSync(daemonStatePath(home))).toBe(false);
 });
 
 it('closes a published listener when watcher startup fails', async () => {
