@@ -763,7 +763,7 @@ export function hideReasoning(
  * looks identical to a live one, so we treat it as live. */
 function wrappedMuseMenu(lines: readonly StyledLine[]) {
   if (!lines.some(line => line.wrapped && voiceFrame.top(line.text))) return;
-  const prompt = detectPrompt(lines.map(line => line.text).join('\n'), 'muse');
+  const prompt = detectPrompt(lines.map(line => line.text).join('\n'), 'muse', undefined, lines);
   if (prompt?.basis !== 'marker' || !prompt.notice || prompt.selectedOption === undefined) return;
   const [question, last] = prompt.rows;
   const top = question - 1;

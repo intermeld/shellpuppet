@@ -33,7 +33,8 @@ export interface PromptRows {
 export type PromptShape =
   | { kind: 'dialog'; signature: DialogSignature }
   | { kind: 'menu'; order: number; detect: (raw: string[], lines: PromptLine[], tail: PromptLine[], busy: (text: string) => boolean,
-      viewportRows?: number, styled?: readonly StyledLine[], promptBelow?: (row: number) => boolean) => DetectedPrompt | null }
+      viewportRows?: number, styled?: readonly StyledLine[], promptBelow?: (row: number) => boolean,
+      wrapped?: ReadonlySet<number>) => DetectedPrompt | null }
   | PromptRows;
 
 export interface PromptSettler {

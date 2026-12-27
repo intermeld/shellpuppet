@@ -56,7 +56,7 @@ export { MUSE_MENU_SETTLE_MS } from '../agents/index.js';
 /** Compatibility entry point; session readers obtain their settler from the module. */
 export class MusePromptSettler extends MuseMenuSettler {
   detect(screen: string, now = Date.now(), styled?: readonly StyledLine[]): DetectedPrompt | null {
-    return this.settle(detectPrompt(screen), screen, now, styled);
+    return this.settle(detectPrompt(screen, 'muse', undefined, styled), screen, now, styled);
   }
 }
 
@@ -240,7 +240,8 @@ export function detectPrompt(screen: string, agent = 'generic', viewportRows?: n
   let captured: readonly PromptCellRow[] | undefined;
   const cellsForPrompt = () => captured ??= readCells?.();
   const readRows: ReadPromptRows = (rows, first, last) => logicalPromptRows(rows, first, last, styled, cellsForPrompt());
-  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, purpose, readRows, cols);
+  const prompt = detectPlainPrompt(original, agent, viewportRows, styled, observe, purpose, readRows, cols,
+    agent === 'muse' && !styled ? cellsForPrompt() : undefined);
   // Compare the physical prompt region before any answering normalisation.
   if (prompt) {
     const cells = cellsForPrompt();
@@ -290,10 +291,17 @@ export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView, st
 // still requires the focused editor and echo checks in supersededClaudeMenu.
 type PromptPurpose = 'report' | 'submit' | 'queue';
 
+// Other sessions still run the Muse shape with physical row boundaries.
+const NO_WRAPS: ReadonlySet<number> = new Set();
+
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
   styled: readonly StyledLine[] | undefined, observe: boolean, purpose: PromptPurpose,
-  readRows?: ReadPromptRows, cols?: number): DetectedPrompt | null {
+  readRows?: ReadPromptRows, cols?: number, cells?: readonly PromptCellRow[]): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
+  // A filtered view can have different row numbers from the terminal.
+  const source = styled ?? cells;
+  const wrapped = agent !== 'muse' ? NO_WRAPS : source && raw.every((row, i) => row.trimEnd() === source[i]?.text.trimEnd())
+    ? new Set(source.flatMap((row, i) => row.wrapped ? [i] : [])) : undefined;
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
   const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols, styled) : undefined;
   const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
@@ -337,8 +345,9 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const busy = (text: string): boolean => rows.some(shape => shape.busy?.test(text));
   for (const shape of shapes) {
     if (shape.kind !== 'menu') continue;
-    const prompt = shape.detect(raw, lines, tail, busy, viewportRows, styled, row =>
-      detectPlainPrompt(raw.slice(row + 1), agent, viewportRows, styled?.slice(row + 1), false, purpose, undefined, cols) !== null);
+    const prompt = shape.detect(raw, lines, tail, busy, viewportRows, styled, row => detectPlainPrompt(
+      raw.slice(row + 1), agent, viewportRows, styled?.slice(row + 1), false, purpose, undefined, cols,
+    ) !== null, wrapped);
     if (prompt !== null) return prompt;
   }
 
@@ -361,7 +370,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const inComposer = (index: number): boolean => composerSpans.some(([start, end]) => index >= start && index <= end);
   const chooserTail = composerSpans.length === 0 ? tail : tail.filter((line) => !inComposer(line.index));
   const blocks = [
-    numberedBlock(agent === 'muse' ? afterMuseApproval(raw, chooserTail) : chooserTail, rows),
+    numberedBlock(agent === 'muse' ? afterMuseApproval(raw, chooserTail, wrapped) : chooserTail, rows),
     letterBlock(chooserTail),
     keyHintBlock(chooserTail, rows),
     pointerBlock(chooserTail, raw, rows),
