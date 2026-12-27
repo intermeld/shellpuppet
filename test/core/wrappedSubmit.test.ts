@@ -156,7 +156,7 @@ it('clears a delivery-stopped alert through the daemon session feed once the dra
   const daemon = Object.create(Daemon.prototype) as Daemon;
   Object.assign(daemon, { mailbox, pendingSchedules: new Map(), manager: { get: () => f.session },
     now: () => Date.now() + 1600, audit: { record() {} }, sessionFeed: feed,
-    startingIds: new Set(), promptStates: new Map() });
+    startingIds: new Set(), promptStates: new Map(), unsentReports: new Map() });
   const schedule = { name: 'hourly', session: 'worker', message: line, cron: '* * * * *',
     enabled: true, whenBusy: 'skip' } as const;
   expect(await daemon['deliverScheduled'](schedule, () => true)).toMatchObject({ outcome: 'aborted' });
@@ -164,6 +164,7 @@ it('clears a delivery-stopped alert through the daemon session feed once the dra
     frame.type === 'session-updated' && frame.changed.includes('deliveryAbort'));
   expect(updates()).toHaveLength(1);
   expect(updates()[0]!.session.deliveryAbort).toMatchObject({ source: 'schedule', name: 'hourly' });
+  expect(updates()[0]!.session.unsent).toBeUndefined();
   await f.paint('');
   expect(await daemon['clearScheduledBody'](f.session)).toBe(true);
   expect(updates()).toHaveLength(2);
