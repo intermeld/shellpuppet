@@ -756,8 +756,9 @@ export function hideReasoning(
 }
 
 /** A full-width repaint can join Muse's whole input frame to the thought
- * above it. Only a live, selected permission menu in place of the editor
- * can break that wrap. A quoted heading and list alone cannot. */
+ * above it. A quotation stays hidden if an input box or more text follows
+ * the frame and its optional status row. At the end of the screen a quoted
+ * frame looks identical to a live one, so we treat it as live. */
 function wrappedMuseMenu(lines: readonly StyledLine[]) {
   if (!lines.some(line => line.wrapped && voiceFrame.top(line.text))) return;
   const prompt = detectPrompt(lines.map(line => line.text).join('\n'), 'muse');
@@ -765,9 +766,13 @@ function wrappedMuseMenu(lines: readonly StyledLine[]) {
   const [question, last] = prompt.rows;
   const top = question - 1;
   if (!lines[top]?.wrapped || !voiceFrame.top(lines[top].text)) return;
-  if (lines.slice(last + 1).some(line => voiceFrame.marker.test(line.text) || voiceFrame.top(line.text))) return;
-  const end = last + 1;
-  return { top, end: voiceFrame.bottom(lines[end]?.text ?? '') ? end + 1 : end };
+  const tail = lines.slice(last + 1);
+  if (tail.some(line => voiceFrame.marker.test(line.text) || voiceFrame.top(line.text))) return;
+  const hintRows = tail.findIndex(line => voiceFrame.bottom(line.text));
+  if (hintRows < 0 || hintRows > 1) return;
+  const bottom = last + 1 + hintRows;
+  if (lines.slice(bottom + 2).some(line => !blank(line))) return;
+  return { top, end: bottom + 1 };
 }
 
 function filterLines(lines: readonly StyledLine[], signature: CompiledSignature, firstVisible: number): FilteredLines | null {
