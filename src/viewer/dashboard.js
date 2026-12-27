@@ -892,7 +892,8 @@
     item.role.title = item.role.textContent;
     item.role.hidden = summary.role !== 'chair';
     item.card.dataset.role = summary.role === 'chair' ? 'chair' : 'delegate';
-    item.badge.textContent = summary.deliveryAbort ? '● Delivery stopped' : summary.stalled ? '● Stalled' : attention(item) ? '● Waiting' : '';
+    item.badge.textContent = summary.deliveryAbort ? '● Delivery stopped' : summary.stalled ? '● Stalled' :
+      summary.unsent ? '● Unsent text' : attention(item) ? '● Waiting' : '';
     item.badge.title = summary.deliveryAbort
       ? `${summary.deliveryAbort.source === 'schedule' ? `Scheduled prompt ${summary.deliveryAbort.name || ''}` : 'Notice'} was typed but not submitted: ${summary.deliveryAbort.reason}`
       : summary.stalled
@@ -903,6 +904,7 @@
     item.card.classList.toggle('ended', summary.exited === true);
     item.state.textContent = summary.deliveryAbort
       ? `${summary.deliveryAbort.source === 'schedule' ? `Scheduled prompt ${summary.deliveryAbort.name || ''}` : 'Notice'} was typed but not submitted (${summary.deliveryAbort.reason}). Check the composer.`
+      : summary.unsent ? 'Text typed by a client is still in the input box.'
       : summary.exited !== true ? ''
       : summary.exitCode === null || summary.exitCode === undefined
         ? 'Ended: its output failed'
@@ -923,7 +925,8 @@
   }
   function attention(item) {
     const prompt = item.summary.waitingOnPrompt;
-    return Boolean(item.summary.deliveryAbort || item.summary.stalled || (prompt && (prompt.detectorMs ?? prompt.waitingMs) >= 20_000));
+    return Boolean(item.summary.deliveryAbort || item.summary.stalled || item.summary.unsent ||
+      (prompt && (prompt.detectorMs ?? prompt.waitingMs) >= 20_000));
   }
   function reconcileSelection() {
     if (!assigned.has(selected) || !panes.has(selected)) selected = shown()[0]?.id ?? null;
@@ -935,7 +938,7 @@
     for (const item of panes.values()) updateCard(item);
     const local = shown();
     const count = local.filter(attention).length;
-    const state = local.some(item => item.summary.stalled || item.summary.deliveryAbort) ? 'need attention' : 'waiting';
+    const state = local.some(item => item.summary.stalled || item.summary.deliveryAbort || item.summary.unsent) ? 'need attention' : 'waiting';
     attentionCount.textContent = count ? `${count} ${state}` : '';
     const focus = panes.get(selected);
     if (!placementAttempt?.title && !foregroundProof) document.title = `${count ? `${count} ${state} · ` : ''}${focus?.label.textContent || 'Dashboard'} · ShellPuppet`;

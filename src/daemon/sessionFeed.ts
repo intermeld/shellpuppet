@@ -23,7 +23,7 @@ function withParent(previous: FeedSummary, { parent, parentKind, parentRevision,
 
 const trackedFields = [
   'cols', 'rows', 'geometryHeld', 'ready', 'readyReason', 'watchers',
-  'label', 'purpose', 'exited', 'exitCode', 'waitingOnPrompt', 'stalled', 'deliveryAbort',
+  'label', 'purpose', 'exited', 'exitCode', 'waitingOnPrompt', 'stalled', 'deliveryAbort', 'unsent',
   'name', ...parentFields,
 ] as const;
 

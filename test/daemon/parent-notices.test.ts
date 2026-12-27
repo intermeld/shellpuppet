@@ -853,7 +853,7 @@ it('keeps elapsed age on a visible grace row after input and a backwards UTC cha
   c.prompt();
   f.time(8000); f.utcOffset(-60000); c.session.reportInputRevision++; c.clear();
   expect(c.age()).toBe(3000);
-  expect(f.daemon['waitingSessions'](true, { includeCwd: true })[0]?.waitingMs).toBe(3000);
+  expect(f.daemon['waitingSessions'](true, { list: true })[0]?.waitingMs).toBe(3000);
 });
 
 it('compares complete OpenCode rows including aligned columns and hard breaks', () => {

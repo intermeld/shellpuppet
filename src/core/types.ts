@@ -139,6 +139,9 @@ export interface ProfileOrigin {
 
 /** One session's public state, as returned by `terminal_list`. */
 export interface SessionSummary {
+  /** An idle input box still holds text typed through the client. Only lists carry the age. */
+  unsent?: true;
+  unsentMs?: number;
   /** Sampled age of the visible text on live /sessions rows only. */
   unchangedMs?: number;
   /** Live messaging name, when the daemon has registered this session. */
@@ -220,6 +223,20 @@ export function listedState(session: { exited: boolean; exitCode: number | null 
 }
 
 export const MAX_UNCHANGED_MINUTES = Math.floor(Number.MAX_SAFE_INTEGER / 60_000);
+
+function unsentLabel(ms: number): string {
+  return `UNSENT ${String(Math.floor(ms / 1000))}s`;
+}
+
+export function listedReadiness(session: Pick<SessionSummary, 'stalled' | 'ready' | 'unsentMs'>): string {
+  if (session.unsentMs !== undefined) return unsentLabel(session.unsentMs);
+  if (session.stalled) return stallLine(session.stalled);
+  return session.ready ? 'ready' : 'NOT-READY';
+}
+
+export function waitingLabel(waitingMs: number, unsentMs?: number): string {
+  return unsentMs === undefined ? `WAITING ${String(Math.round(waitingMs / 1000))}s` : unsentLabel(unsentMs);
+}
 
 export function unchangedMinutes(value: string): number | undefined {
   const minutes = Number(value);

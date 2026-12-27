@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- The session list and dashboard now flag text an agent or script left unsent for 30 seconds in an idle input box. The parent gets one notice when messaging allows it. (Fixes #229)
 - A new Grok session now receives messages, scheduled prompts and typed text while its welcome screen is showing, whatever the window width or start-up tip. (Fixes #584)
 - On Windows the daemon starts faster by launching both PowerShell helpers together while keeping the permission checks in order. A daemon told to stop while it is starting no longer opens its port afterwards. (Fixes #625)
 - OpenCode and MiMo Code now receive one Enter when the input box and the selected slash command both match the typed command. A prefix such as `/ex` stays unsent when `/exit` is selected. (Fixes #622)

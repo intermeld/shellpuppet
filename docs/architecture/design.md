@@ -1459,7 +1459,7 @@ submission cannot be confirmed.
 | `terminal_wait` | Wait for a screen condition, prompt or supported provider stall | `session` (id, list of ids or omitted for supervision), `text`\|`regex`\|`quiet` or `prompt` and/or `stalled`, `timeout`, `debounce`, `matchAfterInput`, `now`, `hideReasoning` |
 | `terminal_find` | Regex search the current screen, with line numbers | `session`, `pattern`, `hideReasoning` |
 | `terminal_result` | The answer that ended an agent CLI's latest turn, and nothing else | `session` |
-| `terminal_list` | List sessions and their state, or just waiting prompts | `waitingOnly`, `hideReasoning`, `unchangedForMinutes` |
+| `terminal_list` | List session states or just prompts and unsent text | `waitingOnly`, `hideReasoning`, `unchangedForMinutes` |
 | `terminal_resize` | Set screen geometry | `session`, `cols`, `rows`, `hold` |
 | `terminal_screenshot` | Photograph the viewer as a browser draws it | `session`, `path`, `width`, `height`, `hideReasoning` |
 | `terminal_viewer_url` | Mint a fresh one-use viewer link | `session`, `readOnly` |
@@ -1695,6 +1695,23 @@ sample (zero before it). `unchangedForMinutes` selects live rows meeting
 the inclusive threshold, including in the waiting list. CLI and MCP show
 the age after one minute. This observation never sets the stalled state.
 
+**Unsent text.** The serial writer can track one complete client draft of
+up to 16,384 UTF-16 code units. The resolved module's mail reader must
+identify an idle empty editor before typing, or confirm the previous draft
+for an append. A fresh counted paste can qualify through the module's own
+box reader. Viewer input cancels ownership on arrival. Terminal reports,
+individual keys, mail, nudges and schedules cannot start an occurrence.
+An agent's separate Enter alone proves no change. A question, a changed or
+unreadable draft, a stall or session end cancels the observation.
+
+The prompt scan reports the draft after 30 seconds of confirmed idle time,
+allowing a separate Enter and a slow repaint. A rendered change can clear
+it between scans. The dashboard feed carries only `unsent: true` while
+active. List rows add the monotonic age `unsentMs`. The existing messaging
+rules govern a single `unsent` parent notice, withdrawn if still unread on
+resolution. It has no reminders. The check never writes to the terminal
+or publishes the draft.
+
 `terminal_list` flags a session holding a prompt with how long it has waited,
 `terminal_wait` accepts `prompt: true` and returns when the session needs an answer, and
 the viewer badges the prompt and marks its window title.
@@ -1704,7 +1721,7 @@ returns as soon as any is waiting, including a prompt already present at the
 start, or at the timeout. Its compact response has no screen: each waiting
 session has its id, label, question, options, selected choice and waiting age.
 `now: true` polls that state once. `terminal_list` with `waitingOnly: true`
-returns the same compact rows. The CLI spells these forms `shellpuppet wait
+also includes unsent text. The CLI spells these forms `shellpuppet wait
 --prompt [id ...] [--now]` and `shellpuppet list --waiting`.
 Both paths read the daemon's prompt state and omit ended sessions. With
 `hideReasoning`, they leave out questions and options, as a filtered full
@@ -1733,8 +1750,9 @@ The HTTP response from `GET /sessions/wait?prompt=true` has this wire shape:
 session rows. Each row always has `id`, `label` and `waitingMs` in milliseconds.
 `question`, `options` and `selectedOption` are optional. With
 `hideReasoning=true`, `question` and `options` are omitted. `GET
-/sessions?waitingOnly=true` returns the same rows under `sessions` and adds
-the list's `version` field. The MCP adapter frames prompt content in waits as
+/sessions?waitingOnly=true` includes these rows under `sessions` and adds
+the list's `version` field. Unsent rows also supply `waitingMs` equal to
+`unsentMs` for older clients. The MCP adapter frames prompt content in waits as
 untrusted terminal data and session lists as untrusted daemon records.
 The daemon keeps the first-seen time and the single stall alert when a repaint
 shows the same question and options, even if the rendered dialog signature
@@ -2856,7 +2874,7 @@ smallest size proven readable. Forced Grid divides panes evenly in stable
 contiguous order even below the floor. Focus gives one pane most of the
 window and a strip. The default strip takes at most 40% of the pane area width.
 New panes append. The daemon owns their ordered per-window assignment. Attention adds a badge and a title count after twenty seconds
-for prompts, or as soon as a provider stall settles,
+for prompts, or as soon as a provider stall settles or unsent text is reported,
 without moving or focusing a pane; the jump key selects a pane needing attention
 where it stands. Pin does not reorder a grid; the
 earliest pinned pane takes the large slot in Focus. Only an explicit reorder
