@@ -72,6 +72,8 @@ describe('Antigravity feedback survey', () => {
   it.each([
     { layout: 'together', rows: survey },
     { layout: 'below a reply', rows: ['  Finished.', '', ...survey] },
+    { layout: 'two blank rows below a reply', rows: ['  Finished.', '', '', ...survey] },
+    { layout: 'low on an empty screen', rows: [...Array<string>(20).fill(''), ...survey] },
     { layout: 'directly below a reply', rows: ['  Finished.', heading, '', answers, footer] },
     { layout: 'above a blank', rows: ['  Finished.', '', heading, answers, '', footer] },
     { layout: 'with a gap between', rows: ['  Finished.', '', heading, '', answers, footer] },
@@ -146,9 +148,9 @@ describe('Antigravity feedback survey', () => {
     }
   });
 
-  it('requires matching indents, a single heading and a final shortcuts strip with at most one blank per gap', () => {
+  it('requires matching indents, a single heading and a final shortcuts strip with at most one blank per internal gap', () => {
     for (const rows of [
-      ['Example below', ...frame], ['  Finished.', '', '', ...frame], [heading, '', '', answers, footer],
+      ['Example below', ...frame], [heading, '', '', answers, footer],
       [heading, answers, '', '', footer], [...indented, '', '', footer], [...indented, '  Reply', footer],
       [' ' + heading, answers, footer], [heading, '  ' + answers, footer],
       ['   ' + heading, '   ' + answers, footer], ['A list of trails', answers, footer],
