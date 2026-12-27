@@ -89,8 +89,9 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
   return { continuations, command: { first: command, last: stage - 1, omitted }, incomplete };
 }
 
-/** A long command can put the heading beyond the tail. A lone ⟩ in the
- * command is harmless. On retry, never cross an earlier menu or input frame. */
+/** A long command can put the heading beyond the tail. On retry, a marker
+ * or rule at the left margin needs both a wrap mark and a full preceding
+ * row of text. An earlier menu or input frame still ends the search. */
 function menuQuestion(raw: string[], first: number, approval: boolean, wrapped?: ReadonlySet<number>) {
   let needsVoice = false;
   for (let index = first - 1; index >= 0 && first - index <= QUESTION_ROWS; index--) {
@@ -141,8 +142,13 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
     optionRows.push(row);
   }
   const lastOption = optionRows[optionRows.length - 1]!;
-  // A repaint can mark even the heading as wrapped. Try physical rows first,
-  // then allow a marked command continuation to start at the left margin.
+  // A continuous repaint can mark every row as wrapped. Padding alone
+  // must not make the next row a continuation of the command.
+  if (approval && wrapped?.size) {
+    const width = raw.reduce((widest, row) => Math.max(widest, stringWidth(row)), 0);
+    wrapped = new Set([...wrapped].filter(row =>
+      width > 0 && stringWidth(raw[row - 1]?.trimEnd() ?? '') === width));
+  }
   const question = menuQuestion(raw, first, approval) ??
     (approval && wrapped?.size ? menuQuestion(raw, first, approval, wrapped) : undefined);
   if (!question || inAnswer(raw, question.index) || menuReplaced(raw, lastOption, approval)) return null;

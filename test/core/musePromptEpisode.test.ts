@@ -212,14 +212,13 @@ it.each(menus)('preserves the $name Muse reading with all, some or none of the w
   } finally { await renderer.dispose(); }
 });
 
-it('does not borrow an answered Muse question when only the new choices have appeared', () => {
-  const rule = '─'.repeat(80);
-  const menu = musePermission(80, 'inspect', 'sample');
-  const rows = [voice(80), ...menu, rule, '◆ Answer complete', '  Stage 2/2', ...menu.slice(-3), rule];
-  for (const all of [true, false]) {
-    const lines = rows.map((text, i) => ({ text, spans: [], wrapped: all || (text !== question && i !== rows.length - 2) }));
-    expect(detectPrompt(rows.join('\n'), 'muse', 24, lines)).toBeNull();
-  }
+it('requires a full row before each marked continuation of a Muse command', () => {
+  const rows = [voice(80), ...musePermission(80, command.slice(4), 'sample')];
+  rows.splice(4, 0, 'x'.repeat(79) + ' ', '⟩ 1. sample');
+  const lines = rows.map((text, i) => ({ text, spans: [], wrapped: i === 4 || i === 5 }));
+  const prompt = detectPrompt(rows.join('\n'), 'muse', 24, lines)!;
+  expect(prompt.notice?.kind).toBe('permission');
+  expect(visibleDecision(prompt.options)!.command).toBeUndefined();
 });
 
 it('keeps the decision when a single paint joins every Muse row including the choices', () => {
