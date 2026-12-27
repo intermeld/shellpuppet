@@ -417,6 +417,24 @@ export class ScreenRenderer {
     this.term.onResize(listener);
   }
 
+  /** Only the live bundled console opts in. Replay and check terminals stay silent. */
+  onConptyReply(send: (reply: string) => void): void {
+    this.term.options.windowOptions = { getWinSizeChars: true };
+    this.term.parser.registerCsiHandler({ prefix: '=', final: 'c' }, params => {
+      // xterm has no tertiary device attributes (DA3).
+      if (params[0] === 0) send('\x1bP!|00000000\x1b\\');
+      return true;
+    });
+    // Headless xterm emits only parser replies here. Preserve the system
+    // console's device identity and the page field of its extended CPR.
+    this.term.onData(reply => {
+      if (reply === '\x1b[?1;2c') send('\x1b[?61;6;7;21;22;23;24;28;32;42c');
+      else if (reply === '\x1b[>0;276;0c') send('\x1b[>0;10;1c');
+      else if (reply.startsWith('\x1b[?') && reply.endsWith('R')) send(reply.slice(0, -1) + ';1R');
+      else send(reply);
+    });
+  }
+
   /**
    * A conservative ink hint from xterm's already parsed colour operations.
    * It never proves a screen shape. Once absent ink is checked, ordinary

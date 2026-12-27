@@ -252,6 +252,83 @@ export function conptyStartupOutput(pty: { write(data: string): void }): ((data:
   };
 }
 
+// Stop reading at the source. One more pipe read can cross the limit,
+// and a DA1 reply can be several times the length of its request.
+const HIGH_WATER = 64 * 1024;
+
+/**
+ * One batch per parser turn, with no promise or PTY write per query.
+ * node-pty's write returns void. Its pinned Windows agent exposes the
+ * actual input socket, so a slow reader can put backpressure on output.
+ */
+export class ConptyReplies {
+  private readonly input?: Socket;
+  private parsing = 0;
+  private replies = '';
+  private paused = false;
+  private closed = false;
+  private chunking = false;
+
+  constructor(private readonly pty: { write(data: string): void; pause(): void; resume(): void },
+    private readonly failed: (error: Error) => void) {
+    this.input = (pty as { _agent?: { inSocket?: Socket } })._agent?.inSocket;
+    this.input?.on('drain', this.flush);
+    this.input?.once('close', this.stop);
+  }
+
+  readonly collect = (reply: string): void => {
+    if (!this.closed) this.replies += reply;
+  };
+
+  track(chars: number, rendered: Promise<void>): void {
+    this.parsing += chars;
+    this.flow();
+    void rendered.then(() => {
+      this.parsing -= chars;
+      this.flush();
+    });
+  }
+
+  // The input queue can wait for the program's echo before submitting.
+  // Only hold replies between pieces of a single physical write.
+  setChunking(active: boolean): void {
+    this.chunking = active;
+    if (!active) this.flush();
+  }
+
+  private readonly flush = (): void => {
+    if (this.closed) return;
+    if (this.replies && !this.chunking && !this.input?.writableNeedDrain) {
+      if (recordedExitCode(this.pty) !== undefined || this.input?.destroyed) return this.stop();
+      const batch = this.replies;
+      this.replies = '';
+      try { this.pty.write(batch); }
+      catch (error) {
+        this.stop();
+        this.failed(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+    }
+    this.flow();
+  };
+
+  private flow(): void {
+    const pause = !this.closed && this.parsing + this.replies.length >= HIGH_WATER;
+    if (pause === this.paused) return;
+    this.paused = pause;
+    if (pause) this.pty.pause();
+    else this.pty.resume();
+  }
+
+  readonly stop = (): void => {
+    this.closed = true;
+    this.replies = '';
+    this.input?.off('drain', this.flush);
+    this.input?.off('close', this.stop);
+    this.flow();
+  };
+}
+
 /**
  * beta.18 erases the native PTY baton when the program exits. Its later
  * kill can no longer close the pseudoconsole, and its output cleanup leaves

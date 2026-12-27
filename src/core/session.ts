@@ -58,6 +58,7 @@ import type { WaitTarget } from './waiter.js';
 
 import {
   canReadExitCode,
+  ConptyReplies,
   conptyConnectionCancelled,
   conptyStartupOutput,
   listenForTerminalErrors,
@@ -1114,6 +1115,7 @@ export class Session implements WaitTarget {
   private queuedHumanInputFrames = 0;
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
   private inputFailure: Error | null = null;
+  private readonly conptyReplies?: ConptyReplies;
   private lastChange = Date.now();
   /** When typing or a nudge was last accepted, excluding terminal reports. */
   private lastInputAt = 0;
@@ -1344,7 +1346,10 @@ export class Session implements WaitTarget {
     if (process.platform === 'win32') {
       const reported = new Set<string>();
       listenForTerminalErrors(this.pty, (error, stream) => {
-        if (stream === 'input') this.inputFailure ??= error;
+        if (stream === 'input') {
+          this.inputFailure ??= error;
+          this.conptyReplies?.stop();
+        }
         if (reported.has(stream)) return;
         reported.add(stream);
         this.logger.warn(`session ${stream} failed`, { id, error: String(error) });
@@ -1356,6 +1361,13 @@ export class Session implements WaitTarget {
     let warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
       this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
     const startupOutput = this.platform === 'win32' ? conptyStartupOutput(this.pty) : undefined;
+    if (startupOutput) {
+      this.conptyReplies = new ConptyReplies(this.pty, error => {
+        this.inputFailure ??= error;
+        this.logger.warn('session input failed', { id, error: String(error) });
+      });
+      this.renderer.onConptyReply(this.conptyReplies.collect);
+    }
     this.pty.onData((data) => {
       if (this.exitedFlag || this.isKilled) return;
       if (startupOutput) {
@@ -1400,6 +1412,7 @@ export class Session implements WaitTarget {
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
       if (this.typedDraft) void rendered.then(() => this.checkTypedDraft());
+      this.conptyReplies?.track(data.length, rendered);
       if (this.mailReminder.watching) void rendered.then(() => this.mailReminder.repaint());
       mail?.onPaint?.();
       if (this.agentModule?.stalls !== undefined) {
@@ -1435,6 +1448,7 @@ export class Session implements WaitTarget {
       const exitCode = typeof reported === 'number' ? reported : null;
       this.exitedFlag = true;
       this.clearTypedDraftReport();
+      this.conptyReplies?.stop();
       this.expireMail('session-ended');
       this.clearStallTimer();
       this.publishStall(undefined);
@@ -1616,6 +1630,9 @@ export class Session implements WaitTarget {
     if (recordedExitCode(this.pty) !== undefined) return true;
     return this.exitedFlag && (this.exitCodeValue !== null || !canReadExitCode(this.pty));
   }
+  /** Tell viewers before they parse any output, including the first snapshot. */
+  get answersTerminalQueries(): boolean { return this.conptyReplies !== undefined; }
+
   /** Whether the input pipe has failed (Windows): input is refused from then on. */
   get inputFailed(): boolean {
     return this.inputFailure !== null;
@@ -4789,26 +4806,29 @@ export class Session implements WaitTarget {
     }
     this.lastWriteWrapped = false;
 
-    while (offset < data.length) {
-      // The pipe can fail while a chunk is in flight.
-      this.refuseIfInputFailed();
-      let end = Math.min(offset + WRITE_CHUNK_CHARS, data.length);
+    this.conptyReplies?.setChunking(true);
+    try {
+      while (offset < data.length) {
+        // The pipe can fail while a chunk is in flight.
+        this.refuseIfInputFailed();
+        let end = Math.min(offset + WRITE_CHUNK_CHARS, data.length);
 
-      // Never split a surrogate pair: half of an astral character is not a
-      // character, and the two halves arriving in separate writes decode to
-      // replacement characters rather than the emoji the caller sent.
-      if (end < data.length) {
-        const code = data.charCodeAt(end - 1);
-        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-      }
+        // Never split a surrogate pair: half of an astral character is not a
+        // character, and the two halves arriving in separate writes decode to
+        // replacement characters rather than the emoji the caller sent.
+        if (end < data.length) {
+          const code = data.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        }
 
-      await beforeChunk(data.slice(offset, end));
-      offset = end;
-      if (offset < data.length) {
-        await this.pauseSubmit(WRITE_CHUNK_DELAY_MS);
-        this.submitGuard?.signal.throwIfAborted();
+        await beforeChunk(data.slice(offset, end));
+        offset = end;
+        if (offset < data.length) {
+          await this.pauseSubmit(WRITE_CHUNK_DELAY_MS);
+          this.submitGuard?.signal.throwIfAborted();
+        }
       }
-    }
+    } finally { this.conptyReplies?.setChunking(false); }
   }
 
   /** Input written after the input pipe has failed would be lost: refuse it. */
@@ -5416,6 +5436,7 @@ export class Session implements WaitTarget {
 
   private async killOnce(): Promise<void> {
     this.clearTypedDraftReport();
+    this.conptyReplies?.stop();
     this.processNames?.release();
     this.expireMail('session-ended');
     this.clearStallTimer();

@@ -7425,6 +7425,7 @@ export class Daemon {
       JSON.stringify({
         type: 'identity',
         session: session.id,
+        ...(session.answersTerminalQueries && { daemonAnswersQueries: true }),
         label: session.label,
         purpose: session.purpose,
         startedBy: session.startedBy,

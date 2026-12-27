@@ -1851,8 +1851,24 @@ kill can no longer close that pseudoconsole.
 
 At startup the bundled OpenConsole asks for primary device attributes and
 waits up to three seconds for a reply. The session answers this request in
-the host's opening sequence once, even without a viewer. It forwards the
-mode changes and all later queries to the viewer.
+the host's opening sequence once and removes just that request. The mode
+changes and subsequent program output still reach the viewer.
+
+The bundled host passes through queries that the system console answered
+itself. The session's live headless xterm answers them even with no writable
+viewer. Its parser supplies cursor position, status, mode and setting reports
+and the grid size in characters (`CSI 18 t`) at the point of the request.
+The session preserves the Windows device attributes (DA1, DA2 and DA3)
+and adds page 1 to extended cursor reports. Only DA3 needs an extra parser
+handler. Mode 2026 reports whether synchronised output is set or reset,
+where the system console reported an unknown mode.
+
+The session batches replies in parser order and writes directly to its own
+PTY. A bracketed paste is one write. A chunked write releases waiting
+replies after its last piece, before the next input or any wait for an
+echo or Enter. A backed-up input pipe waits for drain. At 65,536 characters
+of outstanding output and replies the session pauses its PTY reader until
+the backlog falls. A replay, a check renderer and a resize send no replies.
 
 After an exit or tree kill, ShellPuppet closes that terminal's input writer and
 disposes its output worker. A client still attached at input EOF receives the
@@ -2485,14 +2501,20 @@ entry. Viewer keystrokes also record only length. Typed secrets and screen
 output stay out of the log under both capture settings.
 Key actions record the key name and start actions record the command line.
 
-**A viewer's terminal answering the program is not a person typing.** The viewer page is
-a real terminal, so it answers a program's queries (the cursor position, device
-attributes, a mode's state, a colour) and, once a program switches focus reporting on,
-says when it gains or loses focus, all through the channel keystrokes take. The daemon
-writes each reply to the program, which asked for it. A message that is exactly one reply
-the bundled xterm.js sends on its own is audited as `report`, with its kind and length
-(content only under `audit.captureContent`), never as `input`; anything else stays
-`input`. `src/daemon/terminalReports.ts` holds the set, read from xterm.js's source.
+**Terminal replies and viewer input.** For a session on the bundled Windows
+console the first `identity` frame sets `daemonAnswersQueries`. Before replay,
+each viewer registers xterm parser handlers that consume just the requests
+answered in §3.1. The daemon's own replies bypass input bookkeeping, submit
+checks, mail, notices and the input audit. Colour queries and focus reporting
+stay with the viewer. Without that flag the viewer keeps its usual xterm
+responses to all queries.
+
+The viewer sends its replies through the same channel as keystrokes. The
+daemon forwards both. Recognised replies are audited as `report` with their
+kind and length (content only under `audit.captureContent`). Other text is
+`input`. For example, Shift+F3 and a reply for row 1, column 2 have the same
+bytes. A viewer message with those bytes always reaches the program as input.
+`src/core/terminalReports.ts` holds the classification rules.
 Default-encoded mouse reports arrive separately as six-byte binary WebSocket
 frames. The daemon recognises a whole `ESC [ M` frame as a `mouse` report and
 writes its bytes directly to the PTY; other binary frames remain input. A
