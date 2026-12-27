@@ -412,7 +412,11 @@ in the reading agent's context.
   replies when a program asks where the cursor is (CPR, `ESC[6n`), what kind
   of terminal it is, whether a mode is set or which colours it draws with,
   and once a program switches focus reporting on (DECSET 1004) it says
-  whenever it gains or loses focus. The viewer page is a real terminal, so a
+  whenever it gains or loses focus. On the bundled Windows console the
+  daemon answers device, cursor, status, mode, setting and character-size
+  queries itself, even with no viewer. Those answers bypass input auditing.
+  The viewer suppresses the matching requests in its terminal parser and
+  still handles colours and focus. The viewer page is a real terminal, so a
   few bytes can arrive at the session that no human typed, carrying terminal
   state and nothing else. The daemon writes them to the program, which asked
   for them. A message that is exactly one such reply is audited as `report`,

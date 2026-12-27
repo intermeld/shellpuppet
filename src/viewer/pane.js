@@ -209,6 +209,7 @@ window.ShellPuppetPane = (() => {
     };
 
     const showIdentity = (identity) => {
+      setDaemonReplies(identity.daemonAnswersQueries === true);
       const purpose = identity.purpose || identity.label || sessionId;
       if (elements.identityPurpose) elements.identityPurpose.textContent = purpose;
 
@@ -680,6 +681,31 @@ window.ShellPuppetPane = (() => {
           return { indices, invalidated: coverProof.invalidated };
         } finally { releaseCoverProof(); }
       };
+    }
+
+    // Identity precedes replay and live output. Consume these requests in
+    // xterm's parser, before they can produce a second answer. Filtering
+    // onData would also swallow keystrokes such as Shift+F3 (CSI 1;2 R).
+    let queryHandlers = [];
+    function setDaemonReplies(enabled) {
+      if (enabled === (queryHandlers.length > 0)) return;
+      if (!enabled) {
+        for (const handler of queryHandlers) handler.dispose();
+        queryHandlers = [];
+        return;
+      }
+      const csi = (id, consume = () => true) => term.parser.registerCsiHandler(id, consume);
+      queryHandlers = [
+        csi({ final: 'c' }),
+        csi({ prefix: '>', final: 'c' }),
+        csi({ prefix: '=', final: 'c' }),
+        csi({ final: 'n' }, ([code]) => code === 5 || code === 6),
+        csi({ prefix: '?', final: 'n' }, ([code]) => code === 6),
+        csi({ intermediates: '$', final: 'p' }),
+        csi({ prefix: '?', intermediates: '$', final: 'p' }),
+        csi({ final: 't' }, ([code]) => code === 18),
+        term.parser.registerDcsHandler({ intermediates: '$', final: 'q' }, () => true),
+      ];
     }
 
     term.onData((data) => {
