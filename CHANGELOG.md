@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- The README gives the install commands without comments, which Command Prompt would pass to npm as package names. The security model now says that opening a viewer link gives that browser access until the session ends.
 - Resizing the terminal while Muse Code asks about a multi-line command now keeps the waiting time and sends the parent session just one notice. (Fixes #635)
 - ShellPuppet lists the numbered answers to an Antigravity feedback survey, names the survey in the parent notice and holds mail until the editor returns. The parent can press a digit with `terminal_key`. (Fixes #612)
 - On Windows, killing a session now releases its console host even when a child program stays connected briefly. Programs still get answers to terminal queries without an open viewer. (Fixes #630)

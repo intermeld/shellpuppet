@@ -89,9 +89,16 @@ Debian and Ubuntu: `sudo apt-get install -y python3 make g++`).
 
 **Install:**
 
+On Windows and macOS:
+
 ```sh
-npm install -g shellpuppet                            # Windows and macOS
-npm install -g --allow-scripts=node-pty shellpuppet   # Linux
+npm install -g shellpuppet
+```
+
+On Linux:
+
+```sh
+npm install -g --allow-scripts=node-pty shellpuppet
 ```
 
 On Windows, npm installs `shellpuppet` as a PowerShell script as well as a

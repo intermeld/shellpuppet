@@ -111,6 +111,10 @@ make a reachable terminal safe.
   or expired one is worthless, so a viewer URL in an old log is inert. A fresh
   one, sent moments ago and not yet opened, is not.
 
+  The five minutes limit the unopened link. They do not end access once it is
+  open. The browser that opened it can reconnect to that session until the
+  session ends, the daemon stops or the browser drops its session cookies.
+
   When the human needs another link, whether they closed the window, it expired
   unopened or they want a second device, mint one with
   `shellpuppet viewer-url <id>` (the agent's `terminal_viewer_url`).
