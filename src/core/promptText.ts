@@ -184,6 +184,13 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     }
   }
   const drawing = region?.drawing ?? 'rows';
+  // A continuous Muse repaint joins even the heading and every choice.
+  // Read those rows separately so padding stays out of the command.
+  // A wrap within the command alone keeps its written spaces.
+  if (agent === 'muse' && drawing === 'muse' && region?.margin && cells?.[last] &&
+      cells.slice(first, last + 1).every(cell => cell.confirmedWrap && stringWidth(cell.text) === region.margin)) {
+    cells = cells.map(({ text }) => ({ text, wrapped: false }));
+  }
   const choices = new Set(prompt.optionRows);
   const radioCursor = (drawing === 'grok' || (drawing === 'chooser' && agent === 'grok')) && hasRadioCursor(rows, choices);
   let previousPhysical = false;

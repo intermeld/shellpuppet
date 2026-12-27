@@ -113,6 +113,24 @@ it.each([80, 170])('keeps an idle Claude child ready while its draft grows at %i
   }
 });
 
+it('keeps one Muse notice when a command containing a pointer is repainted and resized', async () => {
+  const { id, session, scan, history, age } = await startPermission('muse', false);
+  for (const [step, cols] of [80, 80, 112, 129].entries()) {
+    if (cols !== 80) {
+      const resize = await api(td.port, td.token, '/sessions/' + id + '/resize', { body: { cols, rows: 24 } });
+      expect(resize.status).toBe(200);
+    }
+    const rows = ['── Voice input (Alt+V to start) '.padEnd(cols, '─'), 'Would you like to run the following command?',
+      '  $ inspect', '    ❯ 1. sample', '⟩ 1. Run (y)', '  2. Stop (esc)', '─'.repeat(cols)];
+    const screen = step === 0 ? rows.join('\r\n') : rows.map(row => row.padEnd(cols)).join('');
+    await session['renderer'].write('\x1b[2J\x1b[H' + screen);
+    time += 5000;
+    await scan();
+    expect(history().map(m => [m.notice?.phase, m.notice?.kind])).toEqual([['first', 'permission']]);
+  }
+  expect(await age()).toBe(15_000);
+});
+
 it('reports a new Muse permission by the deadline while a wider resize stays queued', async () => {
   const { session, paint, wider, scan, history } = await startPermission('muse', false);
   expect(history()).toHaveLength(0);
