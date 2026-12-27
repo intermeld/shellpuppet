@@ -59,6 +59,7 @@ import type { WaitTarget } from './waiter.js';
 import {
   canReadExitCode,
   conptyConnectionCancelled,
+  conptyStartupOutput,
   listenForTerminalErrors,
   observeConptyStartError,
   recordedExitCode,
@@ -1252,7 +1253,7 @@ export class Session implements WaitTarget {
     const spawn = this.spawnPty === undefined ? loadNodePty().spawn : undefined;
     // A Windows start that fails part-way must not leave node-pty's
     // half-built terminal behind (`windowsPtyStart.ts`).
-    if (spawn !== undefined && process.platform === 'win32') releaseFailedStarts();
+    const wrappedWindowsPty = spawn !== undefined && process.platform === 'win32' && releaseFailedStarts();
     if (spawn !== undefined) ensureSpawnHelperExecutable();
     // On Windows, ConPTY creates the console host inside this synchronous
     // call, before it returns. A later list checks for hosts near this
@@ -1288,6 +1289,9 @@ export class Session implements WaitTarget {
     }
     const spawnOptions = {
       name: 'xterm-256color',
+      // Only the bundled ConPTY releases its startup reference once the
+      // program connects. The last attached client can then end the host.
+      ...(wrappedWindowsPty ? { useConptyDll: true } : {}),
       cols,
       rows,
       cwd: this.cwd,
@@ -1351,8 +1355,13 @@ export class Session implements WaitTarget {
     this.stallPtyRows = this.pty.rows;
     let warmProcessNames = process.platform === 'win32' && this.powerShellOwner && (options.shell ?? true) &&
       this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
+    const startupOutput = this.platform === 'win32' ? conptyStartupOutput(this.pty) : undefined;
     this.pty.onData((data) => {
       if (this.exitedFlag || this.isKilled) return;
+      if (startupOutput) {
+        data = startupOutput(data);
+        if (data === '') return;
+      }
       if (warmProcessNames) {
         warmProcessNames = false;
         this.processNames = acquireProcessNameReader(this.logger);
@@ -5479,7 +5488,7 @@ export class Session implements WaitTarget {
   }
 
   /**
-   * Close this session's input writer once, then queue the independent
+   * Close this session's input writer, then queue the independent
    * Windows host check. A failed start can await its own check.
    */
   private queueConsoleHost(): void {
@@ -5487,13 +5496,14 @@ export class Session implements WaitTarget {
     const window = this.consoleHostWindow;
     if (window === null || this.consoleHostQueued) return;
     this.consoleHostQueued = true;
-    releaseWindowsPtyPipes(this.pty);
+    const retryRelease = releaseWindowsPtyPipes(this.pty);
     let settle: (result: boolean | SlowConsoleHostQuery) => void = () => undefined;
     this.consoleHostSettlement = new Promise((resolve) => { settle = resolve; });
     this.endConsoleHost({
       id: this.id,
       window,
       log: consoleHostLogger(this.logger, window),
+      retryRelease,
       onSettled: settle,
       onQuery: query => {
         // The terminal can publish its exit before our agent error listener runs.

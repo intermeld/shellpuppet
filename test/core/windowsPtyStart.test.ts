@@ -145,6 +145,29 @@ describe('releaseFailedStarts', () => {
     // check the fields the wrapper releases before moving the pin.
     expect(releaseFailedStarts()).toBe(true);
   });
+
+  it('finishes a normal exit after the last output even if a client keeps the DLL host open', async () => {
+    expect(releaseFailedStarts()).toBe(true);
+    const require = createRequire(import.meta.url);
+    const { WindowsPtyAgent } = require('node-pty/lib/windowsPtyAgent.js') as {
+      WindowsPtyAgent: { prototype: { _$onProcessExit(this: unknown, code: number): void } };
+    };
+    const destroy = vi.fn();
+    const output = Object.assign(new EventEmitter(), { destroy, allowHalfOpen: false });
+    const agent = { _useConptyDll: true, _outSocket: output, _exitCode: undefined };
+    vi.useFakeTimers();
+    try {
+      WindowsPtyAgent.prototype._$onProcessExit.call(agent, 7);
+      expect(agent._exitCode).toBe(7);
+      expect(output.allowHalfOpen).toBe(true);
+      await vi.advanceTimersByTimeAsync(900);
+      output.emit('data', 'last line');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe("the list of pids node-pty's kill ends", () => {

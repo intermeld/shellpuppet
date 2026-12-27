@@ -695,11 +695,13 @@ record the command line.
   (POSIX). Descendants that detach from the console or process group can
   survive; kill-on-close Job Objects are a documented future hardening. On
   Windows the console host is a child of the daemon, outside the program's
-  tree. After tree teardown or natural exit, the session closes its own
-  ConPTY input writer and disposes its output worker. A read-only process
-  list checks for a remaining host. Timing or PID reuse in that list cannot
-  redirect the pipe closure to another terminal. A program outside the tree
-  can survive the tree walk.
+  tree. The bundled ConPTY drops its startup reference once the program is
+  connected. The host can then exit when its last client leaves. After tree
+  teardown or natural exit, the session closes its own ConPTY input writer
+  and disposes its output worker. A read-only process list checks for a
+  remaining host. Retries hold only the original endpoints, so timing or PID
+  reuse in that list cannot redirect cleanup to another terminal. A program
+  outside the tree can survive the tree walk.
   Two further cases, stated plainly because neither is fixed:
 
   - **If the daemon itself dies without running its teardown**, closing its
@@ -724,8 +726,8 @@ record the command line.
     this session's root having survived, because the handle is already closed
     and the pid may have been given out. The host check runs asynchronously,
     so the daemon keeps answering while it runs. There is no winpty path any more: node-pty 1.2.0 removed it, so
-    every Windows session runs on ConPTY and the list-nothing wrapper covers
-    every kill. A Windows build below the ConPTY floor (build 18309, so
+    every Windows session runs on ConPTY. The DLL path never lists processes
+    to kill. A Windows build below the ConPTY floor (build 18309, so
     any release before Windows 10 version 1903) cannot start a session at all (the start is refused
     with the minimum named), so no unwrapped console kill exists there
     either.

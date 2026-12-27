@@ -141,7 +141,7 @@ async function existingConsoleHosts(): Promise<Set<number>> {
   const start = performance.now();
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "[Diagnostics.Process]::GetProcessesByName('conhost') | ForEach-Object { $_.Id }",
+    "[Diagnostics.Process]::GetProcessesByName('OpenConsole') | ForEach-Object { $_.Id }",
   ].join('\n');
   try {
     const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
@@ -166,7 +166,7 @@ async function consoleHosts(): Promise<ConsoleHostProcess[]> {
     try {
       const hosts = await listConsoleHosts(process.pid, remaining);
       if (performance.now() >= deadline) break;
-      return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'conhost.exe');
+      return hosts.filter(host => host.parentPid === process.pid && host.pid > 0 && host.name.toLowerCase() === 'openconsole.exe');
     } catch {
       // Never use a partial list to decide which host to end.
     }
