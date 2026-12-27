@@ -68,7 +68,7 @@ it('hides a complete Muse frame quoted inside a wrapped thought that continues b
   const input = [voice(112), '❯', rule, '  status'];
   expect(read([...quoted, ...input])).toEqual([hiddenMarker(quoted.length + 1), ...input.slice(1)]);
 
-  const continued = [...quoted, '  more private text', '  another line'];
+  const continued = [...quoted, '  more private text', '  another line', '  still thinking'];
   const live = [voice(112), ...musePermission(112, 'inspect sample.txt', 'sample.txt'), rule];
   expect(read([...continued, ...live])).toEqual([hiddenMarker(continued.length), ...live]);
   expect(read(continued)).toEqual([hiddenMarker(continued.length)]);
@@ -88,4 +88,20 @@ it('keeps the hint and bottom rule of a wrapped Muse approval at 129 columns', (
     const rows = ['◆ Private', ...frame, '  status', '', '   '];
     expect.soft(read(rows)).toEqual([hiddenMarker(1), ...frame, hiddenMarker(3)]);
   }
+});
+
+it.each([60, 80])('keeps the Muse approval when its status wraps at %i columns', async cols => {
+  const renderer = new ScreenRenderer({ cols, rows: 24, agent: 'muse' });
+  try {
+    const frame = [voice(cols), ...musePermission(cols, 'inspect sample.txt', 'sample.txt'),
+      'Other shortcuts', '─'.repeat(cols)];
+    const status = '  ~/projects/' + 'example/'.repeat(9) + 'sample';
+    const rows = ['◆ Private', '  continuation', ...frame];
+    await renderer.write(rows.map(row => row.padEnd(cols)).join('') + status);
+    // Start on the continuation, as if the first row had scrolled away.
+    const lines = renderer.styledLines().lines.slice(1);
+    expect(lines.every(row => row.wrapped)).toBe(true);
+    expect(lines.slice(-2).map(row => row.text)).toEqual([status.slice(0, cols), status.slice(cols)]);
+    expect(hideReasoning(lines, muse)!.lines).toEqual([hiddenMarker(1), ...frame, hiddenMarker(2)]);
+  } finally { await renderer.dispose(); }
 });

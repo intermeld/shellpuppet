@@ -756,9 +756,11 @@ export function hideReasoning(
 }
 
 /** A full-width repaint can join Muse's whole input frame to the thought
- * above it. A quotation stays hidden if an input box or more text follows
- * the frame and its optional status row. At the end of the screen a quoted
- * frame looks identical to a live one, so we treat it as live. */
+ * above it. Allow at most one hint row between the last choice and the
+ * bottom rule, then up to two physical rows for the status and only blanks
+ * after that. An input box below the frame or text beyond those two rows
+ * keeps a quotation hidden. A quoted frame that ends the screen this way
+ * looks identical to a live one, so we treat it as live. */
 function wrappedMuseMenu(lines: readonly StyledLine[]) {
   if (!lines.some(line => line.wrapped && voiceFrame.top(line.text))) return;
   const prompt = detectPrompt(lines.map(line => line.text).join('\n'), 'muse');
@@ -771,7 +773,7 @@ function wrappedMuseMenu(lines: readonly StyledLine[]) {
   const hintRows = tail.findIndex(line => voiceFrame.bottom(line.text));
   if (hintRows < 0 || hintRows > 1) return;
   const bottom = last + 1 + hintRows;
-  if (lines.slice(bottom + 2).some(line => !blank(line))) return;
+  if (lines.slice(bottom + 3).some(line => !blank(line))) return;
   return { top, end: bottom + 1 };
 }
 
