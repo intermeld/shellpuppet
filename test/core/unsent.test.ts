@@ -22,6 +22,10 @@ async function editor(agent: Module = 'grok', command: string = agent) {
 
 it.each(modules)('requires 30 seconds with the same idle %s draft and clears on an edit', async agent => {
   const f = await editor(agent);
+  if (agent === 'mimo') {
+    f.bytes('\x1b7\x1b[38;2;128;128;128mCheck the report  (Tab to accept)\x1b[0m\x1b8');
+    await f.session.snapshot();
+  }
   await f.session.writeWithResult(body, { submitMode: 'off' });
   await f.paint(body);
   expect(f.advance(29_999)).toBeUndefined();
@@ -31,6 +35,33 @@ it.each(modules)('requires 30 seconds with the same idle %s draft and clears on 
   await f.paint(body);
   expect(f.advance()).toBeUndefined();
   expect(f.writes).toEqual([body]);
+});
+
+it.each([
+  { when: 'on launch', hint: 'Try "check the report"', answered: false },
+  { when: 'after an answer', hint: 'Check the report', answered: true },
+])('distinguishes a Claude suggestion from the same words in a personal draft $when', async ({ hint, answered }) => {
+  for (const dim of [false, true]) {
+    let now = 100;
+    const f = recordedSession('claude', undefined, { monotonicNow: () => now });
+    if (answered) f.paint('reasoning/claude-answered');
+    else f.bytes(frame('claude', 120, 'word', ''));
+    const showHint = () => f.bytes('\x1b7\x1b[K' + (dim ? '\x1b[2m' : '') + hint + '\x1b[0m\x1b8');
+    showHint();
+    await f.session.snapshot();
+    await f.session.writeWithResult(body, { submitMode: 'off' });
+    expect(f.session.watchingTypedDraft).toBe(dim);
+    // Even an exact later echo cannot establish ownership over a person's draft.
+    f.bytes('\x1b7\x1b[K' + body);
+    await f.session.snapshot();
+    now += 30_000;
+    expect(f.session.checkTypedDraft()).toBe(dim ? 100 : undefined);
+    f.bytes('\x1b8');
+    showHint();
+    await f.session.snapshot();
+    expect(f.session.watchingTypedDraft).toBe(false);
+    expect(f.session.checkTypedDraft()).toBeUndefined();
+  }
 });
 
 it('recognises a fresh counted Muse paste through a launcher after a separate Enter has no effect', async () => {

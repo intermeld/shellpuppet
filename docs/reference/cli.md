@@ -383,8 +383,9 @@ when filtered with `--waiting`. It is the absolute folder where the session
 started. For a CLI start without `--cwd`, this is the caller's working directory.
 
 `shellpuppet list` shows the age, for example `UNSENT 42s`, when an idle input
-box has held text from a typing request for at least 30 seconds. This includes a separate
-Enter that left the text in place. Check the session before acting.
+box has held text from a typing request for at least 30 seconds. This includes
+a separate Enter that left the text in place. Text typed within ten seconds
+of a person's last key in the viewer gets no flag. Check the session before acting.
 `--json` adds `unsent: true` and `unsentMs` on these rows. With `--waiting`,
 `waitingMs` gives the same age. The text stays out of the list. A viewer edit,
 a question or loss of a readable draft clears the warning. `wait --prompt`

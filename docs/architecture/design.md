@@ -1698,8 +1698,10 @@ the age after one minute. This observation never sets the stalled state.
 **Unsent text.** The serial writer can track one complete client draft of
 up to 16,384 UTF-16 code units. The resolved module's mail reader must
 identify an idle empty editor before typing, or confirm the previous draft
-for an append. A fresh counted paste can qualify through the module's own
-box reader. Viewer input cancels ownership on arrival. Terminal reports,
+for an append. A suggestion that the reader accepts for mail counts as empty
+before typing. Only the matching draft can start the clock. A fresh counted
+paste can qualify through the module's own box reader. Viewer input cancels
+ownership on arrival and excludes typing for ten seconds. Terminal reports,
 individual keys, mail, nudges and schedules cannot start an occurrence.
 An agent's separate Enter alone proves no change. A question, a changed or
 unreadable draft, a stall or session end cancels the observation.

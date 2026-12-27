@@ -3664,8 +3664,9 @@ export class Session implements WaitTarget {
     const focused = proof.span || (this.agent === 'codex' && !view.cursorHidden && codexComposerVisible(view, true));
     const exact = focused && draft ? this.plainTextBoxReader(draft.body)?.(view, draft.body, draft.placeholders) : undefined;
     const reading = !focused ? 'unknown' : exact === undefined ? undefined : exact ? 'ready' : 'draft';
+    // Use the mail reader's empty state, including a replaceable suggestion, only before typing.
     const verdict = nudgeVerdict(this.agentModule, { ...view, stall: this.getStalled(), whenBusy: 'skip', mailbox: true,
-      exactEmpty: !draft, expectedDraft: draft?.body, requireDraftEnd: !!draft,
+      expectedDraft: draft?.body, requireDraftEnd: !!draft,
       unchangedMs: NUDGE_QUIET_MS }, reading);
     if (verdict.ready) return 'match';
     return verdict.reason === 'draft' || unreadableInput(verdict.reason) ? 'pending' : 'blocked';

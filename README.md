@@ -264,7 +264,8 @@ returns compact waiting sessions without screens; `now: true` polls once.
 `terminal_list` with `waitingOnly: true` also shows `UNSENT` and the age
 when an idle input box still holds text an agent or script typed at least
 30 seconds ago. The dashboard flags the pane. Check it before sending more.
-Typing in the viewer clears the flag.
+Typing in the viewer clears the flag. Text an agent or script types within
+ten seconds of a person's last key in the viewer gets no flag.
 The CLI forms are `shellpuppet wait --prompt [id ...] [--now]` and
 `shellpuppet list --waiting`. A wait with one string session id keeps its
 usual screen response.

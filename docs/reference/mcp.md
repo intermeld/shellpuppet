@@ -493,7 +493,8 @@ directory at launch.
 `terminal_list` shows the age, for example `UNSENT 42s`, when the agent's input
 reader has confirmed the same idle draft for 30 seconds after a typing request.
 Enter may have been omitted, withheld or ineffective. Check the session before
-sending more. A viewer edit, a question or loss of the draft clears the flag.
+sending more. Text typed within ten seconds of a person's last key in the
+viewer gets no flag. A viewer edit, a question or loss of the draft clears it.
 The dashboard shows **Unsent text**. Neither the flag nor the notice contains
 the text. Unknown programmes and unreadable editors give no warning.
 `waitingOnly: true` includes both answerable prompts and unsent text.
