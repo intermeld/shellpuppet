@@ -1,0 +1,60 @@
+import { expect, it } from 'vitest';
+import { detectPrompt } from '../../src/core/promptDetector.js';
+import { hiddenMarker, hideReasoning, signatureFor } from '../../src/core/reasoning.js';
+import { ScreenRenderer } from '../../src/core/renderer.js';
+import { musePermission } from '../fixtures/musePermission.js';
+
+const muse = signatureFor('muse')!;
+const voice = (cols: number) => '── Voice input (Alt+V to start) '.padEnd(cols, '─');
+const question = 'Would you like to run the following command?';
+
+it.each([80, 112, 129])('keeps a live Muse approval inside a run of wraps at %i columns', async cols => {
+  const long = '  $ inspect ' + 'x'.repeat(2 * cols) + '/end';
+  const menus = [
+    musePermission(cols),
+    [question, long, '  1. Run (y)', '⟩ 2. Stop (esc)'],
+    ['Would you like to allow this tool action?', '  tool action: inspect',
+      '  1. Once', '  2. This session', '  3. Always', '⟩ 4. Decline (esc)'],
+  ];
+  for (const menu of menus) {
+    const renderer = new ScreenRenderer({ cols, rows: 24, agent: 'muse' });
+    try {
+      // Let the terminal wrap the long command itself. The first row is
+      // either a recognised thought or a continuation whose parent is gone.
+      const rows = [voice(cols), ...menu, '─'.repeat(cols)];
+      const fill = (text: string) => text.padEnd(Math.max(1, Math.ceil(text.length / cols)) * cols);
+      const thought = '\x1b[38;2;103;108;116m' + fill('◆ Private') + '\x1b[0m' + fill('  continuation');
+      await renderer.write(thought + rows.map(fill).join(''));
+      const all = renderer.styledLines().lines;
+      expect(all.slice(1).every(row => row.wrapped)).toBe(true);
+      if (menu.includes(long)) expect(all.slice(4, 7).map(line => line.text).join('')).toBe(long);
+      for (const start of [0, 1]) {
+        const frame = all.slice(start);
+        const expected = detectPrompt(rows.join('\n'), 'muse')!;
+        for (const lines of [frame, frame.map((row, i) => i === frame.length - 2 ? { ...row, wrapped: false } : row)]) {
+          const kept = hideReasoning(lines, muse)!;
+          expect(kept.lines).toEqual([hiddenMarker(2 - start), ...all.slice(2).map(line => line.text)]);
+          expect(detectPrompt(kept.lines.join('\n'), 'muse')).toMatchObject({
+            question: expected.question, options: expected.options, selectedOption: expected.selectedOption,
+          });
+        }
+      }
+    } finally { await renderer.dispose(); }
+  }
+});
+
+it('keeps wrapped quotations hidden and only uncovers the live Muse frame', () => {
+  const menu = musePermission(80);
+  const frame = [voice(80), ...menu, '─'.repeat(80)];
+  const read = (rows: string[]) => hideReasoning(rows.map(text => ({ text, wrapped: true, spans: [] })), muse)!.lines;
+  for (const quote of [
+    menu, ['◆ Example', ...menu], ['◆ Private', question, '  1. First', '  2. Second'],
+    [voice(80), question, '  1. First', '  2. Second', '─'.repeat(80)],
+    [...frame, '◆ Another turn'], [...frame, '❯'],
+  ]) {
+    expect(read(quote)).toEqual([hiddenMarker(quote.length)]);
+    expect(read([...quote, ...frame])).toEqual([hiddenMarker(quote.length), ...frame]);
+  }
+  expect(read([...frame, voice(80), '❯', '─'.repeat(80)])).not.toContain(question);
+  expect(read([...frame, '  private continuation'])).toEqual([...frame, hiddenMarker(1)]);
+});
