@@ -54,8 +54,12 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
   return matchesWrappedDraft(pieces, expected, width - 2);
 }
 
-export function busyRow(text: string): boolean {
+function busyRow(text: string): boolean {
   return BUSY_CUE.test(text) || /^[⠀-⣿] {2}\S/u.test(text);
+}
+
+export function busySincePrompt(rows: readonly string[]): boolean {
+  return rows.slice(lastMatchingRow(rows, /^> \S/u) + 1).some(busyRow);
 }
 
 export function readAgyInput(view: NudgeView) {
@@ -67,8 +71,7 @@ export function readAgyInput(view: NudgeView) {
   const { top, bottom } = proof.span.frame;
   const before = view.rows.slice(0, top);
   const after = view.rows.slice(bottom + 1);
-  const busy = after.some(row => BUSY_CUE.test(row)) ||
-    before.slice(lastMatchingRow(before, /^> \S/u) + 1).some(busyRow);
+  const busy = after.some(row => BUSY_CUE.test(row)) || busySincePrompt(before);
   if (view.cursorHidden) return { reason: 'cursor' as const, busy };
   if (after.some(row => NEWER.test(row))) return { reason: 'competing-widget' as const, busy };
   return { ...proof, busy };

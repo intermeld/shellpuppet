@@ -1,7 +1,7 @@
 import { normalise, reportRegion } from '../../core/promptText.js';
 import { prompts as numbered, selectedOption } from '../qoder/prompts.js';
 import { menuIsHistorical } from '../structuralInput.js';
-import { busyRow, TASK_RULE } from './nudge.js';
+import { busySincePrompt, TASK_RULE } from './nudge.js';
 import type { PromptLine, PromptShape } from '../types.js';
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 
@@ -30,8 +30,27 @@ function surveyOptions(row: string): string[] | null {
   return options;
 }
 
-/** The survey replaces the idle editor. A reply can share its indent, so
- * check the whole screen for input and activity, even above the prompt window. */
+/** A blank row ends a previous prompt, including any wrapped rows. A lower
+ * rule closes an editor instead. A clipped draft can run into the question. */
+function hasSurveyInput(lines: readonly PromptLine[], question: PromptLine): boolean {
+  let draft: 'ruled' | 'unruled' | undefined;
+  for (const [i, line] of lines.entries()) {
+    const above = lines[i - 1];
+    const adjacent = above?.index === line.index - 1;
+    if (!adjacent) draft = undefined;
+    if (line === question) return draft !== undefined;
+    if (line.text === '>') return true;
+    if (line.text.startsWith('> ')) {
+      draft = adjacent && TASK_RULE.test(above.text) ? 'ruled' : 'unruled';
+    } else if (TASK_RULE.test(line.text)) {
+      if (draft === 'ruled') return true;
+      draft = undefined;
+    }
+  }
+  return false;
+}
+
+/** The survey replaces the idle editor. */
 export function feedbackSurvey(lines: readonly PromptLine[]): DetectedPrompt | null {
   const question = lines.at(-3), answers = lines.at(-2), strip = lines.at(-1);
   if (!question || !answers || !strip || !/^\? for shortcuts(?: {2,}\S.*)?$/u.test(strip.text)) return null;
@@ -45,8 +64,7 @@ export function feedbackSurvey(lines: readonly PromptLine[]): DetectedPrompt | n
   if (!heading || !/\?|:$/u.test(question.text) || !answers.text.startsWith(heading[1]!)) return null;
   const title = heading[2]!;
   const options = surveyOptions(answers.text.slice(heading[1]!.length));
-  if (!options || lines.some(({ text }, i) => busyRow(text) || text === '>' ||
-      (text.startsWith('> ') && TASK_RULE.test(lines[i - 1]?.text ?? '')))) return null;
+  if (!options || hasSurveyInput(lines, question) || busySincePrompt(lines.map(line => line.text))) return null;
 
   reportRegion(options, question.index, answers.index, 'buttons', 'agy-survey');
   return { question: title, options, optionRows: options.map(() => answers.index),

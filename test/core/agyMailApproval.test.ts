@@ -11,12 +11,14 @@ async function finish(operation: Promise<unknown>) {
   await result;
 }
 
-it('holds queued mail for a feedback survey and only submits the mail once the editor returns', async () => {
+it.each([false, true])('holds mail for a survey and submits once the editor returns (earlier prompt %s)', async earlier => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const f = recordedSession('agy', { cols: 129, rows: 32 });
   const mail = recordedMailbox(f.session, Date.now);
   const paint = (rows: string[]) => f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n'));
-  paint(['  Done', '', '  Was the route useful? Choose a rating:', '',
+  const rule = '─'.repeat(129);
+  const history = earlier ? [rule, '> Plot a route', ''] : [];
+  paint([...history, '  Done', '', '  Was the route useful? Choose a rating:', '',
     '  [1] Very  [2] Partly  [3] Hardly  [0] Pass', '', '? for shortcuts']);
   await finish(f.session.snapshot());
   const id = mail.send();
@@ -28,10 +30,9 @@ it('holds queued mail for a feedback survey and only submits the mail once the e
     expect(mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id)).toEqual([id]);
   }
 
-  const rule = '─'.repeat(129);
   const editor = (body: string) => {
-    paint(['  Done', rule, '> ' + body, rule, '? for shortcuts']);
-    f.bytes('\x1b[3;' + (body.length + 3) + 'H');
+    paint([...history, '  Done', rule, '> ' + body, rule, '? for shortcuts']);
+    f.bytes('\x1b[' + (history.length + 3) + ';' + (body.length + 3) + 'H');
   };
   editor('');
   await finish(f.session.snapshot());

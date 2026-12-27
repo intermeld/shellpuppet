@@ -67,6 +67,7 @@ describe('Antigravity feedback survey', () => {
   const answers = options.join('  ');
   const survey = [heading, answers, footer];
   const indented = ['  ' + heading, '  ' + answers] as const;
+  const earlier = [rule, '> Plot a route', '', '  Route plotted.', ''];
 
   it.each([
     { layout: 'together', rows: survey },
@@ -79,6 +80,13 @@ describe('Antigravity feedback survey', () => {
     { layout: 'one space in', rows: [' ' + heading, ' ' + answers, footer] },
     { layout: 'two spaces in', rows: ['  Finished.', '', ...indented, footer] },
     { layout: 'two spaces in with gaps', rows: [indented[0], '', indented[1], '', footer] },
+    { layout: 'after one prompt', rows: [...earlier, ...survey] },
+    { layout: 'after three prompts', rows: [...earlier, ...earlier, ...earlier, ...survey] },
+    { layout: 'after a wrapped prompt', rows: [rule, '> Plot a', '  route', '', '  Done.', '', ...survey] },
+    { layout: 'after just the prompt', rows: [rule, '> Plot a route', '', ...survey] },
+    { layout: 'after a distant prompt', rows: [...earlier, ...Array<string>(20).fill('  Details'), '', ...survey] },
+    { layout: 'after a prompt and a later rule', rows: [...earlier, rule, ...indented, footer] },
+    { layout: 'after old activity', rows: ['⣻  Drawing...', ...earlier, ...survey] },
   ])('reads bracketed survey rows $layout', ({ rows }) => {
     const first = rows.findIndex(row => row.trim() === heading);
     const last = rows.findIndex(row => row.trim() === answers);
@@ -112,6 +120,11 @@ describe('Antigravity feedback survey', () => {
 
   it('rejects replies, history and drafts with an editor anywhere on screen', () => {
     for (const rows of [
+      [...earlier, heading, answers, '', ...editor, footer],
+      [...earlier, rule, '> ' + heading, '  ' + answers, rule, footer],
+      [...earlier, rule, '> Draft', '  continued', rule, '', ...survey],
+      [...earlier, rule, '> Draft', ...indented, footer],
+      ['> Draft', '  continued', ...indented, footer],
       [...editor, footer], ['  Quoted below', ...indented, footer, ...editor, footer],
       [heading, answers, '', ...editor, footer], ['  An example', ...indented, ...editor, footer],
       [rule, '> ' + heading, '  ' + answers, rule, footer],
@@ -129,6 +142,7 @@ describe('Antigravity feedback survey', () => {
     for (const busy of ['⣻  Drawing...', 'esc to cancel', '  Press up to edit queued messages']) {
       expect(read([busy, '', ...frame]), busy).toBeNull();
       expect(read([busy, '', ...survey]), busy).toBeNull();
+      expect(read([...earlier, busy, '', ...survey]), busy).toBeNull();
     }
   });
 
