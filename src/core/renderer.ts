@@ -394,7 +394,10 @@ export class ScreenRenderer {
       if (this.closed) return;
       try {
         const narrowed = cols < this.term.cols;
-        this.forwardOutput = false;
+        // A narrower grid reflows a clean Muse drawing before Muse repaints.
+        // Keep its soft breaks for the permission comparison. An addressed
+        // overwrite still invalidates the evidence on either side of the resize.
+        this.forwardOutput &&= this.agent === 'muse' && narrowed;
         this.term.resize(cols, rows);
         this.fitEmptyAlternateBuffer();
         this.repairViewport();

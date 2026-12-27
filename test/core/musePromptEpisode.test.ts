@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
-import { detectPrompt } from '../../src/core/promptDetector.js';
+import { detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/core/promptDetector.js';
 import { decisionAtNewWidth, visibleDecision } from '../../src/core/promptText.js';
+import { hiddenMarker, hideReasoning, signatureFor } from '../../src/core/reasoning.js';
+import { ScreenRenderer } from '../../src/core/renderer.js';
 import { musePermission, omittedMusePermission } from '../fixtures/musePermission.js';
 
 function decision(rows: string[], cols: number) {
@@ -100,6 +102,93 @@ it('keeps a rule inside a Muse command when a resize moves it off the start of a
   const narrow = read(80, '──────');
   expect(decisionAtNewWidth(narrow, read(112, '──────'))).toBeDefined();
   expect(decisionAtNewWidth(narrow, read(112, '─────'))).toBeUndefined();
+});
+
+const voice = (cols: number) => '── Voice input (Alt+V to start) '.padEnd(cols, '─');
+const command = '  $ inspect ' + 'x'.repeat(68);
+const question = 'Would you like to run the following command?';
+const menus = [
+  { name: 'staged', rows: musePermission(112, command.slice(4), 'sample') },
+  { name: 'two-choice', rows: [question, '', command, '', '⟩ 1. Run (y)', '  2. Stop (esc)'] },
+  { name: 'four-choice', rows: ['Would you like to allow this tool action?', '', command, '',
+    '⟩ 1. Once', '  2. This session', '  3. Always', '  4. Decline (esc)'] },
+];
+
+it.each(menus)('keeps the $name Muse permission when the terminal wraps the command before Muse redraws', async ({ rows }) => {
+  const renderer = new ScreenRenderer({ cols: 112, rows: 24, agent: 'muse' });
+  try {
+    for (const suffix of ['⟩ 1. sample --flag', '❯ 1. sample', '◆ sample', '────────────', '2. sample']) {
+      renderer.resize(112, 24);
+      const frame = [voice(112), ...rows.map(row => row === command ? command + suffix : row), '─'.repeat(112)];
+      await renderer.write('\x1b[2J\x1b[H' + frame.join('\r\n'));
+      const wide = renderer.snapshot();
+      const before = detectPrompt(wide.screen, 'muse', 24, undefined, true, () => wide.promptRows, 112)!;
+      expect(before.notice?.kind).toBe('permission');
+      renderer.resize(80, 24);
+      const narrow = renderer.snapshot();
+      const styled = renderer.styledLines().lines;
+      expect(styled[1]).toMatchObject({ wrapped: true, text: '─'.repeat(32) });
+      expect(styled[5]).toMatchObject({ wrapped: true, text: suffix });
+      const changed = decision(wide.lines.map(row => row.startsWith(command) ? row + 'x' : row), 112);
+      const settler = new MusePromptSettler();
+      settler.detect(narrow.screen, 0, styled);
+      for (const after of [
+        settler.detect(narrow.screen, MUSE_MENU_SETTLE_MS, styled),
+        detectPrompt(narrow.screen, 'muse', 24, undefined, true, () => narrow.promptRows, 80),
+      ]) {
+        expect(after, suffix).toMatchObject({ question: before.question, options: before.options,
+          selectedOption: before.selectedOption, signature: before.signature, notice: before.notice });
+        expect(decisionAtNewWidth(visibleDecision(before.options)!, visibleDecision(after!.options)!), suffix).toBeDefined();
+        expect(decisionAtNewWidth(changed, visibleDecision(after!.options)!), suffix).toBeUndefined();
+      }
+    }
+  } finally { await renderer.dispose(); }
+});
+
+it.each(menus)('distinguishes a $name Muse command wrap from a hard break and a continuous paint', async ({ rows }) => {
+  const renderer = new ScreenRenderer({ cols: 112, rows: 24, agent: 'muse' });
+  try {
+    const frame = [voice(80), ...rows, '─'.repeat(80)];
+    const expected = detectPrompt(frame.join('\n'), 'muse')!;
+    const draw = async (suffix: string) => {
+      renderer.resize(112, 24);
+      await renderer.write('\x1b[2J\x1b[H' + frame.map(row => row === command ? command + suffix : row).join('\r\n'));
+      renderer.resize(80, 24);
+      return renderer.snapshot().screen;
+    };
+    // Without a wrap mark the general numbered chooser can still see the
+    // pointer and the unmarked options. A later input or activity rules it out.
+    const pointer = '❯ 1. sample';
+    const plain = await draw(pointer);
+    const fallback = ['1. sample', ...expected.options.slice(1)];
+    expect(detectPrompt(plain, 'muse')?.options).toEqual(fallback);
+    const hard = await draw('\r\n' + pointer);
+    expect(hard).toBe(plain);
+    expect(detectPrompt(hard, 'muse', 24, renderer.styledLines().lines)?.options).toEqual(fallback);
+    for (const later of [[voice(80), '❯', '─'.repeat(80)], ['◇ Calling tools (1s · esc to interrupt)'], ['╭──────╮']]) {
+      expect(detectPrompt([plain, ...later].join('\n'), 'muse')).toBeNull();
+    }
+    for (const suffix of ['◆ sample', '────────────']) {
+      const result = detectPrompt(await draw(suffix), 'muse');
+      expect(result?.options).toEqual(expected.options.length > 2 ? expected.options.slice(1) : undefined);
+    }
+    for (const suffix of ['⟩ 1. sample --flag', '2. sample']) {
+      expect(detectPrompt(await draw(suffix), 'muse')).toMatchObject({
+        question: expected.question, options: expected.options, selectedOption: 0, notice: expected.notice,
+      });
+    }
+    // A single paint also joins the heading and the choices. Those marks
+    // cannot establish that a left-margin marker belongs to the command.
+    for (const suffix of [pointer, '⟩ 1. sample --flag']) {
+      const continuous = [...frame];
+      continuous.splice(4, 0, suffix);
+      await renderer.write('\x1b[2J\x1b[H' + ['◆ Private', ...continuous].map(row => row.padEnd(80)).join(''));
+      const lines = renderer.styledLines().lines.slice(1);
+      expect(lines.every(line => line.wrapped)).toBe(true);
+      expect(detectPrompt(continuous.join('\n'), 'muse', 24, lines)).toBeNull();
+      expect(hideReasoning(lines, signatureFor('muse')!)!.lines).toEqual([hiddenMarker(lines.length)]);
+    }
+  } finally { await renderer.dispose(); }
 });
 
 it('keeps the decision when a single paint joins every Muse row including the choices', () => {
