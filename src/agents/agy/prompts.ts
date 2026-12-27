@@ -54,10 +54,9 @@ function hasSurveyInput(lines: readonly PromptLine[], question: PromptLine): boo
 export function feedbackSurvey(lines: readonly PromptLine[]): DetectedPrompt | null {
   const question = lines.at(-3), answers = lines.at(-2), strip = lines.at(-1);
   if (!question || !answers || !strip || !/^\? for shortcuts(?: {2,}\S.*)?$/u.test(strip.text)) return null;
-  const before = lines.at(-4);
-  if (question.index - (before?.index ?? -1) > 2 || answers.index - question.index > 2 ||
-      strip.index - answers.index > 2) return null;
+  if (answers.index - question.index > 2 || strip.index - answers.index > 2) return null;
   // A rule or the last row of an indented reply can touch the heading.
+  const before = lines.at(-4);
   if (before?.index === question.index - 1 && !TASK_RULE.test(before.text) && !/^ {2}\S/u.test(before.text)) return null;
 
   const heading = /^( {0,2})([^\s>│┃].+)$/u.exec(question.text);
