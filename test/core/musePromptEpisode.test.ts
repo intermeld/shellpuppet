@@ -145,7 +145,7 @@ it.each(menus)('keeps the $name Muse permission when the terminal wraps the comm
   } finally { await renderer.dispose(); }
 });
 
-it.each(menus)('distinguishes a $name Muse command wrap from a hard break and a continuous paint', async ({ rows }) => {
+it.each(menus)('distinguishes a $name Muse command wrap from a hard break', async ({ rows }) => {
   const renderer = new ScreenRenderer({ cols: 112, rows: 24, agent: 'muse' });
   try {
     const frame = [voice(80), ...rows, '─'.repeat(80)];
@@ -177,18 +177,49 @@ it.each(menus)('distinguishes a $name Muse command wrap from a hard break and a 
         question: expected.question, options: expected.options, selectedOption: 0, notice: expected.notice,
       });
     }
-    // A single paint also joins the heading and the choices. Those marks
-    // cannot establish that a left-margin marker belongs to the command.
-    for (const suffix of [pointer, '⟩ 1. sample --flag']) {
-      const continuous = [...frame];
-      continuous.splice(4, 0, suffix);
-      await renderer.write('\x1b[2J\x1b[H' + ['◆ Private', ...continuous].map(row => row.padEnd(80)).join(''));
-      const lines = renderer.styledLines().lines.slice(1);
-      expect(lines.every(line => line.wrapped)).toBe(true);
-      expect(detectPrompt(continuous.join('\n'), 'muse', 24, lines)).toBeNull();
-      expect(hideReasoning(lines, signatureFor('muse')!)!.lines).toEqual([hiddenMarker(lines.length)]);
+  } finally { await renderer.dispose(); }
+});
+
+it.each(menus)('preserves the $name Muse reading with all, some or none of the wrap marks', async ({ rows }) => {
+  const renderer = new ScreenRenderer({ cols: 80, rows: 24, agent: 'muse' });
+  try {
+    const frame = [voice(80), ...rows, '─'.repeat(80)];
+    const expected = detectPrompt(frame.join('\n'), 'muse')!;
+    for (const suffix of [' --flag value', '⟩ 1. sample --flag', '❯ 1. sample', '◆ sample', '────────────',
+      '2. sample', '    ⟩ 1. sample', '    ◆ sample']) {
+      const painted = [...frame];
+      painted.splice(4, 0, suffix);
+      await renderer.write('\x1bc' + ['◆ Private', '  secret thought', ...painted].map(row => row.padEnd(80)).join(''));
+      const all = renderer.styledLines().lines.slice(1);
+      expect(all.every(line => line.wrapped)).toBe(true);
+      const screen = all.map(row => row.text).join('\n');
+      for (const missing of ['none', 'all', rows.at(-1)!, rows[0]!, suffix]) {
+        const lines = all.map(row => ({ ...row, wrapped: missing !== 'all' && row.text !== missing }));
+        const result = detectPrompt(screen, 'muse', 24, lines);
+        const label = `${suffix}, missing marks: ${missing}`;
+        if ((missing === 'all' || missing === suffix) && /^(?:❯|◆|─)/u.test(suffix)) {
+          // Without a mark on the continuation, keep the text-only chooser.
+          expect.soft(result, label).toEqual(detectPrompt(screen, 'muse'));
+          continue;
+        }
+        expect.soft(result, label).toMatchObject({ question: expected.question, options: expected.options,
+          selectedOption: 0, notice: { kind: 'permission' }, signature: expected.signature });
+        if (missing !== 'all') {
+          expect.soft(hideReasoning(lines, signatureFor('muse')!)!.lines, label).toEqual([hiddenMarker(1), ...painted]);
+        }
+      }
     }
   } finally { await renderer.dispose(); }
+});
+
+it('does not borrow an answered Muse question when only the new choices have appeared', () => {
+  const rule = '─'.repeat(80);
+  const menu = musePermission(80, 'inspect', 'sample');
+  const rows = [voice(80), ...menu, rule, '◆ Answer complete', '  Stage 2/2', ...menu.slice(-3), rule];
+  for (const all of [true, false]) {
+    const lines = rows.map((text, i) => ({ text, spans: [], wrapped: all || (text !== question && i !== rows.length - 2) }));
+    expect(detectPrompt(rows.join('\n'), 'muse', 24, lines)).toBeNull();
+  }
 });
 
 it('keeps the decision when a single paint joins every Muse row including the choices', () => {

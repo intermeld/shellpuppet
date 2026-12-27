@@ -35,16 +35,9 @@ function menuReplaced(raw: string[], last: number, approval: boolean): boolean {
   });
 }
 
-function continuousPaint(wrapped: ReadonlySet<number> | undefined, first: number, last: number): boolean {
-  for (let row = first; row <= last; row++) {
-    if (!wrapped?.has(row)) return false;
-  }
-  return true;
-}
-
 /** After rejecting an old or quoted approval, don't build a generic chooser
  * from a pointer in its command and the remaining unmarked choices. */
-export function afterMuseApproval(raw: string[], tail: Line[], wrapped?: ReadonlySet<number>): Line[] {
+export function afterMuseApproval(raw: string[], tail: Line[]): Line[] {
   for (let i = tail.length - 1; i >= 0; i--) {
     const line = tail[i]!;
     const marker = /^ *⟩ ([1-4])\. \S/u.exec(line.text);
@@ -58,7 +51,7 @@ export function afterMuseApproval(raw: string[], tail: Line[], wrapped?: Readonl
     while (/^ +[2-4]\. /u.test(raw[end] ?? '')) end++;
     // Failure to parse the body alone does not make the list historical.
     const quoted = raw[question]!.startsWith(' ') || inAnswer(raw, question);
-    if (!quoted && !continuousPaint(wrapped, first, end - 1) && !menuReplaced(raw, end - 1, true)) break;
+    if (!quoted && !menuReplaced(raw, end - 1, true)) break;
     return tail.filter(row => row.index >= end);
   }
   return tail;
@@ -78,7 +71,7 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
   const continuations = new Map<number, number>();
   let omitted: number | undefined;
   for (let row = command; row < last; row++) {
-    if (row === stage || row === stage + 1 || (row > command && wrapped?.has(row))) continue;
+    if (row === stage || row === stage + 1) continue;
     const text = raw[row]!;
     if (row < stage && OMITTED.test(text)) {
       if (omitted !== undefined) return;
@@ -87,13 +80,31 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
       if (!text.startsWith('  $ ')) return;
     } else {
       const indent = row < stage ? 4 : 16;
-      if (!text.startsWith(' '.repeat(indent)) || text.length === indent) return;
-      continuations.set(row, indent);
+      if (text.startsWith(' '.repeat(indent)) && text.length > indent) continuations.set(row, indent);
+      else if (!wrapped?.has(row)) return;
     }
   }
   const hidden = omitted === command && command + 1 === stage;
   const incomplete = hidden && (stage + 1 >= last || !raw[last - 1]!.trimEnd().endsWith(']'));
   return { continuations, command: { first: command, last: stage - 1, omitted }, incomplete };
+}
+
+/** A long command can put the heading beyond the tail. A lone ⟩ in the
+ * command is harmless. On retry, never cross an earlier menu or input frame. */
+function menuQuestion(raw: string[], first: number, approval: boolean, wrapped?: ReadonlySet<number>) {
+  let needsVoice = false;
+  for (let index = first - 1; index >= 0 && first - index <= QUESTION_ROWS; index--) {
+    const text = raw[index]!.trimEnd();
+    if (approvalQuestion(text) || text === 'Do you trust this workspace?') {
+      if (approval === text.startsWith('Would ')) return { text, index, needsVoice };
+      break;
+    }
+    if (wrapped && (voiceFrame.top(text) ||
+      (/^(?:⟩ | {2})1\. \S/u.test(text) && /^(?:⟩ | {2})2\. \S/u.test(raw[index + 1]!)))) break;
+    if (!/^\s*(?:[◆◇◈]|❯(?:\s|$)|[─━═]{2,})/u.test(text)) continue;
+    if (!approval || (!text.startsWith('  ') && !wrapped?.has(index))) break;
+    needsVoice = true;
+  }
 }
 
 /** Muse's approval and trust menus use ⟩ with numbered rows and no composer. */
@@ -129,48 +140,25 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
     options.push(normalise(text.replace(/^⟩ /, '')));
     optionRows.push(row);
   }
-  // A continuous repaint marks even the choices as continuations. In that
-  // case keep the physical boundaries, including any left-margin marker.
   const lastOption = optionRows[optionRows.length - 1]!;
-  const wraps = approval && !continuousPaint(wrapped, first, lastOption) ? wrapped : undefined;
-  // Walk the visible menu itself: a long wrapped command can put the heading
-  // beyond the tail and more than ten rows above the first choice. Muse draws
-  // its own markers at the left edge. An indented one can belong to the
-  // command, but only cross it inside an approval under the voice rule.
-  let question: Line | undefined;
-  let indentedBoundary = false;
-  for (let index = first - 1; index >= 0 && first - index <= QUESTION_ROWS; index--) {
-    if (wraps?.has(index)) continue;
-    const text = (raw[index] ?? '').trimEnd();
-    if (approvalQuestion(text) || text === 'Do you trust this workspace?') {
-      question = { text, index };
-      break;
-    }
-    // With text alone a second pointer could be a terminal continuation.
-    if (approval && wrapped && /^⟩ [1-4]\. /u.test(text)) break;
-    if (/^\s*(?:[◆◇◈]|❯(?:\s|$)|[─━═]{2,})/u.test(text)) {
-      if (!approval || !text.startsWith('  ')) break;
-      indentedBoundary = true;
-    }
-  }
-  if (question === undefined) return null;
-  if (approval !== question.text.startsWith('Would ')) return null;
-  if (inAnswer(raw, question.index)) return null;
+  // A repaint can mark even the heading as wrapped. Try physical rows first,
+  // then allow a marked command continuation to start at the left margin.
+  const question = menuQuestion(raw, first, approval) ??
+    (approval && wrapped?.size ? menuQuestion(raw, first, approval, wrapped) : undefined);
+  if (!question || inAnswer(raw, question.index) || menuReplaced(raw, lastOption, approval)) return null;
   // Narrowing the terminal can also split the voice rule above the heading.
   let border = question.index - 1;
-  while (border > 0 && wraps?.has(border) && /^─+$/u.test(raw[border]!)) border--;
+  while (border > 0 && approval && wrapped?.has(border) && /^─+$/u.test(raw[border]!)) border--;
   const top = raw[border]?.trimEnd() ?? '';
-  if (indentedBoundary && !voiceFrame.top(top)) return null;
+  if (question.needsVoice && !voiceFrame.top(top)) return null;
   // Every live plain approval sits directly under that border; a quotation
   // whose answer marker has scrolled away does not.
   if (plainDecline && !VOICE_BORDER.test(top)) return null;
   const body = raw.slice(question.index, first);
-  const stage = approval ? body.findIndex((line, i) =>
-    !wraps?.has(question.index + i) && /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : -1;
-  if (menuReplaced(raw, lastOption, approval)) return null;
+  const stage = approval ? body.findIndex(line => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : -1;
   const region = reportRegion(options, question.index, lastOption, 'muse');
   if (stage >= 0) {
-    const layout = commandLayout(raw, question.index + 1, question.index + stage, first, wraps);
+    const layout = commandLayout(raw, question.index + 1, question.index + stage, first, wrapped);
     region.continuations = layout?.continuations;
     region.command = layout?.command;
     region.incomplete = layout?.incomplete;
@@ -185,7 +173,7 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
     selectedOption,
     optionRows,
     signature: [question.text, body[stage] ?? '', ...options].join(' | '),
-    rows: [question.index, optionRows[optionRows.length - 1]!],
+    rows: [question.index, lastOption],
     basis: 'marker',
   };
 }

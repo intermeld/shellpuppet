@@ -291,16 +291,13 @@ export function supersededClaudeMenu(prompt: DetectedPrompt, view: NudgeView, st
 // still requires the focused editor and echo checks in supersededClaudeMenu.
 type PromptPurpose = 'report' | 'submit' | 'queue';
 
-// Other sessions still run the Muse shape with physical row boundaries.
-const NO_WRAPS: ReadonlySet<number> = new Set();
-
 function detectPlainPrompt(screen: readonly string[], agent: string, viewportRows: number | undefined,
   styled: readonly StyledLine[] | undefined, observe: boolean, purpose: PromptPurpose,
   readRows?: ReadPromptRows, cols?: number, cells?: readonly PromptCellRow[]): DetectedPrompt | null {
   const raw = screen.map(line => line.replace(/^⟦SP:selected⟧ /, ''));
   // A filtered view can have different row numbers from the terminal.
   const source = styled ?? cells;
-  const wrapped = agent !== 'muse' ? NO_WRAPS : source && raw.every((row, i) => row.trimEnd() === source[i]?.text.trimEnd())
+  const wrapped = agent === 'muse' && source && raw.every((row, i) => row.trimEnd() === source[i]?.text.trimEnd())
     ? new Set(source.flatMap((row, i) => row.wrapped ? [i] : [])) : undefined;
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
   const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols, styled) : undefined;
@@ -370,7 +367,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const inComposer = (index: number): boolean => composerSpans.some(([start, end]) => index >= start && index <= end);
   const chooserTail = composerSpans.length === 0 ? tail : tail.filter((line) => !inComposer(line.index));
   const blocks = [
-    numberedBlock(agent === 'muse' ? afterMuseApproval(raw, chooserTail, wrapped) : chooserTail, rows),
+    numberedBlock(agent === 'muse' ? afterMuseApproval(raw, chooserTail) : chooserTail, rows),
     letterBlock(chooserTail),
     keyHintBlock(chooserTail, rows),
     pointerBlock(chooserTail, raw, rows),
