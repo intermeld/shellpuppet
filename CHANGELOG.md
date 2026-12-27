@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.30] - 2026-12-28
+
+The session list and dashboard show text that was typed but never sent, and how long each screen has stayed unchanged (#229, #285). On Windows, killed sessions no longer leave console hosts behind and the daemon starts faster (#630, #625). New Grok sessions receive messages on their welcome screen (#584), and text typed through a launcher or as a slash command is submitted only when the agent's own input box is ready (#583, #622). Long Claude Code and Muse Code permission questions keep one waiting time and one notice (#616, #629, #635), and Antigravity surveys are reported as questions (#612).
+
 ### Fixed
 
 - The README gives the install commands without comments, which Command Prompt would pass to npm as package names. The security model now says that opening a viewer link gives that browser access until the session ends.
