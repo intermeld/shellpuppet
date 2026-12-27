@@ -16,14 +16,17 @@ it('holds queued mail for a feedback survey and only submits the mail once the e
   const f = recordedSession('agy', { cols: 129, rows: 32 });
   const mail = recordedMailbox(f.session, Date.now);
   const paint = (rows: string[]) => f.bytes('\x1b[2J\x1b[H' + rows.join('\r\n'));
-  paint(['  Done', '', 'Was the route helpful?', '1. Yes   2. Partly   3. No   0. Skip', '? for shortcuts']);
+  paint(['  Done', '', '  Was the route useful? Choose a rating:', '',
+    '  [1] Very  [2] Partly  [3] Hardly  [0] Pass', '', '? for shortcuts']);
   await finish(f.session.snapshot());
   const id = mail.send();
-  await vi.advanceTimersByTimeAsync(2000);
-  expect.soft(await f.deliver()).toEqual({ outcome: 'wait', reason: 'prompt' });
-  await finish(mail.tick());
-  expect(f.writes).toEqual([]);
-  expect(mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id)).toEqual([id]);
+  for (const delay of [2000, 30_000]) {
+    await vi.advanceTimersByTimeAsync(delay);
+    expect.soft(await f.deliver()).toEqual({ outcome: 'wait', reason: 'prompt' });
+    await finish(mail.tick());
+    expect(f.writes).toEqual([]);
+    expect(mail.mailbox.waitingNudges(f.session.id, 'typed').map(entry => entry.id)).toEqual([id]);
+  }
 
   const rule = '─'.repeat(129);
   const editor = (body: string) => {
@@ -35,7 +38,10 @@ it('holds queued mail for a feedback survey and only submits the mail once the e
   f.observed.write = data => editor(data === '\r' ? '' : data);
   await vi.advanceTimersByTimeAsync(6000);
   await finish(mail.tick());
+  await vi.advanceTimersByTimeAsync(30_000);
+  await finish(mail.tick());
   expect(f.writes).toEqual([expect.stringContaining(id), '\r']);
+  expect(mail.audits.filter(entry => entry.action === 'nudge-submitted')).toHaveLength(1);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
 });
 

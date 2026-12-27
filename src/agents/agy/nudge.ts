@@ -6,7 +6,7 @@ import type { NudgeReadiness, NudgeView } from '../types.js';
 
 const PLACEHOLDER = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)';
 const MARKER = /^>(?: |$)/u;
-const TASK_RULE = /^[─━]{10,}$/u;
+export const TASK_RULE = /^[─━]{10,}$/u;
 const BUSY_CUE = /^(?:esc to cancel| {2}Press up to edit queued messages)\b/u;
 const FRAME = { top: (row: string) => TASK_RULE.test(row), bottom: (row: string) => TASK_RULE.test(row), marker: MARKER };
 const NEWER = /^>|^\s*[❯›]\s*1[. ]|^[●◆] \S/u;
@@ -54,9 +54,13 @@ function matchesWrap(view: NudgeView, composer: number, bottom: number, expected
   return matchesWrappedDraft(pieces, expected, width - 2);
 }
 
+export function busyRow(text: string): boolean {
+  return BUSY_CUE.test(text) || /^[⠀-⣿] {2}\S/u.test(text);
+}
+
 export function readAgyInput(view: NudgeView) {
   const proof = readFramedInput(view, { ...FRAME, markerWidth: 2, ink: matchingRuleInk(),
-    busy: text => BUSY_CUE.test(text) || /^[⠀-⣿] {2}\S/u.test(text),
+    busy: busyRow,
     continuation: line => line.text.startsWith('  ') || line.wrapped === true,
   });
   if (!proof.span) return proof;
@@ -64,7 +68,7 @@ export function readAgyInput(view: NudgeView) {
   const before = view.rows.slice(0, top);
   const after = view.rows.slice(bottom + 1);
   const busy = after.some(row => BUSY_CUE.test(row)) ||
-    before.slice(lastMatchingRow(before, /^> \S/u) + 1).some(row => /^[⠀-⣿] {2}\S/u.test(row) || BUSY_CUE.test(row));
+    before.slice(lastMatchingRow(before, /^> \S/u) + 1).some(busyRow);
   if (view.cursorHidden) return { reason: 'cursor' as const, busy };
   if (after.some(row => NEWER.test(row))) return { reason: 'competing-widget' as const, busy };
   return { ...proof, busy };

@@ -332,7 +332,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
     : lines).slice(-TAIL_WINDOW);
   // Shared menu shapes run for every agent. This footer belongs to Antigravity alone.
   if (agent === 'agy' && !ownedComposer) {
-    const survey = feedbackSurvey(tail);
+    const survey = feedbackSurvey(lines);
     if (survey) return survey;
   }
   const framedAgent = agent === 'codex' ? 'codex' : 'qoder';

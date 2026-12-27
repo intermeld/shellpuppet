@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
@@ -1186,9 +1187,9 @@ it('reports Antigravity folder trust once per question through navigation and re
 
 it('lists Antigravity survey answers and names the survey without copying screen text to the parent', () => {
   const f = fixture(), child = f.child();
-  const question = 'Was the sample useful?';
-  const options = ['1. Very', '2. Partly', '3. ' + f.privateText, '0. Skip'];
-  const show = (status: string) => child.show([question, options.join('   '), '? for shortcuts    ' + status].join('\n'), 'agy');
+  const question = 'Was the sample useful? Rate it:';
+  const options = ['[1] Very', '[2] Partly', '[3] ' + f.privateText, '[0] Pass'];
+  const show = (status: string) => child.show([question, '', options.join('  '), '? for shortcuts    ' + status].join('\n'), 'agy');
   show('auto');
   f.time(10000);
   show('manual');
@@ -1198,6 +1199,28 @@ it('lists Antigravity survey answers and names the survey without copying screen
   expect(f.inbox()[0]?.text).toContain('Antigravity feedback survey');
   expect(f.inbox()[0]?.text).not.toContain(f.privateText);
   expect(f.inbox()[0]?.text).not.toContain(question);
+});
+
+it('sends only the digit when the parent presses zero on an Antigravity survey', async () => {
+  const f = fixture(), child = renderedChild(f, 'agy', 80);
+  Object.defineProperty(f.daemon, 'schedules', { value: { read: () => [] } });
+  const write = vi.spyOn(child['pty'], 'write');
+  try {
+    await child['renderer'].write('Rate the legend:\r\n[1] Clear  [2] Faint  [0] Pass\r\n? for shortcuts');
+    await f.daemon['scanForPromptStalls']();
+    expect.soft(f.inbox()[0]?.text).toContain('Antigravity feedback survey');
+    expect(write).not.toHaveBeenCalled();
+
+    const headers = { 'x-shellpuppet-claim': f.parent.claimId, 'x-shellpuppet-claim-secret': f.parent.secret };
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ key: '0' }))]),
+      { method: 'POST', headers }) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const path = '/sessions/' + child.id + '/key';
+    await f.daemon['handleClientRequest'](req, res as unknown as ServerResponse, new URL(path, 'http://localhost'),
+      ['sessions', child.id, 'key'], 'client');
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.anything());
+    expect(write.mock.calls).toEqual([['0']]);
+  } finally { await child['renderer'].dispose(); }
 });
 
 function grokApproval(cols = 110) {
