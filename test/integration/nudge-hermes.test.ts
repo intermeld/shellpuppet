@@ -107,6 +107,9 @@ it.each(['idle', 'busy', 'finishing', 'deferred finishing'] as const)('delivers 
   if (scenario === 'deferred finishing') {
     const pty = session['pty'];
     const write = pty.write.bind(pty);
+    // The first write must be the message, not the daemon's answer to the
+    // Windows console, which comes before the program paints.
+    await eventually(() => session.getScreen().trim() !== '', 10_000, 10, 'first Hermes paint');
     const writes = vi.spyOn(pty, 'write').mockImplementationOnce(data => { pty.pause(); write(data); });
     onTestFinished(() => { if (scan !== tick) pty.resume(); writes.mockRestore(); });
     scan = async () => {
