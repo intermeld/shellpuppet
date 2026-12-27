@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.29] - 2026-12-27
+
+After a planned restart on Windows, dashboard windows come back on the same display at the same position and size, and sessions keep their places even when closing them all takes longer than 15 minutes (#528, #570). Open questions keep one waiting time and send one notice while the screen around them changes (#544, #558, #471, #322). Muse Code permission questions stay readable with reasoning hidden (#628). Drafts of several lines are sent in Claude Code and Muse Code (#562, #529), and your own keys always reach the agent (#604).
+
 ### Fixed
 
 - Muse Code permission questions, commands and choices stay readable with reasoning hidden even when every row fills the terminal width. (Fixes #628)
