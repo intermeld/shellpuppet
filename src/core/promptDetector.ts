@@ -41,6 +41,7 @@ import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
 import { promptCommandList } from '../agents/muse/input.js';
+import { afterMuseApproval } from '../agents/muse/prompts.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
@@ -360,7 +361,7 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const inComposer = (index: number): boolean => composerSpans.some(([start, end]) => index >= start && index <= end);
   const chooserTail = composerSpans.length === 0 ? tail : tail.filter((line) => !inComposer(line.index));
   const blocks = [
-    numberedBlock(chooserTail, rows),
+    numberedBlock(agent === 'muse' ? afterMuseApproval(raw, chooserTail) : chooserTail, rows),
     letterBlock(chooserTail),
     keyHintBlock(chooserTail, rows),
     pointerBlock(chooserTail, raw, rows),

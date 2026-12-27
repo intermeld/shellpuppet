@@ -3,15 +3,35 @@ import type { PromptLine as Line, PromptShape } from '../types.js';
 import { normalise, reportRegion } from '../../core/promptText.js';
 import { stringWidth } from '../../core/stringWidth.js';
 import { laterWidget, menuIsHistorical } from '../structuralInput.js';
+import { voiceFrame } from './input.js';
 
 import type { StyledLine } from '../../core/renderer.js';
 
 /** A plain Muse heading can precede the moment its keys become active. */
 export const MUSE_MENU_SETTLE_MS = 1_500;
+const QUESTION_ROWS = 60;
 
-function museQuestion(text: string): boolean {
+function approvalQuestion(text: string): boolean {
   return /^Would .+ like to run the following command\?$/.test(text) ||
-    /^Would .+ like to allow this tool action\?$/.test(text) || text === 'Do you trust this workspace?';
+    /^Would .+ like to allow this tool action\?$/.test(text);
+}
+
+/** After rejecting an old or quoted approval, don't build a generic chooser
+ * from a pointer in its command and the remaining unmarked choices. */
+export function afterMuseApproval(raw: string[], tail: Line[]): Line[] {
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = tail[i]!;
+    const marker = /^ *⟩ ([1-4])\. \S/u.exec(line.text);
+    if (!marker) continue;
+    const first = line.index + 1 - Number(marker[1]);
+    if (first < 1) break;
+    const above = raw.slice(Math.max(0, first - QUESTION_ROWS), first);
+    if (!above.some(row => approvalQuestion(row.trim()))) break;
+    let end = line.index + 1;
+    while (/^ +[2-4]\. /u.test(raw[end] ?? '')) end++;
+    return tail.filter(row => row.index >= end);
+  }
+  return tail;
 }
 
 const OMITTED = /^ *… [1-9]\d* command rows? omitted(?: +\S+(?: \S+)* view full command)? *$/u;
@@ -80,16 +100,23 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
     optionRows.push(row);
   }
   // Walk the visible menu itself: a long wrapped command can put the heading
-  // beyond the tail and more than ten rows above the first choice. The first
-  // transcript or composer boundary prevents borrowing an answered question.
+  // beyond the tail and more than ten rows above the first choice. Muse draws
+  // its own markers at the left edge. An indented one can belong to the
+  // command, but only cross it inside an approval under the voice rule.
   let question: Line | undefined;
-  for (let index = first - 1; index >= 0 && first - index <= 60; index--) {
+  let indentedBoundary = false;
+  for (let index = first - 1; index >= 0 && first - index <= QUESTION_ROWS; index--) {
     const text = (raw[index] ?? '').trimEnd();
-    if (museQuestion(text)) {
+    if (approvalQuestion(text) || text === 'Do you trust this workspace?') {
+      if (indentedBoundary && !voiceFrame.top(raw[index - 1]?.trimEnd() ?? '')) return null;
       question = { text, index };
       break;
     }
-    if (/^\s*(?:[◆◇◈]|❯(?:\s|$)|[─━═]{2,})/u.test(text)) break;
+    if (approval && /^⟩ [1-4]\. /u.test(text)) break;
+    if (/^\s*(?:[◆◇◈]|❯(?:\s|$)|[─━═]{2,})/u.test(text)) {
+      if (!approval || !text.startsWith('  ')) break;
+      indentedBoundary = true;
+    }
   }
   if (question === undefined) return null;
   if (approval !== question.text.startsWith('Would ')) return null;
@@ -106,8 +133,12 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
   const body = raw.slice(question.index, first);
   const stage = approval ? body.findIndex(line => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : -1;
   const lastOption = optionRows[optionRows.length - 1]!;
-  const resumedWork = raw.slice(lastOption + 1).some(line =>
+  const activity = (line: string) => (
     /^[◇◈◆] .*esc to interrupt\)/u.test(line) || /^└ (?:Hooks running|last event|Meta Model )/u.test(line));
+  const resumedWork = raw.slice(lastOption + 1).some(line => {
+    if (approval && voiceFrame.marker.test(line)) return true;
+    return activity(approval && line.startsWith('  ') ? line.slice(2) : line);
+  });
   if (menuIsHistorical(raw, lastOption) || laterWidget(raw, lastOption)?.kind === 'dialog' || resumedWork) return null;
   const region = reportRegion(options, question.index, lastOption, 'muse');
   if (stage >= 0) {
@@ -115,7 +146,9 @@ export function musePrompt(raw: string[], tail: Line[]): DetectedPrompt | null {
     region.continuations = layout?.continuations;
     region.command = layout?.command;
     region.incomplete = layout?.incomplete;
-    if (border === question.index - 1 && border >= 0 && raw[border]!.endsWith('─')) region.margin = stringWidth(raw[border]!);
+  }
+  if (approval && border === question.index - 1 && border >= 0 && raw[border]!.endsWith('─')) {
+    region.margin = stringWidth(raw[border]!);
   }
   return {
     question: question.text,

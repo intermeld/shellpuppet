@@ -8,6 +8,41 @@ const muse = signatureFor('muse')!;
 const voice = (cols: number) => '── Voice input (Alt+V to start) '.padEnd(cols, '─');
 const question = 'Would you like to run the following command?';
 
+it.each([80, 112, 129])('reads the whole Muse approval when the command resembles the menu at %i columns', async cols => {
+  const renderer = new ScreenRenderer({ cols, rows: 24, agent: 'muse' });
+  try {
+    const menus = [
+      musePermission(cols, 'inspect', 'sample'),
+      [question, '', '  $ inspect', '  1. Run (y)', '⟩ 2. Stop (esc)'],
+      ['Would you like to allow this tool action?', '', '  tool action: inspect',
+        '  1. Once', '  2. This session', '  3. Always', '⟩ 4. Decline (esc)'],
+    ];
+    for (const menu of menus) {
+      const frame = [voice(cols), ...menu, 'Other shortcuts', '─'.repeat(cols)];
+      const expected = detectPrompt(frame.join('\n'), 'muse')!;
+      for (const text of ['❯ 1. sample', '⟩ 1. sample', '◆ sample', '◇ sample', '◈ sample',
+        '> 1. sample', '1. sample', '─'.repeat(14), menu[0]!]) {
+        for (const command of [['  ' + text], [menu[2]!, '    ' + text]]) {
+          const rows = [...frame];
+          rows.splice(3, 1, ...command);
+          for (const wrapped of [false, true]) {
+            const paint = (row: string) => wrapped ? row.padEnd(cols) : row;
+            const thought = '\x1b[38;2;103;108;116m' + paint('◆ Private') + '\x1b[0m';
+            await renderer.write('\x1bc' + [thought, ...rows.map(paint)].join(wrapped ? '' : '\r\n'));
+            const lines = renderer.styledLines().lines;
+            const kept = hideReasoning(lines, muse)!.lines;
+            expect(kept, text).toEqual([hiddenMarker(1), ...rows]);
+            expect(detectPrompt(kept.join('\n'), 'muse'), text).toMatchObject({
+              question: menu[0], options: expected.options, selectedOption: expected.selectedOption,
+              notice: { kind: 'permission' }, rows: [2, rows.length - 2],
+            });
+          }
+        }
+      }
+    }
+  } finally { await renderer.dispose(); }
+});
+
 it.each([80, 112, 129])('keeps a live Muse approval inside a run of wraps at %i columns', async cols => {
   const long = '  $ inspect ' + 'x'.repeat(2 * cols) + '/end';
   const menus = [
@@ -46,6 +81,27 @@ it.each([80, 112, 129])('keeps a live Muse approval inside a run of wraps at %i 
 function read(rows: string[]) {
   return hideReasoning(rows.map(text => ({ text, wrapped: true, spans: [] })), muse)!.lines;
 }
+
+it('does not turn a pointer in an answered or quoted Muse command into a live choice', () => {
+  const menu = musePermission(80, 'inspect', 'sample');
+  menu.splice(3, 0, '    ❯ 1. example');
+  const frame = [voice(80), ...menu, '─'.repeat(80)];
+  const input = [voice(80), '❯', '─'.repeat(80)];
+  const busy = '◇ Calling tools (1s · esc to interrupt)';
+  for (const rows of [
+    [...frame, ...input], [...frame, '❯'], [...frame, busy], [...frame, '  ' + busy],
+    ['◆ Example', ...menu], ['◆ Example', ...menu.map(row => '  ' + row)],
+    ['◆ Example', ...frame.map(row => '  ' + row)],
+    ['◆ Private', ...frame, ...input],
+  ]) {
+    expect(detectPrompt(rows.join('\n'), 'muse'), rows.join('\n')).toBeNull();
+    expect(read(rows).join('\n')).not.toContain(question);
+  }
+  const newer = [voice(80), ...musePermission(80, 'inspect next', 'next'), '─'.repeat(80)];
+  expect(read([...frame, ...newer])).toEqual([hiddenMarker(frame.length), ...newer]);
+  const next = ['Choose a file?', '❯ 1. First', '  2. Second'];
+  expect(detectPrompt([...frame, ...next].join('\n'), 'muse')?.options).toEqual(['1. First', '2. Second']);
+});
 
 it('keeps wrapped quotations hidden and only uncovers the live Muse frame', () => {
   const menu = musePermission(80);

@@ -92,6 +92,27 @@ it('uses the width of the Muse input rule when only the painted text is availabl
   expect(decisionAtNewWidth(read(80), read(83))).toBeDefined();
 });
 
+it('keeps a rule inside a Muse command when a resize moves it off the start of a row', () => {
+  const head = 'inspect ' + 'x'.repeat(68);
+  const read = (cols: number, suffix: string) => decision([
+    '── Voice input (Alt+V to start) '.padEnd(cols, '─'), ...musePermission(cols, head + suffix),
+  ], cols);
+  const narrow = read(80, '──────');
+  expect(decisionAtNewWidth(narrow, read(112, '──────'))).toBeDefined();
+  expect(decisionAtNewWidth(narrow, read(112, '─────'))).toBeUndefined();
+});
+
+it('keeps the decision when a single paint joins every Muse row including the choices', () => {
+  const rows = (cols: number) => ['── Voice input (Alt+V to start) '.padEnd(cols, '─'),
+    ...musePermission(cols, 'inspect ' + 'x'.repeat(68) + '⟩ 1. sample'), '─'.repeat(cols)];
+  const narrow = rows(80);
+  const cells = narrow.map((text, i) => ({ text: text.padEnd(80), wrapped: i > 0, confirmedWrap: i > 0 }));
+  const prompt = detectPrompt(narrow.join('\n'), 'muse', 24, undefined, true, () => cells, 80)!;
+  const painted = visibleDecision(prompt.options)!;
+  expect(painted.exact).toBe(decision(narrow, 80).exact);
+  expect(decisionAtNewWidth(painted, decision(rows(112), 112))).toBeDefined();
+});
+
 it('restores a space at a word break, preserving written spaces inside the command', () => {
   const rows = musePermission(120, 'inspect "a  b" --mode quick');
   const split = [...rows];
