@@ -3,7 +3,7 @@ import { detectPrompt, MusePromptSettler, MUSE_MENU_SETTLE_MS } from '../../src/
 import { decisionAtNewWidth, visibleDecision } from '../../src/core/promptText.js';
 import { hiddenMarker, hideReasoning, signatureFor } from '../../src/core/reasoning.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
-import { musePermission, omittedMusePermission } from '../fixtures/musePermission.js';
+import { longMusePermission, musePermission, omittedMusePermission } from '../fixtures/musePermission.js';
 
 function decision(rows: string[], cols: number) {
   const prompt = detectPrompt(rows.join('\n'), 'muse', undefined, undefined, true, undefined, cols)!;
@@ -362,6 +362,65 @@ it('keeps a long Muse here-document line through terminal reflow and the subsequ
         expect(decisionAtNewWidth(after, before), suffix).toBeDefined();
         expect(after.command?.head).toBe('  $ inspect <<EOF\n' + line + '\nEOF');
       }
+    }
+  } finally { await renderer.dispose(); }
+});
+
+it('counts the space Muse carries past a nearly full row only once', () => {
+  const read = (cols: number, ...parts: string[]) => {
+    const rows = musePermission(cols, 'inspect <<EOF');
+    rows.splice(3, 0, ...parts, '  │ EOF');
+    return decision(rows, cols);
+  };
+  for (const room of [0, 1, 2]) {
+    const row = '  │ ' + 'x'.repeat(76 - room);
+    const split = read(80, row, room < 2 ? '     tail' : '    tail');
+    const whole = (space: string) => read(129, row + space + 'tail');
+    expect(decisionAtNewWidth(split, whole(' '))).toBeDefined();
+    expect(decisionAtNewWidth(whole(' '), split)).toBeDefined();
+    expect(decisionAtNewWidth(split, whole(''))).toBeUndefined();
+    expect(decisionAtNewWidth(split, whole('  '))).toBeUndefined();
+    if (!room) {
+      const word = read(80, row, '    tail');
+      expect(decisionAtNewWidth(word, whole(''))).toBeDefined();
+      expect(decisionAtNewWidth(word, whole(' '))).toBeUndefined();
+    }
+  }
+});
+
+it('compares a Muse line broken between words before and after all six resizes', async () => {
+  const renderer = new ScreenRenderer({ cols: 80, rows: 40, agent: 'muse' });
+  const read = () => {
+    const frame = renderer.snapshot();
+    const prompt = detectPrompt(frame.screen, 'muse', frame.rows, renderer.styledLines().lines, true,
+      () => frame.promptRows, frame.cols)!;
+    return visibleDecision(prompt.options)!;
+  };
+  try {
+    const sizes = [80, 112, 129] as const;
+    for (const from of sizes) for (const to of sizes) {
+      if (from === to) continue;
+      renderer.resize(from, 40);
+      await renderer.write('\x1b[2J\x1b[H' + longMusePermission(from).join('\r\n'));
+      const before = read();
+      renderer.resize(to, 40);
+      const reflow = read();
+      const label = from + ' to ' + to;
+      expect.soft(decisionAtNewWidth(before, reflow), label).toBeDefined();
+      const rows = longMusePermission(to);
+      const padded = rows.map(row => row.padEnd(to));
+      const marked = rows.map((row, i) => (i && rows[i - 1]!.length < to ? '\r\n' : '') + row).join('');
+      const slices = rows.map((row, i) => /^ {4,5}\S/.test(rows[i + 1] ?? '') ? row.padEnd(to) : row);
+      for (const screen of [rows.join('\r\n'), padded.join('\r\n'), padded.join(''), marked, slices.join('\r\n')]) {
+        await renderer.write('\x1b[2J\x1b[H' + screen);
+        const after = read();
+        expect.soft(decisionAtNewWidth(before, after), label).toBeDefined();
+        expect.soft(decisionAtNewWidth(reflow, after), label).toBeDefined();
+      }
+      for (const edit of ['blue  boat', 'blue ship', 'blueboat']) {
+        expect(decisionAtNewWidth(before, decision(rows.map(row => row.replace('blue boat', edit)), to))).toBeUndefined();
+      }
+      expect(decisionAtNewWidth(before, decision(rows.filter(row => row !== '  │'), to))).toBeUndefined();
     }
   } finally { await renderer.dispose(); }
 });

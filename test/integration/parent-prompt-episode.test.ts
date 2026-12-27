@@ -5,7 +5,7 @@ import { hiddenMarker, hideReasoning, signatureFor } from '../../src/core/reason
 import type { SessionDeps } from '../../src/core/session.js';
 import { api, claimFixtureParent, connectWs, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 import { completedClaudeTurn } from '../fixtures/claudeDraft.js';
-import { musePermission } from '../fixtures/musePermission.js';
+import { longMusePermission, musePermission } from '../fixtures/musePermission.js';
 
 let td: TestDaemon;
 let time: number;
@@ -160,6 +160,33 @@ it('keeps one Muse wait through resizes until the text behind a command bar chan
   }
   await session.resize(129, 24);
   await paint(129, 'first  line', false);
+  expect(history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(await age()).toBe(0);
+});
+
+it('keeps one parent notice when Muse moves a word and its space to the next row', async () => {
+  const { session, scan, history, age } = await startPermission('muse', false);
+  const paint = async (cols: 80 | 112 | 129, padded: boolean, word = 'blue boat') => {
+    const rows = longMusePermission(cols).map(row => row.replace('blue boat', word));
+    const lines = padded ? rows.map(row => row.padEnd(cols)) : rows;
+    lines[1] = '\x1b[1m' + lines[1] + '\x1b[0m';
+    await session['renderer'].write('\x1b[2J\x1b[H' + lines.join('\r\n'));
+    time += 2000;
+    await scan();
+  };
+  const widths = [80, 112, 129, 80, 129, 112, 80] as const;
+  for (const [i, cols] of widths.entries()) {
+    if (i) {
+      await session.resize(cols, 24);
+      await scan();
+      expect(await age()).toBe((i - 1) * 2000);
+    }
+    await paint(cols, i % 2 === 1);
+    expect(history().map(m => m.notice?.phase)).toEqual(['first']);
+    expect(await age()).toBe(i * 2000);
+  }
+  await session.resize(112, 24);
+  await paint(112, true, 'blue  boat');
   expect(history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
   expect(await age()).toBe(0);
 });

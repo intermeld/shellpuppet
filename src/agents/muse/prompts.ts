@@ -61,7 +61,8 @@ const OMITTED = /^ *… [1-9]\d* command rows? omitted(?: +\S+(?: \S+)* view ful
 
 /** The omission row can replace the entire command, including its $ label.
  * The stage still locates the argument list independently of the preview. */
-function commandLayout(raw: string[], first: number, stage: number, end: number, wrapped?: ReadonlySet<number>) {
+function commandLayout(raw: string[], first: number, stage: number, end: number, wrapped?: ReadonlySet<number>,
+  reflow?: ReadonlySet<number>) {
   let command = first;
   while (command < stage && raw[command]!.trimEnd() === '') command++;
   if (command >= stage) return;
@@ -85,7 +86,9 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
     } else {
       const indent = row < stage ? 4 : 16;
       if (text.startsWith(' '.repeat(indent)) && text.length > indent) continuations.set(row, indent);
-      else if (!wrapped?.has(row)) return;
+      // Narrowing can split a source line immediately after a space that
+      // the screen trims. The comparison still requires a confirmed wrap.
+      else if (!wrapped?.has(row) && !(row < stage && linePrefixes.size && reflow?.has(row))) return;
     }
   }
   const hidden = omitted === command && command + 1 === stage;
@@ -148,6 +151,7 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
   const lastOption = optionRows[optionRows.length - 1]!;
   // A continuous repaint can mark every row as wrapped. Padding alone
   // must not make the next row a continuation of the command.
+  const marks = wrapped;
   if (approval && wrapped?.size) {
     const width = raw.reduce((widest, row) => Math.max(widest, stringWidth(row)), 0);
     wrapped = new Set([...wrapped].filter(row =>
@@ -168,7 +172,8 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
   const stage = approval ? body.findIndex(line => /^ {2}Stage \d+\/\d+$/.test(line.trimEnd())) : -1;
   const region = reportRegion(options, question.index, lastOption, 'muse');
   if (stage >= 0) {
-    const layout = commandLayout(raw, question.index + 1, question.index + stage, first, wrapped);
+    const reflow = border < question.index - 1 ? marks : undefined;
+    const layout = commandLayout(raw, question.index + 1, question.index + stage, first, wrapped, reflow);
     region.continuations = layout?.continuations;
     region.command = layout?.command;
     region.incomplete = layout?.incomplete;

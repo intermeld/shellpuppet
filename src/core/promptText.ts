@@ -235,6 +235,12 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
   // Before Muse repaints, the Voice rule and the application's command
   // slices still have their old width, even if the terminal has split them.
   const commandMargin = firstBar !== undefined ? region?.margin ?? cols : cols ?? region?.margin;
+  // At the painted width a full row can carry the terminal straight into
+  // Muse's indent. During reflow the same spaces can be literal command text.
+  const paintedSlice = (row: number) => firstBar !== undefined && commandMargin === cols &&
+    region?.continuations?.has(row);
+  const paddedMenu = span && firstBar !== undefined && [first, span.last + 1, ...choices].some(row =>
+    (cells?.[row]?.text ?? rows[row])?.endsWith(' '));
   let wrappedWidth = 0;
   const optionalSeparators = drawing === 'muse' || ((drawing === 'pointer' || drawing === 'chooser') &&
     ['agy', 'claude', 'codex', 'qoder'].includes(agent));
@@ -269,8 +275,8 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     const panel = drawing === 'buttons' || drawing === 'panel';
     const gutter = panel && /^ *┃/u.test(text);
     const bar = drawing === 'grok' && /^ {2}│(?: {2}|$)/u.test(text);
-    const soft = !choice && !gutter && !bar && (physical ? previousPhysical && physical.confirmedWrap === true :
-      confirmedBreak(row, first, rows, wraps));
+    const soft = !choice && !gutter && !bar && !paintedSlice(row) &&
+      (physical ? previousPhysical && physical.confirmedWrap === true : confirmedBreak(row, first, rows, wraps));
     previousPhysical = !!physical;
     if (choice) text = choiceText(text, drawing, radioCursor);
     const previous = fields.at(-1);
@@ -280,13 +286,16 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
     if (edgePadding && (text === '' || text.endsWith(' '))) {
-      // Keep written spaces inside an argument or a line of a multi-line command.
-      const sliced = span && !span.gutter && (row > span.last || (sourceLine && !continuousMuse)) && region?.continuations?.has(row + 1);
-      const wrapsNext = row < last && (cells?.[row + 1]?.afterBlankWrap || confirmedBreak(row + 1, first, rows, wraps, cells));
+      // Muse fills even independently painted slices to the margin. Keep
+      // explicit spaces in unpadded text and every argument slice.
+      const explicit = sourceLine && !paddedMenu && !physical;
+      const sliced = span && !span.gutter && (row > span.last || explicit) && region?.continuations?.has(row + 1);
+      const wrapsNext = row < last && !paintedSlice(row + 1) &&
+        (cells?.[row + 1]?.afterBlankWrap || confirmedBreak(row + 1, first, rows, wraps, cells));
       if (!sliced && !wrapsNext) {
         // Muse also pads the last argument row short of the margin.
         // Spaces at the end of a short source line belong to the command.
-        const padded = sourceLine ? stringWidth(text) === commandMargin :
+        const padded = sourceLine ? paddedMenu || stringWidth(text) === commandMargin :
           stagedMuse || (physical && stringWidth(physical.text) === cols);
         if (padded) text = text.replace(/ +$/u, '');
         const beforeChoices = drawing === 'buttons' && row + 1 === prompt.optionRows?.[0];
@@ -305,10 +314,12 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
       // Claude breaks between words. Muse can also break
       // mid-word at the margin and slices its argument list by column.
       const prior = physicalRows.at(-2)!;
-      const wordBreak = drawing === 'pointer' || drawing === 'chooser' ||
-        (inCommand && wrappedWidth + stringWidth(prior) !== commandMargin);
-      join = wordBreak && !prior.endsWith(' ') ? ' ' : '';
       text = text.slice(indent);
+      const width = inCommand ? wrappedWidth + stringWidth(prior) : undefined;
+      const wordBreak = drawing === 'pointer' || drawing === 'chooser' || (inCommand && width !== commandMargin);
+      // With one column left Muse can carry the separator onto the next row.
+      const carried = sourceLine && width !== undefined && width + 1 === commandMargin && text.startsWith(' ');
+      join = wordBreak && !carried && !prior.endsWith(' ') ? ' ' : '';
     }
     if (inCommand && command) {
       wrappedWidth = firstBar !== undefined && soft ? wrappedWidth + stringWidth(physicalRows.at(-2)!) : 0;
