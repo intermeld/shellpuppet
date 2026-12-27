@@ -113,7 +113,10 @@ Two behaviours worth knowing, neither a fault:
   back through the viewer socket. The daemon passes them to the program and
   files them in `audit.log` as `viewer` `report` entries with their kind, not
   as `input`, so they leave the "last input" indicator alone. Expect a few at
-  connect time, one set per connected viewer.
+  connect time, one set per connected viewer. On Windows, where ShellPuppet
+  uses its bundled console host, the daemon answers the capability queries
+  itself, once and with or without a viewer, and writes no `report` entry for
+  them. The viewer then sends only focus, mouse and colour reports.
 
 ### Gemini CLI authentication is account-dependent
 
