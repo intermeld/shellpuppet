@@ -231,6 +231,32 @@ describe('a kill once node-pty has recorded the program end', () => {
     }
   });
 
+  it('retries the original pipes after a kill even if the recorded pid now belongs to a neighbour', async () => {
+    expect(releaseFailedStarts()).toBe(true);
+    const events: string[] = [];
+    const pty = new FakePty(process.pid);
+    const streams = (name: string) => ({
+      exitCode: 0,
+      _inSocket: { destroy() { events.push(`${name} input`); } },
+      _conoutSocketWorker: {
+        dispose() { events.push(`${name} drain`); },
+        _worker: { on() {}, terminate() { events.push(`${name} stop`); return Promise.resolve(0); } },
+      },
+    });
+    pty._agent = streams('ended');
+    let retry: (() => void) | undefined;
+    const session = new Session('ended', { command: 'cmd.exe' }, {
+      platform: 'win32', spawn: () => pty, registerConsoleHostWindow: ignore,
+      queueConsoleHostEnd: item => { retry = item.retryRelease; },
+      treeKiller: () => { throw new Error('the program has ended'); },
+    });
+    await session.kill();
+    expect(events).toEqual(['ended input', 'ended drain']);
+    pty._agent = streams('neighbour');
+    retry?.();
+    expect(events).toEqual(['ended input', 'ended drain', 'ended input', 'ended stop']);
+  });
+
   it('walks no pid on the word of an exit with no code, where node-pty records none', async () => {
     expect(releaseFailedStarts()).toBe(true);
     const program = stayingProgram();

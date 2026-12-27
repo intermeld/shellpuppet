@@ -3,7 +3,7 @@
  *
  * node-pty 1.2.0-beta.18 builds a Windows terminal in steps
  * (`lib/windowsPtyAgent.js`): it creates the pseudoconsole, which is a
- * `conhost.exe` and two pipes; it starts a worker thread that connects to the
+ * console host and two pipes; it starts a worker thread that connects to the
  * output pipe; it arms a five-second timer and records a pending connection;
  * and only then does it open the input pipe. Creating the *program* is
  * deferred: `conptyNative.connect()` runs from the worker's 'ready' callback,
@@ -27,11 +27,11 @@
  * node-pty's private fields, so it wraps version 1.2.0-beta.18 only and
  * leaves any other alone.
  *
- * The same wrapper makes a kill end no process of its own
- * (`listNothingToKill`): node-pty would look them up by a pid the program may
- * no longer hold. It drops a resize that arrives once node-pty has seen the
- * program end, where node-pty would throw `Cannot resize a pty that has
- * already exited`. node-pty holds a resize asked for before the terminal's
+ * The same wrapper prevents a kill from looking up processes by a pid the
+ * program may no longer hold (`listNothingToKill`). It drops a resize that
+ * arrives once node-pty has seen the program end, where node-pty would
+ * throw `Cannot resize a pty that has already exited`. node-pty holds a
+ * resize asked for before the terminal's
  * first output and runs it from the output socket's first 'data' event, so
  * when the program has ended by then, as it can on a busy daemon, that throw
  * reaches no caller and would be an uncaught exception. Once the program has
@@ -48,6 +48,7 @@
  */
 
 import { createRequire } from 'node:module';
+import type { Socket } from 'node:net';
 
 /** The node-pty version whose private fields this relies on. */
 const WRAPPED_VERSION = '1.2.0-beta.18';
@@ -80,6 +81,7 @@ interface AgentPrototype {
   /** Where a kill takes its list of pids from. */
   _getConsoleProcessList?: () => Promise<number[]>;
   resize?: (this: ResizingAgent, cols: number, rows: number) => void;
+  _$onProcessExit?: (this: { _useConptyDll: boolean; _outSocket: Socket }, code: number) => void;
 }
 
 type AgentConstructor = ((this: HalfBuiltAgent, ...args: unknown[]) => void) & {
@@ -94,7 +96,7 @@ export interface AgentModule {
 
 /**
  * Replace the module's `WindowsPtyAgent` with one that releases a failed
- * start, whose kill ends no process of its own (`listNothingToKill`) and whose
+ * start, whose kill lists no processes (`listNothingToKill`) and whose
  * resize is dropped once node-pty has seen the program end. node-pty looks the
  * constructor up on this module object each time it builds a terminal, so the
  * replacement takes effect for every later start.
@@ -121,6 +123,13 @@ export function wrapWindowsPtyAgent(agents: AgentModule): void {
   if (typeof Original.prototype._getConsoleProcessList === 'function') {
     Original.prototype._getConsoleProcessList = listNothingToKill;
   }
+  const exited = Original.prototype._$onProcessExit;
+  if (typeof exited === 'function') {
+    Original.prototype._$onProcessExit = function recordExit(code): void {
+      exited.call(this, code);
+      if (this._useConptyDll && !this._outSocket.destroyed) finishAfterLastOutput(this._outSocket);
+    };
+  }
   const resize = Original.prototype.resize;
   if (typeof resize === 'function') {
     Original.prototype.resize = function resizeWhileRunning(this: ResizingAgent, cols: number, rows: number): void {
@@ -131,10 +140,28 @@ export function wrapWindowsPtyAgent(agents: AgentModule): void {
 }
 
 /**
+ * beta.18 skips its one-second flush timer in DLL mode. Output EOF can
+ * arrive almost immediately, or a descendant can keep output open after
+ * the root exits. In both cases let the quiet interval close the socket,
+ * which publishes the recorded exit. Only change EOF handling once the
+ * program has ended, so a broken stream still ends a running session.
+ */
+function finishAfterLastOutput(output: Socket): void {
+  output.allowHalfOpen = true;
+  const timer = setTimeout(() => output.destroy(), 1_000);
+  const refresh = (): void => { timer.refresh(); };
+  output.on('data', refresh);
+  output.once('close', () => {
+    clearTimeout(timer);
+    output.off('data', refresh);
+  });
+}
+
+/**
  * The pids node-pty 1.2.0-beta.18's kill ends one by one
  * (`lib/windowsPtyAgent.js`): none, found without starting anything.
  *
- * node-pty forks a helper that attaches to the console of whichever process
+ * Without the DLL, node-pty forks a helper that attaches to the console of whichever process
  * now holds the program's pid and lists the processes on it, and with no
  * answer waits five seconds and returns that pid itself; it then kills every
  * pid in the list. It lists nothing while the deferred connection has not
@@ -202,16 +229,49 @@ export function releaseFailedStarts(): boolean {
 type ErrorSource = { on(event: 'error', listener: (error: Error) => void): unknown };
 
 /**
+ * The bundled OpenConsole waits three seconds for primary device attributes
+ * before running the program. Answer its exact opening sequence as xterm
+ * would, even without a viewer. Remove just that request so a viewer cannot
+ * reply twice. After the opening bytes all queries belong to the application.
+ */
+export function conptyStartupOutput(pty: { write(data: string): void }): ((data: string) => string) | undefined {
+  if (!wrapped || !(pty as { _agent?: HalfBuiltAgent })._agent?._useConptyDll) return;
+  const opening = '\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001h';
+  let prefix: string | undefined = '';
+  return data => {
+    if (prefix === undefined) return data;
+    const start = prefix + data;
+    if (start.length < opening.length && opening.startsWith(start)) {
+      prefix = start;
+      return '';
+    }
+    prefix = undefined;
+    if (!start.startsWith(opening)) return start;
+    pty.write('\x1b[?1;2c');
+    return start.replace('\x1b[c', '');
+  };
+}
+
+/**
  * beta.18 erases the native PTY baton when the program exits. Its later
  * kill can no longer close the pseudoconsole, and its output cleanup leaves
  * the input writer open. Close the writer and let the output worker finish
- * draining its pipe. Both endpoints belong to this terminal.
+ * draining its pipe. A retry can stop a worker still draining and repeat
+ * the close on the original writer. Neither operation looks up a pid.
  */
-export function releaseWindowsPtyPipes(pty: unknown): void {
+export function releaseWindowsPtyPipes(pty: unknown): (() => void) | undefined {
   if (!wrapped) return;
   const agent = (pty as { _agent?: HalfBuiltAgent })._agent;
-  agent?._inSocket?.destroy();
-  agent?._conoutSocketWorker?.dispose?.();
+  const input = agent?._inSocket;
+  const connection = agent?._conoutSocketWorker;
+  const worker = connection?._worker;
+  input?.destroy();
+  connection?.dispose?.();
+  if (!input && !worker) return;
+  return () => {
+    input?.destroy();
+    void worker?.terminate();
+  };
 }
 
 /**

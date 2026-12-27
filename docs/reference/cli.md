@@ -344,7 +344,9 @@ questions and verifying typed prompts.
 ## Listing and supervising sessions
 
 On Windows, `shellpuppet daemon status` shows how many ended sessions still await console
-host release. The JSON field is `pendingConsoleHostReleases`.
+host release. The JSON field is `pendingConsoleHostReleases`. A host still
+present after two release retries stays in the count while the daemon checks
+again every two minutes. These later checks only observe the process list.
 
 `shellpuppet snap <id> --wider 200x80` temporarily enlarges the terminal
 for a screen read, then restores the previous grid and its controller.

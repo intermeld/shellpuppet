@@ -63,6 +63,8 @@ export interface QueuedConsoleHost {
   id: string;
   window: SpawnWindow;
   log: (level: 'info' | 'warn', message: string, meta: Record<string, unknown>) => void;
+  /** Only the ended terminal's own endpoints. No process identity is passed. */
+  retryRelease?: () => void;
   /** Result for the waiting start, within the original three attempts. */
   onSettled?: (ended: boolean) => void;
   /** Observe the list itself, separately from any later work to end a host. */
@@ -301,27 +303,29 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
     item.onSettled?.(ended);
   };
 
-  const retry = (item: PendingRelease, refusal?: Record<string, unknown>): void => {
+  const retry = (item: PendingRelease, refusal?: Record<string, unknown>, remaining = false): void => {
     if (refusal && !item.warnedRefusal) {
       item.log('warn', unconfirmed, { id: item.id, ...refusal });
       item.warnedRefusal = true;
     }
     item.attempts++;
     if (item.attempts >= CONSOLE_HOST_MAX_ATTEMPTS || state !== 'running') {
-      if (refusal) {
+      if (refusal && !remaining) {
         finish(item, false);
         return;
       }
-      // The failed start still receives its prompt result. Only its release
-      // and spawn window need to survive until the next sweep.
+      // Report the prompt result once. Keep a remaining host in the status
+      // count, but drop all terminal references before the read-only sweeps.
       item.onSettled?.(false);
       delete item.onSettled;
       delete item.onQuery;
+      delete item.retryRelease;
       deferred.push(item);
       retryDuringStop?.(item);
       scheduleSweep();
       return;
     }
+    if (remaining) item.retryRelease?.();
     pending.push(item);
     schedule();
   };
@@ -422,8 +426,6 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
           byItem.set(item, count === 0 ? null : { reason: unmatchedReason(count) });
         } else if (others.some(known => nearWindow(match, known))) {
           byItem.set(item, { pid: match.pid, reason: 'host near another session window' });
-        } else if (observeOnly) {
-          byItem.set(item, { pid: match.pid, reason: 'a console host remains near the session spawn' });
         } else {
           byItem.set(item, match);
         }
@@ -457,6 +459,8 @@ export function createConsoleHostQueue(options: ConsoleHostQueueOptions): Consol
             retry(item, decision);
           } else if (neighbours.some(known => nearWindow(decision, known))) {
             retry(item, { pid: decision.pid, reason: 'host near another session window' });
+          } else if (observeOnly) {
+            retry(item, { pid: decision.pid, reason: 'a console host remains near the session spawn' }, true);
           } else {
             toEnd.push({ item, pid: decision.pid, match: decision });
           }

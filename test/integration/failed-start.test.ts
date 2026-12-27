@@ -42,7 +42,7 @@ function consoleHosts(): number[] {
     [
       '-NoProfile',
       '-Command',
-      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND Name='conhost.exe'" | ForEach-Object { $_.ProcessId }`,
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)} AND (Name='conhost.exe' OR Name='OpenConsole.exe')" | ForEach-Object { $_.ProcessId }`,
     ],
     { encoding: 'utf8', windowsHide: true, timeout: 60_000 },
   );
@@ -56,23 +56,13 @@ async function expectNoConsoleHostLeft(
 ): Promise<void> {
   const before = new Set(consoleHosts());
   const newHosts = (): number[] => consoleHosts().filter((pid) => !before.has(pid));
-  let left: number[] | undefined;
   try {
     await failingStart();
     await new Promise((resolve) => setTimeout(resolve, 2_000));
-    left = newHosts();
-    expect(left).toEqual([]);
+    expect(newHosts()).toEqual([]);
   } finally {
-    // Whatever failed above, even a start that succeeded, take down what it
-    // left: the sessions it made, then any console host it created.
+    // The list only observes. A stale pid cannot authorise a kill.
     await manager.killAll();
-    for (const pid of left ?? newHosts()) {
-      try {
-        process.kill(pid);
-      } catch {
-        // Already gone.
-      }
-    }
   }
 }
 

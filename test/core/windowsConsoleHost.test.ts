@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CONSOLE_HOST_COALESCE_MS,
   CONSOLE_HOST_QUERY_TIMEOUT_MS,
+  CONSOLE_HOST_SWEEP_MS,
   TRACK_WINDOWS_CONSOLE_HOST,
   createConsoleHostQueue,
   endConsoleHostProcesses,
@@ -84,6 +85,33 @@ function reasonText(meta: Record<string, unknown>): string {
 
 describe('createConsoleHostQueue', () => {
   const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('retries only the ended terminal, then counts a remaining host until a later list clears it', async () => {
+    vi.useFakeTimers();
+    try {
+      const list = vi.fn(() => Promise.resolve([host({ name: 'OpenConsole.exe' })]));
+      const endProcess = vi.fn();
+      const queue = createConsoleHostQueue({ parentPid: daemon, coalesceMs: 1, observeOnly: true, list, endProcess });
+      const retryRelease = vi.fn();
+      const settled = vi.fn();
+      const other = vi.fn();
+      queue.push({ id: 'ended', window, log: vi.fn(), retryRelease, onSettled: settled });
+      queue.push({ id: 'gone', window: { t0: 2000, t1: 2010 }, log: vi.fn(), retryRelease: other });
+      await vi.advanceTimersByTimeAsync(3);
+      expect(retryRelease.mock.calls).toEqual([[], []]);
+      expect(other).not.toHaveBeenCalled();
+      expect(settled.mock.calls).toEqual([[false]]);
+      expect(queue.pendingCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(CONSOLE_HOST_SWEEP_MS);
+      expect(queue.pendingCount).toBe(1);
+      list.mockResolvedValue([]);
+      await vi.advanceTimersByTimeAsync(CONSOLE_HOST_SWEEP_MS);
+      expect(queue.pendingCount).toBe(0);
+      expect(retryRelease).toHaveBeenCalledTimes(2);
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(endProcess).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
 
   it('settles two registrations with the same session id against their own windows', async () => {
     vi.useFakeTimers();
