@@ -44,7 +44,7 @@ import { BUILT_IN_SIGNATURES, claimsProgram, moduleFor, programName, resolveAgen
 import { claudeEditorContent, claudeEditorFrame } from '../agents/claude/nudge.js';
 import { withoutClaudePanel } from '../agents/claude/panel.js';
 import { grokPanel } from '../agents/grok/panel.js';
-import { commandList as museCommandList } from '../agents/muse/input.js';
+import { commandList as museCommandList, voiceFrame } from '../agents/muse/input.js';
 import { barFrame, barPrompt, barText } from '../agents/barNudge.js';
 import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
@@ -755,6 +755,21 @@ export function hideReasoning(
   return filteredView({ lines, firstVisible }, signature).filtered;
 }
 
+/** A full-width repaint can join Muse's whole input frame to the thought
+ * above it. Only a live, selected permission menu in place of the editor
+ * can break that wrap. A quoted heading and list alone cannot. */
+function wrappedMuseMenu(lines: readonly StyledLine[]) {
+  if (!lines.some(line => line.wrapped && voiceFrame.top(line.text))) return;
+  const prompt = detectPrompt(lines.map(line => line.text).join('\n'), 'muse');
+  if (prompt?.basis !== 'marker' || !prompt.notice || prompt.selectedOption === undefined) return;
+  const [question, last] = prompt.rows;
+  const top = question - 1;
+  if (!lines[top]?.wrapped || !voiceFrame.top(lines[top].text)) return;
+  if (lines.slice(last + 1).some(line => voiceFrame.marker.test(line.text) || voiceFrame.top(line.text))) return;
+  const end = last + 1;
+  return { top, end: voiceFrame.bottom(lines[end]?.text ?? '') ? end + 1 : end };
+}
+
 function filterLines(lines: readonly StyledLine[], signature: CompiledSignature, firstVisible: number): FilteredLines | null {
   lines = contentRegion(lines, signature);
   // Outside the signature's budget, so the two never nest. A signature with
@@ -763,6 +778,7 @@ function filterLines(lines: readonly StyledLine[], signature: CompiledSignature,
   // own patterns are not.
   const detected =
     signature.reasoning.length === 0 ? null : detectPrompt(lines.map((line) => line.wrapped ? '' : line.text).join('\n'), signature.name);
+  const menu = signature.builtIn && signature.name === 'muse' ? wrappedMuseMenu(lines) : undefined;
   return guarded(signature, () => {
     const claimed = claimedRows(lines, signature, detected);
     // Everything above the composer's own line, the chrome over it included:
@@ -782,9 +798,9 @@ function filterLines(lines: readonly StyledLine[], signature: CompiledSignature,
       out.markers.push(false);
     };
     let next = firstVisible;
-    for (const [from, to] of ranges) {
-      if (to <= firstVisible) continue;
+    const hide = (from: number, to: number) => {
       const start = Math.max(from, firstVisible);
+      if (to <= start) return;
       for (let i = next; i < start; i++) keep(i);
       out.lines.push(hiddenMarker(to - start));
       out.rows.push(start - firstVisible);
@@ -792,6 +808,14 @@ function filterLines(lines: readonly StyledLine[], signature: CompiledSignature,
       out.hiddenLines += to - start;
       out.hiddenBlocks++;
       next = to;
+    };
+    // Cut only the verified rows out of either a leading continuation or
+    // a thought with a known parent. A wrap after the menu stays hidden.
+    for (const [from, to] of ranges) {
+      if (menu && from < menu.end && menu.top < to) {
+        hide(from, menu.top);
+        hide(menu.end, to);
+      } else hide(from, to);
     }
     for (let i = next; i < lines.length; i++) keep(i);
     return out;
