@@ -69,6 +69,7 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
   while (last > stage + 1 && raw[last - 1]!.trimEnd() === '') last--;
   if (stage + 1 < last && !raw[stage + 1]?.startsWith('  Current argv: [')) return;
   const continuations = new Map<number, number>();
+  const linePrefixes = new Map<number, number>();
   let omitted: number | undefined;
   for (let row = command; row < last; row++) {
     if (row === stage || row === stage + 1) continue;
@@ -78,6 +79,9 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
       omitted = row;
     } else if (row === command) {
       if (!text.startsWith('  $ ')) return;
+    } else if (row < stage && /^ {2}│(?: |$)/u.test(text)) {
+      // A new source line. A blank line can lose the space after the bar.
+      linePrefixes.set(row, 4);
     } else {
       const indent = row < stage ? 4 : 16;
       if (text.startsWith(' '.repeat(indent)) && text.length > indent) continuations.set(row, indent);
@@ -86,7 +90,7 @@ function commandLayout(raw: string[], first: number, stage: number, end: number,
   }
   const hidden = omitted === command && command + 1 === stage;
   const incomplete = hidden && (stage + 1 >= last || !raw[last - 1]!.trimEnd().endsWith(']'));
-  return { continuations, command: { first: command, last: stage - 1, omitted }, incomplete };
+  return { continuations, command: { first: command, last: stage - 1, omitted, linePrefixes }, incomplete };
 }
 
 /** A long command can put the heading beyond the tail. On retry, a marker
@@ -170,7 +174,7 @@ export function musePrompt(raw: string[], tail: Line[], wrapped?: ReadonlySet<nu
     region.incomplete = layout?.incomplete;
   }
   if (approval && VOICE_BORDER.test(top) && raw[border]!.endsWith('─')) {
-    region.margin = stringWidth(raw[border]!);
+    region.margin = stringWidth(raw.slice(border, question.index).join(''));
   }
   return {
     question: question.text,

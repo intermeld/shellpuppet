@@ -32,7 +32,7 @@ interface DecisionRegion {
   /** A full-width rule can establish the margin for a text-only reader. */
   margin?: number;
   /** The omission row separates the visible ends. A clipped start puts it just above the pane. */
-  command?: { first: number; last: number; omitted?: number; indent?: string; gutter?: boolean };
+  command?: { first: number; last: number; omitted?: number; indent?: string; gutter?: boolean; linePrefixes?: ReadonlyMap<number, number> };
   incomplete?: boolean;
 }
 const regions = new WeakMap<readonly string[], DecisionRegion>();
@@ -219,8 +219,9 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
   // A continuous Muse repaint joins even the heading and every choice.
   // Read those rows separately so padding stays out of the command.
   // A wrap within the command alone keeps its written spaces.
-  if (agent === 'muse' && drawing === 'muse' && region?.margin && cells?.[last] &&
-      cells.slice(first, last + 1).every(cell => cell.confirmedWrap && stringWidth(cell.text) === region.margin)) {
+  const continuousMuse = agent === 'muse' && drawing === 'muse' && region?.margin && cells?.[last] &&
+    cells.slice(first, last + 1).every(cell => cell.confirmedWrap && stringWidth(cell.text) === region.margin);
+  if (continuousMuse && cells) {
     cells = cells.map(({ text }) => ({ text, wrapped: false }));
   }
   const choices = new Set(prompt.optionRows);
@@ -229,6 +230,12 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
   const fields: Field[] = [];
   const span = region?.command;
   const stagedMuse = drawing === 'muse' && span !== undefined;
+  let incomplete = region?.incomplete;
+  const firstBar = span?.linePrefixes?.keys().next().value;
+  // Before Muse repaints, the Voice rule and the application's command
+  // slices still have their old width, even if the terminal has split them.
+  const commandMargin = firstBar !== undefined ? region?.margin ?? cols : cols ?? region?.margin;
+  let wrappedWidth = 0;
   const optionalSeparators = drawing === 'muse' || ((drawing === 'pointer' || drawing === 'chooser') &&
     ['agy', 'claude', 'codex', 'qoder'].includes(agent));
   const edgePadding = optionalSeparators || drawing === 'grok' || drawing === 'hermes' || drawing === 'panel' ||
@@ -267,17 +274,21 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     previousPhysical = !!physical;
     if (choice) text = choiceText(text, drawing, radioCursor);
     const previous = fields.at(-1);
+    const inCommand = span && row >= span.first && row <= span.last;
+    const sourceLine = firstBar !== undefined && row >= firstBar && inCommand && row !== span.omitted;
     // A style-only count cannot distinguish ASCII spaces from other written
     // whitespace. Without the original characters there is no reusable identity.
     if (!physical && row < last && text.length - text.trimEnd().length < (wraps?.[row]?.wrapPadding ?? 0)) return;
     if (edgePadding && (text === '' || text.endsWith(' '))) {
-      // Keep the actual spaces before a terminal wrap or another Muse
-      // argument slice. Only the command can break early between words.
-      const sliced = span && !span.gutter && row > span.last && region?.continuations?.has(row + 1);
+      // Keep written spaces inside an argument or a line of a multi-line command.
+      const sliced = span && !span.gutter && (row > span.last || (sourceLine && !continuousMuse)) && region?.continuations?.has(row + 1);
       const wrapsNext = row < last && (cells?.[row + 1]?.afterBlankWrap || confirmedBreak(row + 1, first, rows, wraps, cells));
       if (!sliced && !wrapsNext) {
         // Muse also pads the last argument row short of the margin.
-        if (stagedMuse || (physical && stringWidth(physical.text) === cols)) text = text.replace(/ +$/u, '');
+        // Spaces at the end of a short source line belong to the command.
+        const padded = sourceLine ? stringWidth(text) === commandMargin :
+          stagedMuse || (physical && stringWidth(physical.text) === cols);
+        if (padded) text = text.replace(/ +$/u, '');
         const beforeChoices = drawing === 'buttons' && row + 1 === prompt.optionRows?.[0];
         if ((optionalSeparators || beforeChoices) && !choice && !soft && text === '') {
           previousPhysical = false;
@@ -287,7 +298,6 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
     }
     physicalRows.push(text);
     const indent = region?.continuations?.get(row);
-    const inCommand = span && row >= span.first && row <= span.last;
     if (inCommand && row === span.first) fields.push({ kind: 'command', text: span.indent ?? '' });
     if (inCommand && row === span.omitted) continue;
     let join = soft ? '' : '\n';
@@ -295,11 +305,13 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
       // Claude breaks between words. Muse can also break
       // mid-word at the margin and slices its argument list by column.
       const prior = physicalRows.at(-2)!;
-      const wordBreak = drawing === 'pointer' || drawing === 'chooser' || (inCommand && stringWidth(prior) !== (cols ?? region?.margin));
+      const wordBreak = drawing === 'pointer' || drawing === 'chooser' ||
+        (inCommand && wrappedWidth + stringWidth(prior) !== commandMargin);
       join = wordBreak && !prior.endsWith(' ') ? ' ' : '';
       text = text.slice(indent);
     }
     if (inCommand && command) {
+      wrappedWidth = firstBar !== undefined && soft ? wrappedWidth + stringWidth(physicalRows.at(-2)!) : 0;
       const part = span.omitted !== undefined && row > span.omitted ? 'tail' : 'head';
       if (span.gutter) {
         // Strip only the gutter. A single space after the bar starts
@@ -308,6 +320,11 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
         join = text.startsWith(' ') ? '' : '\n';
         if (!join && command[part]?.endsWith(' ')) text = text.slice(1);
       }
+      // A terminal wrap can put a literal copy of the gutter at column one.
+      const prefix = span.linePrefixes?.get(row);
+      if (!soft && prefix !== undefined) text = text.slice(prefix);
+      // A stale wrap alone cannot establish either a continuation or a new source line.
+      if (firstBar !== undefined && row !== span.first && !soft && prefix === undefined && indent === undefined) incomplete = true;
       if (drawing === 'grok' && /^ {2}│ {2}[│:] /u.test(text)) {
         if (text[5] === ':') {
           // Only a continuation of this command can turn the painted
@@ -317,7 +334,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
         }
         text = text.slice(7);
       }
-      const start = row === span.first || (span.omitted !== undefined && row === span.omitted + 1);
+      const start = row === span.first || (span.omitted !== undefined && row === span.omitted + 1 && prefix === undefined);
       // Retain the command margin as a field. At a cut the first visible
       // row needs the same one space as an aligned continuation above it.
       if (start && span.indent && text.startsWith(span.indent)) text = ' ' + text.slice(span.indent.length);
@@ -327,7 +344,7 @@ function readDecision(prompt: DetectedPrompt, rows: readonly string[], wraps: re
   }
   // An all-empty answer group must stay distinct from a normalised cursor.
   const family = JSON.stringify([agent, drawing, region?.rule, radioCursor]);
-  return { family, exact: JSON.stringify([family, physicalRows]), fields, command, incomplete: region?.incomplete };
+  return { family, exact: JSON.stringify([family, physicalRows]), fields, command, incomplete };
 }
 
 export function visibleDecision(options: readonly string[]): VisibleDecision | undefined {
