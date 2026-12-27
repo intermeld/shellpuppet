@@ -1,5 +1,17 @@
 import { readFileSync } from 'node:fs';
 
+/** One source line. At 80 and 129 the last column holds the end of
+ * "cliffs", so the following space appears after the next row's indent. */
+export function longMusePermission(cols: 80 | 112 | 129) {
+  const sentence = 'A blue boat sails beyond cliffs where divers can gather data due to be shared at these ports.';
+  const line = [sentence, sentence, sentence].join(' ');
+  const starts = { 80: [0, 71, 143, 219], 112: [0, 106, 213], 129: [0, 125, 249] }[cols];
+  const body = starts.map((start, i) => (i ? '    ' : '  │ ') + line.slice(start, starts[i + 1]).trimEnd());
+  const menu = musePermission(cols, 'inspect <<EOF');
+  menu.splice(3, 0, '  │ ❯ 1. sample', ...body, '  │', '  │ last line', '  │ EOF');
+  return ['── Voice input (Alt+V to start) '.padEnd(cols, '─'), ...menu, '─'.repeat(cols)];
+}
+
 /** Two drawings of the same synthetic command, with only the argument list visible. */
 export function omittedMusePermission(cols: 80 | 83): string[] {
   return readFileSync(new URL('./muse-omitted-' + cols + '.txt', import.meta.url), 'utf8').trimEnd().split(/\r?\n/u);

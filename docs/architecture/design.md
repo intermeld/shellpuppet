@@ -1131,8 +1131,12 @@ slice can have padding after the argument list.
 In a multi-line command, Muse marks a new line with two spaces, `│` and
 a space. The comparison keeps the line break and removes just that prefix.
 After a confirmed terminal wrap the same characters are literal text.
-Before Muse repaints, the Voice rule still gives the width at which Muse
-split the command, even when the terminal has wrapped the rule itself.
+Muse indents further slices of a long line by four spaces. When the last
+word reaches the margin or leaves one column free, the separator can appear
+after that indent. Count it once. Muse can pad the previous slice even when
+the terminal has no wrap mark. Before Muse repaints, the Voice rule still
+gives the width at which Muse split the command, even when the terminal has
+wrapped the rule itself.
 
 The omission row can replace the entire command, including the `$` label.
 It can also sit before, between or after visible command rows. The optional
