@@ -9,6 +9,7 @@
  * Pure data + lookup. No I/O.
  */
 
+const DIGITS = '0123456789';
 const NAMED_KEYS: Readonly<Record<string, string>> = {
   enter: '\r',
   tab: '\t',
@@ -69,6 +70,7 @@ const FUNCTION_KEYS: Readonly<Record<number, string>> = {
  */
 export function keyToBytes(key: string): string | null {
   const name = key.toLowerCase().trim();
+  if (name.length === 1 && DIGITS.includes(name)) return name;
 
   if (Object.hasOwn(NAMED_KEYS, name)) return NAMED_KEYS[name]!;
 
@@ -93,5 +95,5 @@ export function keyToBytes(key: string): string | null {
  * forms are described rather than enumerated.
  */
 export function knownKeys(): string[] {
-  return [...Object.keys(NAMED_KEYS), 'ctrl+<a-z>', 'f1-f12'];
+  return [...Object.keys(NAMED_KEYS), ...DIGITS, 'ctrl+<a-z>', 'f1-f12'];
 }

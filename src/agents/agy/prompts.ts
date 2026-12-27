@@ -1,34 +1,56 @@
 import { normalise, reportRegion } from '../../core/promptText.js';
 import { prompts as numbered, selectedOption } from '../qoder/prompts.js';
 import { menuIsHistorical } from '../structuralInput.js';
+import { busyRow, TASK_RULE } from './nudge.js';
 import type { PromptLine, PromptShape } from '../types.js';
 import type { DetectedPrompt } from '../../core/promptDetector.js';
 
 const KEYS = /^ *↑\/↓ +Navigate +· +enter +Confirm\b/iu;
 const CHOICE = /^( *)(> )?([^\s>].*)$/u;
 
-/** The survey occupies the idle editor's place. The caller has already
- * ruled out a framed editor. Replies have a two-column indent, whereas
- * the survey and the shortcuts strip start at the left of the pane. */
-export function feedbackSurvey(tail: readonly PromptLine[]): DetectedPrompt | null {
-  const question = tail.at(-3), answers = tail.at(-2), strip = tail.at(-1);
-  if (!question || !answers || !strip || !/^\? for shortcuts(?: {2,}\S.*)?$/u.test(strip.text) ||
-      question.index + 1 !== answers.index || answers.index + 1 !== strip.index ||
-      !/^[^\s>│┃].+\?$/u.test(question.text)) return null;
-  const before = tail.at(-4);
-  if (before?.index === question.index - 1 && !/^[─━]{10,}$/u.test(before.text)) return null;
+/** Consecutive keys with zero at either end. Keep each key with its displayed label. */
+function surveyOptions(row: string): string[] | null {
+  const markers = [...row.matchAll(/(?<!\S)(?:\[(\d+)\]|(\d+)([.)]?))(?= |$)/gu)];
+  const first = markers[0];
+  if (first?.index !== 0) return null;
+  // The suffix is undefined for brackets, empty for bare numbers, or a dot or parenthesis.
+  // In a labelled list a bare number inside a label belongs to it unless a column gap precedes it.
+  const style = first[3];
+  const keys = style === '' ? markers : markers.filter(key => key[3] !== '' || row[key.index - 2] === ' ');
+  if (keys.length < 3) return null;
+  const zeroFirst = (first[1] ?? first[2]) === '0';
+  const options: string[] = [];
+  for (const [i, key] of keys.entries()) {
+    const expected = zeroFirst ? i : (i + 1) % keys.length;
+    if (key[3] !== style || (key[1] ?? key[2]) !== String(expected)) return null;
+    const option = row.slice(key.index, keys[i + 1]?.index).trimEnd();
+    if (option === key[0]) return null;
+    options.push(option);
+  }
+  return options;
+}
 
-  // Keep the displayed labels, including the skip key. Only a complete
-  // group with one numbering style can own the row.
-  const keys = [...answers.text.matchAll(/(?<!\S)(\d+)([.)]?) +(?=\S)/gu)];
-  if (keys.length !== 4 || keys[0]!.index !== 0 ||
-      !keys.every(key => key[2] === keys[0]![2]) ||
-      !['1230', '0123'].includes(keys.map(key => key[1]).join(''))) return null;
-  if (keys.some((key, i) => key.index + key[0].length === keys[i + 1]?.index)) return null;
-  const options = keys.map((key, i) => answers.text.slice(key.index, keys[i + 1]?.index).trimEnd());
+/** The survey replaces the idle editor. A reply can share its indent, so
+ * check the whole screen for input and activity, even above the prompt window. */
+export function feedbackSurvey(lines: readonly PromptLine[]): DetectedPrompt | null {
+  const question = lines.at(-3), answers = lines.at(-2), strip = lines.at(-1);
+  if (!question || !answers || !strip || !/^\? for shortcuts(?: {2,}\S.*)?$/u.test(strip.text)) return null;
+  const before = lines.at(-4);
+  if (question.index - (before?.index ?? -1) > 2 || answers.index - question.index > 2 ||
+      strip.index - answers.index > 2) return null;
+  // A rule or the last row of an indented reply can touch the heading.
+  if (before?.index === question.index - 1 && !TASK_RULE.test(before.text) && !/^ {2}\S/u.test(before.text)) return null;
+
+  const heading = /^( {0,2})([^\s>│┃].+)$/u.exec(question.text);
+  if (!heading || !/\?|:$/u.test(question.text) || !answers.text.startsWith(heading[1]!)) return null;
+  const title = heading[2]!;
+  const options = surveyOptions(answers.text.slice(heading[1]!.length));
+  if (!options || lines.some(({ text }, i) => busyRow(text) || text === '>' ||
+      (text.startsWith('> ') && TASK_RULE.test(lines[i - 1]?.text ?? '')))) return null;
+
   reportRegion(options, question.index, answers.index, 'buttons', 'agy-survey');
-  return { question: question.text, options, optionRows: options.map(() => answers.index),
-    signature: JSON.stringify([question.text, ...options]), rows: [question.index, answers.index],
+  return { question: title, options, optionRows: options.map(() => answers.index),
+    signature: JSON.stringify([title, ...options]), rows: [question.index, answers.index],
     basis: 'footer', notice: { kind: 'prompt', survey: true } };
 }
 

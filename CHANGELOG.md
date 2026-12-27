@@ -9,7 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
-- An Antigravity feedback survey in place of the input box now lists its four answers, names the survey in the parent notice and holds mail until the editor returns. (Fixes #612)
+- ShellPuppet lists the numbered answers to an Antigravity feedback survey, names the survey in the parent notice and holds mail until the editor returns. The parent can press a digit with `terminal_key`. (Fixes #612)
 - On Windows, killing a session now releases its console host even when a child program stays connected briefly. Programs still get answers to terminal queries without an open viewer. (Fixes #630)
 - The session list and dashboard now flag text an agent or script left unsent for 30 seconds in an idle input box. The parent gets one notice when messaging allows it. (Fixes #229)
 - A new Grok session now receives messages, scheduled prompts and typed text while its welcome screen is showing, whatever the window width or start-up tip. (Fixes #584)

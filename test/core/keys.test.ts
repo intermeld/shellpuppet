@@ -40,6 +40,14 @@ describe('keyToBytes', () => {
     expect(keyToBytes(name)).toBe(expected);
   });
 
+  it('lists each digit and sends it as a single key', () => {
+    for (let digit = 0; digit <= 9; digit++) {
+      expect(keyToBytes(String(digit))).toBe(String(digit));
+      expect(knownKeys()).toContain(String(digit));
+    }
+    expect(keyToBytes('12')).toBeNull();
+  });
+
   it('maps every ctrl+letter to its control byte', () => {
     for (let i = 0; i < 26; i++) {
       const letter = String.fromCharCode(97 + i); // a…z

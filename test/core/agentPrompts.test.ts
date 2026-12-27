@@ -62,28 +62,106 @@ describe('Antigravity feedback survey', () => {
   const rule = '─'.repeat(80);
   const editor = [rule, '> ', rule];
   const read = (rows: string[], agent = 'agy') => detectPrompt(rows.join('\n'), agent, 24);
+  const heading = 'Could you follow the trail? Rate the signs:';
+  const options = ['[1] Very clear', '[2] Patchy', '[3] Hard to see', '[0] Pass'];
+  const answers = options.join('  ');
+  const survey = [heading, answers, footer];
+  const indented = ['  ' + heading, '  ' + answers] as const;
+
+  it.each([
+    { layout: 'together', rows: survey },
+    { layout: 'below a reply', rows: ['  Finished.', '', ...survey] },
+    { layout: 'directly below a reply', rows: ['  Finished.', heading, '', answers, footer] },
+    { layout: 'above a blank', rows: ['  Finished.', '', heading, answers, '', footer] },
+    { layout: 'with a gap between', rows: ['  Finished.', '', heading, '', answers, footer] },
+    { layout: 'with all three gaps', rows: ['  Finished.', '', heading, '', answers, '', footer] },
+    { layout: 'below a rule', rows: ['  Finished.', rule, ...survey] },
+    { layout: 'one space in', rows: [' ' + heading, ' ' + answers, footer] },
+    { layout: 'two spaces in', rows: ['  Finished.', '', ...indented, footer] },
+    { layout: 'two spaces in with gaps', rows: [indented[0], '', indented[1], '', footer] },
+  ])('reads bracketed survey rows $layout', ({ rows }) => {
+    const first = rows.findIndex(row => row.trim() === heading);
+    const last = rows.findIndex(row => row.trim() === answers);
+    expect(read([...rows, ''])).toMatchObject({ question: heading, options, rows: [first, last],
+      optionRows: options.map(() => last), basis: 'footer', notice: { kind: 'prompt', survey: true } });
+  });
+
+  it.each([
+    ['Rate the scale:', ['[0] Later', '[1] Large', '[2] Small']],
+    ['Which crossing?', ['[1] Gate 1', '[2] Gate 2', '[0] Neither']],
+    ['Lost? Choose a landmark', ['1. Oak', '2. Pond', '0. Neither']],
+    ['Which path?', ['0) None', '1) East', '2) West', '3) North', '4) South']],
+    ['Which guide?', ['1 Red', '2 Green', '3 Blue', '4 White', '0 None']],
+  ] as const)('reads a variable number of choices for "%s"', (title, labels) => {
+    expect(read([title, labels.join('  '), footer])).toMatchObject({ question: title, options: labels });
+  });
+
+  it('also accepts indentation and a blank before the strip with dotted numbers', () => {
+    expect(read(['  ' + question, '  ' + choices, footer])?.question).toBe(question);
+    expect(read([question, choices, '', footer])?.question).toBe(question);
+  });
 
   it('reads four answers on the same physical row without relying on their wording', () => {
     expect(read(['  Finished.', '', ...frame, ''])).toMatchObject({ question,
       options: ['1. Clear', '2. Too small', '3. Hard to read', '0. Pass'], optionRows: [3, 3, 3, 3], rows: [2, 3] });
     expect(read(['Would another route help?', '0) Later  1) East  2) North  3) South', '? for shortcuts'])?.options)
       .toEqual(['0) Later', '1) East', '2) North', '3) South']);
+    expect(read([question, '1 Clear 2 Small 3 Faint 0 Pass', footer])?.options)
+      .toEqual(['1 Clear', '2 Small', '3 Faint', '0 Pass']);
   });
 
-  it('rejects replies, history, an existing editor, ambiguous numbering and missing controls', () => {
+  it('rejects replies, history and drafts with an editor anywhere on screen', () => {
     for (const rows of [
-      ['  ' + question, '  ' + choices, footer], ['Example below', ...frame],
+      [...editor, footer], ['  Quoted below', ...indented, footer, ...editor, footer],
+      [heading, answers, '', ...editor, footer], ['  An example', ...indented, ...editor, footer],
+      [rule, '> ' + heading, '  ' + answers, rule, footer],
+      [rule, '> Draft', ...indented, footer, rule, footer],
+      [...editor, '', ...indented, footer], [...editor, '● Running', '', ...survey],
+      [rule, '> Draft', rule, '● Running', '', ...survey],
+      [...editor, ...Array<string>(24).fill('  Reply'), '', ...survey],
       [...frame, '  Continuing the reply'], [...frame, ...editor, footer],
       [rule, '> ' + question, '  ' + choices, rule, footer], [...editor, '', ...frame],
-      [question, choices], [question, choices, 'esc to cancel'], [question, choices, '', footer],
-      [question, choices.replace('0.', '4.'), footer], [question, choices.replace('2.', '1.'), footer],
-      [question, choices.replace('Too small', ''), footer], [question, choices.replace('2.', '2)'), footer],
-      [question, choices + '  4. More', footer], [question, '1. Clear  2. Small  0. Pass', footer],
     ]) expect(read(rows), rows.join('\n')).toBeNull();
   });
 
-  it.each(AGENT_MODULES.map(module => module.name).filter(name => name !== 'agy'))(
-    'leaves the same rows alone for %s', agent => { expect(read(frame, agent)).toBeNull(); });
+  it('rejects busy screens even with a shortcuts strip', () => {
+    expect(read(['⣻  Drawing...', ...Array<string>(20).fill('  Reply'), '', ...frame])).toBeNull();
+    for (const busy of ['⣻  Drawing...', 'esc to cancel', '  Press up to edit queued messages']) {
+      expect(read([busy, '', ...frame]), busy).toBeNull();
+      expect(read([busy, '', ...survey]), busy).toBeNull();
+    }
+  });
+
+  it('requires matching indents, a single heading and a final shortcuts strip with at most one blank per gap', () => {
+    for (const rows of [
+      ['Example below', ...frame], ['  Finished.', '', '', ...frame], [heading, '', '', answers, footer],
+      [heading, answers, '', '', footer], [...indented, '', '', footer], [...indented, '  Reply', footer],
+      [' ' + heading, answers, footer], [heading, '  ' + answers, footer],
+      ['   ' + heading, '   ' + answers, footer], ['A list of trails', answers, footer],
+      [heading, 'More text', answers, footer], [heading, answers], [heading, answers, 'esc to cancel'],
+      [...survey, '  More text'], [question, choices], [question, choices, 'esc to cancel'],
+    ]) expect(read(rows), rows.join('\n')).toBeNull();
+  });
+
+  it('rejects incomplete or inconsistent numbering', () => {
+    for (const rows of [
+      [question, choices.replace('0.', '4.'), footer], [question, choices.replace('2.', '1.'), footer],
+      [question, choices.replace('Too small', ''), footer], [question, choices.replace('2.', '2)'), footer],
+      [question, choices + '  4. More', footer], [heading, '[1] Oak  [0] None', footer],
+      [heading, '[1] Oak  [0] None  [2] Pond', footer], [heading, '[1] Oak  [3] Pond  [0] None', footer],
+      [heading, answers.replace('[0]', '[4]'), footer], [heading, answers.replace('[2]', '2.'), footer],
+      [heading, answers.replace('[3]', '3'), footer],
+      [heading, answers.replace('Patchy', ''), footer], [heading, answers.replace('Pass', ''), footer],
+      [heading, answers + '  [4]', footer],
+    ]) expect(read(rows), rows.join('\n')).toBeNull();
+  });
+
+  it.each([...AGENT_MODULES.map(module => module.name).filter(name => name !== 'agy'), 'custom'])(
+    'leaves the same rows alone for %s', agent => {
+      expect(read(frame, agent)).toBeNull();
+      expect(read(survey, agent)).toBeNull();
+      expect(read([...indented, footer], agent)).toBeNull();
+    });
 });
 
 describe('permission buttons', () => {
