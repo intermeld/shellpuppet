@@ -43,10 +43,13 @@ it.each([80, 112, 129])('keeps a live Muse approval inside a run of wraps at %i 
   }
 });
 
+function read(rows: string[]) {
+  return hideReasoning(rows.map(text => ({ text, wrapped: true, spans: [] })), muse)!.lines;
+}
+
 it('keeps wrapped quotations hidden and only uncovers the live Muse frame', () => {
   const menu = musePermission(80);
   const frame = [voice(80), ...menu, '─'.repeat(80)];
-  const read = (rows: string[]) => hideReasoning(rows.map(text => ({ text, wrapped: true, spans: [] })), muse)!.lines;
   for (const quote of [
     menu, ['◆ Example', ...menu], ['◆ Private', question, '  1. First', '  2. Second'],
     [voice(80), question, '  1. First', '  2. Second', '─'.repeat(80)],
@@ -57,4 +60,32 @@ it('keeps wrapped quotations hidden and only uncovers the live Muse frame', () =
   }
   expect(read([...frame, voice(80), '❯', '─'.repeat(80)])).not.toContain(question);
   expect(read([...frame, '  private continuation'])).toEqual([...frame, hiddenMarker(1)]);
+});
+
+it('hides a complete Muse frame quoted inside a wrapped thought that continues below it', () => {
+  const rule = '─'.repeat(112);
+  const quoted = ['◆ Private', '  For example', voice(112), ...musePermission(112), rule];
+  const input = [voice(112), '❯', rule, '  status'];
+  expect(read([...quoted, ...input])).toEqual([hiddenMarker(quoted.length + 1), ...input.slice(1)]);
+
+  const continued = [...quoted, '  more private text', '  another line'];
+  const live = [voice(112), ...musePermission(112, 'inspect sample.txt', 'sample.txt'), rule];
+  expect(read([...continued, ...live])).toEqual([hiddenMarker(continued.length), ...live]);
+  expect(read(continued)).toEqual([hiddenMarker(continued.length)]);
+});
+
+it('requires the bottom rule within two rows of the last wrapped Muse choice', () => {
+  const rows = ['◆ Private', voice(80), ...musePermission(80)];
+  for (const tail of [[], ['  one line'], ['  one line', '  another line', '─'.repeat(80)]]) {
+    expect.soft(read([...rows, ...tail])).toEqual([hiddenMarker(rows.length + tail.length)]);
+  }
+});
+
+it('keeps the hint and bottom rule of a wrapped Muse approval at 129 columns', () => {
+  const menu = [voice(129), ...musePermission(129, 'inspect sample.txt', 'sample.txt')];
+  for (const hint of ['Change approval defaults in /permissions', 'Other shortcuts']) {
+    const frame = [...menu, hint, '─'.repeat(129)];
+    const rows = ['◆ Private', ...frame, '  status', '', '   '];
+    expect.soft(read(rows)).toEqual([hiddenMarker(1), ...frame, hiddenMarker(3)]);
+  }
 });
