@@ -37,7 +37,7 @@ import type { ConfigReloadStatus } from '../daemon/configReload.js';
 import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
 import { agentNameFor } from '../core/reasoning.js';
 import { knownKeys } from '../core/keys.js';
-import { listedState, stallLine, startReadyLine, unchangedLabel, unchangedMinutes, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { listedReadiness, listedState, stallLine, startReadyLine, unchangedLabel, unchangedMinutes, waitingLabel, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
 import type { StallState, StartReadyResult } from '../core/types.js';
 import { installDesktopShortcut, uninstallDesktopShortcut, userShortcutOptions } from './desktopShortcut.js';
 import type { Logger, SessionSummary } from '../core/types.js';
@@ -104,8 +104,8 @@ Usage:
       Options go BEFORE the command; everything after the command is passed
       to the daemon unchanged (so its own --flags survive).
   shellpuppet list [--waiting] [--hide-reasoning] [--unchanged-for MINUTES]
-      List sessions, optionally only waiting prompts or live sessions whose
-      visible text has stayed unchanged for at least MINUTES.
+      List sessions. --waiting shows prompts and unsent text. --unchanged-for
+      selects live sessions whose text has stayed unchanged for at least MINUTES.
   shellpuppet snap <id> [--last <n>] [--hide-reasoning] [--wider COLSxROWS] [--wider-timeout <ms>]
                                                     Print the rendered screen
       --wider temporarily enlarges the grid, waits 250 ms of quiet (at most
@@ -701,14 +701,15 @@ async function main(): Promise<void> {
       for (const s of sessions) {
         if (parsed.flags.get('waiting') === true) {
           const waiting = s as unknown as { id: string; label: string; question?: string; options?: string[]; selectedOption?: number; waitingMs: number };
-          console.log(`${waiting.id}  ${waiting.label}  WAITING ${String(Math.round(waiting.waitingMs / 1000))}s${unchangedLabel(s.unchangedMs)}` + (waiting.question === undefined ? '' : `: ${waiting.question}`));
+          const state = waitingLabel(waiting.waitingMs, s.unsentMs);
+          console.log(`${waiting.id}  ${waiting.label}  ${state}${unchangedLabel(s.unchangedMs)}` + (waiting.question === undefined ? '' : `: ${waiting.question}`));
           for (const [index, option] of (waiting.options ?? []).entries()) console.log(`    ${index === waiting.selectedOption ? '* ' : '  '}${option}`);
           continue;
         }
         console.log(
           `${s.id}  ${listedState(s)}  ` +
             `${String(s.cols)}x${String(s.rows)}  watchers:${String(s.watchers)}  ` +
-            `${s.stalled !== undefined ? stallLine(s.stalled) : s.ready ? 'ready' : 'NOT-READY'}  ${s.label}` +
+            `${listedReadiness(s)}  ${s.label}` +
             (s.agent !== null && s.agent !== undefined ? `  agent:${s.agent}` : '') +
             (s.parent !== undefined ? `  parent:${s.parent}` : s.parentStatus === 'unparented' && !s.exited ? '  UNPARENTED' : '') +
             (s.parentRevision !== undefined ? '  parentRevision:' + String(s.parentRevision) : '') + unchangedLabel(s.unchangedMs),

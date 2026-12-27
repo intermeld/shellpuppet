@@ -339,6 +339,16 @@ const MAIL_RECOVERY_MS = 10 * 60_000;
 const ROOT_EXIT_VERIFY_MS = 1000;
 /** How long ordinary input may still be buffered behind an empty composer. */
 const RECENT_INPUT_MS = 10_000;
+/** Leave time for a separate Enter and the editor's reply. */
+const UNSENT_DELAY_MS = 30_000;
+const MAX_UNSENT_CHARS = 16_384;
+
+interface TypedDraft {
+  body: string;
+  placeholders: ReadonlySet<string> | null;
+  written: number;
+  since?: number;
+}
 /** A 500 ms agent redraw still has time to reach the renderer. Silent keys cannot hold a caller indefinitely. */
 const VIEWER_REDRAW_WAIT_MS = 750;
 /** Rows at the foot of the screen that hold a composer, its frame and its footer. */
@@ -704,6 +714,8 @@ function resolveExecutable(command: string, platform: NodeJS.Platform, cwd: stri
 }
 
 export interface SessionDeps {
+  monotonicNow?: () => number;
+  onUnsentCleared?: (session: Session) => void;
   /** Actual grid changes, including those parsed from terminal output. */
   onReportResize?: (session: Session) => void;
   /** Windows console ownership probe override for isolated PTY tests. */
@@ -1116,6 +1128,10 @@ export class Session implements WaitTarget {
   private lastInputData: string | null = null;
   /** Only an uninterrupted sequence of text writes can extend the same draft. */
   private unsentText?: { text: string; ends: number[]; revision: number; placeholders: ReadonlySet<string> | null };
+  /** Separate from the edit guard above. A failed Enter can leave this draft in place. */
+  private typedDraft?: TypedDraft;
+  private readonly draftClock: () => number;
+  private readonly onUnsentCleared?: SessionDeps['onUnsentCleared'];
   /** Which prompt the last input answered, and whether it has since gone. */
   private readonly stalePrompts = new StalePromptGuard();
   private exitedFlag = false;
@@ -1147,6 +1163,8 @@ export class Session implements WaitTarget {
 
   constructor(id: string, options: SessionOptions, deps: SessionDeps = {}) {
     this.id = id;
+    this.draftClock = deps.monotonicNow ?? (() => performance.now());
+    this.onUnsentCleared = deps.onUnsentCleared;
     this.command = options.command;
     this.args = options.args ?? [];
     this.cwd = path.resolve(options.cwd ?? '.');
@@ -1372,6 +1390,7 @@ export class Session implements WaitTarget {
         : mail?.queued === false && (nudge?.idleMailEditor !== undefined || nudge?.idleMailRetryRows !== undefined);
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
+      if (this.typedDraft) void rendered.then(() => this.checkTypedDraft());
       if (this.mailReminder.watching) void rendered.then(() => this.mailReminder.repaint());
       mail?.onPaint?.();
       if (this.agentModule?.stalls !== undefined) {
@@ -1406,6 +1425,7 @@ export class Session implements WaitTarget {
       // reach it (`endProgram`).
       const exitCode = typeof reported === 'number' ? reported : null;
       this.exitedFlag = true;
+      this.clearTypedDraftReport();
       this.expireMail('session-ended');
       this.clearStallTimer();
       this.publishStall(undefined);
@@ -1658,6 +1678,7 @@ export class Session implements WaitTarget {
   /** Queue raw terminal bytes without applying text paste or submit rules. */
   writeBinary(data: Buffer, options: { terminalReport?: boolean } = {}): Promise<void> {
     const terminalReport = options.terminalReport === true;
+    if (!terminalReport && data.length) this.clearTypedDraftReport();
     // Every frame advances submit ordering. Only non-report bytes count as typing.
     this.writeQueueVersion++;
     if (!terminalReport && data.length > 0) this.inputQueueVersion++;
@@ -1791,6 +1812,8 @@ export class Session implements WaitTarget {
     if (!options.terminalReport && (data.length > 0 || submitMode === 'on' || submitMode === 'auto')) this.inputQueueVersion++;
     const person = options.humanInput === true && !options.terminalReport && data.length > 0;
     const viewerInput = !person || options.kind === 'enter' ? undefined : options.explicitKey ? 'key' : 'viewer';
+    // Explicit Enter shares the viewer's priority. Only a viewer edit cancels ownership on arrival.
+    if (viewerInput === 'viewer') this.clearTypedDraftReport();
     if (person && (this.submitGuard || this.submissionsQueued || this.mailReminder.pending)) {
       // Preserve the viewer's frame verbatim, including an already bracketed
       // paste or a trailing Enter. It has no daemon paste or echo wait of its own.
@@ -1870,7 +1893,10 @@ export class Session implements WaitTarget {
         (options.kind === undefined || options.humanInput) && pasteText.length > 0 && !pasteText.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(pasteText));
       }
-      if (result.submitted === true && !result.plainSubmitSent) this.recentInputUntil = 0;
+      if (result.submitted === true) {
+        this.clearTypedDraftReport();
+        if (!result.plainSubmitSent) this.recentInputUntil = 0;
+      }
       return result;
     };
     const queued = this.queueInput(async () => {
@@ -3608,6 +3634,70 @@ export class Session implements WaitTarget {
     });
   }
 
+  /** Only a client typing into a known empty box, or extending its own exact draft, can start a watch. */
+  private beforeTypedBody(body: string, bracketed: boolean): TypedDraft | undefined {
+    if (!this.agentModule?.nudge?.inputProof || this.renderer.hasPendingWrites || this.queuedHumanInputFrames ||
+      this.viewerEdit || this.outputAtViewerInput === this.outputVersion || this.composerUnknown ||
+      body.length > MAX_UNSENT_CHARS || !body.trim() || /\p{Cc}/u.test(bracketed ? body.replace(/[\r\n]/gu, '') : body)) return;
+    try {
+      const previous = this.typedDraft;
+      if (previous && this.readTypedBox(previous) === 'match') {
+        if (previous.body.length + body.length > MAX_UNSENT_CHARS) return;
+        return { body: previous.body + body, placeholders: null, written: this.draftClock() };
+      }
+      if (this.readTypedBox() !== 'match') return;
+      // A counted paste must be new. With any previous label, require literal text instead.
+      const placeholders = this.agentModule.input?.submit?.pastePlaceholder && !this.visiblePastePlaceholders().size
+        ? new Set<string>() : null;
+      return { body, placeholders, written: this.draftClock() };
+    } catch {
+      // An optional observation must never interfere with typing or log a reader's error text.
+      return;
+    }
+  }
+
+  private readTypedBox(draft?: TypedDraft): 'match' | 'pending' | 'blocked' {
+    const view = this.nudgeView();
+    const proof = this.agentModule?.nudge?.inputProof?.(view);
+    if (!proof || proof.busy) return 'blocked';
+    // Unruled Codex has a footer and caret proof instead of a frame.
+    const focused = proof.span || (this.agent === 'codex' && !view.cursorHidden && codexComposerVisible(view, true));
+    const exact = focused && draft ? this.plainTextBoxReader(draft.body)?.(view, draft.body, draft.placeholders) : undefined;
+    const reading = !focused ? 'unknown' : exact === undefined ? undefined : exact ? 'ready' : 'draft';
+    const verdict = nudgeVerdict(this.agentModule, { ...view, stall: this.getStalled(), whenBusy: 'skip', mailbox: true,
+      exactEmpty: !draft, expectedDraft: draft?.body, requireDraftEnd: !!draft,
+      unchangedMs: NUDGE_QUIET_MS }, reading);
+    if (verdict.ready) return 'match';
+    return verdict.reason === 'draft' || unreadableInput(verdict.reason) ? 'pending' : 'blocked';
+  }
+
+  get watchingTypedDraft(): boolean { return this.typedDraft !== undefined; }
+
+  clearTypedDraftReport(): void {
+    const previous = this.typedDraft;
+    this.typedDraft = undefined;
+    if (previous?.since !== undefined) this.onUnsentCleared?.(this);
+  }
+
+  /** Recheck on rendered output and on the prompt scan. Lists never read the box. */
+  checkTypedDraft(): number | undefined {
+    const draft = this.typedDraft;
+    if (!draft || this.renderer.hasPendingWrites) return;
+    const now = this.draftClock();
+    try {
+      if (!this.exited && !this.isKilled && !this.programEnded && !this.inputFailed) {
+        const state = this.readTypedBox(draft);
+        if (state === 'match') {
+          draft.since ??= now;
+          return !this.submitGuard && now - draft.since >= UNSENT_DELAY_MS ? draft.since : undefined;
+        }
+        // During intake the editor can still be painting the paste or restoring the caret.
+        if (state === 'pending' && draft.since === undefined && now - draft.written < RECENT_INPUT_MS) return;
+      }
+    } catch { /* Unreadable input cannot sustain a report. */ }
+    this.clearTypedDraftReport();
+  }
+
   /** A shell prompt at the caret can resume input after the viewer submits a line. */
   shellPromptBeforeAgent(): boolean {
     const verdict = this.pendingComposerVerdict();
@@ -4066,6 +4156,7 @@ export class Session implements WaitTarget {
       this.refuseIfEnded();
       if (!ready(this.renderer.snapshot().screen, 'before')) return null;
     }
+    if (!terminalReport && !typedText && !bareEnter && data.length) this.clearTypedDraftReport();
     // Several accepted writes can share one repaint. Keep their full text
     // until another input intervenes, even while the editor still looks empty.
     const own = typedText && this.unsentText?.revision === this.promptInputRevision ? this.unsentText : undefined;
@@ -4625,6 +4716,7 @@ export class Session implements WaitTarget {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
     let offset = 0;
+    let candidate: TypedDraft | undefined;
     const beforeChunk = async (chunk: string, bytes = chunk) => {
       if (questionText !== undefined && this.renderer.hasPendingWrites) {
         await this.flushQueuedOutputBefore(queuedOutputDeadline);
@@ -4649,8 +4741,20 @@ export class Session implements WaitTarget {
       // No promise boundary separates the final screen check from the PTY.
       if (chunk && this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
       if (offset === 0) beforeBody?.(bytes !== chunk);
+      // Only the typing route supplies questionText. Check the last complete
+      // frame before the first byte, then require the whole write to succeed.
+      if (!offset && questionText !== undefined && data.length && data !== '\r' && data !== '\n') {
+        candidate = this.beforeTypedBody(data, bytes !== chunk);
+        this.clearTypedDraftReport();
+      }
       this.writePty(bytes, mail);
       onAccepted?.(chunk);
+      if (candidate && offset + chunk.length === data.length && !this.submitGuard?.signal.aborted &&
+          !this.queuedHumanInputFrames && !this.exited && !this.isKilled) {
+        this.typedDraft = candidate;
+        // The PTY can echo before write returns, particularly on the final chunk.
+        if (this.renderer.hasPendingWrites) void this.renderer.flush().then(() => this.checkTypedDraft());
+      }
     };
     // The viewer's terminal has already encoded its paste, including any bracket markers.
     if ((data.length <= WRITE_CHUNK_CHARS && !(literalBody && this.bracketedPaste && /[\r\n]/u.test(data))) ||
@@ -4909,6 +5013,7 @@ export class Session implements WaitTarget {
   }
 
   private publishStall(state: StallState | undefined): void {
+    if (state) this.clearTypedDraftReport();
     if (state === undefined) this.stallResizeUntil = 0;
     if (this.stallState === state) return;
     this.stallState = state;
@@ -5300,6 +5405,7 @@ export class Session implements WaitTarget {
   }
 
   private async killOnce(): Promise<void> {
+    this.clearTypedDraftReport();
     this.processNames?.release();
     this.expireMail('session-ended');
     this.clearStallTimer();

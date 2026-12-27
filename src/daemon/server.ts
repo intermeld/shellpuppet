@@ -744,6 +744,7 @@ export class Daemon {
     decisionsByWidth: Map<number, string>;
   }>();
   private readonly stallReports = new Map<string, { serial: number; since: string }>();
+  private readonly unsentReports = new Map<string, { serial: number; since: number }>();
   private reload?: ConfigReload;
   private get schedules(): ScheduleStore { return this.reload!.state.schedules; }
   private readonly pendingSchedules = new Map<string, string>();
@@ -974,6 +975,8 @@ export class Daemon {
     this.cliPath = fileURLToPath(new URL('../../dist/cli/index.js', import.meta.url));
     this.compiledPolicy = compilePolicy(options.policy);
     this.manager = new SessionManager(this.compiledPolicy, this.logger, {
+      monotonicNow: () => this.monotonic(),
+      onUnsentCleared: session => this.clearUnsentReport(session),
       onReportResize: session => this.recordReportResize(session),
       sessionEnv: this.sessionEnv,
       omitInheritedNoColor: this.omitInheritedNoColor,
@@ -1028,7 +1031,12 @@ export class Daemon {
         }
         if (e.kind !== 'unreadable' && (child.noticeObservationPending ||
             ((e.kind === 'prompt' || e.kind === 'permission') && this.promptObservationDeferred(child)))) return 'screen-pending';
-        if (meta.phase !== 'handover' && e.kind === 'stalled') {
+        if (e.kind === 'unsent') {
+          // Delivery can have waited for a policy change or inbox space.
+          const since = child.checkTypedDraft();
+          if (this.unsentReports.get(child.id)?.serial !== e.serial) return false;
+          if (since === undefined) return 'screen-pending';
+        } else if (meta.phase !== 'handover' && e.kind === 'stalled') {
           if (this.stallReports.get(child.id)?.serial !== e.serial || child.getStalled()?.since !== this.stallReports.get(child.id)?.since) {
             this.notices.close(e.serial);
             return false;
@@ -2220,7 +2228,7 @@ export class Daemon {
       json(res, 400, { error: 'unchangedForMinutes must be a single positive whole number of minutes.' });
       return;
     }
-    const rows = waitingOnly ? this.waitingSessions(hide, { includeCwd: true }) : this.listWithPrompts(hide);
+    const rows = waitingOnly ? this.waitingSessions(hide, { list: true }) : this.listWithPrompts(hide);
     const now = this.monotonic();
     const sessions = rows.flatMap(row => {
       const session = this.manager.get(row.id);
@@ -2231,18 +2239,21 @@ export class Daemon {
     json(res, 200, { sessions, version: this.version, instanceId: this.instanceId });
   }
 
-  private waitingSessions(hideReasoning: boolean, { includeCwd, ids }: { includeCwd?: boolean; ids?: ReadonlySet<string> }) {
+  private waitingSessions(hideReasoning: boolean, { list, ids }: { list?: boolean; ids?: ReadonlySet<string> }) {
     return this.listWithPrompts(hideReasoning).flatMap((session) => {
       const waiting = session.waitingOnPrompt;
-      if (session.exited || waiting === undefined || (ids !== undefined && !ids.has(session.id))) return [];
+      const unsentMs = list ? session.unsentMs : undefined;
+      const waitingMs = waiting?.waitingMs ?? unsentMs;
+      if (session.exited || waitingMs === undefined || (ids !== undefined && !ids.has(session.id))) return [];
       return [{
         id: session.id,
         label: session.label,
-        ...(includeCwd ? { cwd: session.cwd } : {}),
-        ...(waiting.question === undefined ? {} : { question: waiting.question }),
-        ...(waiting.options === undefined ? {} : { options: waiting.options }),
-        ...(waiting.selectedOption === undefined ? {} : { selectedOption: waiting.selectedOption }),
-        waitingMs: waiting.waitingMs,
+        ...(list ? { cwd: session.cwd } : {}),
+        ...(unsentMs === undefined ? {} : { unsent: true, unsentMs }),
+        ...(waiting?.question === undefined ? {} : { question: waiting.question }),
+        ...(waiting?.options === undefined ? {} : { options: waiting.options }),
+        ...(waiting?.selectedOption === undefined ? {} : { selectedOption: waiting.selectedOption }),
+        waitingMs,
       }];
     });
   }
@@ -3531,6 +3542,7 @@ export class Daemon {
     this.promptStates.delete(id);
     this.waitingReports.delete(id);
     this.stallReports.delete(id);
+    this.unsentReports.delete(id);
     const children = this.unlinkChildren(id);
     this.mailbox.end(id);
     this.publishParentChanges(children);
@@ -5889,6 +5901,8 @@ export class Daemon {
     const now = this.now();
     return this.listedSummaries().map((summary) => {
       const full = this.summaryWithPrompt(summary, now);
+      const unsent = full.unsent && this.unsentReports.get(summary.id);
+      if (unsent) full.unsentMs = Math.max(0, Math.floor(this.monotonic() - unsent.since));
       const waiting = full.waitingOnPrompt;
       if (!hideReasoning || waiting === undefined) return full;
       return { ...full, waitingOnPrompt: { waitingMs: waiting.waitingMs, alerted: waiting.alerted } };
@@ -5899,7 +5913,10 @@ export class Daemon {
     summary = { ...summary, name: this.mailbox.participant(summary.id)?.name ?? summary.id };
     if (summary.stalled?.reason === 'server-lost') return summary;
     const state = this.promptStates.get(summary.id);
-    if (state === undefined) return summary;
+    if (state === undefined) {
+      if (!summary.exited && !summary.stalled && this.unsentReports.has(summary.id)) summary.unsent = true;
+      return summary;
+    }
     return {
       ...summary,
       waitingOnPrompt: {
@@ -5919,6 +5936,23 @@ export class Daemon {
     if (session === undefined) return;
     if (session.parent && this.mailbox.claimExpired(session.parent)) this.lapseClaim(session.parent);
     this.sessionFeed.update(this.summaryWithPrompt(session.summary()), promptRestarted);
+  }
+
+  private clearUnsentReport(session: Session): void {
+    const report = this.unsentReports.get(session.id);
+    if (!report) return;
+    this.unsentReports.delete(session.id);
+    this.notices.close(report.serial, session.exited || session.isKilled ? 'child-ended' : 'pause-ended');
+    if (!session.exited) this.updateFeedSession(session.id);
+  }
+
+  private observeUnsent(session: Session): void {
+    const since = session.checkTypedDraft();
+    if (since === undefined || this.unsentReports.has(session.id) || this.promptStates.has(session.id)) return;
+    const serial = ++this.serial;
+    this.unsentReports.set(session.id, { serial, since });
+    this.openNotice(session, serial, 'unsent', since, this.now() - (this.monotonic() - since));
+    this.updateFeedSession(session.id);
   }
 
   /** One transition drives the feed, audit, log and both notification channels. */
@@ -6142,6 +6176,7 @@ export class Daemon {
     this.promptGeometryGrace.delete(session.id);
     this.promptObservedCols.set(session, cols);
     this.updatePromptState(session, detected, false, input, resize, cols);
+    if (!detected && session.watchingTypedDraft) this.observeUnsent(session);
     if (session.hasRestoredMail) this.nudges.queue(session.id);
   }
 
@@ -6182,6 +6217,7 @@ export class Daemon {
 
   private reportWaiting(session: Session, prompt: DetectedPrompt, input: number, resize = session.reportResizeRevision,
     cols = session.cols): { readonly since: number } {
+    if (session.watchingTypedDraft) session.clearTypedDraftReport();
     const old = this.waitingReports.get(session.id);
     const kind = prompt.notice?.kind ?? 'prompt';
     const decision = visibleDecision(prompt.options);

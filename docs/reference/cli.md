@@ -382,6 +382,14 @@ values under one minute. It starts at zero until the first sample.
 when filtered with `--waiting`. It is the absolute folder where the session
 started. For a CLI start without `--cwd`, this is the caller's working directory.
 
+`shellpuppet list` shows the age, for example `UNSENT 42s`, when an idle input
+box has held text from a typing request for at least 30 seconds. This includes a separate
+Enter that left the text in place. Check the session before acting.
+`--json` adds `unsent: true` and `unsentMs` on these rows. With `--waiting`,
+`waitingMs` gives the same age. The text stays out of the list. A viewer edit,
+a question or loss of a readable draft clears the warning. `wait --prompt`
+continues to wait for a question.
+
 `shellpuppet list` shows `STALLED <reason> since <ISO time>: <description>`
 where readiness normally appears when a supported error has left the session idle
 or a connection banner remains visible. JSON lists include
@@ -391,7 +399,7 @@ The reasons are `provider-refused` ("The model provider refused the turn."),
 reached its output length limit."), `error` ("The model reported an error.")
 and `server-lost` ("The local agent server connection was lost."). MiMo error
 blocks and the OpenCode connection banner, also used by MiMo Code, are supported.
-`list --waiting` selects answerable permission prompts only. A settled
+`list --waiting` selects answerable prompts and unsent text. A settled
 `server-lost` banner hides a prompt beneath it until the banner clears.
 
 ```text

@@ -81,7 +81,7 @@ function unread(state: MessageState): boolean {
   return state === 'waiting' || state === 'nudged';
 }
 
-export type PauseKind = 'permission' | 'prompt' | 'stalled';
+export type PauseKind = 'permission' | 'prompt' | 'stalled' | 'unsent';
 
 // An input condition or an expired submission can warrant a manual check.
 function inputHold(reason: string) {
@@ -1365,6 +1365,7 @@ function noticeStatus(name: string, { kind, phase, heldCount }: NonNullable<Nudg
   if (!kind) return `${name} is waiting`;
   if (kind === 'mail-held') return heldCount && heldCount > 1 ? `${heldCount} sessions have held mail` : `${name} has held mail`;
   if (kind === 'stalled') return `${name} ${phase === 'reminder' ? 'remains stalled' : 'has stalled'}`;
+  if (kind === 'unsent') return `${name} has unsent text`;
   const action = kind === 'permission' ? 'needs approval' : 'asks a question';
   return `${name} ${phase === 'reminder' ? 'still ' : ''}${action}`;
 }

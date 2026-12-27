@@ -256,13 +256,16 @@ The fourteen terminal tools are `terminal_adopt`, `terminal_reassign`, `terminal
 | `terminal_type` | New clients submit by default for listed built-in agents when the launched program matches the agent. Set `submit: false` to type only, or `submit: true` to request Enter explicitly. Muse Code, Claude Code, Codex, Grok and Hermes report `submitted` for a slash command when the input clears or its panel opens. Check the session before resending an `unconfirmed` line. Older daemons refuse omitted submit before writing. Explicit values retain legacy compatibility. |
 | `terminal_start` | Pass `waitReady: true` when starting an agent CLI to delegate work to. Returns ready, a question, exit or a timeout with the session still running. |
 | `terminal_wait` | `prompt: true` with no session or an array of ids waits for any prompt. `now: true` polls once. Both return compact details without a screen. |
-| `terminal_list` | `waitingOnly: true` returns only sessions waiting on a prompt. |
+| `terminal_list` | `waitingOnly: true` shows sessions waiting on a prompt or holding unsent text. |
 
 `terminal_wait` with `prompt: true` can omit `session` to wait for a prompt in
 any live session, or take an array of session ids to watch only those. It
 returns compact waiting sessions without screens; `now: true` polls once.
-`terminal_list` with `waitingOnly: true` returns the same compact view. The
-CLI forms are `shellpuppet wait --prompt [id ...] [--now]` and
+`terminal_list` with `waitingOnly: true` also shows `UNSENT` and the age
+when an idle input box still holds text an agent or script typed at least
+30 seconds ago. The dashboard flags the pane. Check it before sending more.
+Typing in the viewer clears the flag.
+The CLI forms are `shellpuppet wait --prompt [id ...] [--now]` and
 `shellpuppet list --waiting`. A wait with one string session id keeps its
 usual screen response.
 
@@ -300,8 +303,8 @@ timeout or an immediate `now=true` poll:
 `sessions` array. Each row always has `id`, `label` and `waitingMs` in
 milliseconds; `question`, `options` and `selectedOption` are optional.
 `hideReasoning=true` removes `question` and `options`. `GET
-/sessions?waitingOnly=true` returns the same rows in its `sessions` array,
-alongside the usual `version` field. MCP waits frame prompt text as untrusted
+/sessions?waitingOnly=true` includes these rows and any `unsent: true` rows
+with the age in `unsentMs` and `waitingMs`. MCP waits frame prompt text as untrusted
 terminal data. The full, waiting and previous views of `terminal_list` use a
 session list frame for daemon records and any prompt text they contain. The
 opening and closing lines share a fresh random nonce for each result. Terminal

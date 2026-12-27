@@ -490,10 +490,18 @@ static screen. The age adds no screen content to the list.
 For a `terminal_start` call without `cwd`, this is the MCP server's working
 directory at launch.
 
+`terminal_list` shows the age, for example `UNSENT 42s`, when the agent's input
+reader has confirmed the same idle draft for 30 seconds after a typing request.
+Enter may have been omitted, withheld or ineffective. Check the session before
+sending more. A viewer edit, a question or loss of the draft clears the flag.
+The dashboard shows **Unsent text**. Neither the flag nor the notice contains
+the text. Unknown programmes and unreadable editors give no warning.
+`waitingOnly: true` includes both answerable prompts and unsent text.
+`terminal_wait` with `prompt: true` still waits for a question.
+
 `terminal_list` includes a `STALLED` state with the reason code, fixed product
-description and ISO since time. `waitingOnly: true` selects answerable permission
-prompts only. A settled `server-lost` banner hides any prompt beneath it from
-waiting lists until the banner clears. A stall does not change the session's
+description and ISO since time. A settled `server-lost` banner hides any prompt
+beneath it from waiting lists until the banner clears. A stall does not change the session's
 startup readiness fields.
 MiMo reports `provider-refused` for a provider refusal, `request-failed` for a
 failed model request, `output-limit` when the model reaches its output length
@@ -621,7 +629,9 @@ live unread supervision notice per parent. Its next reminder or new pause replac
 previous unread notice. Answering or clearing the prompt, clearing a stall,
 ending the child or moving it to another parent withdraws the old notice.
 Retained history shows its `withdrawn` state and `withdrawalReason`. A notice
-already read keeps its `read` state. Reminders continue until the condition ends. Mail includes the
+already read keeps its `read` state. A child with unsent text sends one
+`unsent` notice through the same messaging permissions. It has no reminders.
+Clearing the flag withdraws an unread notice. Mail includes the
 child id, label, folder, agent, pause kind, age and recognised safe controls.
 Daemon-generated entries carry structured `notice` metadata. A nudge lists up to
 three entries and names the child and kind for parent notices. For example,

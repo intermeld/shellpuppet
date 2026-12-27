@@ -83,7 +83,8 @@ export function noticeBody(meta: ParentNoticeMetadata, fields: NoticeFields, rec
   const title = meta.phase === 'handover' ? 'Handover' : meta.phase === 'first' ? 'Notice' : 'Reminder';
   const parts = [title, ...noticeFields(fields)];
   if (meta.phase === 'handover') parts.push('former parent ' + field(meta.former ?? null), 'parent ' + field(recipient));
-  if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
+  if (fields.kind === 'unsent') parts.push('unsent text for ' + age, 'Check the input box.');
+  else if (fields.kind !== 'transfer') parts.push(fields.kind, (fields.kind === 'stalled' ? 'stalled ' : 'waiting ') + age);
   if (fields.kind === 'unreadable') parts.push(fields.unreadableReason === 'no-reader'
     ? 'the session has no reader for its agent' : fields.unreadableReason === 'no-viewport'
       ? 'the session screen could not be read' : fields.unreadableReason === 'input-box-cursor-outside'
@@ -240,6 +241,7 @@ export class ParentNotices {
   }
 
   private deadline(e: Episode): number {
+    if (e.kind === 'unsent' && e.lastSent !== undefined) return Infinity;
     return e.lastSent === undefined ? e.openedAt : e.lastSent + this.interval;
   }
 

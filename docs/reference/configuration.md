@@ -90,6 +90,11 @@ reminder keeps its deadline. An already due reminder is satisfied by the
 handover. If the inbox is full, delivery waits for space and omits a pause
 that has since cleared.
 
+A child that still holds unsent text in an idle input box after 30 seconds
+uses the same messaging switch and permissions. It sends one `unsent` notice
+without the text. The reminder interval does not apply to this notice.
+The list and dashboard work even when messaging is off.
+
 `supervision.reminderMinutes` accepts positive whole minutes and defaults to
 15. Editing it recalculates the next reminder from the most recent accepted
 notice. An overdue episode sends one current reminder, replacing that child's
@@ -99,7 +104,7 @@ unread messages and retries after space becomes available. Reading a message
 leaves an active pause eligible for reminders. The mailbox admits every due
 child when capacity and permission allow. Typed wake-ups select up to three
 waiting ids and follow the usual nudge limits. Where space allows, a notice
-names the child and says it needs approval, asks a question or has stalled.
+names the child and says it needs approval, asks a question, has unsent text or has stalled.
 The inbox gives the full notice and reminder details. The unread-age summary
 includes deferred and refused intents, pending notice audits and maximum
 insertion lateness in milliseconds. Release, lapse and successful claim
