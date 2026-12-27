@@ -300,6 +300,12 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const source = styled ?? cells;
   const wrapped = agent === 'muse' && source && raw.every((row, i) => row.trimEnd() === source[i]?.text.trimEnd())
     ? new Set(source.flatMap((row, i) => row.wrapped ? [i] : [])) : undefined;
+  // An earlier Antigravity prompt and a later rule can look like one editor.
+  // Check the survey before masking the rows between them.
+  if (agent === 'agy') {
+    const survey = feedbackSurvey(contentLines(raw));
+    if (survey) return survey;
+  }
   const bar = agent === 'opencode' || agent === 'mimo' ? barComposerGeometry(raw, styled, agent) : undefined;
   const list = agent === 'muse' ? promptCommandList(raw, viewportRows, cols, styled) : undefined;
   const ownedComposer: [number, number] | undefined = bar ? [bar.first, bar.last] :
@@ -330,11 +336,6 @@ function detectPlainPrompt(screen: readonly string[], agent: string, viewportRow
   const tail = (ownedComposer
     ? lines.filter(line => line.index < ownedComposer[0] || line.index > ownedComposer[1])
     : lines).slice(-TAIL_WINDOW);
-  // Shared menu shapes run for every agent. This footer belongs to Antigravity alone.
-  if (agent === 'agy' && !ownedComposer) {
-    const survey = feedbackSurvey(lines);
-    if (survey) return survey;
-  }
   const framedAgent = agent === 'codex' ? 'codex' : 'qoder';
   const framedSpans = agent === 'codex' || agent === 'qoder' || agent === 'generic'
     ? ruledComposerSpans(raw, framedAgent, cols, styled) : [];
