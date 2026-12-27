@@ -5,6 +5,9 @@ import { mailReceiptClock } from './nudge-fixture.js';
 
 async function unconfirmed() {
   const s = await station('acceptance-sticky', undefined, true);
+  // The daemon answers the Windows console's opening query before the program
+  // starts. Watch the writes only once the program has painted.
+  await s.paint({ echoBeforeSubmit: true });
   const writes = vi.spyOn(s.recipient['pty'], 'write');
   const atUnconfirmed: string[] = [];
   const record = s.audit.record.bind(s.audit);
@@ -15,7 +18,6 @@ async function unconfirmed() {
     }
   });
   onTestFinished(() => { audit.mockRestore(); writes.mockRestore(); });
-  await s.paint({ echoBeforeSubmit: true });
   const id = await s.accepted('composer keeps the pasted line');
   const body = line(id);
   await s.firstSubmit();
