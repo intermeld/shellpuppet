@@ -14,6 +14,7 @@ import { stringWidth } from '../../src/core/stringWidth.js';
 import { compileDialogs } from '../../src/core/dialogs.js';
 import { SET_ASIDE_MS } from '../../src/core/regexBudget.js';
 import { readingContext } from '../../src/core/readingContext.js';
+import { musePermission } from '../fixtures/musePermission.js';
 import { museWrappedScreen } from '../fixtures/museWrapped.js';
 import { claudeDraft, completedClaudeTurn } from '../fixtures/claudeDraft.js';
 
@@ -326,13 +327,26 @@ describe('detectPrompt: Muse Code', () => {
     expect(detectPrompt(`${old}\n◆ Answer complete\n❯ `)).toBeNull();
   });
 
-  it.each(['◆ Answer complete', '◇ Calling tools', '◈ Calling tools', '❯ submitted prompt', '────────'])(
-    'does not borrow an old question across %s', async (boundary) => {
-      const old = await museWrappedScreen('muse-8a-stage1of3', 6, 96, 30);
-      const options = old.split('\n').slice(-3).join('\n');
-      const screen = `${old}\n${boundary}\n  Stage 2/3\n  Current argv: ["Xxx-Xxxx"]\n${options}`;
-      expect(detectPrompt(screen)).toBeNull();
-    });
+  it.each([80, 112])('keeps new choices separate from an old Muse question at %i columns', async cols => {
+    const renderer = new ScreenRenderer({ cols, rows: 24, agent: 'muse' });
+    const voice = '── Voice input (Alt+V to start) '.padEnd(cols, '─');
+    const rule = '─'.repeat(cols);
+    const menu = musePermission(cols, 'inspect a', 'sample');
+    try {
+      for (const boundary of ['◆ Answer complete', '◇ Calling tools (1s · esc to interrupt)', '◈ Calling tools',
+        '❯ submitted prompt', '─'.repeat(20), rule]) {
+        const rows = [voice, ...menu.slice(0, -4), boundary, ...menu.slice(-3), rule];
+        await renderer.write('\x1bc' + rows.map(row => row.padEnd(cols)).join(''));
+        const { screen, promptRows } = renderer.snapshot();
+        const plain = detectPrompt(screen, 'muse');
+        expect(plain?.options).toEqual(['2. Always allow (p)', '3. Abort the entire command (esc)']);
+        expect(plain?.notice).toBeUndefined();
+        expect(plain?.selectedOption).toBeUndefined();
+        expect.soft(detectPrompt(screen, 'muse', 24, renderer.styledLines().lines), boundary).toEqual(plain);
+        expect.soft(detectPrompt(screen, 'muse', 24, undefined, true, () => promptRows, cols), boundary).toEqual(plain);
+      }
+    } finally { await renderer.dispose(); }
+  });
 
   it.each([
     ['muse-8a-stage1of3', '1/3'],
