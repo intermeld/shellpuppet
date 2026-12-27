@@ -1,9 +1,11 @@
 import path from 'node:path';
 import type { IPty } from 'node-pty';
 import { afterEach, expect, it } from 'vitest';
+import { hiddenMarker, hideReasoning, signatureFor } from '../../src/core/reasoning.js';
 import type { SessionDeps } from '../../src/core/session.js';
 import { api, claimFixtureParent, connectWs, eventually, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
 import { completedClaudeTurn } from '../fixtures/claudeDraft.js';
+import { musePermission } from '../fixtures/musePermission.js';
 
 let td: TestDaemon;
 let time: number;
@@ -129,6 +131,37 @@ it('keeps one Muse notice when a command containing a pointer is repainted and r
     expect(history().map(m => [m.notice?.phase, m.notice?.kind])).toEqual([['first', 'permission']]);
   }
   expect(await age()).toBe(15_000);
+});
+
+it('keeps one Muse wait through resizes until the text behind a command bar changes', async () => {
+  const { session, scan, history, age } = await startPermission('muse', false);
+  const paint = async (cols: number, body: string, continuous: boolean) => {
+    const menu = musePermission(cols, 'inspect ' + 'x'.repeat(68) + ' <<EOF');
+    menu.splice(menu.indexOf('  Stage 1/2'), 0, '  │ ❯ 1. sample', '  │   2. No', '  │ ────────────', '  │ ' + body, '  │ EOF');
+    const rows = ['◆ Private', '── Voice input (Alt+V to start) '.padEnd(cols, '─'), ...menu, '─'.repeat(cols)];
+    const painted = rows.map(row => continuous ? row.padEnd(cols) : row);
+    painted[0] = '\x1b[38;2;103;108;116m' + painted[0] + '\x1b[0m';
+    painted[2] = '\x1b[1m' + painted[2] + '\x1b[0m';
+    await session['renderer'].write('\x1b[2J\x1b[H' + painted.join(continuous ? '' : '\r\n'));
+    const visible = hideReasoning(session['renderer'].styledLines().lines, signatureFor('muse')!)!;
+    expect(visible.lines).toEqual([hiddenMarker(1), ...rows.slice(1)]);
+    time += 2000;
+    await scan();
+  };
+  for (const [step, cols] of [80, 112, 129, 80, 129, 112, 80].entries()) {
+    if (step) {
+      await session.resize(cols, 24);
+      await scan();
+      expect(await age()).toBe((step - 1) * 2000);
+    }
+    await paint(cols, 'first line', step % 2 === 1);
+    expect(history().map(m => [m.notice?.phase, m.notice?.kind])).toEqual([['first', 'permission']]);
+    expect(await age()).toBe(step * 2000);
+  }
+  await session.resize(129, 24);
+  await paint(129, 'first  line', false);
+  expect(history().map(m => m.notice?.phase)).toEqual(['first', 'first']);
+  expect(await age()).toBe(0);
 });
 
 it('reports a new Muse permission by the deadline while a wider resize stays queued', async () => {

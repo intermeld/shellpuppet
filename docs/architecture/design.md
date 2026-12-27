@@ -1128,6 +1128,12 @@ discarding the padding. A break at the margin can split a word. Muse slices
 slice and removes exactly 16 columns of continuation indent. Only the last
 slice can have padding after the argument list.
 
+In a multi-line command, Muse marks a new line with two spaces, `│` and
+a space. The comparison keeps the line break and removes just that prefix.
+After a confirmed terminal wrap the same characters are literal text.
+Before Muse repaints, the Voice rule still gives the width at which Muse
+split the command, even when the terminal has wrapped the rule itself.
+
 The omission row can replace the entire command, including the `$` label.
 It can also sit before, between or after visible command rows. The optional
 key hint belongs to the gap. With no visible command, Muse's stage, complete

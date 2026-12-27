@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Resizing the terminal while Muse Code asks about a multi-line command now keeps the waiting time and sends the parent session just one notice. (Fixes #635)
 - ShellPuppet lists the numbered answers to an Antigravity feedback survey, names the survey in the parent notice and holds mail until the editor returns. The parent can press a digit with `terminal_key`. (Fixes #612)
 - On Windows, killing a session now releases its console host even when a child program stays connected briefly. Programs still get answers to terminal queries without an open viewer. (Fixes #630)
 - The session list and dashboard now flag text an agent or script left unsent for 30 seconds in an idle input box. The parent gets one notice when messaging allows it. (Fixes #229)

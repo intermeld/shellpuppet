@@ -286,3 +286,82 @@ it('compares both ends of a shortened Muse command after joining each side separ
     expect(decisionAtNewWidth(before, decision(musePermission(120, text), 120))).toBeUndefined();
   }
 });
+
+it('keeps each line and written space of a Muse here-string but removes its gutter', () => {
+  const read = (cols: number, ...body: string[]) => {
+    const rows = musePermission(cols, 'Write-Output @"');
+    rows.splice(3, 0, ...body, '  │ "@');
+    return decision(rows, cols);
+  };
+  const first = '  │   a  b';
+  const second = '  │ │ end';
+  const narrow = read(80, first, second);
+  expect(narrow.command?.head).toBe('  $ Write-Output @"\n  a  b\n│ end\n"@');
+  expect(decisionAtNewWidth(narrow, read(112, first, second))).toBeDefined();
+  for (const changed of [
+    ['  │   a  c', second], ['  │  a  b', second], ['  │   a b', second], [first + ' ', second],
+    [first, '  │ end'], [first, '  │ ', second], [first, '    │ end'], [first + ' │ end'],
+  ]) {
+    expect(decisionAtNewWidth(narrow, read(129, ...changed)), changed.join('\n')).toBeUndefined();
+  }
+  expect(decisionAtNewWidth(read(80, first, '  │'), read(112, first, '  │ '))).toBeDefined();
+  expect(decisionAtNewWidth(read(80, first, '  │ '), read(112, first, '  │  '))).toBeUndefined();
+  expect(decisionAtNewWidth(read(80, first, '    next word'), read(112, first + ' next word'))).toBeDefined();
+  const omitted = '  … 2 command rows omitted';
+  expect(decisionAtNewWidth(narrow, read(112, omitted, second))).toBeDefined();
+  expect(decisionAtNewWidth(narrow, read(112, omitted, '  │ end'))).toBeUndefined();
+});
+
+it('distinguishes spaces at a Muse line break from a new line and a stale terminal wrap', () => {
+  const rows = musePermission(80, 'inspect <<EOF');
+  const start = '  │ ' + 'x'.repeat(74);
+  rows.splice(3, 0, start + '  ', '    tail', '  │ EOF');
+  const wide = (first: string, ...rest: string[]) => {
+    const menu = musePermission(129, 'inspect <<EOF');
+    menu.splice(3, 0, first, ...rest, '  │ EOF');
+    return decision(menu, 129);
+  };
+  const split = decision(rows, 80);
+  expect(decisionAtNewWidth(split, wide(start + '  tail'))).toBeDefined();
+  expect(decisionAtNewWidth(split, wide(start + ' tail'))).toBeUndefined();
+  rows[3] = start + 'xx';
+  rows[4] = 'tail';
+  const cells = rows.map((text, i) => ({ text, wrapped: i === 4 }));
+  const prompt = detectPrompt(rows.join('\n'), 'muse', 24, undefined, true, () => cells, 80)!;
+  const stale = visibleDecision(prompt.options)!;
+  expect(decisionAtNewWidth(stale, wide(rows[3], '  │ tail'))).toBeUndefined();
+  expect(decisionAtNewWidth(stale, wide(rows[3] + 'tail'))).toBeUndefined();
+});
+
+it('keeps a long Muse here-document line through terminal reflow and the subsequent repaint', async () => {
+  const renderer = new ScreenRenderer({ cols: 129, rows: 32, agent: 'muse' });
+  const read = () => {
+    const screen = renderer.snapshot();
+    const prompt = detectPrompt(screen.screen, 'muse', 32, undefined, true, () => screen.promptRows, screen.cols)!;
+    return visibleDecision(prompt.options)!;
+  };
+  const draw = async (cols: number, line: string) => {
+    const rows = musePermission(cols, 'inspect <<EOF');
+    const parts = ['  │ ' + line.slice(0, cols - 4)];
+    if (line.length > cols - 4) parts.push('    ' + line.slice(cols - 4));
+    rows.splice(3, 0, ...parts, '  │ EOF');
+    await renderer.write('\x1b[2J\x1b[H' + [voice(cols), ...rows, '─'.repeat(cols)].join('\r\n'));
+    return read();
+  };
+  try {
+    for (const suffix of ['tail', '    tail', '  │ literal', '❯ 1. sample']) {
+      const line = 'x'.repeat(76) + suffix + 'y'.repeat(36);
+      for (const [from, to] of [[129, 80], [80, 112], [112, 80], [112, 129]] as const) {
+        renderer.resize(from, 32);
+        const before = await draw(from, line);
+        renderer.resize(to, 32);
+        const reflow = read();
+        const after = await draw(to, line);
+        expect(decisionAtNewWidth(before, reflow), suffix).toBeDefined();
+        expect(decisionAtNewWidth(reflow, after), suffix).toBeDefined();
+        expect(decisionAtNewWidth(after, before), suffix).toBeDefined();
+        expect(after.command?.head).toBe('  $ inspect <<EOF\n' + line + '\nEOF');
+      }
+    }
+  } finally { await renderer.dispose(); }
+});
