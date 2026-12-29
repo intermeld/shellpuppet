@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ClaimFeed } from './mailboxFeed.js';
 import { ensureDaemon, request } from '../client/http.js';
-import { preparedInput } from '../client/input.js';
+import { preparedInput, unconfirmedVerification } from '../client/input.js';
 import { changeParent, ParentAuditError, throwIfParentAuditFailed, type ParentSelection } from '../client/parentTransfer.js';
 import type { ClientOptions, DaemonConnection } from '../client/http.js';
 import { NO_MATCHES } from '../core/find.js';
@@ -648,14 +648,20 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       run(async () => {
         const { connection, warnings: initialWarnings } = await connect();
         const prepared = preparedInput(connection, typed, submit, verify === true);
+        signal?.throwIfAborted();
         const { payload, warnings: callWarnings } = await call('POST', `/sessions/${session}/input`,
-          prepared.body, signal, prepared.options);
+          prepared.body, signal, prepared.options).catch((error: unknown) => {
+            if (!signal?.aborted || submit === false) throw error;
+            throw new Error('The input request was cancelled. Enter may have been sent. Check the session before resending.');
+          });
         const warnings = [...initialWarnings, ...callWarnings];
         const reply = (value: string, isError = false): ToolResult => {
           if (typeof payload['outcome'] !== 'string') return text(value, isError);
           const reason = typeof payload['reason'] === 'string' ? ` (${payload['reason']})` : '';
           return { ...text(`${value} Submit outcome: ${payload['outcome']}${reason}.`, isError), structuredContent: payload };
         };
+        const unverified = unconfirmedVerification(payload);
+        if (unverified) return reply(withWarnings(warnings, unverified), true);
         if (payload['submitted'] === false) {
           return reply(withWarnings(warnings, String(payload['message'])), true);
         }

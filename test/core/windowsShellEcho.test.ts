@@ -309,6 +309,18 @@ it('keeps the mail queue limit while a PowerShell owner lookup occupies the inpu
   expect(f.writes).toEqual([body, '\r']);
 });
 
+it('keeps a complete old echo partial when PowerShell addresses the first input cell', async () => {
+  const f = await powerShell();
+  const echo = f.renderer.trackInputEcho(body, true, true)!;
+  f.bytes(body);
+  await f.renderer.flush();
+  expect(echo.read()).toBe('complete');
+  f.bytes(start);
+  await f.renderer.flush();
+  expect(f.renderer.cursor).toEqual({ x: 33, y: 4 });
+  expect(echo.read()).toBe('partial');
+});
+
 it('recognises each partial PowerShell redraw until the complete three-row command appears', async () => {
   const f = await powerShell();
   const echo = f.renderer.trackInputEcho(body, true, true)!;

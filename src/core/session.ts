@@ -397,6 +397,13 @@ const SHELL_PROMPTS: readonly RegExp[] = [
 const TYPED_PLACEHOLDER_SETTLE_MS = 1_000;
 const MENU_ANSWER_WAIT_MS = 1_000;
 
+/** One typed request, including any existing composer retry. */
+interface SubmitReceipt {
+  before: string;
+  queueVersion?: number;
+  acceptedKeys: number;
+}
+
 export interface TypedWriteResult {
   before: string;
   submitted?: boolean;
@@ -427,6 +434,7 @@ const lineNotSeen = 'The typed text was not seen in the composer; Enter was not 
 const shellEchoTimeout = 'Timed out waiting for the complete shell echo. Enter was withheld.';
 const shellOwnerTimeout = 'The program reading the input could not be checked in time. Enter was not sent.';
 const requestCancelled = 'The input request was cancelled. Enter was not sent.';
+const submitUnconfirmed = 'Submit key sent; the composer did not confirm submission.';
 const interruptedBeforeBody = 'Other input arrived before the typed text was written. The write was withheld.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
@@ -1899,11 +1907,19 @@ export class Session implements WaitTarget {
         result.warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
       }
       let acceptedChars = 0;
+      const receipt: SubmitReceipt = { before: '', acceptedKeys: 0 };
+      const interruptedSubmit = (): TypedWriteResult => ({
+        before: receipt.before, submitApplied: result.submitApplied, inputBytes: acceptedChars,
+        submitRetried: receipt.acceptedKeys > 1,
+        message: receipt.acceptedKeys ? submitUnconfirmed :
+          'The submit key may have been sent. Check the session before resending.',
+      });
       try {
         if (ordinary || options.signal?.aborted) this.submitGuard?.signal.throwIfAborted();
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
-          { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome),
+          { writerTail, receipt: options.kind === undefined && !options.terminalReport && submitsText ? receipt : undefined,
+            onTypedSubmit: (outcome) => Object.assign(result, outcome),
             launcherAuto: auto === 'launcher', automaticSubmit: auto === 'direct', explicitSubmit: submitMode === 'on' ||
             // Claude's automatic multiline write already carries its own paste framing.
             (submitMode === 'auto' && result.submitApplied && this.agent !== 'claude' &&
@@ -1915,7 +1931,12 @@ export class Session implements WaitTarget {
             questionText: options.kind === undefined && !options.humanInput && !options.terminalReport ? data : undefined,
             humanInput: options.humanInput, viewerInput,
             onInputAccepted: chars => { acceptedChars += chars; } })) ?? '';
+        // Even a shell with no composer wait yields here after writing Enter.
+        if (receipt.queueVersion !== undefined && (this.submitGuard?.signal.aborted ||
+            receipt.queueVersion !== this.writeQueueVersion || this.exited || this.isKilled ||
+            this.programEnded || this.inputFailed || result.writeWithheld)) return interruptedSubmit();
       } catch (error) {
+        if (receipt.queueVersion !== undefined) return interruptedSubmit();
         if (error instanceof AutomaticInputHeld) {
           return { ...result, submitted: false, writeWithheld: error.reason, inputBytes: error.acceptedChars,
             message: this.draftHoldMessage() };
@@ -4018,7 +4039,7 @@ export class Session implements WaitTarget {
   /** After a menu answer, decide Enter only on a settled screen. */
   private async finishMenuAnswer(signature: string, question: string, before: string, key: string,
     claudeChoiceOutput: number | undefined,
-    onAccepted: (chunk: string) => void,
+    writeSubmitKey: (key: string) => void,
     onTypedSubmit: ((result: Omit<TypedWriteResult, 'before'>) => void) | undefined,
     holdInput: (reason: AutomaticInputHeld['reason'], message?: string) => void): Promise<void> {
     const deadline = performance.now() + MENU_ANSWER_WAIT_MS;
@@ -4040,8 +4061,7 @@ export class Session implements WaitTarget {
     const sendEnter = () => {
       this.submitGuard?.signal.throwIfAborted();
       if (ended()) { unconfirmed(); return; }
-      this.writePty(key);
-      onAccepted(key);
+      writeSubmitKey(key);
       onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
     };
     const accept = () => {
@@ -4140,12 +4160,13 @@ export class Session implements WaitTarget {
     nudgeKey?: string,
     failedCheck: () => NudgeAbortReason = () => 'line-not-seen',
     { onTypedSubmit, typedText, automaticSubmit, launcherAuto, explicitSubmit, literalBody, questionText, suggestionBeforePaste, humanInput, viewerInput,
-      writerTail,
+      writerTail, receipt,
       onInputAccepted, onBodyWriteAttempt }: {
       typedText?: boolean;
       literalBody?: string;
       questionText?: string;
       writerTail?: Promise<void>;
+      receipt?: SubmitReceipt;
       onTypedSubmit?: (result: Omit<TypedWriteResult, 'before'>) => void;
       explicitSubmit?: boolean;
       automaticSubmit?: boolean;
@@ -4182,6 +4203,7 @@ export class Session implements WaitTarget {
       onInputAccepted?.(chunk.length);
       if (hasInput(chunk.length)) this.acceptReportInput(chunk === data ? data : undefined);
     };
+    const writeSubmitKey = (key: string) => this.writePty(key, undefined, receipt, () => onAccepted(key));
     const explicitModule = explicitSubmit && module?.nudge ? module : undefined;
     // Never let a launcher append Enter to an unguarded body, even for a multiline paste.
     let typedSubmit = !humanInput && (launcherSubmit || explicitModule !== undefined || nudge || this.delayedSubmission(data));
@@ -4338,6 +4360,7 @@ export class Session implements WaitTarget {
     }
     const snapshot = humanInput ? this.readComposer(() => this.renderer.snapshot()) : this.renderer.snapshot();
     const screen = snapshot?.screen ?? '';
+    if (receipt) receipt.before = screen;
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
     const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
@@ -4363,12 +4386,11 @@ export class Session implements WaitTarget {
           await this.writeData(body, onAccepted, undefined, false, undefined, 'anywhere', false,
             questionText, typedOutputDeadline);
           await this.finishMenuAnswer(answerPrompt.signature, answerPrompt.question, screen, key, claudeChoiceOutput,
-            onAccepted, onTypedSubmit, holdInput);
+            writeSubmitKey, onTypedSubmit, holdInput);
           return screen;
         }
         this.submitGuard?.signal.throwIfAborted();
-        this.writePty(key);
-        onAccepted(key);
+        writeSubmitKey(key);
         onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
       } catch (error) {
         if (!(error instanceof AutomaticInputHeld)) throw error;
@@ -4541,8 +4563,7 @@ export class Session implements WaitTarget {
                 holdInput('prompt-showing', 'A question is open. Enter was withheld; use a displayed answer or terminal_key.');
                 return screen;
               }
-              this.writePty(key);
-              onAccepted(key);
+              writeSubmitKey(key);
               onTypedSubmit?.({ submitted: true, plainSubmitSent: true, submitRetried: false });
               if (this.scheduleDraft !== null) this.pendingTurnSubmitted = true;
               return screen;
@@ -4661,14 +4682,13 @@ export class Session implements WaitTarget {
         const exactCommand = command && (settled?.barList || module?.nudge?.readiness({
           ...this.nudgeView(), expectedDraft: expected, requireDraftEnd: true,
         }) === 'ready') ? command : undefined;
-        this.writePty(key);
+        writeSubmitKey(key);
         if (this.agent === 'codex' && key === '\r' && (proof === 'box' || nudge)) this.codexRunningTurn = false;
-        onAccepted(key);
         if (!nudge) {
           this.confirmingTypedWrite = explicitSubmit ? writerTail : undefined;
           onTypedSubmit?.(readableComposer || this.agentModule?.nudge === undefined
             ? await this.checkTypedSubmission(expected, key, queuedWriteVersion,
-              proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted, exactCommand, launcherSubmit)
+              proof, beforeSubmitScreen, wasBusy, placeholdersBefore, onInputAccepted, exactCommand, launcherSubmit, receipt)
             : { submitRetried: false,
               message: "Submit key sent; the agent's composer was not on screen when the text was typed." });
         }
@@ -4683,6 +4703,8 @@ export class Session implements WaitTarget {
           this.pendingTurnBusy = false;
         }
       } catch (error) {
+        // Once Enter has gone to the PTY, never try to clear a draft for the viewer.
+        if (receipt?.queueVersion !== undefined) throw error;
         if (error instanceof AutomaticInputHeld) {
           if (nudge) this.scheduleDraft = acceptedChars > 0 ? body.slice(0, acceptedChars) : null;
           holdInput(error.reason);
@@ -4709,7 +4731,8 @@ export class Session implements WaitTarget {
 
     try {
       await this.writeData(data, onAccepted, answered, humanInput || terminalReport, literalBody,
-        hasLineBreak ? 'none' : 'anywhere', automaticSubmit, questionText, typedOutputDeadline);
+        hasLineBreak ? 'none' : 'anywhere', automaticSubmit, questionText, typedOutputDeadline,
+        undefined, explicitSubmit || automaticSubmit ? receipt : undefined);
     } catch (error) {
       if (!(error instanceof AutomaticInputHeld)) throw error;
       holdInput(error.reason);
@@ -4774,7 +4797,7 @@ export class Session implements WaitTarget {
   private async checkTypedSubmission(body: string, key: string, queuedWriteVersion: number,
     draftSeen: boolean | 'box' | 'folded', beforeSubmitScreen: string, wasBusy: boolean,
     placeholdersBefore: ReadonlySet<string> | null, onInputAccepted?: (chars: number) => void, command?: string,
-    launcherSubmit = false):
+    launcherSubmit = false, receipt?: SubmitReceipt):
     Promise<Omit<TypedWriteResult, 'before'>> {
     if (this.agentModule?.nudge === undefined) {
       return { submitRetried: false,
@@ -4812,8 +4835,7 @@ export class Session implements WaitTarget {
         this.typedLineInTranscript(body, beforeSubmitScreen)) {
         return { submitted: true, submitRetried: false };
       }
-      return { submitRetried: false,
-        message: 'Submit key sent; the composer did not confirm submission.' };
+      return { submitRetried: false, message: submitUnconfirmed };
     }
     this.refuseIfInputFailed();
     this.refuseIfEnded();
@@ -4830,8 +4852,8 @@ export class Session implements WaitTarget {
     if (retryPanelHold) {
       return { submitRetried: false, message: retryPanelHold };
     }
-    this.writePty(key);
-    onInputAccepted?.(key.length);
+    this.submitGuard?.signal.throwIfAborted();
+    this.writePty(key, undefined, receipt, () => onInputAccepted?.(key.length));
     this.reportInputRevision++;
     const retryRepainted = await this.waitForSubmitRepaint(settleMs);
     if (this.writeQueueVersion !== queuedWriteVersion) {
@@ -4850,8 +4872,13 @@ export class Session implements WaitTarget {
   }
 
   /** Carry proof across the attempt's writes and recognised terminal replies. */
-  private writePty(data: string | Buffer, mail?: MailAttempt): void {
+  private writePty(data: string | Buffer, mail?: MailAttempt, submit?: SubmitReceipt, onAccepted?: () => void): void {
+    // A throw from write leaves delivery unknown. A normal return accepts the
+    // whole chunk, even if the request was cancelled inside the call.
+    if (submit) submit.queueVersion = this.writeQueueVersion;
     this.pty.write(data);
+    if (submit) submit.acceptedKeys++;
+    onAccepted?.();
     if (data.length === 0) return;
     const previous = this.ptyWriteRevision++;
     if (mail?.ptyWriteRevision === previous) mail.ptyWriteRevision = this.ptyWriteRevision;
@@ -4861,7 +4888,7 @@ export class Session implements WaitTarget {
   private async writeData(data: string, onAccepted?: (data: string) => void, mail?: MailAttempt, verbatim = false,
     literalBody?: string, panelTyping: 'none' | 'editor' | 'anywhere' = 'none', automaticSubmit = false,
     questionText?: string, queuedOutputDeadline = performance.now() + TYPED_SUBMIT_WAIT_MS,
-    beforeBody?: (bracketed: boolean) => void): Promise<void> {
+    beforeBody?: (bracketed: boolean) => void, submit?: SubmitReceipt): Promise<void> {
     this.submitGuard?.signal.throwIfAborted();
     const claude = !verbatim && this.agent === 'claude' && data.length > 0;
     let offset = 0;
@@ -4896,8 +4923,13 @@ export class Session implements WaitTarget {
         candidate = this.beforeTypedBody(data, bytes !== chunk);
         this.clearTypedDraftReport();
       }
-      this.writePty(bytes, mail);
-      onAccepted?.(chunk);
+      // A plain text request can carry its appended Enter in the final chunk.
+      if (submit && offset + chunk.length === data.length) {
+        this.writePty(bytes, mail, submit, () => onAccepted?.(chunk));
+      } else {
+        this.writePty(bytes, mail);
+        onAccepted?.(chunk);
+      }
       if (candidate && offset + chunk.length === data.length && !this.submitGuard?.signal.aborted &&
           !this.queuedHumanInputFrames && !this.exited && !this.isKilled) {
         this.typedDraft = candidate;

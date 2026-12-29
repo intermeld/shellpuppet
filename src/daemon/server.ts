@@ -4960,6 +4960,7 @@ export class Daemon {
             ...(submitMode !== undefined ? { submitMode } : {}), terminalReport: report !== null, signal: request.signal,
           });
         } catch (error) {
+          if (request.signal.aborted || res.destroyed) return;
           json(res, 409, {
             error:
               error instanceof SessionInputFailedError
@@ -4983,16 +4984,21 @@ export class Daemon {
           // The viewer already announced the input that interrupted this writer.
           if (!written.writeWithheld) this.broadcastControl(id, { type: 'input-source', source: 'agent' });
         }
+        // A disconnect cancels the check. Keep the PTY receipt in the audit
+        // even when there is no longer a client to receive it.
+        if (request.signal.aborted || res.destroyed) return;
         // §3.1: TUIs silently swallow input while loading or when a panel has
         // stolen focus. verify re-reads the screen and reports whether the
         // text landed (best effort: hidden-input prompts and heavy
         // transforms legitimately fail it; `escape` is the focus reset).
         if (asBoolean(body['verify']) === true) {
+          const verified = !written.writeWithheld && await this.verifyTyped(session, data, written.before);
+          if (res.destroyed) return;
           json(res, 200, {
             ok: true,
             bytes,
             ...reporting,
-            verified: !written.writeWithheld && await this.verifyTyped(session, data, written.before),
+            verified,
             ...(written.submitted !== undefined ? { submitted: written.submitted } : {}),
             ...(written.submitRetried ? { submitRetried: true } : {}),
             ...(written.message !== undefined ? { message: written.message } : {}),
