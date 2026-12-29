@@ -44,15 +44,27 @@ export class WindowsShellEcho {
     const nextWasEmpty = buffer.getLine(row + 1)?.translateToString(true) === '';
     const positioning = (y: number, x: number) => addressed(this.address, y, x) &&
       buffer.baseY + buffer.cursorY === y && buffer.cursorX >= x && buffer.cursorX <= x + 2;
+    // PSReadLine can repaint from either the '>' or the first input cell.
+    // A chunk can end anywhere in the delimiter or the old echo, even on a
+    // continuation row. Stop treating it as a redraw once the caret catches up.
+    const insideRedraw = () => {
+      if (col < 2 || col >= cols || !(addressed(this.address, row, col - 2) || addressed(this.address, row, col))) return false;
+      const end = buffer.baseY + buffer.cursorY;
+      if (end < row) return false;
+      if (end === row && buffer.cursorX < col) return positioning(row, col - 2);
+      for (let y = row + 1; y <= end; y++) {
+        if (!buffer.getLine(y)?.isWrapped) return false;
+      }
+      if (buffer.getLine(end)?.translateToString(true, buffer.cursorX).trim()) return true;
+      for (let y = end + 1; buffer.getLine(y)?.isWrapped; y++) {
+        if (buffer.getLine(y)?.translateToString(true).trim()) return true;
+      }
+      return false;
+    };
     return () => {
       const line = buffer.getLine(row);
       if (!line) return undefined;
-      if (col >= 2 && col < cols && buffer.cursorX === col && positioning(row, col - 2) &&
-        (line.translateToString(true, col) || buffer.getLine(row + 1)?.isWrapped)) {
-        // ConPTY can deliver the delimiter before PSReadLine repaints the
-        // input, leaving the earlier echo visible after the caret.
-        return { prompt, delimiterRedraw: true };
-      }
+      if (insideRedraw()) return { prompt, inputRedraw: true };
       if (pathChar) {
         // At the right edge the native cursor is clamped to the last cell.
         // Only the final path cell and the delimiter can be repainted here.

@@ -123,6 +123,8 @@ export class ScreenRenderer {
   private readonly foregroundReflows: (() => void)[] = [];
   private pendingCount = 0;
   private windowsShellEcho?: WindowsShellEcho;
+  /** Optional diagnostics for a rejected input echo. Rows are absolute buffer indices. */
+  declare private echoMismatch?: (comparison: string, row: number, expected: string, found: string) => void;
   private readonly rowPaints = new WeakMap<object, number>();
   private forwardOutput = true;
   private erasedDisplay = false;
@@ -307,7 +309,11 @@ export class ScreenRenderer {
       const current = this.term.buffer.active;
       const end = current.baseY + current.cursorY;
       if (current.type !== 'normal' || cols !== this.term.cols || current.baseY < baseY ||
-        start < current.baseY || end < start) return 'changed';
+        start < current.baseY || end < start) {
+        this.echoMismatch?.('buffer, columns, base and caret', end,
+          `normal, ${cols}, ${baseY}..${start}, >= ${start}`, `${current.type}, ${this.term.cols}, ${current.baseY}, ${end}`);
+        return 'changed';
+      }
       const paint = redraw?.();
       const prefix = paint?.prompt ?? prompt;
       const expected = prefix + body;
@@ -315,11 +321,11 @@ export class ScreenRenderer {
       // continuation rows in the comparison, even after it is erased.
       let last = end;
       if (powerShell) while (current.getLine(last + 1)?.isWrapped) last++;
-      // Check the old echo against the expected input, including any soft wraps,
-      // while the delimiter redraw leaves the caret at the prompt.
-      const delimiterRedraw = paint?.delimiterRedraw === true;
-      const comparisonEnd = delimiterRedraw ? last : end;
-      const comparisonCol = delimiterRedraw ? cols : current.cursorX;
+      // Check the whole previous echo while the caret is inside a redraw.
+      // Even a match across all the soft wraps can only justify waiting.
+      const inputRedraw = paint?.inputRedraw === true;
+      const comparisonEnd = inputRedraw ? last : end;
+      const comparisonCol = inputRedraw ? cols : current.cursorX;
       // A handoff can leave the shell echo intact and paint a menu beside it.
       for (let y = current.baseY; y < current.baseY + this.term.rows; y++) {
         if (y >= start && y <= last) continue;
@@ -329,21 +335,34 @@ export class ScreenRenderer {
         if (text === previous) continue;
         // A CRLF erasure removes the soft-wrap flag. Only plain padding
         // on a previously empty row below the input can be that erasure.
-        if (!powerShell || y <= last || previous !== '' || !line || !/^ +$/u.test(text)) return 'changed';
+        if (!powerShell || y <= last || previous !== '' || !line || !/^ +$/u.test(text)) {
+          this.echoMismatch?.('outside the echo', y, previous, text);
+          return 'changed';
+        }
         const cell = current.getNullCell();
         for (let x = 0; x < line.length; x++) {
-          if (!line.getCell(x, cell)?.isAttributeDefault()) return 'changed';
+          if (!line.getCell(x, cell)?.isAttributeDefault()) {
+            this.echoMismatch?.(`styled padding at column ${x}`, y, previous, text);
+            return 'changed';
+          }
         }
       }
       let offset = 0;
       let repaint: 'suggestion' | 'partial' | undefined;
       for (let y = start; y <= last; y++) {
         const row = current.getLine(y);
-        if (!row || (y > start && y <= caretRow && !row.isWrapped)) return 'changed';
+        if (!row || (y > start && y <= caretRow && !row.isWrapped)) {
+          this.echoMismatch?.(row ? 'lost prompt wrap' : 'missing row', y, expected.slice(offset, offset + cols),
+            row?.translateToString(true) ?? '');
+          return 'changed';
+        }
         if (y === end && paint?.positioningCol !== undefined) {
           // A PTY chunk may end between cursor addressing and printing the
           // delimiter. Only wait while the original head is still intact.
-          return prefix.slice(offset) === row.translateToString(false, 0, paint.positioningCol) ? 'partial' : 'changed';
+          const head = row.translateToString(false, 0, paint.positioningCol);
+          if (prefix.slice(offset) === head) return 'partial';
+          this.echoMismatch?.('prompt head', y, prefix.slice(offset), head);
+          return 'changed';
         }
         if (repaint || y > comparisonEnd) {
           if (/^ *$/u.test(row.translateToString(true))) continue;
@@ -353,10 +372,15 @@ export class ScreenRenderer {
             repaint = 'suggestion';
             continue;
           }
+          this.echoMismatch?.('unexpected continuation', y, '', tail.text);
           return 'changed';
         }
         const atEnd = y === comparisonEnd;
-        const piece = row.translateToString(delimiterRedraw && atEnd, 0, atEnd ? comparisonCol : cols);
+        // ConPTY can leave the space after '>' unpainted. Preserve that cell
+        // when checking the empty prompt, just as we did at the anchor.
+        const emptyPrompt = inputRedraw && atEnd && y === caretRow && !row.translateToString(true, cursorX);
+        const piece = emptyPrompt ? row.translateToString(false, 0, cursorX) :
+          row.translateToString(inputRedraw && atEnd, 0, atEnd ? comparisonCol : cols);
         if (powerShell && y >= caretRow && offset + piece.length >= prefix.length) {
           // PSReadLine paints a history suggestion in dim italics, then clears
           // it with spaces. The caret can still be at the end of either paint.
@@ -371,17 +395,26 @@ export class ScreenRenderer {
             }
           }
         }
-        if (!expected.startsWith(piece, offset)) return 'changed';
+        if (!expected.startsWith(piece, offset)) {
+          this.echoMismatch?.('echo prefix', y, expected.slice(offset, offset + piece.length), piece);
+          return 'changed';
+        }
         offset += piece.length;
-        if (y === end && !delimiterRedraw) {
+        if (y === end && !inputRedraw) {
           // PowerShell can paint the whole line before moving its caret to the end.
           const afterCaret = row.translateToString(true, current.cursorX);
-          if (afterCaret.trim() && afterCaret !== expected.slice(offset)) return 'changed';
+          if (afterCaret.trim() && afterCaret !== expected.slice(offset)) {
+            this.echoMismatch?.('after caret', y, expected.slice(offset), afterCaret);
+            return 'changed';
+          }
         }
       }
       if (repaint) return repaint;
-      if (offset < prefix.length) return 'changed';
-      if (delimiterRedraw || paint?.provisional) return 'partial';
+      if (offset < prefix.length) {
+        this.echoMismatch?.('caret before input', end, prefix, expected.slice(0, offset));
+        return 'changed';
+      }
+      if (inputRedraw || paint?.provisional) return 'partial';
       return offset === expected.length ? 'complete' : 'partial';
     } };
   }

@@ -644,12 +644,12 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         verify: z.boolean().optional().describe('Re-read the screen and report whether the text landed (recommended for TUIs).'),
       }),
     },
-    async ({ session, text: typed, submit, verify }) =>
+    async ({ session, text: typed, submit, verify }, { signal }) =>
       run(async () => {
         const { connection, warnings: initialWarnings } = await connect();
         const prepared = preparedInput(connection, typed, submit, verify === true);
         const { payload, warnings: callWarnings } = await call('POST', `/sessions/${session}/input`,
-          prepared.body, undefined, prepared.options);
+          prepared.body, signal, prepared.options);
         const warnings = [...initialWarnings, ...callWarnings];
         const reply = (value: string, isError = false): ToolResult => {
           if (typeof payload['outcome'] !== 'string') return text(value, isError);

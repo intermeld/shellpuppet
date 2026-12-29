@@ -95,6 +95,8 @@ export class PersonInputQueued extends Error {
   constructor(message?: string, readonly acceptedChars = 0) { super(message); }
 }
 
+class InputRequestCancelled extends Error {}
+
 export class AutomaticInputHeld extends Error {
   constructor(readonly reason: 'plan-panel-open' | 'side-panel-open' | 'prompt-showing' | 'line-not-seen' | 'draft',
     readonly acceptedChars = 0) { super(reason); }
@@ -377,6 +379,9 @@ function composerBlockKey(rows: readonly string[]): string {
 /** Let the program repaint its composer before deciding whether Enter landed. */
 const TYPED_SUBMIT_SETTLE_MS = 300;
 const TYPED_SUBMIT_WAIT_MS = 2_000;
+// Checking the Windows console starts helper processes. Give each phase its
+// own allowance so process startup cannot consume the prompt or echo wait.
+const POWERSHELL_OWNER_WAIT_MS = 10_000;
 const POWERSHELL_PROGRAMS = new Set(['pwsh', 'powershell']);
 const SHELL_PROGRAMS = new Set([...POWERSHELL_PROGRAMS, 'cmd', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu']);
 /** Shell prompts a launch command is typed at before an agent starts. */
@@ -420,7 +425,9 @@ function requireCompleteWrite(result: TypedWriteResult): TypedWriteResult {
 
 const lineNotSeen = 'The typed text was not seen in the composer; Enter was not sent.';
 const shellEchoTimeout = 'Timed out waiting for the complete shell echo. Enter was withheld.';
-const interruptedBeforeBody = 'Viewer input arrived before the typed text was written. The write was withheld.';
+const shellOwnerTimeout = 'The program reading the input could not be checked in time. Enter was not sent.';
+const requestCancelled = 'The input request was cancelled. Enter was not sent.';
+const interruptedBeforeBody = 'Other input arrived before the typed text was written. The write was withheld.';
 const otherInputArrived = 'Other input arrived after the typed text; Enter was not sent.';
 
 function questionOpenMessage(text: string): string {
@@ -438,6 +445,8 @@ export function submitOutcome(written: TypedWriteResult, honest = false) {
   if (written.submitted === false && !written.submitRetried) {
     if (written.message === lineNotSeen) return { outcome: 'withheld', reason: 'line-not-seen' } as const;
     if (written.message === shellEchoTimeout) return { outcome: 'withheld', reason: 'shell-echo-timeout' } as const;
+    if (written.message === shellOwnerTimeout) return { outcome: 'withheld', reason: 'shell-owner-timeout' } as const;
+    if (written.message === requestCancelled) return { outcome: 'withheld', reason: 'request-cancelled' } as const;
     if (written.message === interruptedBeforeBody || written.message === otherInputArrived) {
       return { outcome: 'withheld', reason: 'other-input-arrived' } as const;
     }
@@ -1109,6 +1118,7 @@ export class Session implements WaitTarget {
   private nudgeComposerSince = 0;
   private submissionsQueued = 0;
   private submitGuard?: AbortController;
+  private ownerCheck?: AbortController;
   /** Queue position of a typed write that has sent Enter and is only checking its repaint. */
   private confirmingTypedWrite?: Promise<void>;
   /** Queued human input; terminal reports keep FIFO order but never cancel Enter. */
@@ -1196,7 +1206,7 @@ export class Session implements WaitTarget {
     if (this.platform === 'win32' && POWERSHELL_PROGRAMS.has(shell)) {
       const probe = deps.powerShellInputOwner ?? powerShellInputOwner;
       this.powerShellOwner = (deadline, knownShell, beforeSnapshot) => probe(this.pty.pid, shell, options.shell ?? true,
-        deadline, this.submitGuard?.signal, knownShell, beforeSnapshot, this.processNames?.read);
+        deadline, this.ownerCheck?.signal, knownShell, beforeSnapshot, this.processNames?.read);
     }
     this.treeKiller = deps.treeKiller ?? taskkillTrees;
     this.endConsoleHost = deps.queueConsoleHostEnd ?? queueConsoleHostEnd;
@@ -1227,6 +1237,7 @@ export class Session implements WaitTarget {
       this.renderer.watchForeground(this.agentModule.stalls.flatMap(shape => shape.marker.fg));
     this.renderer.onResize(() => {
       this.reportResizeRevision++;
+      this.ownerCheck?.abort('resize');
       deps.onReportResize?.(this);
       if (this.agentModule?.stalls !== undefined) this.noteStallResize(true);
     });
@@ -1348,6 +1359,7 @@ export class Session implements WaitTarget {
       listenForTerminalErrors(this.pty, (error, stream) => {
         if (stream === 'input') {
           this.inputFailure ??= error;
+          this.ownerCheck?.abort('ended');
           this.conptyReplies?.stop();
         }
         if (reported.has(stream)) return;
@@ -1364,6 +1376,7 @@ export class Session implements WaitTarget {
     if (startupOutput) {
       this.conptyReplies = new ConptyReplies(this.pty, error => {
         this.inputFailure ??= error;
+        this.ownerCheck?.abort('ended');
         this.logger.warn('session input failed', { id, error: String(error) });
       });
       this.renderer.onConptyReply(this.conptyReplies.collect);
@@ -1831,11 +1844,14 @@ export class Session implements WaitTarget {
 
   /** Write and report what a module can establish about a typed submission. */
   writeWithResult(data: string, options: { terminalReport?: boolean; humanInput?: boolean; explicitKey?: boolean;
-    submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter' } = {}): Promise<TypedWriteResult> {
+    submitMode?: 'auto' | 'on' | 'off'; kind?: 'raw' | 'enter'; signal?: AbortSignal } = {}): Promise<TypedWriteResult> {
     this.writeQueueVersion++;
     const submitMode = options.humanInput ? undefined : options.submitMode;
     // An empty raw request reserves a slot but leaves the current draft untouched.
-    if (!options.terminalReport && (data.length > 0 || submitMode === 'on' || submitMode === 'auto')) this.inputQueueVersion++;
+    if (!options.terminalReport && (data.length > 0 || submitMode === 'on' || submitMode === 'auto')) {
+      this.inputQueueVersion++;
+      if (!options.humanInput) this.ownerCheck?.abort('writer');
+    }
     const person = options.humanInput === true && !options.terminalReport && data.length > 0;
     const viewerInput = !person || options.kind === 'enter' ? undefined : options.explicitKey ? 'key' : 'viewer';
     // Explicit Enter shares the viewer's priority. Only a viewer edit cancels ownership on arrival.
@@ -1884,7 +1900,7 @@ export class Session implements WaitTarget {
       }
       let acceptedChars = 0;
       try {
-        if (ordinary) this.submitGuard?.signal.throwIfAborted();
+        if (ordinary || options.signal?.aborted) this.submitGuard?.signal.throwIfAborted();
         result.before = (await this.writeInput(effective, options.terminalReport === true,
           undefined, undefined, undefined, () => 'line-not-seen',
           { writerTail, onTypedSubmit: (outcome) => Object.assign(result, outcome),
@@ -1904,10 +1920,12 @@ export class Session implements WaitTarget {
           return { ...result, submitted: false, writeWithheld: error.reason, inputBytes: error.acceptedChars,
             message: this.draftHoldMessage() };
         }
-        if (!(error instanceof PersonInputQueued)) throw error;
+        if (!(error instanceof PersonInputQueued || error instanceof InputRequestCancelled)) throw error;
         result.submitted = false;
         result.before = this.renderer.snapshot().screen;
-        if (ordinary || (auto === 'launcher' && !result.submitApplied)) {
+        if (error instanceof InputRequestCancelled) {
+          result.message = requestCancelled;
+        } else if (ordinary || (auto === 'launcher' && !result.submitApplied)) {
           result.writeWithheld = 'other-input-arrived';
           pasteText = effective.slice(0, acceptedChars);
           result.message = acceptedChars === 0 ? interruptedBeforeBody :
@@ -1931,7 +1949,7 @@ export class Session implements WaitTarget {
         else if (!options.terminalReport && (data.length > 0 || submitMode !== undefined) && this.mailReminder.pending &&
           !await this.clearUnsentReminder()) return { before: this.renderer.snapshot().screen,
             submitRetried: false, inputBytes: 0, writeWithheld: 'other-input-arrived' as const };
-        return delayedSubmit || ordinary ? await this.withSubmitGuard(run) : await run();
+        return delayedSubmit || ordinary ? await this.withSubmitGuard(run, options.signal) : await run();
       }
       finally { if (delayedSubmit) this.submissionsQueued--; }
     }, person);
@@ -1940,11 +1958,15 @@ export class Session implements WaitTarget {
   }
 
   /** Only called from the head of the serial write queue. */
-  private async withSubmitGuard<T>(run: () => Promise<T>): Promise<T> {
-    this.submitGuard = new AbortController();
-    if (this.queuedHumanInputFrames) this.submitGuard.abort(new PersonInputQueued());
+  private async withSubmitGuard<T>(run: () => Promise<T>, request?: AbortSignal): Promise<T> {
+    const guard = this.submitGuard = new AbortController();
+    const cancel = () => guard.abort(new InputRequestCancelled());
+    if (this.queuedHumanInputFrames) guard.abort(new PersonInputQueued());
+    else if (request?.aborted) cancel();
+    else request?.addEventListener('abort', cancel, { once: true });
     try { return await run(); }
     finally {
+      request?.removeEventListener('abort', cancel);
       this.confirmingTypedWrite = undefined;
       this.submitGuard = undefined;
     }
@@ -1954,7 +1976,7 @@ export class Session implements WaitTarget {
     if (!signal) return pending;
     let interrupt!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
-      interrupt = () => reject(new PersonInputQueued());
+      interrupt = () => reject(signal.reason instanceof InputRequestCancelled ? signal.reason : new PersonInputQueued());
       if (signal.aborted) interrupt();
       else signal.addEventListener('abort', interrupt, { once: true });
     });
@@ -2022,6 +2044,14 @@ export class Session implements WaitTarget {
     if (!SHELL_PROGRAMS.has(shell)) return undefined;
     const echo = this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell), this.powerShellOwner !== undefined);
     if (!echo || !/(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd())) return undefined;
+    if (this.powerShellOwner && POWERSHELL_PROMPT.test(echo.prompt.trimEnd())) {
+      // PSReadLine can finish the text before it restores the visible caret.
+      // Starting the console snapshot then would let that last paint invalidate it.
+      return { prompt: echo.prompt, read: () => {
+        const state = echo.read();
+        return state === 'complete' && this.cursorHidden ? 'partial' as const : state;
+      } };
+    }
     if (this.platform !== 'win32' && POWERSHELL_PROGRAMS.has(shell) && POWERSHELL_PROMPT.test(echo.prompt.trimEnd())) {
       const ownsPrompt = () => programName(this.pty.process) === shell;
       if (!ownsPrompt()) return undefined;
@@ -2907,6 +2937,55 @@ export class Session implements WaitTarget {
     const { outputVersion, screenRevision, reportResizeRevision } = this;
     return () => this.outputVersion === outputVersion && this.screenRevision === screenRevision &&
       this.reportResizeRevision === reportResizeRevision;
+  }
+
+  /** A late helper reply must never regain the write slot, even when the
+   * helper ignores cancellation or a synchronous spawn delayed the timer. */
+  private async checkShellOwner(budget: number, knownPid?: number, beforeSnapshot?: () => void,
+    stillComplete?: () => boolean): Promise<number | undefined | 'timeout' | 'changed' | 'resize'> {
+    this.refuseIfEnded();
+    this.refuseIfInputFailed();
+    const guard = this.submitGuard!.signal;
+    guard.throwIfAborted();
+    if (budget <= 0) return 'timeout';
+    const deadline = performance.now() + budget;
+    const check = this.ownerCheck = new AbortController();
+    const interrupt = () => check.abort('writer');
+    guard.addEventListener('abort', interrupt, { once: true });
+    const off = this.onExit(() => check.abort('ended'));
+    let sampling = knownPid === undefined;
+    const unsubscribe = this.onData(() => {
+      // A title during process identification can leave the echo intact.
+      // Once the console sample starts, any output invalidates its frame.
+      if (sampling) check.abort('changed');
+      else void this.renderer.flush().then(() => {
+        if (this.ownerCheck === check && !check.signal.aborted && !stillComplete?.()) check.abort('changed');
+      });
+    });
+    const timer = setTimeout(() => check.abort('timeout'), Math.ceil(budget));
+    try {
+      const lookup = this.powerShellOwner!(deadline, knownPid, () => {
+        sampling = true;
+        beforeSnapshot?.();
+      });
+      let pid: number | undefined;
+      try { pid = await this.waitForSubmit(lookup, check.signal); }
+      catch (error) { if (!check.signal.aborted) throw error; }
+      this.refuseIfEnded();
+      this.refuseIfInputFailed();
+      guard.throwIfAborted();
+      if (check.signal.reason === 'writer') throw new PersonInputQueued();
+      if (check.signal.reason === 'changed') return 'changed';
+      if (check.signal.reason === 'resize') return 'resize';
+      if (check.signal.aborted || performance.now() >= deadline) return 'timeout';
+      return pid;
+    } finally {
+      clearTimeout(timer);
+      unsubscribe();
+      off();
+      guard.removeEventListener('abort', interrupt);
+      this.ownerCheck = undefined;
+    }
   }
 
   /** A parser drain may outlive the input slot. Only this caller can write a key. */
@@ -4112,7 +4191,7 @@ export class Session implements WaitTarget {
       onTypedSubmit?.({ submitted: false, submitRetried: false, writeWithheld: reason, message });
     };
     const hasLineBreak = /[\r\n]/u.test(data);
-    const typedOutputDeadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
+    let typedOutputDeadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
     if (!humanInput && !terminalReport && this.agent === 'claude' && hasLineBreak) {
       if (this.renderer.hasPendingWrites) await this.flushOutputBefore(typedOutputDeadline);
       const panelHold = this.panelHoldReason();
@@ -4130,15 +4209,17 @@ export class Session implements WaitTarget {
     let currentBefore = true;
     let powerShellEcho: ReturnType<Session['shellInputEcho']>;
     let shellPid: number | undefined;
+    let ownerFailure: string | undefined;
     if (typedSubmit && !launcherSubmit && (module?.nudge || ready)) {
-      const deadline = typedOutputDeadline;
       // A typed body needs the output already queued, not a quiet screen.
       let drained: number | undefined;
       if (explicitModule) {
-        await this.flushQueuedOutputBefore(deadline);
+        await this.flushQueuedOutputBefore(typedOutputDeadline);
         drained = this.outputVersion;
-      } else drained = await this.renderedBefore(deadline);
+      } else drained = await this.renderedBefore(typedOutputDeadline);
       if (explicitModule && this.powerShellOwner) {
+        let budget = POWERSHELL_OWNER_WAIT_MS;
+        const queued = this.inputQueueVersion;
         const body = data.slice(0, -explicitModule.input!.submit!.key.length);
         // Mode switches and profile output can precede the first prompt.
         // An agent composer can also become ready while the shell starts.
@@ -4146,16 +4227,29 @@ export class Session implements WaitTarget {
           const candidate = this.shellInputEcho(body);
           if (candidate) {
             const revision = drained;
-            shellPid = await this.waitForSubmit(this.powerShellOwner(deadline));
-            drained = await this.flushOutputBefore(deadline);
+            const began = performance.now();
+            const owner = await this.checkShellOwner(budget);
+            const elapsed = performance.now() - began;
+            budget -= elapsed;
+            typedOutputDeadline += elapsed;
+            drained = await this.flushOutputBefore(typedOutputDeadline);
+            if (this.inputQueueVersion !== queued) throw new PersonInputQueued();
+            // A startup paint or resize invalidates the anchor. Read the new
+            // prompt before spending any more of the same lookup allowance.
+            if (owner === 'changed' || owner === 'resize') continue;
+            if (owner === 'timeout' || owner === undefined) {
+              ownerFailure = owner === 'timeout' ? shellOwnerTimeout : lineNotSeen;
+              break;
+            }
             if (drained === revision) {
-              if (shellPid !== undefined) powerShellEcho = candidate;
+              shellPid = owner;
+              powerShellEcho = candidate;
               break;
             }
             continue;
           }
-          await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, deadline - performance.now()));
-          drained = await this.flushOutputBefore(deadline);
+          await this.pauseSubmit(Math.min(NUDGE_SUBMIT_POLL_MS, typedOutputDeadline - performance.now()));
+          drained = await this.flushOutputBefore(typedOutputDeadline);
         }
       }
       currentBefore = explicitModule ? drained !== undefined :
@@ -4361,7 +4455,11 @@ export class Session implements WaitTarget {
         if (nudge && canOwnBody && (this.agent === 'codex' || this.agent === 'qoder')) {
           this.schedulePaste = { outputBeforeBody, bodyInputVersion, ptyWriteRevision: this.ptyWriteRevision };
         }
-        const bodyWrittenAt = performance.now();
+        let bodyWrittenAt = performance.now();
+        if (ownerFailure) {
+          onTypedSubmit?.({ submitted: false, submitRetried: false, message: ownerFailure });
+          return screen;
+        }
         // A copy present before typing cannot establish that the new body has arrived.
         if (claudeBefore || barBefore) {
           holdInput('line-not-seen', lineNotSeen);
@@ -4372,11 +4470,14 @@ export class Session implements WaitTarget {
           return screen;
         }
         if (explicitModule && !readableComposer) {
-          const deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
+          let deadline = performance.now() + TYPED_SUBMIT_WAIT_MS;
+          let budget = POWERSHELL_OWNER_WAIT_MS;
+          let resamplingOwner = false;
           let timeoutMessage = shellEcho ? shellEchoTimeout : lineNotSeen;
           for (;;) {
             const drained = await this.flushOutputBefore(deadline);
-            if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion)) {
+            if (this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) ||
+              (powerShellEcho && this.inputQueueVersion !== queuedInputVersion)) {
               onTypedSubmit?.({ submitted: false, submitRetried: false, message: otherInputArrived });
               return screen;
             }
@@ -4385,22 +4486,43 @@ export class Session implements WaitTarget {
               return screen;
             }
             if (drained !== this.outputVersion || this.renderer.hasPendingWrites) continue;
-            // An independent repaint or a foreground agent needs its own draft proof.
             const state = shellEcho?.read();
-            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, includeBox)) break;
+            if (!state || state === 'changed' || this.agentInterfaceVisible(explicitModule, includeBox)) {
+              // A new composer can establish its own draft before confirmation.
+              // Once confirming a shell line, a different line cannot replace it.
+              if (!resamplingOwner) break;
+              onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+              return screen;
+            }
             // A prediction can still give way to the exact body before the deadline.
             if (state === 'suggestion') timeoutMessage = lineNotSeen;
             if (state === 'complete') {
               if (this.powerShellOwner) {
                 const echoIsCurrent = this.watchShellFrame();
                 let sampleIsCurrent = echoIsCurrent;
-                const current = await this.waitForSubmit(this.powerShellOwner(deadline, shellPid, () => {
+                const began = performance.now();
+                const current = await this.checkShellOwner(budget, shellPid, () => {
                   sampleIsCurrent = this.watchShellFrame();
-                }));
-                if (current === undefined || current !== shellPid) break;
+                }, () => shellEcho?.read() === 'complete' && !this.agentInterfaceVisible(explicitModule, includeBox));
+                const elapsed = performance.now() - began;
+                budget -= elapsed;
+                deadline += elapsed;
+                bodyWrittenAt += elapsed;
+                // Drain the new frame and prove the echo again before taking
+                // another console sample. The body has already been written.
+                if (current === 'changed' || current === 'resize') {
+                  resamplingOwner = true;
+                  continue;
+                }
+                if (current === undefined || current !== shellPid) {
+                  onTypedSubmit?.({ submitted: false, submitRetried: false,
+                    message: current === 'timeout' ? shellOwnerTimeout : lineNotSeen });
+                  return screen;
+                }
                 // Only a stable frame can accompany the fresh console snapshot.
                 // An earlier repaint during image lookup needs a new exact-echo check.
                 if (!sampleIsCurrent() || this.renderer.hasPendingWrites ||
+                  this.inputQueueVersion !== queuedInputVersion ||
                   this.typedSubmitInterrupted(bodyInputVersion, queuedInputVersion) || performance.now() >= deadline) continue;
                 if (!echoIsCurrent() && (shellEcho?.read() !== 'complete' || this.agentInterfaceVisible(explicitModule, includeBox))) continue;
               }
@@ -4910,6 +5032,7 @@ export class Session implements WaitTarget {
     this.pty.resize(cols, rows);
     if (this.scheduleDraft !== null) this.pendingQuietSince = this.pendingClock();
     this.screenRevision++;
+    this.ownerCheck?.abort('resize');
     this.stallPtyCols = this.pty.cols; this.stallPtyRows = this.pty.rows;
     this.noteStallResize(cols !== this.renderer.cols || rows !== this.renderer.rows);
     this.renderer.resize(cols, rows);
@@ -5435,6 +5558,7 @@ export class Session implements WaitTarget {
   }
 
   private async killOnce(): Promise<void> {
+    this.ownerCheck?.abort('ended');
     this.clearTypedDraftReport();
     this.conptyReplies?.stop();
     this.processNames?.release();
