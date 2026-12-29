@@ -16,6 +16,8 @@ import { frame } from './nudge-frame.js';
 import { recordedSession } from './recorded-nudge.js';
 
 const exec = promisify(execFile);
+// The daemon hands on a signal that fires only when the client goes away.
+const liveSignal = expect.objectContaining({ aborted: false }) as unknown;
 let td: TestDaemon;
 let client: Client;
 let session: Session;
@@ -248,7 +250,7 @@ it('keeps the legacy positive field but reports marked acceptance as unconfirmed
       body: { data: 'x' }, headers: { 'x-shellpuppet-submit': 'on' },
     });
     expect(result.body).toEqual({ ok: true, bytes: 2, submitted: true, outcome: 'unconfirmed' });
-    expect(write.mock.calls).toEqual([['x', { submitMode: 'on', terminalReport: false }]]);
+    expect(write.mock.calls).toEqual([['x', { submitMode: 'on', terminalReport: false, signal: liveSignal }]]);
   } finally { write.mockRestore(); }
 });
 
@@ -264,7 +266,7 @@ it.each([{}, { submit: false }])('sends ordinary input through the original rout
   try {
     writes.length = 0;
     const result = await api(td.port, td.token, '/sessions/s1/input', { body: { data: 'x', ...fields } });
-    expect(write.mock.calls).toEqual([['x', { terminalReport: false }]]);
+    expect(write.mock.calls).toEqual([['x', { terminalReport: false, signal: liveSignal }]]);
     expect(writes).toEqual(['x']);
     expect(result.body).toEqual({ ok: true, bytes: 1 });
   } finally { write.mockRestore(); }
@@ -280,7 +282,7 @@ it.each([
   const write = vi.spyOn(session, 'writeWithResult').mockResolvedValue({ before: '', submitted, submitRetried, message });
   try {
     const result = await api(td.port, td.token, '/sessions/s1/input', { body: { data: '\r', submit: true, verify: true } });
-    expect(write.mock.calls).toEqual([['\r', { terminalReport: false }]]);
+    expect(write.mock.calls).toEqual([['\r', { terminalReport: false, signal: liveSignal }]]);
     expect(result.body).toEqual({ ok: true, bytes: 1, verified: true, ...report,
       ...(submitted !== undefined ? { submitted } : {}), ...(submitRetried ? { submitRetried } : {}),
       ...(message ? { message } : {}) });
