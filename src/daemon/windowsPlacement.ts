@@ -136,11 +136,15 @@ public static class Desktop {
       if (IsZoomed(h) || !Same(h,owner,title)) return "changed";
     }
     // SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-    if (!SetWindowPos(h,IntPtr.Zero,x,y,w,height,0x214)) return "unavailable";
+    bool positioned = SetWindowPos(h,IntPtr.Zero,x,y,w,height,0x214);
+    Rect placed = Bounds(h);
+    if (!positioned || Math.Abs(placed.left-x)>3 || Math.Abs(placed.top-y)>3 ||
+        Math.Abs(placed.right-x-w)>3 || Math.Abs(placed.bottom-y-height)>3) {
+      // Restoring a maximised window has already changed it.
+      if (!zoomed && old.Equals(placed) && !IsZoomed(h)) return "unchanged";
+      return "changed";
+    }
     if (maximise) {
-      Rect placed = Bounds(h);
-      if (Math.Abs(placed.left-x)>3 || Math.Abs(placed.top-y)>3 ||
-          Math.Abs(placed.right-x-w)>3 || Math.Abs(placed.bottom-y-height)>3) return "changed";
       // SW_MAXIMIZE activates its target. An earlier dashboard must still
       // answer its own fresh title challenge, even in the same browser PID.
       bool trustedPeer = peer != IntPtr.Zero && Same(peer,peerOwner,peerTitle);
@@ -148,14 +152,14 @@ public static class Desktop {
       IntPtr front = GetForegroundWindow();
       if (front == h || (trustedPeer && front == peer)) {
         ShowWindow(h,3);
-        return IsZoomed(h) ? "placed" : "unavailable";
+        return IsZoomed(h) ? "placed" : "unverified";
       }
       // Preserve focus in the person's other program. Fit to the work area
       // on this monitor only if that area and our window are still unchanged.
       if (!Array.Exists(WorkAreas(), area => area.Equals(work)) ||
           !Same(h,owner,title) || !placed.Equals(Bounds(h))) return "changed";
       return SetWindowPos(h,IntPtr.Zero,work.left,work.top,work.right-work.left,work.bottom-work.top,0x214)
-        ? "filled" : "unavailable";
+        ? "filled" : "unverified";
     }
     return "placed";
   }
@@ -242,7 +246,7 @@ export const probeSchema = z.object({
   })).max(1),
 });
 
-export const moveSchema = z.object({ status: z.enum(['changed', 'placed', 'filled', 'unavailable']) });
+export const moveSchema = z.object({ status: z.enum(['changed', 'placed', 'filled', 'unchanged', 'unverified', 'unavailable']) });
 
 /** One serial helper for the entire replay. A timeout poisons the pipe. */
 export class WindowsPlacement {
