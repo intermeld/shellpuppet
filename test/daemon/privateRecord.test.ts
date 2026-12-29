@@ -18,7 +18,8 @@ const rename = vi.mocked(fs.renameSync);
 const fault = (code: string) => Object.assign(new Error(code), { code });
 let home: string;
 beforeEach(() => {
-  home = fs.mkdtempSync(join(tmpdir(), 'private-record-'));
+  // The daemon hands on the full path, also where TEMP is a short Windows name.
+  home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'private-record-')));
   if (windows) ensureHome(home);
 }, 30_000);
 afterEach(() => {
