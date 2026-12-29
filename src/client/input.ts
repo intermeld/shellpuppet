@@ -4,6 +4,14 @@ import type { DaemonConnection } from './http.js';
 
 const submitMarker = ',"submit":true';
 
+/** A missing echo cannot settle whether an unconfirmed command ran. */
+export function unconfirmedVerification(result: Record<string, unknown>): string | undefined {
+  if (result['outcome'] !== 'unconfirmed' || result['verified'] !== false) return undefined;
+  const message = typeof result['message'] === 'string' ? ' ' + result['message'] : '';
+  return 'Typed ' + String(result['bytes']) + ' bytes.' + message +
+    ' The text could not be verified on screen. Check the session before resending.';
+}
+
 /** A request for reporting must fit alongside the original encoded input. */
 export function inputRequest(text: string, submit: boolean, verify: boolean) {
   const body = { data: submit ? text + '\r' : text, ...(verify ? { verify: true } : {}) };

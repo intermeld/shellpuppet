@@ -123,6 +123,12 @@ typing reports zero. After a partial write, only the accepted prefix counts.
 Each Enter counts when the PTY accepts it, including a guarded retry. The
 daemon discards any unwritten suffix of an interrupted request.
 
+If cancellation, other input or session exit interrupts the check after
+the PTY accepts Enter, the outcome is `unconfirmed`. The input audit keeps
+the accepted count even if the client disconnects. If the PTY write
+itself throws, delivery of that key is unknown and the count includes
+only writes that returned successfully.
+
 A withheld `terminal_key` reports `acceptedChars: 0` in its HTTP 409 reply
 and key audit. When other input interrupts a scheduled prompt, mailbox nudge
 or parent notice, `acceptedChars` counts every UTF-16 code unit the terminal

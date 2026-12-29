@@ -59,6 +59,8 @@ visible at its end. The highlight must agree with the OpenCode edge
 or the MiMo Code command name colour. Enter stays withheld for a
 prefix or a missing or ambiguous selection. Other agent
 input can still report `unconfirmed` even when legacy `submitted` is true.
+An interruption after the terminal accepts Enter also gives `unconfirmed`.
+The byte count includes the accepted key even if the text has cleared.
 Check the session before resending an unconfirmed line.
 
 While a recognised agent shows a question, menu or approval, `type` accepts

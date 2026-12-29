@@ -20,7 +20,7 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { DaemonGoneError, daemonStartMode, discoverDaemon, ensureDaemon, request, waitForPendingDaemon, withDaemonStartLock } from '../client/http.js';
 import type { DaemonConnection } from '../client/http.js';
-import { preparedInput } from '../client/input.js';
+import { preparedInput, unconfirmedVerification } from '../client/input.js';
 import { changeParent, ParentAuditError, throwIfParentAuditFailed } from '../client/parentTransfer.js';
 import type { ListedSchedule } from '../daemon/schedules.js';
 import { assertNodeVersion, packageVersion } from '../daemon/meta.js';
@@ -772,12 +772,16 @@ async function main(): Promise<void> {
       const intent = parsed.flags.get('enter') === true ? true : parsed.flags.get('no-enter') === true ? false : undefined;
       const prepared = preparedInput(connection, text, intent, parsed.flags.get('verify') === true);
       const result = await call(connection, 'POST', `/sessions/${id}/input`, prepared.body, prepared.options);
+      const unverified = unconfirmedVerification(result);
       if (!wantJson && typeof result['outcome'] === 'string') {
         const reason = typeof result['reason'] === 'string' ? ` (${result['reason']})` : '';
         console.log(`Submit outcome: ${result['outcome']}${reason}.`);
       }
       if (wantJson) printJson(result);
-      else if (result['submitted'] === false) {
+      else if (unverified) {
+        console.log(unverified);
+        process.exit(1);
+      } else if (result['submitted'] === false) {
         console.log(String(result['message']));
         process.exit(1);
       } else if (result['submitRetried'] === true) {

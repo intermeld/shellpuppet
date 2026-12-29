@@ -4,13 +4,14 @@ import { codex } from '../../src/agents/codex/index.js';
 import { grok } from '../../src/agents/grok/index.js';
 import { preparedInput } from '../../src/client/input.js';
 import { EncodedJson, request } from '../../src/client/http.js';
-import { Session, submitOutcome } from '../../src/core/session.js';
+import { Session, type SessionDeps, submitOutcome } from '../../src/core/session.js';
 import { frame } from '../integration/nudge-frame.js';
 
 const sessions: Session[] = [];
 const line = 'Reply with the word ok.';
 
-function fixture(command: string, agent: string | undefined, shell = false, echo: boolean | string = false, platform: 'linux' | 'win32' = 'linux') {
+function fixture(command: string, agent: string | undefined, shell = false, echo: boolean | string = false,
+  platform: 'linux' | 'win32' = 'linux', powerShellInputOwner?: SessionDeps['powerShellInputOwner']) {
   let exit!: (event: { exitCode: number }) => void;
   let output!: (data: string) => void;
   const writes: string[] = [];
@@ -21,7 +22,7 @@ function fixture(command: string, agent: string | undefined, shell = false, echo
     write(data: string) { writes.push(data); if (echo === true || echo === data) output(data); },
     resize() {}, kill() {}, clear() {}, pause() {}, resume() {},
   } satisfies IPty;
-  const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform, spawn: () => pty });
+  const session = new Session('s1', { command, agent, shell, cols: pty.cols }, { platform, spawn: () => pty, powerShellInputOwner });
   sessions.push(session);
   return { session, writes, pty, exit: () => exit({ exitCode: 0 }),
     paint: async (data: string) => { output(data); await session['renderer'].flush(); } };
@@ -149,8 +150,12 @@ describe('marked submit policy', () => {
     expect(f.writes).toEqual([body.slice(0, 1024), body.slice(1024, 2048), body.slice(2048)]);
   }, 20_000);
 
-  it('sends one Enter when the new agent shows the body written during handoff', async () => {
-    const f = fixture('pwsh', 'codex', true, false, 'win32');
+  it.each([
+    { owner: 2760, action: 'sends one Enter' },
+    { owner: undefined, action: 'withholds Enter' },
+  ])('$action when an agent shows the body after handoff from owner $owner', async ({ owner }) => {
+    const lookup = vi.fn().mockResolvedValue(owner);
+    const f = fixture('pwsh', 'codex', true, false, 'win32', lookup);
     await f.paint('review> ');
     const write = f.pty.write.bind(f.pty);
     vi.spyOn(f.pty, 'write').mockImplementation(data => {
@@ -159,8 +164,10 @@ describe('marked submit policy', () => {
       void f.paint('\x1b[2J\x1b[H› ' + draft + '\x1b[s\r\n\r\n  ? for shortcuts\x1b[u');
     });
     const written = await f.session.writeWithResult(line, { submitMode: 'on' });
+    expect(lookup).toHaveBeenCalledOnce();
     expect(written.plainSubmitSent).toBeUndefined();
-    expect(f.writes).toEqual([line, '\r']);
+    expect(f.writes).toEqual(owner ? [line, '\r'] : [line]);
+    if (!owner) expect(submitOutcome(written, true)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
   }, 10_000);
 
   it('holds mailbox input after a viewer key and a successful shell launch', async () => {

@@ -315,6 +315,21 @@ it('reports unconfirmed when the draft remains after both Enters', async () => {
   expect(writes).toEqual([line, '\r', '\r']);
 });
 
+it('counts both accepted keys when cancellation interrupts the retry check', async () => {
+  const request = new AbortController();
+  const f = fixture('muse', data => {
+    if (data === line) void f.paint(frame(line));
+    if (data === '\r') void f.paint(running);
+    if (f.writes.length === 3) queueMicrotask(() => request.abort());
+  });
+  await f.paint(frame('') + title(folder));
+  const result = await f.session.writeWithResult(line, { submitMode: 'on', signal: request.signal });
+  expect(f.writes).toEqual([line, '\r', '\r']);
+  expect(result).toMatchObject({ submitRetried: true, inputBytes: line.length + 2 });
+  expect(result.message).toContain('Submit key');
+  expect(submitOutcome(result, true)).toEqual({ outcome: 'unconfirmed' });
+});
+
 it.each(['queued edit', 'running turn', 'menu'])('keeps empty wire data empty over a %s', async scenario => {
   const f = fixture(scenario === 'menu' ? 'codex' : 'muse', data => {
     if (data === 'x') void f.paint(frame(line + 'x') + '\x1b[2;6H');
