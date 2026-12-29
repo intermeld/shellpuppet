@@ -210,15 +210,22 @@ export abstract class IdSequence {
   private save(name: string, value: number, cycle: bigint, prepared?: PreparedSequenceRecord): void {
     try {
       const file = join(this.home.verifiedHome(), name);
-      const entry = ordinaryEntry(file, name);
-      if (entry && (entry.mode & 0o222n) === 0n) {
-        throw new IdUnavailableError(`${name} is read-only. Restore write access to ${name} and retry. Keep both sequence copies.`);
-      }
+      const checkTarget = () => {
+        const entry = ordinaryEntry(file, name);
+        if (entry && (entry.mode & 0o222n) === 0n) {
+          throw new IdUnavailableError(`${name} is read-only. Restore write access to ${name} and retry. Keep both sequence copies.`);
+        }
+      };
+      checkTarget();
+      const beforePublish = (retry: boolean) => {
+        this.assertOwner();
+        if (retry) checkTarget();
+      };
       // Both copies can be valid after a partial write or a restore. The
       // wrap count orders them even when the newer message number is lower.
       const record = cycle === 0n ? value : { cycle: String(cycle), value };
-      if (prepared) prepared.write(record, this.assertOwner);
-      else writePrivateRecord(file, record, this.assertOwner, true);
+      if (prepared) prepared.write(record, beforePublish);
+      else writePrivateRecord(file, record, beforePublish, true);
     } catch (error) {
       if (isHomeError(error) || error instanceof IdUnavailableError) throw error;
       const code = (error as NodeJS.ErrnoException).code;

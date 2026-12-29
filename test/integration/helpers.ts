@@ -9,6 +9,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TestRunner } from 'vitest';
 import WebSocket from 'ws';
 import { Daemon } from '../../src/daemon/server.js';
 import type { DaemonOptions } from '../../src/daemon/server.js';
@@ -151,8 +152,9 @@ export async function api(
   apiPath: string,
   options: ApiOptions = {},
 ): Promise<ApiResult> {
+  const method = options.method ?? (options.body !== undefined ? 'POST' : 'GET');
   const response = await fetch(`http://127.0.0.1:${String(port)}${apiPath}`, {
-    method: options.method ?? (options.body !== undefined ? 'POST' : 'GET'),
+    method,
     headers: {
       ...(inProcessHttpPorts.has(port) ? {} : { connection: 'close' }),
       ...(token !== null ? { authorization: `Bearer ${token}` } : {}),
@@ -161,10 +163,15 @@ export async function api(
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
-  return {
-    status: response.status,
-    body: (await response.json()) as Record<string, unknown>,
-  };
+  const body = (await response.json()) as Record<string, unknown>;
+  if (method === 'POST' && apiPath === '/sessions' && response.status !== 200) {
+    // Keep expected refusals quiet and include only the response, never the start arguments.
+    const report = () => console.error('POST /sessions', response.status, JSON.stringify(body));
+    const test = TestRunner.getCurrentTest();
+    if (test) test.context.onTestFailed(report);
+    else report();
+  }
+  return { status: response.status, body };
 }
 
 /** Set up an explicit grid that a connected dashboard can take back on its next fit. */

@@ -220,17 +220,47 @@ function privateFileAclArgs(temporary: string, security: WindowsHome): string[][
   return args;
 }
 
+const renameDelays = [2, 4, 8, 16, 32, 64];
+
+/** A Windows scanner or indexer can hold a file for tens of milliseconds.
+ * Short first waits let a brief hold clear quickly. Only a refused rename
+ * can cost the full 126 ms per copy. Keep both copies in one turn, so
+ * heartbeats, notice timers and typing can wait up to 252 ms for the pair. */
+function replacePrivateFile(temporary: string, target: string, check: (retry: boolean) => void): void {
+  for (let attempt = 0; ; attempt++) {
+    check(attempt > 0);
+    try {
+      fs.renameSync(temporary, target);
+      return;
+    } catch (error) {
+      const delay = renameDelays[attempt];
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || delay === undefined ||
+          (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
+
+function sameTemporary(temporary: string, original: fs.BigIntStats, singleLink = true): boolean {
+  const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+  return entry?.dev === original.dev && entry.ino === original.ino && (!singleLink || entry.nlink === 1n);
+}
+
 /** Prepare and write the private inode before linking or renaming it into place. */
-function withPrivateTemp(target: string, contents: string, publish: (temporary: string) => void, durable = false): void {
+function withPrivateTemp(target: string, contents: string,
+  publish: (temporary: string, original?: fs.BigIntStats) => void, durable = false): void {
   const temporary = target + '.' + randomUUID() + '.tmp';
   if (process.platform === 'win32') {
     const home = fs.realpathSync.native(path.dirname(target));
     if (privateWindowsHome?.path !== home) privateWindowsHome = secureWindowsHome(home);
   }
   const fd = fs.openSync(temporary, 'wx', 0o600);
+  let original: fs.BigIntStats | undefined;
   try {
     try {
       if (process.platform === 'win32') {
+        original = fs.fstatSync(fd, { bigint: true });
         // The new empty file inherits only the verified home ACL. Replace
         // inheritance with an explicit grant before writing the first byte.
         for (const args of privateFileAclArgs(temporary, privateWindowsHome!)) {
@@ -240,14 +270,19 @@ function withPrivateTemp(target: string, contents: string, publish: (temporary: 
       fs.writeFileSync(fd, contents);
       if (durable) fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    publish(temporary);
-  } finally { fs.rmSync(temporary, { force: true }); }
+    publish(temporary, original);
+  } finally {
+    // A successful discovery claim leaves a second link to this file.
+    if (!original || sameTemporary(temporary, original, false)) fs.rmSync(temporary, { force: true });
+  }
 }
 
-export function writePrivateRecord(target: string, value: unknown, beforePublish?: () => void, durable = false): void {
-  withPrivateTemp(target, JSON.stringify(value), temporary => {
-    beforePublish?.();
-    fs.renameSync(temporary, target);
+export function writePrivateRecord(target: string, value: unknown, beforePublish?: (retry: boolean) => void, durable = false): void {
+  withPrivateTemp(target, JSON.stringify(value), (temporary, original) => {
+    replacePrivateFile(temporary, target, retry => {
+      beforePublish?.(retry);
+      if (retry && original && !sameTemporary(temporary, original)) throw new Error('The staged private record changed.');
+    });
     if (durable && process.platform !== 'win32') {
       const dir = fs.openSync(path.dirname(target), 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
@@ -267,8 +302,7 @@ export async function prepareSequenceRecord(home: VerifiedHome, name: string) {
   let open = true;
   const matches = () => {
     home.verifiedHome();
-    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
-    return entry?.dev === original.dev && entry.ino === original.ino && entry.nlink === 1n;
+    return sameTemporary(temporary, original);
   };
   const close = () => {
     if (open) { fs.closeSync(fd); open = false; }
@@ -286,14 +320,15 @@ export async function prepareSequenceRecord(home: VerifiedHome, name: string) {
     for (const args of privateFileAclArgs(temporary, security)) {
       await promisify(execFile)(systemTool('icacls.exe'), args, { windowsHide: true, timeout: 15_000 });
     }
-    return { discard, write(value: unknown, beforePublish: () => void) {
+    return { discard, write(value: unknown, beforePublish: (retry: boolean) => void) {
       if (!matches()) throw new Error('The staged private sequence record changed.');
       fs.writeFileSync(fd, JSON.stringify(value));
       fs.fsyncSync(fd);
       close();
-      beforePublish();
-      if (!matches()) throw new Error('The staged private sequence record changed.');
-      fs.renameSync(temporary, target);
+      replacePrivateFile(temporary, target, retry => {
+        beforePublish(retry);
+        if (!matches()) throw new Error('The staged private sequence record changed.');
+      });
     } };
   } catch (error) { discard(); throw error; }
 }

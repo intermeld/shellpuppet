@@ -254,6 +254,13 @@ a private temporary file and atomically renames it into place. POSIX also
 flushes the directory. Both files use mode 0600 on POSIX and an explicit
 owner-only ACL on Windows. A failed start can leave a gap.
 
+On Windows a reader can briefly prevent replacement of a private record.
+For both session and message ids the daemon retries the rename of the same
+flushed file on `EPERM`, `EACCES` or `EBUSY`, checking ownership again each
+time. The waits of 2, 4, 8, 16, 32 and 64 ms add at most 126 ms per copy.
+Both writes form one synchronous reservation, so the daemon can pause
+heartbeats, notice timers and typing for 252 ms of requested waits in all.
+
 Session ids stay unique within a home while either current sequence copy
 survives. On takeover the daemon takes the highest number from the valid
 copies and the session ids and generated names in `previous-sessions.json`.
