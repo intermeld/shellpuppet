@@ -14,7 +14,7 @@ const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [
 
 export function recordedSession(agent: keyof typeof sizes = 'claude',
   options?: { cols: number; rows: number; waitReady?: boolean; command?: string; args?: string[]; shell?: boolean },
-  deps?: Pick<SessionDeps, 'activeMailIds' | 'monotonicNow'>) {
+  deps?: Pick<SessionDeps, 'activeMailIds' | 'monotonicNow' | 'platform' | 'powerShellInputOwner'>) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];

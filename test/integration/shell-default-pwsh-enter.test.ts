@@ -49,7 +49,8 @@ it.runIf(process.platform === 'win32')('submits short and wrapped commands at th
         return outputSeen !== false && promptSeen;
       }, 15_000, 100, 'default PowerShell prompt', () => ({ outputSeen, promptSeen }));
     };
-    // The CLI can type before ConPTY has painted the first prompt.
+    // Start the first command at a visible prompt, just like the later ones.
+    await waitForPrompt(repoRoot);
     await submit("Write-Output 'short'");
     await waitForPrompt(repoRoot, 'short');
 
@@ -80,6 +81,22 @@ describe.runIf(process.platform === 'win32')('the first visible PowerShell promp
   beforeAll(async () => { td = await startTestDaemon(); });
   afterAll(async () => { await td?.stop(); });
 
+  async function typeAtPrompt(id: string, command: string, expectEnter = true) {
+    const trace = tracePowerShellEnter(td.daemon['manager'].get(id)!);
+    try {
+      trace.decide('command', { command });
+      const typed = await api(td.port, td.token, '/sessions/' + id + '/input', {
+        body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
+      });
+      trace.decide('HTTP result', typed.body);
+      expect(typed.status).toBe(200);
+      expect(typed.body).toMatchObject(expectEnter ? { outcome: 'submitted', bytes: command.length + 1 }
+        : { outcome: 'withheld', reason: 'line-not-seen', bytes: command.length });
+    } catch (error) {
+      throw new Error(`${String(error)}\nPowerShell Enter diagnostics\n${await trace.report()}`, { cause: error });
+    } finally { trace.stop(); }
+  }
+
   async function submitAtPrompt(args: string[], waitMs: number, env?: Record<string, string>) {
     const started = await api(td.port, td.token, '/sessions', { body: {
       command: 'pwsh', args, env, agent: 'codex', cwd: repoRoot, cols: 80, rows: 24, openViewer: false,
@@ -90,12 +107,7 @@ describe.runIf(process.platform === 'win32')('the first visible PowerShell promp
     const atPrompt = () => session.getScreen().replaceAll('\n', '').trimEnd().endsWith('PS ' + repoRoot + '>');
     await eventually(atPrompt, 15_000, 10, 'initial PowerShell prompt');
     if (waitMs) await delay(waitMs);
-    const command = "Write-Output 'short'";
-    const typed = await api(td.port, td.token, '/sessions/' + id + '/input', {
-      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
-    });
-    expect(typed.status).toBe(200);
-    expect(typed.body).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+    await typeAtPrompt(id, "Write-Output 'short'");
     await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === 'short') && atPrompt());
     await session.writeWithResult('exit', { submitMode: 'off' });
     await session.writeEnter();
@@ -128,11 +140,7 @@ describe.runIf(process.platform === 'win32')('the first visible PowerShell promp
     await eventually(() => session.getScreen().includes('Welcome to this shell'), 15_000, 10);
     const prompt = 'PS ' + repoRoot + '>';
     expect(session.getScreen()).not.toContain(prompt);
-    const command = "Write-Output 'short'";
-    const typed = await api(td.port, td.token, '/sessions/' + session.id + '/input', {
-      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
-    });
-    expect(typed.body).toMatchObject({ outcome: 'submitted', bytes: command.length + 1 });
+    await typeAtPrompt(session.id, "Write-Output 'short'");
     await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === 'short') &&
       session.getScreen().replaceAll('\n', '').trimEnd().endsWith(prompt));
   });
@@ -149,11 +157,7 @@ describe.runIf(process.platform === 'win32')('the first visible PowerShell promp
     await session.writeWithResult('pwsh -NoLogo -NoProfile -NoExit -Command "Write-Output 7391"', { submitMode: 'off' });
     await session.writeEnter();
     await eventually(() => session.getScreen().split('\n').some(row => row.trimEnd() === '7391') && atPrompt());
-    const command = 'Write-Output 7357';
-    const typed = await api(td.port, td.token, '/sessions/' + session.id + '/input', {
-      body: { data: command }, headers: { 'x-shellpuppet-submit': 'on' },
-    });
-    expect(typed.body).toMatchObject({ outcome: 'withheld', reason: 'line-not-seen', bytes: command.length });
+    await typeAtPrompt(session.id, 'Write-Output 7357', false);
     expect(session.getScreen().split('\n').map(row => row.trimEnd())).not.toContain('7357');
   });
 });

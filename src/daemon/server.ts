@@ -4951,9 +4951,13 @@ export class Daemon {
         // says what to do.
         const submit = body['submit'] === true;
         let written: Awaited<ReturnType<typeof session.writeWithResult>>;
+        const request = new AbortController();
+        const cancel = () => { if (!res.writableEnded) request.abort(); };
+        res.once('close', cancel);
+        if (res.destroyed) cancel();
         try {
           written = await session.writeWithResult(data, {
-            ...(submitMode !== undefined ? { submitMode } : {}), terminalReport: report !== null,
+            ...(submitMode !== undefined ? { submitMode } : {}), terminalReport: report !== null, signal: request.signal,
           });
         } catch (error) {
           json(res, 409, {
@@ -4963,7 +4967,7 @@ export class Daemon {
                 : `Session ${id} exited while the input was being written: ${String(error)}`,
           });
           return;
-        }
+        } finally { res.off('close', cancel); }
         const reporting = written.writeWithheld ? submitOutcome(written)
           : submitMode === undefined ? submit ? submitOutcome(written) : undefined
           : submitMode === 'off' || (submitMode === 'auto' && !written.submitApplied)

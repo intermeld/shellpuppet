@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On Windows, ShellPuppet now recognises interrupted PowerShell redraws and allows up to ten seconds for each input owner check, keeping the full two seconds for the command echo.
 - On Windows, starting a session or sending a message now tolerates a brief file lock while saving its number.
 
 ## [0.5.30] - 2026-12-28
