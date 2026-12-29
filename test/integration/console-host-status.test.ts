@@ -1,11 +1,14 @@
+import { once } from 'node:events';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
-import { queueConsoleHostEnd, sweepConsoleHostsOnStop, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
+import { CONSOLE_HOST_COALESCE_MS, queueConsoleHostEnd, sweepConsoleHostsOnStop, whenConsoleHostBatchSettled } from '../../src/core/windowsConsoleHost.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 
-const query = vi.hoisted(() => ({ calls: 0, busy: true, timeout: 0 }));
+const query = vi.hoisted(() => ({
+  calls: 0, busy: true, timeout: 0, hold: undefined as ((finish: () => void) => void) | undefined,
+}));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -14,7 +17,8 @@ vi.mock('node:child_process', async (importOriginal) => {
       if (file === 'powershell.exe' && args.some(arg => arg.includes(`Get-CimInstance Win32_Process -Filter "ParentProcessId=${String(process.pid)}"`))) {
         query.calls++;
         query.timeout = options.timeout ?? 0;
-        callback(query.busy ? Object.assign(new Error('busy'), { killed: true }) : null, '');
+        if (query.hold) query.hold(() => callback(null, ''));
+        else callback(query.busy ? Object.assign(new Error('busy'), { killed: true }) : null, '');
         return { unref() {} };
       }
       return actual.execFile(file, args, options, callback);
@@ -98,10 +102,14 @@ describe('daemon status and stop with pending console host releases', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'win32')('bounds shutdown by the earliest connected standalone preflight', async () => {
+  it.skipIf(process.platform !== 'win32').each([
+    { name: 'bounds shutdown by the earliest connected standalone preflight', running: false },
+    { name: 'stops waiting for a running console host check at the earliest connected preflight deadline', running: true },
+  ])('$name', async ({ running }) => {
     const daemon = await startTestDaemon({ exitProcessOnStop: true });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldClearNativeTimers: true });
     const start = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let finish: (() => void) | undefined;
     const observe = (budget: number, signal: AbortSignal) => fetch(`http://127.0.0.1:${String(daemon.port)}/daemon/stop-info`, {
       headers: { authorization: 'Bearer ' + daemon.token, 'x-shellpuppet-stop-deadline': String(start + budget) }, signal,
     });
@@ -116,18 +124,38 @@ describe('daemon status and stop with pending console host releases', () => {
       await dropped;
       await observe(20_000, active.signal);
       await observe(35_000, active.signal);
-      clock.mockReturnValue(start + 12_000);
       query.busy = false;
       query.calls = 0;
+      // Keep the release queued for the final sweep, or start the ordinary
+      // check and leave its reply outstanding until shutdown has returned.
+      if (running) query.hold = done => { finish = done; };
       queueConsoleHostEnd({ id: 'waiting', window: { t0: 0, t1: 0 }, log: vi.fn() });
-      await daemon.daemon.stop({ consoleHostDeadline: start + 40_000 });
+      if (running) await vi.advanceTimersByTimeAsync(CONSOLE_HOST_COALESCE_MS);
+      expect(query.calls).toBe(running ? 1 : 0);
+      vi.setSystemTime(start + 12_000);
+      const closed = once(daemon.daemon['server'], 'close');
+      const stopped = vi.fn();
+      const stop = daemon.daemon.stop({ consoleHostDeadline: start + 40_000 }).then(stopped);
+      // The open preflights are disconnected after the sweep has started.
+      await closed;
+      if (running) {
+        expect(finish).toBeDefined();
+        await vi.advanceTimersByTimeAsync(5_999);
+        expect(stopped).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stopped).toHaveBeenCalledOnce();
+      }
+      await stop;
       expect(query.calls).toBe(1);
-      expect(query.timeout).toBe(6_000);
+      expect(query.timeout).toBe(running ? 45_000 : 6_000);
     } finally {
+      query.hold = undefined;
+      finish?.();
       active.abort();
       abandoned.abort();
-      clock.mockRestore();
+      vi.useRealTimers();
       await daemon.stop();
+      await whenConsoleHostBatchSettled();
     }
   });
 
