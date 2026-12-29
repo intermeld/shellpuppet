@@ -90,7 +90,14 @@ export class MessageIds extends IdSequence {
     const pair = this.staged;
     this.staged = undefined;
     try { this.reserve(next, next <= this.last ? this.cycle + 1n : this.cycle, pair); }
-    finally { if (pair) for (const record of pair.values()) record.discard(); }
+    catch (error) {
+      // A lock on a staged file can also prevent its removal. Preserve the
+      // reservation error and still close the other file in the pair.
+      if (pair) for (const record of pair.values()) {
+        try { record.discard(); } catch { /* The private file may still be held. */ }
+      }
+      throw error;
+    }
     // Refill only after a successful reservation. A later send can retry preparation.
     if (pair) void this.prepare().catch(() => {});
     return 'm' + String(next);

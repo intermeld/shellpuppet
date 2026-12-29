@@ -3467,8 +3467,9 @@ export class Daemon {
       let discovery = this.requireHomeOwner();
       const claims = this.mailbox.savedClaims(grants).filter(claim => claim.id !== excludeId);
       if (next) claims.push(next);
-      writePrivateRecord(file, claims, () => {
-        beforePublish?.();
+      writePrivateRecord(file, claims, retry => {
+        // Audit the replacement once, but verify ownership before every rename.
+        if (!retry) beforePublish?.();
         discovery = this.requireHomeOwner();
       });
       if (!this.stopping && (discovery.kind === 'missing' || discovery.kind === 'not-a-record')) {
