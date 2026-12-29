@@ -49,6 +49,7 @@ it('maps negative origins and scale changes proportionally, with a reachable tit
 type Mode = 'native' | 'slow' | 'changed' | 'unproved' | 'failed' | 'scale' | 'ignored' | 'max' | 'background' | 'browser' | 'peer';
 function fixture(mode: Mode, options: {
   missing?: number; peerMissing?: number; observation?: DashboardPlacement; silent?: string; unavailableFor?: number;
+  moveReply?: object | null;
 } = {}) {
   const steps: string[] = [];
   const titles: string[] = [];
@@ -75,6 +76,8 @@ function fixture(mode: Mode, options: {
           ...(mode === 'unproved' ? { pid: 42 } : {}) }], areas: [main, left],
           foreground: mode === 'peer' ? evidence.handle : '42' };
       }
+      if (options.moveReply !== undefined) return options.moveReply;
+      if (mode === 'ignored') return { status: 'unchanged' };
       return { status: mode === 'failed' ? 'unavailable' : mode === 'background' ? 'filled' : 'placed' };
     },
     stop() { steps.push('stop'); },
@@ -199,6 +202,44 @@ it('reports current-screen fallback for a missing desktop, failed proof, scale m
 });
 
 const maximised = { ...placement(left, left), state: 'maximised' as const, normalBounds: target };
+
+it.each([null, {}, { status: 'unverified' }])('does not risk a second move after a native reply of %j', async moveReply => {
+  vi.useFakeTimers();
+  const { batch, socket, steps } = fixture('max', { moveReply });
+  try {
+    const record = vi.fn();
+    const result = batch.place(socket, maximised, record);
+    await vi.advanceTimersByTimeAsync(1_050);
+    expect(steps).toEqual(['prove', 'identify', 'probe', 'confirm', 'place', 'end']);
+    expect(await result).toMatch(/Could not verify/);
+    expect(record).not.toHaveBeenCalled();
+  } finally { batch.stop(); vi.useRealTimers(); }
+});
+
+it.each([
+  ['a normal window reporting maximised', 'native', saved, { ...saved, state: 'maximised' }],
+  ['a maximised window reporting normal', 'max', maximised, placement(left, left)],
+  ['a maximised frame short of the right edge', 'max', maximised,
+    { ...maximised, size: { width: left.width - 4, height: left.height } }],
+  ['a partial work area fill', 'background', maximised, saved],
+  ['a fill for a normal window', 'background', saved, placement(left, left)],
+  ['an ignored move of a saved maximised window', 'ignored', maximised, placement(first, main)],
+  ['a change of state alone', 'ignored', saved, { ...placement(first, main), state: 'maximised' }],
+  ['a change of work area alone', 'ignored', saved, placement(first, { ...main, width: main.width - 4 })],
+  ['a missing work area', 'ignored', saved, { ...placement(first, main), display: null }],
+  ['a one-pixel window move', 'ignored', saved, placement({ ...first, x: first.x + 1 }, main)],
+] as const)('neither records nor retries %s', async (_, mode, wanted, observation) => {
+  vi.useFakeTimers();
+  const { batch, socket, steps } = fixture(mode, { observation });
+  try {
+    const record = vi.fn();
+    const result = batch.place(socket, wanted, record);
+    await vi.advanceTimersByTimeAsync(1_050);
+    expect(steps).toEqual(['prove', 'identify', 'probe', 'confirm', 'place', 'observe', 'observe', 'end']);
+    expect(await result).toMatch(/Could not verify/);
+    expect(record).not.toHaveBeenCalled();
+  } finally { batch.stop(); vi.useRealTimers(); }
+});
 
 it('waits for each native title before confirmation, without repeating a proof, challenge or move', async () => {
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });

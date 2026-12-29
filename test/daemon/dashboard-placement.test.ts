@@ -60,66 +60,74 @@ function coveredPage() {
   return { ...page, sent, document, window, command };
 }
 
+function replay(page: ReturnType<typeof coveredPage>, status: 'placed' | 'filled' | 'unchanged') {
+  const owner = { pid: 31, executable: 'C:\\Browser\\app.exe', profile: 'D:\\isolated' };
+  const here = { x: 0, y: 0, width: 1600, height: 840 };
+  const there = { x: -1280, y: -100, width: 1280, height: 960 };
+  const normal = { x: -1200, y: 0, width: 850, height: 550 };
+  const fill = status === 'filled';
+  const target = fill ? there : normal;
+  const moves = vi.fn();
+  const batch = new DashboardPlacementBatch({ live: () => [owner] }, {
+    warm() {}, stop() {},
+    request(request) {
+      if (request.op === 'probe') return Promise.resolve({ areas: [here, there], windows: [
+        { ...owner, handle: '101', title: request['title'], topLevel: true, maximised: false,
+          bounds: { x: 50, y: 70, width: 800, height: 500 } },
+      ] });
+      if (request.op === 'place') moves(request['bounds']);
+      return Promise.resolve({ status });
+    },
+  });
+  const commands: string[] = [];
+  const socket = { readyState: 1, OPEN: 1, send(text: string) {
+    const frame = JSON.parse(text) as { op: string; operationId: string };
+    commands.push(frame.op);
+    page.placementCommand(frame);
+    if (frame.op === 'end') return;
+    batch.receive(socket, { ...page.sent.at(-1)!, operationId: frame.operationId });
+  } } as unknown as WebSocket;
+  const move = () => Object.assign(page.window, { screenX: target.x, screenY: target.y,
+    outerWidth: target.width, outerHeight: target.height });
+  function showTarget() {
+    move();
+    Object.assign(page.window.screen, { availLeft: there.x, availTop: there.y,
+      availWidth: there.width, availHeight: there.height, width: there.width, height: there.height });
+    page.window.devicePixelRatio = 1.25;
+    page.watchPlacement();
+  }
+  page.beginPlacement();
+  const record = vi.fn();
+  const result = batch.place(socket, {
+    position: { x: target.x, y: target.y }, size: { width: target.width, height: target.height },
+    state: fill ? 'maximised' : 'normal', normalBounds: normal,
+    display: { width: there.width, height: there.height, availWidth: there.width,
+      availHeight: there.height, availLeft: there.x, availTop: there.y },
+  }, record);
+  return { batch, result, record, commands, moves, normal, target, there, move, showTarget };
+}
+
 it.each(['normal', 'filled', 'display', 'manual', 'back'] as const)(
   'checks a late native move without moving twice (%s)', async scenario => {
     vi.useFakeTimers();
     const page = coveredPage();
-    const owner = { pid: 31, executable: 'C:\\Browser\\app.exe', profile: 'D:\\isolated' };
-    const here = { x: 0, y: 0, width: 1600, height: 840 };
-    const there = { x: -1280, y: -100, width: 1280, height: 960 };
-    const normal = { x: -1200, y: 0, width: 850, height: 550 };
     const fill = scenario === 'filled';
-    const target = fill ? there : normal;
-    const moves = vi.fn();
-    const batch = new DashboardPlacementBatch({ live: () => [owner] }, {
-      warm() {}, stop() {},
-      request(request) {
-        if (request.op === 'probe') return Promise.resolve({ areas: [here, there], windows: [
-          { ...owner, handle: '101', title: request['title'], topLevel: true, maximised: false,
-            bounds: { x: 50, y: 70, width: 800, height: 500 } },
-        ] });
-        if (request.op === 'place') moves(request['bounds']);
-        return Promise.resolve({ status: fill ? 'filled' : 'placed' });
-      },
-    });
-    const commands: string[] = [];
-    const socket = { readyState: 1, OPEN: 1, send(text: string) {
-      const frame = JSON.parse(text) as { op: string; operationId: string };
-      commands.push(frame.op);
-      const first = frame.op === 'observe' && commands.filter(op => op === 'observe').length === 1;
-      const move = () => Object.assign(page.window, { screenX: target.x, screenY: target.y,
-        outerWidth: target.width, outerHeight: target.height });
-      if (first && scenario === 'display') move();
-      if (first && scenario === 'back') page.window.screenX += 40;
-      page.placementCommand(frame);
-      if (frame.op === 'end') return;
-      const reply = page.sent.at(-1)!;
-      if (first && scenario === 'back') {
-        page.window.screenX -= 40;
-      } else if (first) {
-        // The first report is in flight when the desktop catches up.
-        // No second move is needed, even if the display changed last.
-        move();
-        Object.assign(page.window.screen, { availLeft: there.x, availTop: there.y,
-          availWidth: there.width, availHeight: there.height, width: there.width, height: there.height });
-        page.window.devicePixelRatio = 1.25;
-        if (scenario === 'manual') page.window.screenX += 40;
-        page.watchPlacement();
-      }
-      batch.receive(socket, { ...reply, operationId: frame.operationId });
-    } } as unknown as WebSocket;
+    const { batch, result, record, commands, moves, normal, target, there, move, showTarget } =
+      replay(page, fill ? 'filled' : scenario === 'back' ? 'unchanged' : 'placed');
     try {
-      page.beginPlacement();
-      const record = vi.fn();
-      const result = batch.place(socket, {
-        position: { x: target.x, y: target.y }, size: { width: target.width, height: target.height },
-        state: fill ? 'maximised' : 'normal', normalBounds: normal,
-        display: { width: there.width, height: there.height, availWidth: there.width,
-          availHeight: there.height, availLeft: there.x, availTop: there.y },
-      }, record);
-      await vi.advanceTimersByTimeAsync(350);
+      await vi.advanceTimersByTimeAsync(100);
+      if (scenario === 'display') move();
+      if (scenario === 'back') page.window.screenX += 40;
+      await vi.advanceTimersByTimeAsync(250);
       expect(record).not.toHaveBeenCalled();
+      if (scenario === 'back') page.window.screenX -= 40;
+      else showTarget();
+      if (scenario === 'manual') page.window.screenX += 40;
       await vi.advanceTimersByTimeAsync(350);
+      expect(moves).toHaveBeenCalledExactlyOnceWith(normal);
+      expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'end']);
+      expect(page.window.moveTo).not.toHaveBeenCalled();
+      expect(page.window.resizeTo).not.toHaveBeenCalled();
       if (scenario === 'manual' || scenario === 'back') {
         expect(await result).toMatch(/verify|changed/);
         expect(record).not.toHaveBeenCalled();
@@ -130,12 +138,51 @@ it.each(['normal', 'filled', 'display', 'manual', 'back'] as const)(
           { display: { devicePixelRatio: 1.25 } }, { frame: target, normalBounds: normal, area: there, filled: fill },
         ]);
       }
+    } finally { batch.stop(); vi.useRealTimers(); }
+  });
+
+it.each([['before the first reading', 100], ['between readings', 450]] as const)(
+  'leaves a window put back %s where the person left it', async (_, at) => {
+    vi.useFakeTimers();
+    const page = coveredPage();
+    const start = { ...page.window, screen: { ...page.window.screen } };
+    const { batch, result, record, commands, moves, normal, showTarget } = replay(page, 'placed');
+    try {
+      await vi.advanceTimersByTimeAsync(at);
       expect(moves).toHaveBeenCalledExactlyOnceWith(normal);
+      showTarget();
+      Object.assign(page.window, start);
+      page.watchPlacement();
+      await vi.advanceTimersByTimeAsync(1_050 - at);
       expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'end']);
+      expect(await result).toMatch(/Could not verify/);
+      expect(record).not.toHaveBeenCalled();
       expect(page.window.moveTo).not.toHaveBeenCalled();
       expect(page.window.resizeTo).not.toHaveBeenCalled();
     } finally { batch.stop(); vi.useRealTimers(); }
   });
+
+it('allows one browser fit after an ignored move when the work area rounds by a pixel at 125%', async () => {
+  vi.useFakeTimers();
+  const page = coveredPage();
+  page.window.devicePixelRatio = 1.25;
+  page.window.resizeTo.mockImplementation((width: number, height: number) =>
+    Object.assign(page.window, { outerWidth: width, outerHeight: height }));
+  page.window.moveTo.mockImplementation((x: number, y: number) =>
+    Object.assign(page.window, { screenX: x, screenY: y }));
+  const { batch, result, record, commands, moves, normal } = replay(page, 'unchanged');
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(moves).toHaveBeenCalledExactlyOnceWith(normal);
+    page.window.screen.availWidth--;
+    await vi.advanceTimersByTimeAsync(950);
+    expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'fit', 'observe', 'end']);
+    expect(await result).toMatch(/current display/);
+    expect(page.window.moveTo).toHaveBeenCalledOnce();
+    expect(page.window.resizeTo).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledOnce();
+  } finally { batch.stop(); vi.useRealTimers(); }
+});
 
 it('answers an active observation while covered and withholds passive defaults in either event order', () => {
   const page = coveredPage();

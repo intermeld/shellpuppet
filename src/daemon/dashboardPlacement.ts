@@ -181,12 +181,15 @@ export class DashboardPlacementBatch {
             const result = moveSchema.safeParse(await this.helper.request({
               op: 'place', title, handle: match.handle, bounds, maximise, peer,
             }));
-            if (result.success && result.data.status === 'changed') return changed;
-            if (result.success && result.data.status !== 'unavailable') {
+            if (this.stopped) return cancelled;
+            // A lost reply can follow a successful move.
+            if (!result.success || result.data.status === 'unverified') return uncertain;
+            if (result.data.status === 'changed') return changed;
+            if (result.data.status !== 'unavailable') {
               // A covered page may still report the old frame, or the new
-              // frame with the previous display. Give it one more reading
-              // before treating a late native move as a browser fallback.
-              let unchanged = !maximise;
+              // frame with the previous display. Only Windows can tell us
+              // the move did nothing. A person may have put the window back.
+              let unchanged = !maximise && result.data.status === 'unchanged';
               const filled = result.data.status === 'filled';
               for (let sample = 0; sample < 2; sample++) {
                 const observed = await this.afterMove(socket);
@@ -195,7 +198,7 @@ export class DashboardPlacementBatch {
                 if (!actual) return uncertain;
                 const display = workArea(observed);
                 unchanged &&= closeBounds(first, actual, 0) && initial.state === observed.state &&
-                  !!display && closeBounds(here, display, 0);
+                  !!display && closeBounds(here, display);
                 if (!display || !closeBounds(display, area)) continue;
                 if (filled) {
                   if (!maximise || !closeBounds(actual, area)) continue;
@@ -211,8 +214,6 @@ export class DashboardPlacementBatch {
                 onObserved?.(observed, { frame, normalBounds: bounds, area, filled });
                 return filled ? FILLED_RESULT : undefined;
               }
-              // Only a consistent no-op permits another move. Never chase
-              // a person who moved the window, even if they moved it back.
               if (!unchanged) return uncertain;
             }
           }
