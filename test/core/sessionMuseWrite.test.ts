@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { describe, expect, it, vi } from 'vitest';
-import { MUSE_SUBMIT_DELAY_MS, NUDGE_SUBMIT_WAIT_MS, Session } from '../../src/core/session.js';
+import { MUSE_SUBMIT_DELAY_MS, NUDGE_SUBMIT_WAIT_MS, Session, submitOutcome } from '../../src/core/session.js';
 
 const codexDelay = 1_200;
 
@@ -205,7 +205,10 @@ describe('Muse input submission', () => {
     const originalWrite = pty.write.bind(pty);
     vi.spyOn(pty, 'write').mockImplementation((data) => { originalWrite(data); if (data === '\r') ended = true; });
     vi.spyOn(session, 'programEnded', 'get').mockImplementation(() => ended);
-    await expect(session.writeWithResult('hello\r')).rejects.toThrow('exited while input was being written');
+    const result = await session.writeWithResult('hello\r');
+    // The Enter was accepted before the end, so the answer is open and not a failure.
+    expect(submitOutcome(result, true)).toEqual({ outcome: 'unconfirmed' });
+    expect(result.submitRetried).toBe(false);
     expect(pty.writes.map((entry) => entry.data)).toEqual(['hello', '\r']);
   });
 
