@@ -1,21 +1,25 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { api, interactiveShell, makeTempHome, readyMailbox, startTestDaemon, type ApiResult } from './helpers.js';
 import { lockRecord } from './record-lock.js';
 
+/** TEMP can be a short Windows name while the daemon renames by the full path. */
+const fullPath = (file: string) => join(fs.realpathSync.native(dirname(file)), basename(file));
+
 /** Let Windows refuse the first rename, then release the handle before returning that error. */
 async function duringHold(file: string, request: () => Promise<ApiResult>, persistent = false) {
   const unlock = await lockRecord(file, 'no-delete');
   const rename = fs.renameSync;
+  const held = fullPath(file);
   let released: Promise<void> | undefined;
   const failures: string[] = [];
   fs.renameSync = (from, to) => {
     try { rename(from, to); }
     catch (error) {
-      if (to === file || from === file) {
+      if ([from, to].some(path => fullPath(String(path)) === held)) {
         failures.push(String((error as NodeJS.ErrnoException).code));
         if (!persistent && !released) released = Promise.resolve(unlock());
       }
