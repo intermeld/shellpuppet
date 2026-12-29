@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
+import type WebSocket from 'ws';
+import { DashboardPlacementBatch, FILLED_RESULT } from '../../src/daemon/dashboardPlacement.js';
 
 it('uses explicit display state first and otherwise tests all four work area edges', () => {
   const context: Record<string, unknown> = {};
@@ -38,7 +40,7 @@ function coveredPage() {
   const sent: { type: string; outcome?: string; placement?: object | null }[] = [];
   const document = { hidden: true, title: 'Dashboard' };
   const screen = { width: 1600, height: 900, availLeft: 0, availTop: 0, availWidth: 1600, availHeight: 840 };
-  const window = { screen, screenX: 50, screenY: 70, outerWidth: 800, outerHeight: 500,
+  const window = { screen, screenX: 50, screenY: 70, outerWidth: 800, outerHeight: 500, devicePixelRatio: 1,
     moveTo: vi.fn(), resizeTo: vi.fn() };
   const context = {
     document, window, WebSocket: { OPEN: 1 }, screenDetails: null, receivedWindowState: true,
@@ -57,6 +59,83 @@ function coveredPage() {
     bounds: { x: 100, y: 200, width: 800, height: 500 } });
   return { ...page, sent, document, window, command };
 }
+
+it.each(['normal', 'filled', 'display', 'manual', 'back'] as const)(
+  'checks a late native move without moving twice (%s)', async scenario => {
+    vi.useFakeTimers();
+    const page = coveredPage();
+    const owner = { pid: 31, executable: 'C:\\Browser\\app.exe', profile: 'D:\\isolated' };
+    const here = { x: 0, y: 0, width: 1600, height: 840 };
+    const there = { x: -1280, y: -100, width: 1280, height: 960 };
+    const normal = { x: -1200, y: 0, width: 850, height: 550 };
+    const fill = scenario === 'filled';
+    const target = fill ? there : normal;
+    const moves = vi.fn();
+    const batch = new DashboardPlacementBatch({ live: () => [owner] }, {
+      warm() {}, stop() {},
+      request(request) {
+        if (request.op === 'probe') return Promise.resolve({ areas: [here, there], windows: [
+          { ...owner, handle: '101', title: request['title'], topLevel: true, maximised: false,
+            bounds: { x: 50, y: 70, width: 800, height: 500 } },
+        ] });
+        if (request.op === 'place') moves(request['bounds']);
+        return Promise.resolve({ status: fill ? 'filled' : 'placed' });
+      },
+    });
+    const commands: string[] = [];
+    const socket = { readyState: 1, OPEN: 1, send(text: string) {
+      const frame = JSON.parse(text) as { op: string; operationId: string };
+      commands.push(frame.op);
+      const first = frame.op === 'observe' && commands.filter(op => op === 'observe').length === 1;
+      const move = () => Object.assign(page.window, { screenX: target.x, screenY: target.y,
+        outerWidth: target.width, outerHeight: target.height });
+      if (first && scenario === 'display') move();
+      if (first && scenario === 'back') page.window.screenX += 40;
+      page.placementCommand(frame);
+      if (frame.op === 'end') return;
+      const reply = page.sent.at(-1)!;
+      if (first && scenario === 'back') {
+        page.window.screenX -= 40;
+      } else if (first) {
+        // The first report is in flight when the desktop catches up.
+        // No second move is needed, even if the display changed last.
+        move();
+        Object.assign(page.window.screen, { availLeft: there.x, availTop: there.y,
+          availWidth: there.width, availHeight: there.height, width: there.width, height: there.height });
+        page.window.devicePixelRatio = 1.25;
+        if (scenario === 'manual') page.window.screenX += 40;
+        page.watchPlacement();
+      }
+      batch.receive(socket, { ...reply, operationId: frame.operationId });
+    } } as unknown as WebSocket;
+    try {
+      page.beginPlacement();
+      const record = vi.fn();
+      const result = batch.place(socket, {
+        position: { x: target.x, y: target.y }, size: { width: target.width, height: target.height },
+        state: fill ? 'maximised' : 'normal', normalBounds: normal,
+        display: { width: there.width, height: there.height, availWidth: there.width,
+          availHeight: there.height, availLeft: there.x, availTop: there.y },
+      }, record);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(record).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(350);
+      if (scenario === 'manual' || scenario === 'back') {
+        expect(await result).toMatch(/verify|changed/);
+        expect(record).not.toHaveBeenCalled();
+      } else {
+        expect(await result).toBe(fill ? FILLED_RESULT : undefined);
+        expect(record).toHaveBeenCalledOnce();
+        expect(record.mock.calls[0]).toMatchObject([
+          { display: { devicePixelRatio: 1.25 } }, { frame: target, normalBounds: normal, area: there, filled: fill },
+        ]);
+      }
+      expect(moves).toHaveBeenCalledExactlyOnceWith(normal);
+      expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'end']);
+      expect(page.window.moveTo).not.toHaveBeenCalled();
+      expect(page.window.resizeTo).not.toHaveBeenCalled();
+    } finally { batch.stop(); vi.useRealTimers(); }
+  });
 
 it('answers an active observation while covered and withholds passive defaults in either event order', () => {
   const page = coveredPage();

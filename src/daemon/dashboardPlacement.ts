@@ -183,31 +183,37 @@ export class DashboardPlacementBatch {
             }));
             if (result.success && result.data.status === 'changed') return changed;
             if (result.success && result.data.status !== 'unavailable') {
-              const observed = await this.afterMove(socket);
-              if (typeof observed === 'string') return observed;
-              const actual = measured(observed);
-              if (!actual) return uncertain;
-              if (maximise || closeBounds(actual, bounds)) {
+              // A covered page may still report the old frame, or the new
+              // frame with the previous display. Give it one more reading
+              // before treating a late native move as a browser fallback.
+              let unchanged = !maximise;
+              const filled = result.data.status === 'filled';
+              for (let sample = 0; sample < 2; sample++) {
+                const observed = await this.afterMove(socket);
+                if (typeof observed === 'string') return observed;
+                const actual = measured(observed);
+                if (!actual) return uncertain;
                 const display = workArea(observed);
-                if (!display || !closeBounds(display, area)) return uncertain;
-                const filled = result.data.status === 'filled';
+                unchanged &&= closeBounds(first, actual, 0) && initial.state === observed.state &&
+                  !!display && closeBounds(here, display, 0);
+                if (!display || !closeBounds(display, area)) continue;
                 if (filled) {
-                  if (!maximise || !closeBounds(actual, area)) return uncertain;
+                  if (!maximise || !closeBounds(actual, area)) continue;
                 } else if (maximise) {
                   // A maximised frame can extend beyond the work area.
                   if (observed.state !== 'maximised' || actual.x > area.x + 3 || actual.y > area.y + 3 ||
                       actual.x + actual.width < area.x + area.width - 3 ||
-                      actual.y + actual.height < area.y + area.height - 3) return uncertain;
-                } else if (observed.state !== 'normal') return uncertain;
+                      actual.y + actual.height < area.y + area.height - 3) continue;
+                } else if (observed.state !== 'normal' || !closeBounds(actual, bounds)) continue;
                 this.peers.set(match.handle, { socket, pid: match.pid });
                 // A covered document may never send a passive placement report.
                 const frame = maximise ? (closeBounds(actual, area) ? area : actual) : bounds;
                 onObserved?.(observed, { frame, normalBounds: bounds, area, filled });
                 return filled ? FILLED_RESULT : undefined;
               }
-              // A no-op may still be recoverable with the browser. Never
-              // chase an unexpected move or a person dragging the frame.
-              if (!closeBounds(first, actual, 0)) return uncertain;
+              // Only a consistent no-op permits another move. Never chase
+              // a person who moved the window, even if they moved it back.
+              if (!unchanged) return uncertain;
             }
           }
         }
