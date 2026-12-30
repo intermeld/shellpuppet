@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { recordedSession, recordedMailbox, batch } from './recorded-nudge.js';
+import { recordedSession, recordedMailbox, batch, runRecordedInput } from './recorded-nudge.js';
 import { barFrame, colours, completed, ink, type BarOptions } from '../fixtures/opencodeMimoFrames.js';
 
 it('withholds the first queued OpenCode mail key until the focused editor echoes the entire line', async () => {
@@ -24,8 +24,8 @@ it.each(['opencode', 'mimo'] as const)('%s submits the exact mail line with its 
   fixture.observed.write = data => {
     fixture.bytes(data === batch.line ? barFrame(agent, { cols: 80, body }).bytes : idle);
   };
-  await fixture.deliver();
-  expect(fixture.writes).toEqual([batch.line, '\r']);
+  const result = await runRecordedInput(fixture.deliver);
+  expect(fixture.writes, JSON.stringify(result)).toEqual([batch.line, '\r']);
 });
 
 it.each(['mail', 'scheduled'])('delivers MiMo %s after a subsecond turn without a usage meter', async route => {
@@ -37,9 +37,9 @@ it.each(['mail', 'scheduled'])('delivers MiMo %s after a subsecond turn without 
   await fixture.session.snapshot();
   fixture.session.nudgeState(fixture.session.lastChangeAt(), undefined, route === 'mail');
   fixture.observed.write = data => paint(data === line ? data : '');
-  if (route === 'mail') await fixture.deliver();
-  else await recordedMailbox(fixture.session).due('skip');
-  expect(fixture.writes).toEqual([line, '\r']);
+  const result = route === 'mail' ? await runRecordedInput(fixture.deliver)
+    : await runRecordedInput(() => recordedMailbox(fixture.session).due('skip'));
+  expect(fixture.writes, JSON.stringify(result)).toEqual([line, '\r']);
 });
 
 const idleScreens = (['mail', 'scheduled', 'direct'] as const).flatMap(route =>
@@ -78,13 +78,14 @@ it.each(idleScreens)('submits MiMo $route once from the $screen screen', async (
     const body = screen === 'welcome' && line.length > 72 ? [line.slice(0, split), line.slice(split)] : line;
     paint({ ...base, body, margin: screen === 'welcome' ? ['✦', '   ✶', ' ✧', '     ✦', '  ✧'] : [] });
   };
-  if (route === 'mail') await fixture.session.deliverMailNudge(batch, now);
-  else if (route === 'scheduled') await recordedMailbox(fixture.session, now).due('skip');
-  else {
+  const result = await runRecordedInput(async () => {
+    if (route === 'mail') return fixture.session.deliverMailNudge(batch, now);
+    if (route === 'scheduled') return recordedMailbox(fixture.session, now).due('skip');
     expect(state(now())).toMatchObject({ ready: true });
-    expect(await fixture.session.writeWithResult(line, { submitMode: 'on' })).toMatchObject({ submitted: true });
-  }
-  expect(fixture.writes).toEqual([line, '\r']);
+    return fixture.session.writeWithResult(line, { submitMode: 'on' });
+  });
+  if (route === 'direct') expect(result).toMatchObject({ submitted: true });
+  expect(fixture.writes, JSON.stringify(result)).toEqual([line, '\r']);
 });
 
 const welcomeStars = (['mail', 'scheduled', 'direct'] as const).flatMap(route => [
@@ -119,13 +120,14 @@ it.each(welcomeStars)('MiMo $route with stars at distance $distance landing $lan
         paint(data, stars);
       }
     };
-    if (route === 'mail') await fixture.session.deliverMailNudge(batch, now);
-    else if (route === 'scheduled') await recordedMailbox(fixture.session, now).due('skip');
-    else {
+    const result = await runRecordedInput(async () => {
+      if (route === 'mail') return fixture.session.deliverMailNudge(batch, now);
+      if (route === 'scheduled') return recordedMailbox(fixture.session, now).due('skip');
       expect(state(now())).toMatchObject({ ready: true });
-      expect(await fixture.session.writeWithResult(line, { submitMode: 'on' })).toMatchObject({ submitted: !inside });
-    }
-    expect(fixture.writes).toEqual(inside ? [line] : [line, '\r']);
+      return fixture.session.writeWithResult(line, { submitMode: 'on' });
+    });
+    if (route === 'direct') expect(result).toMatchObject({ submitted: !inside });
+    expect(fixture.writes, JSON.stringify(result)).toEqual(inside ? [line] : [line, '\r']);
   });
 
 const cases = (['opencode', 'mimo'] as const).flatMap(agent =>

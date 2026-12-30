@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
-import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession, runRecordedInput } from './recorded-nudge.js';
 
 const hint = 'Explain how scrollback works';
 const grey = (text: string) => '\x1b[38;2;128;128;128m' + text + '\x1b[0m';
@@ -52,7 +52,7 @@ it.each(['80x24', '200x70', 'back to 80x24'])('submits waiting mail once after a
     const parts = cols === 80 ? data.split(/ (?=session_inbox)/u) : [data];
     f.bytes(frame(cols, rows, parts.map(typed), 5 + parts.at(-1)!.length));
   };
-  await mail.tick();
+  await runRecordedInput(mail.tick);
   await mail.tick();
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
@@ -171,7 +171,7 @@ it('keeps a terminal report and a later tool write in order after the mailbox En
       pending.push(f.session.writeBinary(Buffer.from(report), { terminalReport: true }), f.session.write('next'));
     } else if (data === '\r') f.bytes(frame(200, 70, ['']));
   };
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
   await Promise.all(pending);
   expect(f.writes).toEqual([batch.line, '\r', report, 'next']);
 });
