@@ -33,7 +33,7 @@ export async function runRecordedInput<T>(input: () => Promise<T>): Promise<T> {
 
 export function recordedSession(agent: keyof typeof sizes = 'claude',
   options?: { cols: number; rows: number; waitReady?: boolean; command?: string; args?: string[]; shell?: boolean },
-  deps?: Pick<SessionDeps, 'activeMailIds' | 'monotonicNow' | 'platform' | 'powerShellInputOwner'>) {
+  deps?: Pick<SessionDeps, 'activeMailIds' | 'monotonicNow' | 'platform' | 'powerShellInputOwner' | 'resolvedAgent'>) {
   let dataListener: (data: string) => void = () => {};
   let exitListener: (event: { exitCode: number }) => void = () => {};
   const writes: string[] = [];

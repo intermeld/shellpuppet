@@ -622,7 +622,8 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
       description:
         'Type text into the PTY. Built-in agents submit by default on direct launch. Through a launcher, ' +
         'automatic submit requires an explicitly named agent and its recognised, focused input box when typing. ' +
-        'At a launcher shell prompt, omitted submit types only. With submit:true, send text and Enter separately after the ' +
+        'A shell prompt or a configured programme name alone gets text only. If the reply warns of waiting text, ' +
+        'check the box before retyping. Use submit: true when typing to request Enter. This sends Enter separately after the ' +
         'agent\'s submit pause. A draft may receive one guarded retry. Muse Code, Claude Code, Codex, Grok and Hermes ' +
         'take one Enter for an exact slash command and report submitted when the box clears or its panel opens. ' +
         'OpenCode and MiMo Code do the same for a bare slash command when the settled list selects it exactly ' +
@@ -655,6 +656,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
             throw new Error('The input request was cancelled. Enter may have been sent. Check the session before resending.');
           });
         const warnings = [...initialWarnings, ...callWarnings];
+        if (typeof payload['warning'] === 'string') warnings.push(payload['warning']);
         const reply = (value: string, isError = false): ToolResult => {
           if (typeof payload['outcome'] !== 'string') return text(value, isError);
           const reason = typeof payload['reason'] === 'string' ? ` (${payload['reason']})` : '';

@@ -1907,6 +1907,7 @@ export class Session implements WaitTarget {
         result.warning = "Enter may be absorbed by the agent's paste window. Type with submit instead.";
       }
       let acceptedChars = 0;
+      const previousDraft = this.typedDraft;
       const receipt: SubmitReceipt = { before: '', acceptedKeys: 0 };
       const interruptedSubmit = (): TypedWriteResult => ({
         before: receipt.before, submitApplied: result.submitApplied, inputBytes: acceptedChars,
@@ -1954,6 +1955,15 @@ export class Session implements WaitTarget {
         } else result.message = submitMode === 'on' && this.agentModule?.nudge ? interruptedBeforeBody : otherInputArrived;
       }
       result.inputBytes = acceptedChars;
+      // A configured programme can select a built-in reader without qualifying
+      // for automatic Enter. Only a new draft in a recognised box is evidence
+      // of waiting text. A shell prompt can have an old box above it.
+      if (submitMode === 'auto' && !result.submitApplied && !result.writeWithheld && result.submitted === undefined &&
+          this.typedDraft && this.typedDraft !== previousDraft) {
+        const program = programName(this.command).replace(/[\p{Cc}\p{Cf}]/gu, '');
+        result.warning = `Text is waiting in the input box because this session started through ${program}. ` +
+          'Use submit: true (CLI --enter) when typing to request Enter.';
+      }
       if (acceptedChars && !result.submitApplied && submit?.perCharacterMs !== undefined && !options.terminalReport &&
         (options.kind === undefined || options.humanInput) && pasteText.length > 0 && !pasteText.endsWith(submit.key)) {
         this.pasteWindowEnd = Math.max(this.pasteWindowEnd, performance.now() + this.typedSubmitDelay(pasteText));

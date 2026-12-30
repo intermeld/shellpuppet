@@ -62,6 +62,13 @@ Enter it must be back in the box at the echoed draft. A painted caret
 alone can linger after the program exits. Codex also needs a visible
 cursor and, for an editor without rules, its status or shortcuts footer.
 
+Recognising an agent from a configured programme name alone does not
+enable automatic Enter. If ShellPuppet detects a new draft left in the
+input box, the warning (`warning` in the structured reply) names the
+program that started the session. For `pwsh -File start-agent.ps1` it
+says `pwsh`. A reply with `verified: false` omits this warning. Check
+the draft before typing again. Use `submit: true` when typing to request Enter.
+
 `submit: false` types only. `submit: true` explicitly requests Enter for
 any session. At the shell prompt before the declared agent starts,
 `submit: true` writes the text followed by Enter and reports
