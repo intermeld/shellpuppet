@@ -97,9 +97,13 @@ checks. ShellPuppet sends Enter at most once per paste. A separate
 If the Codex paste window is still open after typing, the result warns that
 Codex may absorb the key. CLI JSON includes the warning in `warning`.
 
-Use `shift+`, `ctrl+` or `alt+` with `up`, `down`, `left` or `right`. For
-example, `shellpuppet key s1 shift+left` takes a queued message back for
-editing in Codex. Each command sends a single key without Enter.
+`key` accepts `enter`, `tab`, `shift+tab`, `escape` (`esc`), `backspace`,
+`delete`, `space`, a digit, `ctrl+a` to `ctrl+z` and `f1` to `f12`.
+Use `up`, `down`, `left`, `right`, `home`, `end`, `pageup` and `pagedown`
+on their own or with one prefix from `shift+`, `ctrl+` and `alt+`.
+Plain arrows also accept `arrow_up`, `arrow_down`, `arrow_left` and
+`arrow_right`. For example, `shellpuppet key s1 shift+left` takes a queued
+message back for editing in Codex. Each command sends a single key.
 
 ## Starting a supervised session
 

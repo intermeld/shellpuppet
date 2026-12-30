@@ -36,6 +36,18 @@ describe('keyToBytes', () => {
     ['end', '\x1b[F'],
     ['pageup', '\x1b[5~'],
     ['pagedown', '\x1b[6~'],
+    ['shift+home', '\x1b[1;2H'],
+    ['shift+end', '\x1b[1;2F'],
+    ['shift+pageup', '\x1b[5;2~'],
+    ['shift+pagedown', '\x1b[6;2~'],
+    ['alt+home', '\x1b[1;3H'],
+    ['alt+end', '\x1b[1;3F'],
+    ['alt+pageup', '\x1b[5;3~'],
+    ['alt+pagedown', '\x1b[6;3~'],
+    ['ctrl+home', '\x1b[1;5H'],
+    ['ctrl+end', '\x1b[1;5F'],
+    ['ctrl+pageup', '\x1b[5;5~'],
+    ['ctrl+pagedown', '\x1b[6;5~'],
   ])('maps %s', (name, expected) => {
     expect(keyToBytes(name)).toBe(expected);
   });
@@ -100,7 +112,9 @@ describe('knownKeys', () => {
     expect(keys).toContain('enter');
     expect(keys).toContain('shift+tab');
     for (const modifier of ['shift', 'alt', 'ctrl']) {
-      for (const arrow of ['up', 'down', 'right', 'left']) expect(keys).toContain(modifier + '+' + arrow);
+      for (const key of ['up', 'down', 'right', 'left', 'home', 'end', 'pageup', 'pagedown']) {
+        expect(keys).toContain(modifier + '+' + key);
+      }
     }
     expect(keys).toContain('ctrl+<a-z>');
     expect(keys).toContain('f1-f12');

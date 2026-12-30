@@ -182,9 +182,13 @@ composer checks. ShellPuppet sends Enter at most once per paste. A separate
 immediately. If the Codex paste window is still open after typing, the tool
 warns that Codex may absorb the key.
 
-`terminal_key` accepts `shift+`, `ctrl+` or `alt+` before any of `up`,
-`down`, `left` and `right`. For example, `shift+left` takes a queued
-message back for editing in Codex. Modified arrows protect a viewer's draft
+`terminal_key` accepts `enter`, `tab`, `shift+tab`, `escape` (`esc`),
+`backspace`, `delete`, `space`, a digit, `ctrl+a` to `ctrl+z` and `f1` to `f12`.
+Use `up`, `down`, `left`, `right`, `home`, `end`, `pageup` and `pagedown`
+on their own or with one prefix from `shift+`, `ctrl+` and `alt+`.
+Plain arrows also accept `arrow_up`, `arrow_down`, `arrow_left` and
+`arrow_right`. For example, `shift+left` takes a queued message back for
+editing in Codex. Modified navigation keys protect a viewer's draft
 just as plain arrows do. They can edit text, so using one may restart
 the waiting time for a question. They keep their xterm CSI sequences in
 application cursor mode.

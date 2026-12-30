@@ -128,7 +128,8 @@ Usage:
       In an agent's box, submission waits for the draft and a quiet screen,
       then checks again before Enter. If the draft is absent, Enter is withheld.
       --verify re-reads the screen.
-  shellpuppet key <id> <name>                       Press a key (enter, escape, ctrl+c, f1, shift+left…)
+  shellpuppet key <id> <name>                       Press a key
+      ${knownKeys().join(', ').replace(/(.{1,68},) (?=.{10})/g, '$1\n      ')}
   shellpuppet wait <id> [--text <s>|--regex <r>|--quiet <ms>|--prompt|--stalled]
                         [--timeout <ms>] [--debounce <ms>] [--match-after-input true|false]
                         [--hide-reasoning]
