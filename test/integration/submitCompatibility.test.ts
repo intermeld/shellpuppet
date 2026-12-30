@@ -9,6 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { IPty } from 'node-pty';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Session } from '../../src/core/session.js';
+import { grokBox, paragraphs, qoderBox, welcome } from '../fixtures/longTextFrames.js';
 import { museSlash } from '../fixtures/museSlash.js';
 import { api, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
@@ -347,6 +348,77 @@ it('suppresses a waiting draft warning in JSON, CLI and MCP when verification fa
     write.mockRestore();
     session = previous;
   }
+});
+
+it('does not retry an automatic Grok submit when the box changes to a matching tail', async () => {
+  if (legacy) return;
+  const previous = session;
+  const f = recordedSession('grok', { cols: 80, rows: 24, command: 'pwsh', shell: true });
+  session = f.session;
+  try {
+    const row = 'Describe the garden in spring and list the plants in the middle flower bed.';
+    const body = row.repeat(6) + ' Start with the herbs.';
+    const draw = (text: string) => frame('grok', 80, 'hard', text);
+    f.bytes(draw(''));
+    await session.snapshot();
+    session['lastChange'] = Date.now() - 5000;
+    // The scroll track takes space away from the seven original lines.
+    const tail = body.slice(2 * 68).match(/.{1,68}/gu)!;
+    const scrolled = grokBox(80, tail, { bar: '  ▄██' });
+    f.observed.write = data => f.bytes(data === '\r' ? scrolled : draw(body));
+    const result = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: body } });
+    expect(result.structuredContent).toMatchObject({ outcome: 'unconfirmed', bytes: body.length + 1 });
+    expect(result.structuredContent).toHaveProperty('message', expect.stringContaining('still shows the draft'));
+    expect(f.writes).toEqual([body, '\r']);
+  } finally { session = previous; }
+});
+
+it.each(['CLI', 'MCP'])('sends a long OpenCode paste once through a launcher from the %s', async source => {
+  if (legacy) return;
+  const previous = session;
+  const f = recordedSession('opencode', { cols: 80, rows: 24, command: 'pwsh', shell: true });
+  session = f.session;
+  try {
+    const body = 'Describe the garden in spring. ' + 'Green leaves and flowers. '.repeat(80) + 'End.';
+    const editor = (text = '') => frame('opencode', 80, 'word', text);
+    f.bytes('\x1b[?2004h' + editor());
+    await session.snapshot();
+    session['lastChange'] = Date.now() - 5000;
+    // Once submitted the transcript shows the start and end of the message.
+    const echo = '\x1b7\x1b[10;1H' + body.slice(0, 48) + '\r\n' + body.slice(-48) + '\x1b8';
+    f.observed.write = data => f.bytes(data === '\r' ? editor() + echo : editor('[Pasted ~1 lines] '));
+    const result: unknown = source === 'CLI'
+      ? JSON.parse((await exec(process.execPath, [join(clientDist, 'cli/index.js'), 'type', 's1', body,
+        '--json', '--verify'], { env: env() })).stdout)
+      : (await client.callTool({ name: 'terminal_type', arguments: {
+        session: 's1', text: body, submit: true, verify: true,
+      } })).structuredContent;
+    expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+    expect(result).toMatchObject({ outcome: 'unconfirmed', submitted: true, verified: true });
+  } finally { session = previous; }
+});
+
+it.each(['grok', 'qoder'] as const)('submits once through the launcher with verification in %s', async agent => {
+  if (legacy) return;
+  const previous = session;
+  const rows = agent === 'grok' ? 24 : 34;
+  const f = recordedSession(agent, { cols: 120, rows, command: 'pwsh', shell: true });
+  session = f.session;
+  try {
+    const pieces = paragraphs([109, 110, 108, 110]);
+    const body = agent === 'grok' ? pieces.join(' ') : 'Describe these flowers. '.repeat(49) + 'List the herbs by colour';
+    const editor = (parts: string[]) => agent === 'grok' ? welcome(120, rows, parts) : qoderBox(120, parts);
+    const draft = editor(agent === 'grok' ? pieces : ['[Pasted Text: 1200 chars]']);
+    f.bytes('\x1b[?2004h' + editor(['']));
+    await session.snapshot();
+    session['lastChange'] = Date.now() - 5000;
+    const echo = '\x1b7\x1b[1;1H' + body.slice(0, 48) + '\r\n' + body.slice(-48) + '\x1b8';
+    f.observed.write = data => f.bytes(data === '\r' ? editor(['']) + echo : draft);
+    const cli = await exec(process.execPath, [join(clientDist, 'cli/index.js'), 'type', 's1', body,
+      '--json', '--verify'], { env: env() });
+    expect(JSON.parse(cli.stdout)).toMatchObject({ outcome: 'unconfirmed', submitted: true, verified: true });
+    expect(f.writes).toEqual([agent === 'grok' ? body : '\x1b[200~' + body + '\x1b[201~', '\r']);
+  } finally { session = previous; }
 });
 
 it('reports why a named launcher only typed, then submits in the live editor through CLI and MCP', async () => {

@@ -72,6 +72,14 @@ describe('evidenced provider stall', () => {
   it('recognises the styled live bottom block with an idle composer', async () => {
     expect(detect(await rows())).toMatchObject({ reason: 'provider-refused', description: 'The model provider refused the turn.' });
   });
+  it.each([false, true])('keeps a MiMo notice when a dot crosses a shortcut (wrapped %s)', async wrapped => {
+    const lines = await rows();
+    const first = at(lines, 'ctrl+p');
+    lines.splice(first, lines.length - first, { ...plain('   ctrl+p⠖settings'), wrapped });
+    expect(detect(lines)?.reason).toBe('provider-refused');
+    lines[first] = { ...plain('   ctrl+p se✧tings'), wrapped };
+    expect(detect(lines)).toBeNull();
+  });
   it('rejects the same phrases in a cat or grep listing', async () => {
     const lines = await rows();
     const start = at(lines, '✗ Error');

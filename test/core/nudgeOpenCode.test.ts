@@ -83,15 +83,16 @@ it('reads and measures the main composer beside the 200-column sidebar', async (
   expect(nudgeVerdict(opencode, { ...view, rows: [...rows, '  ┃  Questions'] }).ready).toBe(false);
 });
 
-it('requires the next word to overflow even when the complete nudge spans several rows', async () => {
+it('requires the next word and its space to overflow even when the complete nudge spans several rows', async () => {
   const screen = await replay('wrapped');
   const prefix = 'a'.repeat(105);
-  for (const length of [5, 6]) {
+  // The row holds 111 cells. Five letters fit exactly, but the space after them does not.
+  for (const length of [4, 5, 6]) {
     const rest = 'b'.repeat(length) + ' nextword';
     const rows = screen.rows.map(row => row.includes('This is a long') ? '  ┃  ' + prefix
       : row.includes('can see how') ? '  ┃  ' + rest : row);
     const verdict = nudgeVerdict(opencode, { ...screen, rows, styled: undefined, expectedDraft: prefix + ' ' + rest });
-    expect(verdict.ready).toBe(length === 6);
+    expect(verdict.ready).toBe(length > 4);
   }
 });
 

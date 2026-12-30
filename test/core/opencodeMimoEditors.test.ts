@@ -29,6 +29,52 @@ function ready(agent: BarAgent, view: NudgeView): boolean {
 
 const line = 'Review the notebook';
 
+// The first row fills exactly with harbour. Counting the following space
+// sends harbour to the second row. Each later row begins with a long word.
+function visibleProse(width: number, count: number) {
+  const sentence = (length: number, index: number) => ('Strawberries grow in ' + index +
+    ' beds near the garden wall and the quiet orchard '.repeat(3)).slice(0, length).trimEnd().padEnd(length, 's');
+  const head = sentence(width - 8, count);
+  const second = sentence(width - 9, width);
+  const rest = Array.from({ length: count - 2 }, (_, i) => sentence(width - 6, i));
+  const words = [head + ' harbour', second, ...rest];
+  const breaks = [head, 'harbour ' + second, ...rest];
+  return { body: words.join(' '), words, breaks };
+}
+
+function visibleBar(pieces: string[], width: number, margin: number, expectedDraft: string): NudgeView {
+  const end = width + 5 + margin;
+  const rows = ['  ┃', ...pieces.map(piece => '  ┃  ' + piece), '  ┃', '  ┃  Build · Local',
+    '  ╹' + '▀'.repeat(end - 3)];
+  return { rows, viewportCols: end + 2, cursor: { x: 5 + pieces.at(-1)!.length, y: pieces.length },
+    expectedDraft, mailbox: true, proveDraft: true, requireDraftEnd: true };
+}
+
+for (const [module, margin] of [[mimo, 0], [mimo, 2], [opencode, 2]] as const) {
+  for (const layout of ['words', 'breaks'] as const) {
+    it.each([2, 3, 4, 5, 6])(module.name + ' reads %i visible rows at widths 40 to 130 (' + layout +
+      ', margin ' + margin + ')', count => {
+      for (let width = 40; width <= 130; width++) {
+        const sample = visibleProse(width, count);
+        const [first, ...rest] = sample[layout];
+        const read = (pieces: string[]) => module.nudge!.readiness(visibleBar(pieces, width, margin, sample.body));
+        expect(read(sample[layout]), String(width)).toBe('ready');
+        for (const changed of [first!.replace('S', 'X'), first!.replace('grow ', ''), first!.replace(' ', '')]) {
+          expect(read([changed, ...rest]), String(width)).toBe('draft');
+        }
+        const extra = sample[layout].map((row, i) => i === (layout === 'words' ? 1 : 0) ? row.replace(' ', '  ') : row);
+        expect(read(extra), String(width)).toBe('draft');
+        expect(read(rest), String(width)).toBe('draft');
+      }
+    });
+  }
+  it(module.name + ' requires one layout for the entire visible draft (margin ' + margin + ')', () => {
+    const { words, breaks, body } = visibleProse(70, 2);
+    const mixed = visibleBar([...words, ...breaks], 70, margin, body + ' ' + body);
+    expect(module.nudge!.readiness(mixed)).toBe('draft');
+  });
+}
+
 it.each([
   { agent: 'opencode', screen: 'welcome', indent: 58, end: 134, body: 'Ask anything… "Review the notebook"' },
   { agent: 'opencode', screen: 'conversation', indent: 2, end: 148, body: '' },
@@ -260,6 +306,95 @@ it('finds the MiMo welcome editor by column with moving cells to its left', asyn
     const rows = view.rows.map((row, i) => i === moved ? ' ' + row : row);
     expect(mimo.input!.composerVisible!({ rows, cursor: view.cursor })).toBe(false);
   }
+});
+
+it.each(['key gap', 'caption gap', 'padding'])('reads both MiMo shortcut rows through a moving %s', async state => {
+  const footer = ' '.repeat(9) + 'tab change modectrl+p         @ insert     $ examples /';
+  const labels = ' '.repeat(24) + 'settings       item                    commands';
+  const pieces = ['a'.repeat(54), 'Done'];
+  const view = await capture('mimo', { cols: 80, indent: 8, end: 72, body: pieces,
+    footer: state === 'key gap' ? footer.replace('tab ', 'tab⠖') : footer,
+    after: [state === 'caption gap' ? labels.replace(' item', '✶item') : labels + (state === 'padding' ? '    ⠉' : '')] });
+  expect(mimo.input!.submit!.matchBox!(view, pieces.join(' '), null)).toBe('visible');
+});
+
+it.each(['shortcut', 'spacer'])('recognises a full MiMo editor with decoration in the %s', async state => {
+  const pieces = ['a'.repeat(70), 'b'.repeat(70), 'Finish'];
+  const body = 'x'.repeat(100) + pieces.join('');
+  const view = await capture('mimo', { cols: 120, indent: 23, end: 98, prior: [], body: pieces,
+    footer: '   tab select mode  ctrl+p' + (state === 'shortcut' ? '⠈' : ' ') + 'settings',
+    after: state === 'spacer' ? ['  ✦'] : [] });
+  expect(mimo.input!.submit!.matchBox!({ ...view, viewportRows: 9 }, body, new Set())).toBe('folded');
+});
+
+it('reads MiMo interrupt controls across a painted space', async () => {
+  const view = await capture('mimo', { footer: '   ·  esc⠉interrupt  tab switch mode  ctrl+p settings' });
+  expect(mimo.nudge!.readiness({ ...view, whenBusy: 'skip' })).toBe('busy');
+  expect(latestResult(view.styled, signatureFor('mimo')!)).toMatchObject({ found: false, reason: 'busy' });
+});
+
+it('recognises the MiMo shortcuts between a grey hint and a decorated blank row', async () => {
+  const view = await capture('mimo', { ...mimoWelcome(80, 'Try a sample'), bodyInk: colours.grey,
+    footer: '   tab switch✧mode  ctrl+p settings', after: ['   ⠈'] });
+  expect(ready('mimo', { ...view, cursor: undefined })).toBe(true);
+});
+
+it('ignores both margins of the inset MiMo block', async () => {
+  const key = mimo.nudge!.composerBlock!;
+  const options = { cols: 80, indent: 8, end: 72, body: line };
+  const plain = await capture('mimo', options);
+  const painted = await capture('mimo', { ...options, margin: [' ✦', '  界', '   ✧', ' ✦', '  界'],
+    starColumns: [75, 76, 77, 78, 79] });
+  expect(key(painted.rows)).toBe(key(plain.rows));
+});
+
+it.each([line, 'Build · MiMo-Local'])('keeps a change inside the MiMo block in %s', async text => {
+  const key = mimo.nudge!.composerBlock!;
+  const { rows } = await capture('mimo', { cols: 80, indent: 8, end: 72, body: line });
+  const changed = rows.map(row => row.replace(text, text.replace(' ', '⠖')));
+  expect(key(changed)).not.toBe(key(rows));
+});
+
+it('keeps side text beside the MiMo conversation block', async () => {
+  const key = mimo.nudge!.composerBlock!;
+  const plain = await capture('mimo', { cols: 80, indent: 2, end: 65 });
+  const panel = plain.rows.map(row => row.includes('Build ·') ? row.padEnd(70) + 'Project' : row);
+  expect(key(panel)).not.toBe(key(plain.rows));
+});
+
+it('ignores painted gaps and trailing artwork below the MiMo block but keeps changes to controls', async () => {
+  const key = mimo.nudge!.composerBlock!;
+  const { rows } = await capture('mimo', { footer: '   tab switch mode  ctrl+p settings' });
+  expect(key(rows.map(row => row.replace('ctrl+p settings', 'ctrl+p⠖settings')))).toBe(key(rows));
+  expect(key([...rows, '', '   ✧'])).toBe(key(rows));
+  expect(key(rows.map(row => row.replace('settings', 'se✧tings')))).not.toBe(key(rows));
+  expect(key([...rows, '  Choose a file'])).not.toBe(key(rows));
+});
+
+it('recognises a busy MiMo block through a painted gap while its spinner changes', async () => {
+  const key = mimo.nudge!.composerBlock!;
+  const { rows } = await capture('mimo', { busy: true });
+  const repaint = rows.map(row => row.replace('·∙  esc interrupt', '∙   esc⠖interrupt'));
+  expect(key(repaint)).toBe(key(rows));
+  expect(key(repaint)).toContain('esc interrupt');
+});
+
+it('reads a MiMo reply when the decorated editor edge is at the reply indent', async () => {
+  const answer = '     The garden is ready.';
+  const view = await capture('mimo', { cols: 80, indent: 5, end: 75, prior: [answer, completed('mimo'), ''],
+    margin: [' ✦', ' ⠖', ' ✧', '  ✦'] });
+  expect(latestResult(view.styled, signatureFor('mimo')!)).toMatchObject({ found: true, answer: [answer] });
+});
+
+it('distinguishes a MiMo welcome star at the answer indent from a star in a reply', async () => {
+  const box = mimoWelcome(80, '');
+  const margin = '     ✧';
+  const welcome = await capture('mimo', { ...box, prior: [margin + '    Sample editor'], margin: [margin, margin] });
+  const signature = signatureFor('mimo')!;
+  expect(latestResult(welcome.styled, signature)).toMatchObject({ found: false, reason: 'no-answer' });
+  const answer = margin + ' A sample result.';
+  const reply = await capture('mimo', { ...box, prior: [answer, completed('mimo'), ''] });
+  expect(latestResult(reply.styled, signature)).toMatchObject({ found: true, answer: [answer] });
 });
 
 it('keeps the MiMo welcome editor quiet when a distant star appears beside the top row', async () => {

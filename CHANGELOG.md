@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Fixed
+
+- ShellPuppet now sends Enter for long text it recognises across wrapped rows, in a scrolled input box or from a new paste label with the right line count. (Fixes #639)
+
 ## [0.5.31] - 2026-12-31
 
 Dashboard windows on Windows reopen at a usable size after they were minimised (#647). Starting a session and sending a message tolerate a brief file lock, sending text to PowerShell is more reliable, and an interrupted submit is reported as what it is. `key` and `terminal_key` accept Shift, Alt and Ctrl with Home, End, PageUp and PageDown.

@@ -12,9 +12,25 @@ export function countedPaste(marker: '›' | '❯'): RegExp {
   return new RegExp('^' + prefix + String.raw`(\[Pasted Content (?<chars>\d+(?:,\d{3})*) chars\])\s*$`, 'u');
 }
 
+/** A label can also be the whole of an earlier user turn. Ignore quoted examples in prose. */
+const lineLabel = /(\[Pasted ~(?<lines>[1-9]\d*) lines\])/u;
+export const linePaste = new RegExp('^' + lineLabel.source + ' ?$', 'u');
+export const barPastePlaceholder = new RegExp('^(?: *┃  | {5}> )' + lineLabel.source +
+  '(?: {2,}\\d{1,2}:\\d{2}(?: ?[AP]M)?)? *$', 'u');
+
+function freshLabel(match: RegExpExecArray, body: string, previous: ReadonlySet<string> | null): boolean {
+  return !!previous && !previous.has(match[1]!) && !/\p{Cc}/u.test(body.replace(/[\r\n]/gu, ''));
+}
+
+export function matchesLinePaste(match: RegExpExecArray, body: string, previous: ReadonlySet<string> | null): boolean {
+  // The editor shows the label only after the closing paste marker, sent after the last character.
+  return freshLabel(match, body, previous) && !!body.trim() &&
+    Number(match.groups!['lines']) === body.split(/\r\n?|\n/u).length;
+}
+
 /** A count can describe a partial paste. Only a fresh label can prove progress. */
 export function freshPasteCount(match: RegExpExecArray, body: string, previous: ReadonlySet<string> | null): number | false {
-  if (!previous || previous.has(match[1]!) || /\p{Cc}/u.test(body.replace(/[\r\n]/gu, ''))) return false;
+  if (!freshLabel(match, body, previous)) return false;
   return Number(match.groups!['chars']!.replaceAll(',', ''));
 }
 

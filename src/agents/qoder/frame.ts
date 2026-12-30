@@ -1,16 +1,20 @@
 import type { StyledLine } from '../../core/renderer.js';
+import { matchingRuleInk } from '../structuralInput.js';
 
 export const PLAIN_RULE = /^\s*[─━]{10,}$/u;
 export const TITLED_RULE = /^─{10,} [^─\s][^─]* ─{3,}$/u;
 
 export function ruleInk(line: StyledLine): boolean {
-  return PLAIN_RULE.test(line.text) && line.spans.length > 0 &&
-    line.spans.every(span => span.fg === '#959490');
+  return PLAIN_RULE.test(line.text) && frameInk()(line);
 }
 
-/** Titles may have measured rule ink on one section and default ink on another. */
-export function frameInk(line: StyledLine): boolean {
-  return ruleInk(line) || (TITLED_RULE.test(line.text) && line.spans.every(span =>
-    (span.fg === null && span.bg === null && !span.bold && !span.dim && !span.italic && !span.inverse) ||
-    span.fg === '#959490'));
+/** The terminal can reset part of a titled edge to default ink. All painted
+ * rule cells on both edges must agree, independently of the title text. */
+export function frameInk() {
+  const sameRule = matchingRuleInk();
+  return (line: StyledLine) => {
+    const titled = TITLED_RULE.test(line.text);
+    return (titled || line.spans.some(span => span.fg !== null && /[─━]/u.test(line.text.slice(span.from, span.to)))) &&
+      sameRule(line, titled);
+  };
 }

@@ -1,5 +1,6 @@
 import type { StallSignature } from '../types.js';
 import { withoutSidePanel } from './readingRules.js';
+import { withoutWelcomeArt } from './reading.js';
 import { serverLost } from '../opencode/stalls.js';
 
 // MiMoCode's evidenced error ink and left bar. OpenCode's measured footer
@@ -31,6 +32,7 @@ const shared: Omit<StallSignature, 'reason' | 'description' | 'marker' | 'rows'>
     row: { text: '^ {2}┃ {2}.+\\((?:T(?:a(?:b(?: t?)?)?)?)?$', lead: { fg: ['#fb8147', '#ff8040', '#808080'] }, body: { fg: ['#808080'] } },
     rightInset: 5,
   },
+  bottomText: withoutWelcomeArt,
   bottom: [
     { text: '^(?: {3}ctrl\\+p settings| {3}[\\d.]+[KMG]?/[\\d.]+[KMG]?↓ \\(\\d+%\\) · \\$[\\d.]+\\s+tab switch\\s+ctrl\\+p\\s+@ attach file\\s*\\$ subagent\\s+/ commands(?:\\s+mode\\s+settings)?| {3}[\\d.]+[KMG]?/[\\d.]+[KMG]?↓.{0,25}tab.{0,20}ctrl\\+p.{0,20}@ attach.{0,20}\\$.{0,20}/)\\s*$' },
     { text: '^(?:\\s+mode\\s+settings|.{0,80}switch.{0,20}settings.{0,20}file.{0,20}subagent.{0,20}commands)\\s*$' },

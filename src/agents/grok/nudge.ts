@@ -1,13 +1,13 @@
 import { stringWidth } from '../../core/stringWidth.js';
-import { cursorTail, lastMatchingRow, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
+import { cursorTail, fullEditor, lastMatchingRow, matchProseRows, matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
 import { matchingRuleInk, readFrameGeometry, readFramedInput } from '../structuralInput.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { welcomePanel } from './welcome.js';
 
 const FRAME = {
-  top: (text: string) => /^ {2}(?:┌─+┐|╭─+╮)$/u.test(text),
+  top: (text: string) => /^ {2}(?:┌─+(?: *[↑▲] *─+)?┐|╭─+(?: *[↑▲] *─+)?╮)$/u.test(text),
   bottom: (text: string) => /^ {2}(?:└─{10,}.*┘|╰─{10,}.*╯)$/u.test(text),
-  marker: /^ {2}│ > /u,
+  marker: /^ {2}│ [>↑▲] /u,
 };
 const TURN = /^ {5}> \S/u;
 // Turn summaries can close a request without an answer. A duration in ordinary prose cannot.
@@ -24,7 +24,7 @@ const WORD_LAYOUT = {
 
 /** Rendered rows lose the trailing space of an empty input marker. */
 export function supersedesGrokBox(row: string): boolean {
-  return TURN.test(row) || CLOSED.test(row) || /^ {2}(?:[┌╭]─{10,}|│ >(?: |$))/u.test(row);
+  return TURN.test(row) || CLOSED.test(row) || /^ {2}(?:[┌╭]─{10,}|│ [>↑▲](?: |$))/u.test(row);
 }
 
 function newerWidget(row: string): boolean {
@@ -34,7 +34,7 @@ function newerWidget(row: string): boolean {
 // A clipped transcript can still delimit an answer. Typing needs the complete frame.
 export function composerFrame(rows: readonly string[]) {
   const geometry = readFrameGeometry(rows, { top: text => /^ {2}[┌╭]─{10,}/u.test(text),
-    bottom: text => /^ {2}[└╰]─{10,}/u.test(text), marker: /^ {2}│ >/u, allowUnequalWidth: true });
+    bottom: text => /^ {2}[└╰]─{10,}/u.test(text), marker: /^ {2}│ [>↑▲]/u, allowUnequalWidth: true });
   if ('frame' in geometry && !rows.slice(geometry.frame.bottom + 1).some(newerWidget)) {
     return geometry.frame;
   }
@@ -75,13 +75,54 @@ export function readGrokInput(view: NudgeView) {
   return { ...proof, busy };
 }
 
-export function readiness(view: NudgeView): NudgeReadiness {
+/** All right borders have already been checked at the same terminal column.
+ * The scroll thumb ends at the bottom and leaves empty cells above it. */
+function scrollTrack(rows: readonly string[]) {
+  const track = rows.map(row => row.endsWith(' │') ? row.at(-3) : '?').join('');
+  return /^ +[▁-█]█+$/u.test(track);
+}
+
+function grokFooter(rows: readonly string[]) {
+  if (rows.length > 2 || (rows.length === 2 && rows[0] !== '' && !/^ {2}\S.* [█░]+ \d+%$/u.test(rows[0]!))) return false;
+  const keys = rows.at(-1)!;
+  return /^ {2}[\w+]+:\S+ {2}│ {2}[\w+]+:\S+/u.test(keys) || SEND.test(keys) ||
+    /^ {2}Shift\+Tab:mode {2}│/u.test(keys) || /^ {2}.* \[(?:unified|stable)\]$/u.test(keys);
+}
+
+/** A growing editor can clip the last completed request just before its answer. */
+export function closedGrokRequest(rows: readonly string[]): Set<string> {
+  const start = lastMatchingRow(rows, TURN);
+  const closed = lastMatchingRow(rows, CLOSED);
+  if (start < 0 || closed <= start) return new Set();
+  let end = start + 1;
+  while (end < closed && /^ {7}\S/u.test(rows[end]!)) end++;
+  return new Set([rows.slice(start, end).join('\n')]);
+}
+
+function beforePreview(rows: string[], previous: ReadonlySet<string>) {
+  const start = lastMatchingRow(rows, TURN);
+  // The previous request can already have an ellipsis. Blank rows can
+  // separate it from the top rule once the answer has scrolled away.
+  const last = lastMatchingRow(rows, /\S/u);
+  if (start < 0 || last - start < 2 || !rows[last]?.endsWith(' …')) return rows;
+  const preview = rows.slice(start, last + 1).join('\n').slice(0, -2);
+  for (const request of previous) {
+    if (request.startsWith(preview + '\n') || request.startsWith(preview + ' ')) return rows.slice(0, start);
+  }
+  return rows;
+}
+
+function readComposer(view: NudgeView, previous?: ReadonlySet<string> | null): 'unknown' | 'busy' | 'draft' | 'queue' | 'ready' |
+  { pieces: string[]; width: number; above: boolean; full: boolean } {
   const { span, busy } = readGrokInput(view);
   if (!span) return busy ? 'busy' : 'unknown';
   const at = span.marker.row;
   const edge = span.frame.bottom;
-  const before = view.rows.slice(0, at - 1);
+  const transcript = view.rows.slice(0, at - 1);
   const after = view.rows.slice(edge + 1);
+  const track = scrollTrack(view.rows.slice(at, edge));
+  const before = !busy && previous?.size && track && grokFooter(after) && after.some(row => SEND.test(row))
+    ? beforePreview(transcript, previous) : transcript;
   const busyEmpty = after.some(row => CANCEL.test(row));
   const busyTyped = after.some(row => QUEUE.test(row));
   const closed = lastMatchingRow(before, CLOSED);
@@ -111,24 +152,44 @@ export function readiness(view: NudgeView): NudgeReadiness {
   for (let y = at; y < edge; y++) {
     const row = view.rows[y]!.trimEnd();
     // Only ordinary spaces can be padding inside the right bar.
-    const body = row.slice(6, -1).replace(/ +$/u, '');
+    const body = row.slice(6, track ? -3 : -1).replace(/ +$/u, '');
     const column = view.cursor?.y === y ? view.cursor.x - 6 : undefined;
     pieces.push(y === edge - 1 ? cursorTail(body, column) : body);
   }
   const occupied = pieces.length !== 1 || pieces[0] !== '';
+  const above = track || /^ {2}│ [↑▲] /u.test(view.rows[at]!) || /[↑▲]/u.test(view.rows[span.frame.top]!);
+  if (above && view.expectedDraft === undefined) return 'draft';
   if (busy && occupied && view.whenBusy && view.expectedDraft === undefined) return 'draft';
   if (busyTyped && view.expectedDraft === undefined) return 'unknown';
   if (busy && (view.whenBusy === 'skip' || !(busyEmpty || busyTyped))) return 'busy';
   if (view.expectedDraft !== undefined) {
     if (span.cursor.y !== edge - 1 || span.cursor.x !== 6 + stringWidth(pieces.at(-1)!)) return 'draft';
-    const width = right - 6;
+    const width = right - 6 - (track ? 2 : 0);
+    if (track && span.cursor.x >= right - 2) return 'draft';
     // Grok gives the caret its own row when the final part fills the editor.
     const caretRow = pieces.at(-1) === '' && stringWidth(pieces.at(-2) ?? '') === width - 1;
-    const exact = matchesWrappedDraft(pieces, view.expectedDraft, width) ||
-      matchesWrappedDraft(caretRow ? pieces.slice(0, -1) : pieces, view.expectedDraft, width - 1, width - 1, WORD_LAYOUT);
-    return exact ? 'ready' : 'draft';
+    if (!above && (matchesWrappedDraft(pieces, view.expectedDraft, width) ||
+      matchesWrappedDraft(caretRow ? pieces.slice(0, -1) : pieces, view.expectedDraft, width - 1, width - 1, WORD_LAYOUT))) return 'ready';
+    if (busy || span.trimmedContent || view.viewerEchoPending) return 'draft';
+    const full = fullEditor(view, span.frame.top, edge, grokFooter);
+    return { pieces: caretRow ? pieces.slice(0, -1) : pieces, width, above, full };
   }
   if (occupied) return busy ? 'busy' : 'draft';
   if (span.cursor.y !== at || span.cursor.x !== 6 || after.some(row => SEND.test(row))) return 'unknown';
   return busy || busyEmpty ? 'queue' : 'ready';
+}
+
+export function readiness(view: NudgeView): NudgeReadiness {
+  const result = readComposer(view);
+  return typeof result === 'object' ? 'draft' : result;
+}
+
+/** The prompt marker stays on the first visible row even after scrolling. */
+export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null) {
+  const result = readComposer({ ...view, expectedDraft: body }, previous);
+  if (typeof result !== 'object') return undefined;
+  const { pieces, width, above, full } = result;
+  const match = matchProseRows(pieces, body, width, above ? 'above' : full ? 'full' : undefined, width - 1, view.proseWrap);
+  if (match === 'folded' && !previous) return 'partial';
+  return match === true ? 'visible' : match;
 }
