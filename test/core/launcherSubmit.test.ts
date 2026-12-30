@@ -34,9 +34,28 @@ for (const agent of modules) {
       const result = await f.session.writeWithResult(body, { submitMode: 'auto' });
       expect(f.writes).toEqual([body]);
       expect(result).toMatchObject({ submitApplied: false, submitReason: 'agent-input-not-focused' });
+      expect(result.warning).toBeUndefined();
     }
   });
 }
+
+it('warns only for omitted submit in a recognised editor behind a configured programme name', async () => {
+  for (const submitMode of ['off', 'auto'] as const) {
+    const f = recordedSession('opencode', { cols: 100, rows: 24, command: 'C:\\private\\launch.ps1', shell: true },
+      { resolvedAgent: { agent: 'opencode', agentSource: 'program' } });
+    f.bytes(draw('opencode'));
+    const result = await f.session.writeWithResult(body, { submitMode });
+    expect(f.writes).toEqual([body]);
+    expect(result.submitApplied).toBe(false);
+    if (submitMode === 'off') expect(result.warning).toBeUndefined();
+    else {
+      expect(result.warning).toMatch(/waiting in the input box.*through launch.*submit: true.*--enter/i);
+      expect(result.warning).not.toContain('private');
+    }
+    f.bytes(draw('opencode') + shell);
+    expect((await f.session.writeWithResult(body, { submitMode: 'auto' })).warning).toBeUndefined();
+  }
+});
 
 it('lets a Hermes launcher start on its idle status row and finish at the draft', async () => {
   const f = launcher('hermes');

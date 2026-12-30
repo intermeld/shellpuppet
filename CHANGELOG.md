@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- When automatic Enter is off through a launcher, `type` and `terminal_type` now warn if they detect a draft waiting in the agent's input box.
 - If a submit check is interrupted after the terminal accepts Enter, ShellPuppet reports the result as unconfirmed and counts the key in the reply and audit.
 - On Windows, ShellPuppet now recognises interrupted PowerShell redraws and allows up to ten seconds for each input owner check, keeping the full two seconds for the command echo.
 - On Windows, starting a session or sending a message now tolerates a brief file lock while saving its number.

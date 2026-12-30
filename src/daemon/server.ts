@@ -4991,22 +4991,13 @@ export class Daemon {
         // stolen focus. verify re-reads the screen and reports whether the
         // text landed (best effort: hidden-input prompts and heavy
         // transforms legitimately fail it; `escape` is the focus reset).
-        if (asBoolean(body['verify']) === true) {
-          const verified = !written.writeWithheld && await this.verifyTyped(session, data, written.before);
-          if (res.destroyed) return;
-          json(res, 200, {
-            ok: true,
-            bytes,
-            ...reporting,
-            verified,
-            ...(written.submitted !== undefined ? { submitted: written.submitted } : {}),
-            ...(written.submitRetried ? { submitRetried: true } : {}),
-            ...(written.message !== undefined ? { message: written.message } : {}),
-          });
-          return;
-        }
+        const verified = asBoolean(body['verify']) === true
+          ? !written.writeWithheld && await this.verifyTyped(session, data, written.before) : undefined;
+        if (res.destroyed) return;
         json(res, 200, { ok: true, bytes,
           ...reporting,
+          ...(verified !== undefined ? { verified } : {}),
+          ...(written.warning && verified !== false ? { warning: written.warning } : {}),
           ...(written.submitted !== undefined ? { submitted: written.submitted } : {}),
           ...(written.submitRetried ? { submitRetried: true } : {}),
           ...(written.message !== undefined ? { message: written.message } : {}),

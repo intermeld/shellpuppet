@@ -121,12 +121,13 @@ Usage:
       the agent is still working or when no answer is recognised.
   shellpuppet type <id> <text> [--enter|--no-enter] [--verify]
       Built-in agents submit by default on direct launch. Through a launcher,
-      name the agent at start and type while its input box has focus.
-                                                    --no-enter types without submitting; --enter submits explicitly.
-                                                    Submission waits for a painted draft and quiet
-                                                    screen, then checks again before Enter.
-                                                    If the draft is absent, Enter is not sent.
-                                                    --verify re-reads the screen.
+      name the agent with --agent at start and type while its box has focus.
+      A shell prompt or a configured programme name alone gets text only.
+      If warned of waiting text, check the box before retyping.
+      --no-enter types only. --enter requests Enter explicitly.
+      In an agent's box, submission waits for the draft and a quiet screen,
+      then checks again before Enter. If the draft is absent, Enter is withheld.
+      --verify re-reads the screen.
   shellpuppet key <id> <name>                       Press a key (enter, escape, ctrl+c, f1, shift+left…)
   shellpuppet wait <id> [--text <s>|--regex <r>|--quiet <ms>|--prompt|--stalled]
                         [--timeout <ms>] [--debounce <ms>] [--match-after-input true|false]
@@ -776,6 +777,7 @@ async function main(): Promise<void> {
       if (!wantJson && typeof result['outcome'] === 'string') {
         const reason = typeof result['reason'] === 'string' ? ` (${result['reason']})` : '';
         console.log(`Submit outcome: ${result['outcome']}${reason}.`);
+        if (typeof result['warning'] === 'string') console.log(`Warning: ${result['warning']}`);
       }
       if (wantJson) printJson(result);
       else if (unverified) {

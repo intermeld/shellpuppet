@@ -289,6 +289,66 @@ it.each([
   } finally { write.mockRestore(); }
 });
 
+it('explains an unsent draft behind a configured launcher through CLI and MCP', async () => {
+  if (legacy) return;
+  const previous = session;
+  const f = recordedSession('opencode', { cols: 100, rows: 24, command: 'pwsh', shell: true },
+    { resolvedAgent: { agent: 'opencode', agentSource: 'program' } });
+  session = f.session;
+  const cli = (...flags: string[]) => exec(process.execPath,
+    [join(clientDist, 'cli/index.js'), 'type', 's1', 'sample', ...flags], { env: env() });
+  try {
+    const warning = /waiting in the input box.*through pwsh.*submit: true.*--enter/i;
+    const expected = { outcome: 'not-requested', warning: expect.stringMatching(warning) as unknown };
+    const screen = (draft = '') => frame('opencode', 100, 'word', draft);
+    f.observed.write = data => f.bytes(screen(data));
+    f.bytes(screen());
+    const reply = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: 'sample', verify: true } });
+    expect(reply.structuredContent).toMatchObject({ ...expected, verified: true });
+    expect(JSON.stringify(reply.content)).toMatch(warning);
+    f.bytes(screen());
+    expect((await cli()).stdout).toMatch(warning);
+    f.bytes(screen());
+    expect(JSON.parse((await cli('--json')).stdout)).toMatchObject(expected);
+    expect(f.writes).toEqual(['sample', 'sample', 'sample']);
+  } finally { session = previous; }
+});
+
+it('suppresses a waiting draft warning in JSON, CLI and MCP when verification fails', async () => {
+  if (legacy) return;
+  const previous = session;
+  const f = recordedSession('opencode', { cols: 100, rows: 24, command: 'pwsh', shell: true },
+    { resolvedAgent: { agent: 'opencode', agentSource: 'program' } });
+  session = f.session;
+  const write = vi.spyOn(session, 'writeWithResult');
+  const cli = (...flags: string[]) => exec(process.execPath,
+    [join(clientDist, 'cli/index.js'), 'type', 's1', 'sample', '--verify', ...flags], { env: env() });
+  try {
+    // The reader sees an idle editor at each write, but the PTY never echoes the text.
+    f.bytes(frame('opencode', 100, 'word', ''));
+    const json = await cli('--json');
+    const plain = await cli().catch((error: { code: number; stdout: string; stderr: string }) => error);
+    const reply = await client.callTool({ name: 'terminal_type', arguments: { session: 's1', text: 'sample', verify: true } });
+    expect(f.writes).toEqual(['sample', 'sample', 'sample']);
+    // Prove the server actually had a warning to suppress for each reply.
+    for (const result of write.mock.results) {
+      await expect(result.value).resolves.toHaveProperty('warning', expect.stringContaining('waiting in the input box'));
+    }
+    const expected = { ok: true, bytes: 6, outcome: 'not-requested', verified: false };
+    expect(JSON.parse(json.stdout)).toEqual(expected);
+    expect(plain).toMatchObject({ code: 1 });
+    expect(plain.stdout).toContain('did NOT appear on screen');
+    expect(plain.stdout + plain.stderr).not.toMatch(/waiting in the input box|through pwsh/i);
+    expect(reply.isError).toBe(true);
+    expect(reply.structuredContent).toEqual(expected);
+    expect(JSON.stringify(reply.content)).toContain('did NOT appear on screen');
+    expect(JSON.stringify(reply.content)).not.toMatch(/waiting in the input box|through pwsh/i);
+  } finally {
+    write.mockRestore();
+    session = previous;
+  }
+});
+
 it('reports why a named launcher only typed, then submits in the live editor through CLI and MCP', async () => {
   if (legacy) return;
   const f = recordedSession('opencode', { cols: 100, rows: 24, command: 'pwsh', args: ['-File', 'start-agent.ps1'], shell: true });
