@@ -91,7 +91,7 @@ import {
 } from './auth.js';
 import { AuditHistory, createAuditor, NULL_AUDITOR } from './audit.js';
 import { clientProof, validClientNonce } from './clientProof.js';
-import { BrowserChildren, DashboardPlacementBatch } from './dashboardPlacement.js';
+import { BrowserChildren, DashboardPlacementBatch, hasPlacementTarget } from './dashboardPlacement.js';
 import { findBrowser, launchDashboard, launchViewer } from './viewerLauncher.js';
 import type { ViewerLaunchResult } from './viewerLauncher.js';
 import {
@@ -7198,7 +7198,7 @@ export class Daemon {
       this.dashboardLayout.register(claim.id, focused);
       const saved = this.dashboardLayout.windows.get(claim.id)?.placement;
       if (opening && reserved === claim.id && this.placementBatch && opening[1].actor === 'daemon' && saved &&
-          claim.canPlace === true && (saved.position || saved.normalBounds)) {
+          claim.canPlace === true && hasPlacementTarget(saved)) {
         // Send before the first window-state. Early default bounds must not overwrite the saved target.
         const id = claim.id;
         this.placing = this.placementBatch.place(ws, saved, (observed, check) => {

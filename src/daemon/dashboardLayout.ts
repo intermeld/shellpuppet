@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeBounds, measured } from './windowPlacement.js';
+import { closeBounds, measured, usableBounds, usableWindowSize } from './windowPlacement.js';
 import { readHomeRecord, type VerifiedHome } from './paths.js';
 
 export const DASHBOARD_LAYOUT_FILE = 'dashboard-layout.json';
@@ -95,11 +95,14 @@ function placementForSave(window: LayoutWindow): DashboardPlacement | null {
       availWidth: area.width, availHeight: area.height } };
 }
 
+// A damaged optional rectangle must not cost a maximised window its display.
+const savedPlacement = process.platform === 'win32'
+  ? placementSchema.extend({ normalBounds: boundsSchema.optional().catch(undefined) }) : placementSchema;
 const savedSchema = z.object({
   version: z.union([z.literal(1), z.literal(2)]), outgoingInstanceId: instanceSchema, savedAt: z.iso.datetime(), restorePending: z.boolean(),
   newSessionsWindow: windowIdSchema.nullable(),
   windows: z.array(z.object({ id: windowIdSchema, entries: z.array(predecessorSchema),
-    placement: placementSchema.nullable().catch(null), placementObservedAt: z.iso.datetime().optional().catch(undefined) }).strict()).max(256),
+    placement: savedPlacement.nullable().catch(null), placementObservedAt: z.iso.datetime().optional().catch(undefined) }).strict()).max(256),
   parked: z.array(predecessorSchema),
 }).strict().superRefine((value, context) => {
   const ids = value.windows.map(window => window.id);
@@ -147,6 +150,14 @@ function legacyChosenLabel(place: Place): boolean {
     !generatedLabel(place);
 }
 
+function cleanNormalBounds(placement: DashboardPlacement): DashboardPlacement {
+  if (!('normalBounds' in placement)) return placement;
+  if (placement.normalBounds && usableWindowSize(placement.normalBounds)) return placement;
+  const clean = { ...placement };
+  delete clean.normalBounds;
+  return clean;
+}
+
 function cleanSavedLayout(saved: SavedDashboardLayout): SavedDashboardLayout {
   const groups = new Map<string, Place[]>();
   for (const place of [...saved.windows.flatMap(w => w.entries), ...saved.parked]) {
@@ -164,7 +175,18 @@ function cleanSavedLayout(saved: SavedDashboardLayout): SavedDashboardLayout {
     const newest = group.find(p => p.fromInstanceId === saved.outgoingInstanceId);
     if (newest) for (const place of group) if (place !== newest) copies.add(place);
   }
-  for (const window of saved.windows) window.entries = window.entries.filter(p => !copies.has(p));
+  for (const window of saved.windows) {
+    if (window.placement) {
+      const placement = cleanNormalBounds(window.placement);
+      const bounds = measured(placement);
+      if (bounds && !usableBounds(placement, bounds)) {
+        placement.position = null;
+        delete placement.size;
+      }
+      window.placement = placement;
+    }
+    window.entries = window.entries.filter(p => !copies.has(p));
+  }
   saved.parked = saved.parked.filter(p => !copies.has(p));
   return saved;
 }
@@ -425,6 +447,10 @@ export class DashboardLayout {
   observe(id: string, placement: DashboardPlacement, now: number, check?: PlacementCheck): boolean {
     const window = this.windows.get(id);
     if (!window) return false;
+    // The reported state can lag behind minimisation. Keep the whole last
+    // observation, including its timestamp and any verified restore target.
+    const bounds = measured(placement);
+    if (bounds && !usableBounds(placement, bounds)) return false;
     // Allow a first legacy position, but never replace a better reading with
     // a partial frame or advance its timestamp. Zero is a valid screen origin.
     const prior = window.placement;
@@ -440,7 +466,6 @@ export class DashboardLayout {
     // that a different display or a lost maximisation should become permanent.
     window.fallbackTarget = prior && check?.keepTarget
       ? { placement: prior, placementObservedAt: window.placementObservedAt } : undefined;
-    const bounds = measured(placement);
     if (check) {
       window.restored = { ...check, reportedState, display: placement.display && { ...placement.display } };
     } else if (window.restored) {
@@ -461,6 +486,7 @@ export class DashboardLayout {
     const normalBounds = window.restored?.normalBounds ??
       (placement.state === 'normal' && bounds ? bounds : prior?.normalBounds);
     if (normalBounds) placement = { ...placement, normalBounds };
+    placement = cleanNormalBounds(placement);
     const changed = JSON.stringify(window.placement) !== JSON.stringify(placement);
     window.placement = placement;
     window.placementObservedAt = new Date(now).toISOString();

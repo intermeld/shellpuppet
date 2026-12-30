@@ -1147,20 +1147,24 @@ it('bounds parked reservations in exit order, renews, cancels and expires withou
   expect(layout.save(true, () => undefined, 0).windows[0]?.entries).toEqual([]);
 });
 
+const leftDisplay = { width: 1280, height: 800, availLeft: -1280, availTop: 0, availWidth: 1280, availHeight: 750 };
+const fullFrame = { position: { x: -1280, y: 0 }, display: leftDisplay,
+  size: { width: 1280, height: 750 }, state: 'maximised' as const };
+const minimised = { x: -25600, y: -25600, width: 160, height: 28 };
+
 it('saves v2 outer geometry, preserving normal bounds while maximised and reading legacy places', () => {
   const layout = new DashboardLayout(old);
   layout.register('w-one', 1);
   layout.add('s1');
-  const display = { width: 1280, height: 800, availLeft: -1280, availTop: 0, availWidth: 1280, availHeight: 750 };
-  const normal = { position: { x: -1000, y: 50 }, display, size: { width: 810, height: 553 }, state: 'normal' as const };
+  const normal = { position: { x: -1000, y: 50 }, display: leftDisplay, size: { width: 810, height: 553 }, state: 'normal' as const };
   layout.observe('w-one', normal, 1);
-  layout.observe('w-one', { position: { x: -1280, y: 0 }, display, size: { width: 1280, height: 750 }, state: 'maximised' }, 2);
+  layout.observe('w-one', fullFrame, 2);
   const saved = layout.save(true, id => predecessor(id, 'worker'), 2);
   const parse = (value: unknown) => parseDashboardLayout(JSON.stringify(value));
   expect(parse(saved)).toMatchObject({ version: 2, windows: [{ placement: {
     state: 'maximised', normalBounds: { ...normal.position, ...normal.size },
   } }] });
-  expect(parse({ ...saved, version: 1 }).windows[0]?.placement).toEqual({ position: { x: -1280, y: 0 }, display });
+  expect(parse({ ...saved, version: 1 }).windows[0]?.placement).toEqual({ position: { x: -1280, y: 0 }, display: leftDisplay });
   expect(() => parse({ ...saved, version: 3 })).toThrow();
   for (const width of [-1, 0, 1e12, 1.1]) {
     const bad = { ...normal, size: { width, height: 500 } };
@@ -1170,16 +1174,117 @@ it('saves v2 outer geometry, preserving normal bounds while maximised and readin
   }
 });
 
+it.runIf(process.platform === 'win32')('keeps the last usable frame and time while a window is minimised', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  // A window can straddle the edge of a display with a negative origin.
+  const normal = { position: { x: -1400, y: 20 }, display: leftDisplay,
+    size: { width: 200, height: 100 }, state: 'normal' as const };
+  expect(layout.observe('w-one', normal, 1)).toBe(true);
+  const before = layout.save(true, () => undefined, 1).windows;
+  for (const state of ['normal', 'maximised', 'unknown'] as const) {
+    for (const { x, y, width, height } of [minimised, { x: -21333, y: -21333, width: 800, height: 500 },
+      { x: -1000, y: 0, width: 199, height: 500 }, { x: -1000, y: 0, width: 800, height: 99 }]) {
+      expect(layout.observe('w-one', { position: { x, y }, display: leftDisplay, size: { width, height }, state }, 2)).toBe(false);
+      expect(layout.save(true, () => undefined, 2).windows).toEqual(before);
+    }
+  }
+  layout.observe('w-one', { ...fullFrame, normalBounds: minimised }, 3);
+  expect(layout.save(true, () => undefined, 4).windows[0]?.placement).toEqual({
+    ...fullFrame, normalBounds: { ...normal.position, ...normal.size },
+  });
+  layout.register('w-two', 5);
+  layout.observe('w-two', { ...fullFrame, normalBounds: minimised }, 6);
+  expect(layout.read().windows[1]?.placement).toStrictEqual(fullFrame);
+});
+
+it('keeps the normal frame when a maximised window moves to a different display', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  const position = { x: 60, y: 30 }, size = { width: 500, height: 300 };
+  layout.observe('w-one', { position, size, display: { ...leftDisplay, availLeft: 0 }, state: 'normal' }, 2);
+  layout.observe('w-one', fullFrame, 3);
+  expect(layout.save(true, () => undefined, 4).windows[0]?.placement).toStrictEqual({
+    ...fullFrame, normalBounds: { ...position, ...size },
+  });
+});
+
+it.runIf(process.platform === 'win32')('checks the saved frame against its display and the normal bounds by size alone', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  const saved = layout.save(true, () => undefined, 2);
+  const normalBounds = { x: 60, y: 30, width: 200, height: 100 };
+  saved.windows[0]!.placement = { ...fullFrame, position: { x: 20, y: 0 }, normalBounds };
+  expect(parseDashboardLayout(JSON.stringify(saved)).windows[0]?.placement).toStrictEqual({
+    position: null, display: leftDisplay, state: 'maximised', normalBounds,
+  });
+});
+
+it.runIf(process.platform === 'win32')('discards only unusable normal bounds on reading a maximised window', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  layout.register('w-two', 2);
+  layout.syncSessions(['s2', 's1']);
+  layout.designate('w-two');
+  layout.observe('w-one', fullFrame, 3);
+  const saved = layout.save(true, id => predecessor(id, id), 4);
+  const expected = JSON.stringify(saved);
+  for (const normalBounds of [minimised, { ...minimised, height: 0 }, { x: -17067, y: -17067, width: 199, height: 500 },
+    { x: -1200, y: 20, width: 177, height: 38 }]) {
+    saved.windows[0]!.placement = { ...fullFrame, normalBounds };
+    expect(parseDashboardLayout(JSON.stringify(saved))).toStrictEqual(JSON.parse(expected));
+  }
+});
+
+it.runIf(process.platform === 'win32')('removes a minimised position and size from a saved normal window before replay', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  layout.register('w-two', 2);
+  layout.syncSessions(['s2', 's1']);
+  layout.designate('w-two');
+  const saved = layout.save(true, id => predecessor(id, id), 3);
+  const repaired = { position: null, display: leftDisplay, state: 'normal' as const };
+  saved.windows[0]!.placement = repaired;
+  const expected = JSON.stringify(saved);
+  const { x, y, width, height } = minimised;
+  saved.windows[0]!.placement = { ...repaired, position: { x, y }, size: { width, height }, normalBounds: minimised };
+  const parsed = parseDashboardLayout(JSON.stringify(saved));
+  expect(parsed).toStrictEqual(JSON.parse(expected));
+  const next = new DashboardLayout(randomUUID());
+  next.restore(parsed);
+  expect(next.save(true, () => undefined, 4).windows[0]?.placement).toStrictEqual(repaired);
+});
+
+it.runIf(process.platform === 'win32')('records a checked window filling a short work area at 225% scaling', () => {
+  const layout = new DashboardLayout(old);
+  layout.register('w-one', 1);
+  const area = { x: 0, y: 0, width: 853, height: 440 };
+  const display = { width: 853, height: 480, availLeft: 0, availTop: 0, availWidth: 853, availHeight: 440, devicePixelRatio: 2.25 };
+  const frame = { position: { x: 0, y: 0 }, size: { width: 853, height: 440 }, display, state: 'maximised' as const };
+  expect(layout.observe('w-one', frame, 2, { frame: area, normalBounds: area, area })).toBe(true);
+  expect(layout.save(true, () => undefined, 3).windows[0]?.placement).toEqual({ ...frame, normalBounds: area });
+});
+
+it.each([null, { width: 1280, height: 800, availWidth: 1280, availHeight: 750 }])(
+  'retains usable bounds without a known display origin (%j)', display => {
+    const layout = new DashboardLayout(old);
+    layout.register('w-one', 1);
+    const frame = { position: { x: -1000, y: 20 }, size: { width: 800, height: 500 }, display, state: 'normal' as const };
+    expect(layout.observe('w-one', frame, 2)).toBe(true);
+    const saved = layout.save(true, () => undefined, 3);
+    expect(parseDashboardLayout(JSON.stringify(saved)).windows[0]?.placement).toEqual({
+      ...frame, normalBounds: { ...frame.position, ...frame.size },
+    });
+  });
+
 it('keeps the entire previous observation through incomplete position, size, display and state reports', () => {
   const layout = new DashboardLayout(old);
   layout.register('w-one', 1);
-  const display = { width: 1280, height: 800, availLeft: -1280, availTop: 0, availWidth: 1280, availHeight: 750 };
-  const frame = { position: { x: -1280, y: 0 }, display, size: { width: 1280, height: 750 }, state: 'maximised' as const };
-  layout.observe('w-one', frame, 2);
+  layout.observe('w-one', fullFrame, 2);
   const before = layout.save(true, () => undefined, 2).windows;
-  for (const partial of [{ position: { x: 0, y: 0 }, display }, { ...frame, position: null },
-    { ...frame, display: null }, { ...frame, display: { ...display, availLeft: undefined } },
-    { ...frame, state: 'unknown' as const }, { ...frame, state: undefined }]) {
+  for (const partial of [{ position: { x: 0, y: 0 }, display: leftDisplay }, { ...fullFrame, position: null },
+    { ...fullFrame, display: null }, { ...fullFrame, display: { ...leftDisplay, availLeft: undefined } },
+    { ...fullFrame, state: 'unknown' as const }, { ...fullFrame, state: undefined }]) {
     expect(layout.observe('w-one', partial, 3)).toBe(false);
     expect(layout.save(true, () => undefined, 4).windows).toEqual(before);
   }
