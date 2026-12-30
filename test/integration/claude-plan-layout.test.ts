@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { IPty } from 'node-pty';
-import { recordedSession } from './recorded-nudge.js';
+import { recordedSession, runRecordedInput } from './recorded-nudge.js';
 import { claudeLivePanel, claudeShortPlan } from '../fixtures/claudePlanPanel.js';
 import { api, claimFixtureParent, eventually, startTestDaemon } from './helpers.js';
 import { compileSignatures, latestResult } from '../../src/core/reasoning.js';
@@ -74,7 +74,7 @@ for (const cols of [120, 220, 90, 80] as const) {
           at(empty.cursor.y, empty.cursor.x)));
       }
     };
-    const result = await f.session.writeWithResult(body, { submitMode: 'on' });
+    const result = await runRecordedInput(() => f.session.writeWithResult(body, { submitMode: 'on' }));
     expect(result, result.message).toMatchObject({ submitted: true, submitRetried: false });
     expect(f.writes).toEqual([body, '\r']);
     expect(f.session.getScreen()).toContain('[ Start ]  enter to start');

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import type { IPty } from 'node-pty';
-import { expect, onTestFinished } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import { Session, type SessionDeps } from '../../src/core/session.js';
 import { buildNudge, Mailbox } from '../../src/core/mailbox.js';
 import { Daemon } from '../../src/daemon/server.js';
@@ -11,6 +12,24 @@ import { claudeTurn } from './nudge-frame.js';
 export const batch = { ids: ['m1'], line: buildNudge([{ id: 'm1', from: { id: 'sender', name: 'sender' } }]) };
 const sizes = { claude: [120, 34], codex: [194, 101], hermes: [105, 37], grok: [187, 14], agy: [120, 34],
   mimo: [95, 28], qoder: [80, 24], muse: [94, 47], opencode: [120, 34], generic: [80, 24] } as const;
+
+// Run one input against the recording. The renderer, paste delay and submit
+// deadline share a clock, so a slow test worker cannot use up the echo wait.
+export async function runRecordedInput<T>(input: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const result = input();
+    let settled = false;
+    const finish = () => { settled = true; };
+    void result.then(finish, finish);
+    // Real work can leave the timer queue empty between two waits.
+    while (!settled) {
+      await setImmediate();
+      if (!settled && vi.getTimerCount()) await vi.advanceTimersToNextTimerAsync();
+    }
+    return result;
+  } finally { vi.useRealTimers(); }
+}
 
 export function recordedSession(agent: keyof typeof sizes = 'claude',
   options?: { cols: number; rows: number; waitReady?: boolean; command?: string; args?: string[]; shell?: boolean },
