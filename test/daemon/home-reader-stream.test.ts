@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NULL_LOGGER } from '../../src/core/types.js';
+import { ensureDaemon } from '../../src/client/http.js';
 import { AlreadyRunningError, Daemon } from '../../src/daemon/server.js';
 import { SessionIds } from '../../src/daemon/sessionIds.js';
 import { ConfigPermissions, ConfigWatcher } from '../../src/daemon/configWatcher.js';
@@ -329,6 +330,89 @@ it.skipIf(process.platform !== 'win32').each([
   try {
     expect(() => ensureHome(home, Date.now() + 20_000, true)).toThrow('returned an invalid identity');
   } finally { removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('explains each refused launcher folder without disclosing private paths', async () => {
+  const home = makeTempHome('launcher-check-', { daemon: { startWith: [process.execPath] } });
+  vi.stubEnv('LOCALAPPDATA', 'C:\\private-local');
+  vi.stubEnv('USERPROFILE', 'C:\\private-profile');
+  vi.stubEnv('SHELLPUPPET_DAEMON_DIRECT', undefined);
+  fakeExecFileSync.mockReturnValueOnce(launcherReply('missing')).mockReturnValueOnce(launcherReply('unsafe'))
+    .mockReturnValueOnce(launcherReply('owner')).mockReturnValueOnce(launcherReply('access'));
+  try {
+    const message = await ensureDaemon({ home }).then(() => 'started', (error: Error) => error.message);
+    expect(message).toMatch(/launcher/i);
+    expect(message).toContain('%LOCALAPPDATA%\\Temp does not exist');
+    expect(message).toContain('%LOCALAPPDATA% allows other users to replace the launcher');
+    expect(message).toContain('%USERPROFILE% has an untrusted owner');
+    expect(message).toContain('%SystemRoot%\\Temp denied access');
+    expect(message).toContain('private, writable');
+    expect(message).not.toMatch(/private-local|private-profile|daemon-start-|SHELLPUPPET_HOME/);
+    expect(fakeSpawn).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); removeTempHome(home); }
+});
+
+function launcherReply(field: string) {
+  return sid + '|' + sid + '|' + field + '\r\n';
+}
+
+it.skipIf(process.platform !== 'win32')('distinguishes a missing launcher folder in the real ACL check', async () => {
+  const { execFileSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const home = makeTempHome();
+  // The missing folder must not contain the spelling of the home.
+  vi.stubEnv('LOCALAPPDATA', path.join(path.dirname(home), randomUUID()));
+  fakeExecFileSync.mockImplementationOnce(execFileSync).mockReturnValue(launcherReply('access'));
+  try {
+    expect(() => ensureHome(home, Date.now() + 20_000, true)).toThrow('%LOCALAPPDATA%\\Temp does not exist');
+  } finally { vi.unstubAllEnvs(); removeTempHome(home); }
+}, 25_000);
+
+it.skipIf(process.platform !== 'win32')('explains when the launcher path would reveal the home', async () => {
+  const { execFileSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const home = makeTempHome();
+  vi.stubEnv('LOCALAPPDATA', home);
+  fakeExecFileSync.mockImplementationOnce(execFileSync).mockReturnValue(launcherReply('access'));
+  try {
+    expect(() => ensureHome(home, Date.now() + 20_000, true))
+      .toThrow('%LOCALAPPDATA%\\Temp would reveal the ShellPuppet home in the launcher path');
+  } finally { vi.unstubAllEnvs(); removeTempHome(home); }
+}, 25_000);
+
+it.skipIf(process.platform !== 'win32')('distinguishes a file from a missing launcher folder', async () => {
+  const { execFileSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const home = makeTempHome();
+  const local = makeTempHome();
+  vi.stubEnv('LOCALAPPDATA', local);
+  fakeExecFileSync.mockImplementationOnce(execFileSync).mockReturnValue(launcherReply('access'));
+  try {
+    fs.writeFileSync(path.join(local, 'Temp'), '');
+    expect(() => ensureHome(home, Date.now() + 20_000, true)).toThrow('%LOCALAPPDATA%\\Temp is not a folder');
+  } finally { vi.unstubAllEnvs(); removeTempHome(local); removeTempHome(home); }
+}, 25_000);
+
+it.skipIf(process.platform !== 'win32')('reports unset launcher variables once each and still tries Windows Temp', () => {
+  const home = makeTempHome();
+  vi.stubEnv('LOCALAPPDATA', undefined);
+  vi.stubEnv('USERPROFILE', undefined);
+  fakeExecFileSync.mockReturnValue(launcherReply('access'));
+  try {
+    expect(() => ensureHome(home, Date.now() + 20_000, true))
+      .toThrow('launcher. %LOCALAPPDATA% is not set. %USERPROFILE% is not set. %SystemRoot%\\Temp denied access.');
+    expect(fakeExecFileSync).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllEnvs(); removeTempHome(home); }
+});
+
+it.skipIf(process.platform !== 'win32')('continues past a refused launcher folder to a verified fallback', () => {
+  const home = makeTempHome();
+  vi.stubEnv('LOCALAPPDATA', 'C:\\private-local');
+  fakeExecFileSync.mockReturnValueOnce(launcherReply('unsafe'))
+    .mockImplementationOnce((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) =>
+      launcherReply(options.env['SP_SCRIPT_PATH']!));
+  try {
+    const launcher = ensureHome(home, Date.now() + 20_000, true);
+    expect(path.win32.dirname(launcher!)).toBe('C:\\private-local');
+    expect(fakeExecFileSync).toHaveBeenCalledTimes(2);
+  } finally { vi.unstubAllEnvs(); removeTempHome(home); }
 });
 
 it.skipIf(process.platform !== 'win32')('uses the caller selected launcher path', () => {
