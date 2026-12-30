@@ -324,11 +324,7 @@ export function matchesWrappedDraft(pieces: readonly string[], expected: string,
     if (!expected.startsWith(pieces[0]!)) return false;
     const rows = predictedRows(expected, width, wrap);
     if (matches(rows.words)) return true;
-    // The editor reserves two cells for an emoji even when the terminal
-    // reports one. Keep that measurement separate from a hidden tail.
-    const wide = /\p{Emoji_Presentation}/u.test(expected);
-    const key = wide ? 'wideBreaks' : 'breaks';
-    if (matches(rows[key] ??= barBreakRows(expected, width, wide))) return true;
+    if (matches(rows.breaks ??= barBreakRows(expected, width))) return true;
   }
   if (matches(wrappedPieces([expected], firstWidth, width, false))) return true;
   if (layout === 'cells' || (bar && layout !== 'paths')) return false;
@@ -395,15 +391,14 @@ const barBreak = /^[ \t/\\.,;:!?()[\]{}\u00a0\u00ad\u1680\u2000-\u200b\u2010\u20
 
 /** Some bar editors measure each piece through its final space or punctuation.
  * Move back to the last such break on overflow. Only split an oversized piece. */
-function barBreakRows(body: string, width: number, wideEmoji = false): ProseRow[] {
+function barBreakRows(body: string, width: number): ProseRow[] {
   const rows: ProseRow[] = [];
   let start = 0;
   let cells = 0;
   let lastBreak = 0;
   let used = 0;
   for (const { segment, index } of graphemes.segment(body)) {
-    const cellsInGlyph = stringWidth(segment);
-    const size = wideEmoji && cellsInGlyph === 1 && /^\p{Emoji_Presentation}$/u.test(segment) ? 2 : cellsInGlyph;
+    const size = stringWidth(segment);
     if (size > width) return [];
     // After moving the piece, a wide glyph may still need a fresh row.
     while (cells + size > width) {
@@ -447,8 +442,13 @@ export function matchProseRows(pieces: readonly string[], body: string, width: n
     if (i && body[end - 1] === ' ' && !piece.startsWith(' ') && !pieces[i - 1]!.endsWith(' ')) end--;
   }
   const cells = stringWidth(body);
-  if (end === 0) return scroll !== 'above' && pieces.length > 1 && cells > width;
   if (cells <= width || end === 1) return false;
+  // Editors differ on compound emoji. Require the whole draft and a measured
+  // wrap that keeps the sequence together. A scrolled tail cannot prove it.
+  const compound = /\u200d|\ufe0e|\ufe0f|\u20e3|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u{e0020}-\u{e007f}]/u.test(body);
+  if (end === 0) return scroll !== 'above' && pieces.length > 1 &&
+    (!compound || matchesWrappedDraft(pieces, body, wrapWidth));
+  if (compound) return 'partial';
   // We matched every row after the first, plus the visible part of the
   // first. With no following row, require 200 visible characters instead.
   const enough = pieces.length > 1 || Array.from(pieces[0]!).length >= 200;

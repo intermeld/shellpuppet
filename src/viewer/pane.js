@@ -27,7 +27,7 @@
  *   replayed here would start mid-frame.
  */
 
-/* global Terminal */
+/* global Terminal, installTerminalWidth */
 
 window.ShellPuppetPane = (() => {
   'use strict';
@@ -361,6 +361,7 @@ window.ShellPuppetPane = (() => {
       fontFamily: 'ui-monospace, "Cascadia Code", Consolas, monospace',
       theme: { background: '#0b0e14', foreground: '#c5cdd9', cursor: '#6cb6ff' },
     });
+    installTerminalWidth(term);
     term.open(container);
     let pendingWrites = 0;
     let terminalReleased = false;

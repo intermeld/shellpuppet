@@ -255,6 +255,44 @@ it.each(['grok', 'qoder'] as const)('retries the fully visible %s draft once', a
   expect(result.submitRetried).toBe(true);
 });
 
+for (const agent of ['opencode', 'mimo', 'grok', 'qoder'] as const) {
+  // Each flower and face uses two UTF-16 units and occupies two columns.
+  // The fixture can position the caret and the frame independently of xterm.
+  const width = agent === 'qoder' ? 74 : agent === 'grok' ? 70 : 71;
+  const short = prose(105) + ' 🌷 and 😀 bloom.';
+  const long = prose(610) + ' ' + short;
+  for (const [layout, body] of [['wrapped', short], ['scrolled', long]] as const) {
+    it(agent + ' submits the ' + layout + ' emoji draft once and withholds Enter for a missing flower', async () => {
+      expect(Array.from(short)).toHaveLength(120);
+      for (const missing of [true, false]) {
+        const pieces = wrap(missing ? body.replace('🌷', '') : body, width).slice(-5);
+        const f = await launcher(agent, box(agent, pieces));
+        const result = await f.submit(body);
+        expect(f.writes).toEqual(missing ? [body] : [body, '\r']);
+        if (missing) expect(submitOutcome(result)).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+      }
+    });
+  }
+
+  it(agent + ' checks the full emoji and the reported caret in a visible draft', async () => {
+    // Reserve the two columns independently of the character count.
+    const body = 'Try 👩‍👩‍👦 here';
+    for (const columns of [6, 2]) {
+      const f = await launcher(agent, box(agent, ['Try ' + 'x'.repeat(columns) + ' here'])
+        .replace('x'.repeat(columns), '👩‍👩‍👦'));
+      await f.submit(body);
+      expect(f.writes).toEqual(columns === 2 ? [body, '\r'] : [body]);
+    }
+  });
+
+  it(agent + ' does not infer the width of a joined emoji above a scrolled draft', async () => {
+    const body = '👩‍👩‍👦 ' + 'a'.repeat(width - 9) + ' ' + prose(610);
+    const f = await launcher(agent, box(agent, wrap(body, width).slice(-5)));
+    expect(submitOutcome(await f.submit(body))).toEqual({ outcome: 'withheld', reason: 'line-not-seen' });
+    expect(f.writes).toEqual([body]);
+  });
+}
+
 it.each(['grok', 'opencode', 'mimo', 'qoder'] as const)('checks the predicted rows of %s without a scroll mark', async agent => {
   const body = prose(1200);
   const width = agent === 'grok' ? 70 : agent === 'qoder' ? 74 : 71;

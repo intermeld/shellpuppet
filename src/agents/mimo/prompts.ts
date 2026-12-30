@@ -1,4 +1,5 @@
 import type { PromptShape } from '../types.js';
+import { stringWidth } from '../../core/stringWidth.js';
 import { prompts as openCodePrompts } from '../opencode/prompts.js';
 
 /** The first line of a message clack logs: `●  Accessing workspace:`. */
@@ -18,7 +19,7 @@ const CLACK_GUTTER = /^│(?: |$)/;
  * is not part of the message.
  */
 function loggedAbove(raw: string[], index: number): { lines: string[]; firstRow: number } | undefined {
-  const width = Math.max(...raw.map((line) => line.trimEnd().length));
+  const width = Math.max(...raw.map((line) => stringWidth(line.trimEnd())));
   const lines: string[] = [];
   let wrapped = '';
   for (let at = index - 1; at >= 0; at--) {
@@ -31,7 +32,7 @@ function loggedAbove(raw: string[], index: number): { lines: string[]; firstRow:
       continue;
     }
     if (line.trim() === '') return undefined;
-    if ((raw[at - 1] ?? '').trimEnd().length < width - 1) return undefined;
+    if (stringWidth((raw[at - 1] ?? '').trimEnd()) < width - 1) return undefined;
     wrapped = `${line}${wrapped}`;
   }
   return undefined;

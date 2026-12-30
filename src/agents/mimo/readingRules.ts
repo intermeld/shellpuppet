@@ -2,7 +2,7 @@ import type { ReadingRules } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 import { barContentRegion, barFrame, barResultComposer } from '../barNudge.js';
 import { interruptVisible, withoutWelcomeArt } from './reading.js';
-import { columnOffset } from '../../core/stringWidth.js';
+import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 
 /** The composer edge and its gutter run establish the adjacent panel columns. */
 export function withoutSidePanel(lines: readonly StyledLine[], composer?: number): readonly StyledLine[] {
@@ -18,7 +18,9 @@ export function withoutSidePanel(lines: readonly StyledLine[], composer?: number
   for (let i = composer; i >= 0; i--) {
     const text = lines[i]!.text;
     if (i !== composer && !/^ {2}┃/u.test(text) && text.trim() !== '' && !/^ +█/u.test(text)) break;
-    const column = text.indexOf('█', edge);
+    const divider = text.indexOf('█', columnOffset(text, edge));
+    if (divider < 0) continue;
+    const column = stringWidth(text.slice(0, divider));
     if (column >= edge) {
       columns.set(column, (columns.get(column) ?? 0) + 1);
       // Draft rows can contain aligned glyphs too. Require a divider on the
@@ -28,8 +30,11 @@ export function withoutSidePanel(lines: readonly StyledLine[], composer?: number
   }
   const panel = [...columns].find(([column, count]) => count >= 2 && frameColumns.has(column))?.[0];
   if (panel === undefined) return lines;
-  return lines.map(line => ({ ...line, text: line.text.slice(0, panel).trimEnd(),
-    spans: line.spans.filter(span => span.from < panel).map(span => ({ ...span, to: Math.min(span.to, panel) })) }));
+  return lines.map(line => {
+    const offset = columnOffset(line.text, panel);
+    return { ...line, text: line.text.slice(0, offset).trimEnd(),
+      spans: line.spans.filter(span => span.from < offset).map(span => ({ ...span, to: Math.min(span.to, offset) })) };
+  });
 }
 
 export const readingRules: ReadingRules = {

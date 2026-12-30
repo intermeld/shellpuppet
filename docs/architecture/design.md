@@ -608,6 +608,26 @@ there. The dashboard uses plain script and the DOM renderer, with no new
 dependency or build step. Its assets join the fixed `STATIC_ASSETS` allowlist;
 `GET /dashboard` serves `dashboard.html` without a request-derived path.
 
+**Terminal columns.** The renderer, plain text readers and viewer panes
+use the same xterm width provider, including when replaying a snapshot.
+The daemon supplies its emoji tables with the pane script so a different
+Unicode release in the browser cannot change the count. Default emoji
+and wide or fullwidth characters occupy two columns. A skin tone joins
+its modifier base. A pair of regional indicators forms one two-column
+cell. Pictographs linked by U+200D occupy the width of their widest part.
+
+Programs differ on U+FE0F. We keep the base width so existing frames
+stay aligned. In particular, Hermes draws its warning sign with U+FE0F
+in one column of a 56-column approval box. Neither variation selector
+changes the width. A digit with a keycap still occupies one column.
+Other combining marks keep the preceding cell's width. An isolated
+printable mark occupies one column.
+
+Editors differ in how they count these sequences. An exact visible draft
+still needs its caret in the expected column. The prose readers withhold
+Enter when they would have to infer a scrolled draft from the width of a
+compound emoji. Paste labels keep each program's own line or character count.
+
 **stdout discipline (hard rule).** The MCP adapter speaks its protocol over stdout. A
 single stray `console.log` anywhere in `core/` or `client/` corrupts it. So `core/` and
 `client/` never write to stdout or stderr. Logging goes through an injected logger that

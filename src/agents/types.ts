@@ -147,7 +147,7 @@ export interface ProseRow {
 /** Predicted text rows for one direct write, independent of the current screen. */
 export interface ProseWrap {
   body: string;
-  widths: Map<number, { words: readonly ProseRow[]; breaks?: readonly ProseRow[]; wideBreaks?: readonly ProseRow[] }>;
+  widths: Map<number, { words: readonly ProseRow[]; breaks?: readonly ProseRow[] }>;
 }
 
 /**
