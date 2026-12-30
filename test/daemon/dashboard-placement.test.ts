@@ -107,20 +107,22 @@ function replay(page: ReturnType<typeof coveredPage>, status: 'placed' | 'filled
   return { batch, result, record, commands, moves, normal, target, there, move, showTarget };
 }
 
-it.each(['normal', 'filled', 'display', 'manual', 'back'] as const)(
+it.each(['normal', 'filled', 'display', 'manual', 'back', 'incomplete', 'minimised'] as const)(
   'checks a late native move without moving twice (%s)', async scenario => {
     vi.useFakeTimers();
     const page = coveredPage();
     const fill = scenario === 'filled';
     const { batch, result, record, commands, moves, normal, target, there, move, showTarget } =
-      replay(page, fill ? 'filled' : scenario === 'back' ? 'unchanged' : 'placed');
+      replay(page, fill ? 'filled' : scenario === 'back' || scenario === 'minimised' ? 'unchanged' : 'placed');
     try {
       await vi.advanceTimersByTimeAsync(100);
       if (scenario === 'display') move();
       if (scenario === 'back') page.window.screenX += 40;
+      if (scenario === 'incomplete' || scenario === 'minimised') page.window.outerWidth = 0;
       await vi.advanceTimersByTimeAsync(250);
       expect(record).not.toHaveBeenCalled();
       if (scenario === 'back') page.window.screenX -= 40;
+      else if (scenario === 'minimised') page.window.outerWidth = 800;
       else showTarget();
       if (scenario === 'manual') page.window.screenX += 40;
       await vi.advanceTimersByTimeAsync(350);
@@ -128,7 +130,7 @@ it.each(['normal', 'filled', 'display', 'manual', 'back'] as const)(
       expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'end']);
       expect(page.window.moveTo).not.toHaveBeenCalled();
       expect(page.window.resizeTo).not.toHaveBeenCalled();
-      if (scenario === 'manual' || scenario === 'back') {
+      if (scenario === 'manual' || scenario === 'back' || scenario === 'minimised') {
         expect(await result).toMatch(/verify|changed/);
         expect(record).not.toHaveBeenCalled();
       } else {
