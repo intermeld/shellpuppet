@@ -44,6 +44,18 @@ const NAMED_KEYS: Readonly<Record<string, string>> = {
   end: '\x1b[F',
   pageup: '\x1b[5~',
   pagedown: '\x1b[6~',
+  'shift+home': '\x1b[1;2H',
+  'shift+end': '\x1b[1;2F',
+  'shift+pageup': '\x1b[5;2~',
+  'shift+pagedown': '\x1b[6;2~',
+  'alt+home': '\x1b[1;3H',
+  'alt+end': '\x1b[1;3F',
+  'alt+pageup': '\x1b[5;3~',
+  'alt+pagedown': '\x1b[6;3~',
+  'ctrl+home': '\x1b[1;5H',
+  'ctrl+end': '\x1b[1;5F',
+  'ctrl+pageup': '\x1b[5;5~',
+  'ctrl+pagedown': '\x1b[6;5~',
 };
 
 /** F1 to F4 use SS3 codes; F5+ use CSI codes, as xterm does. */

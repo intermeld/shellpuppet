@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Added
+
+- `key` and `terminal_key` now accept Shift, Alt or Ctrl with Home, End, PageUp and PageDown as well as the arrow keys.
+
 ### Fixed
 
 - When automatic Enter is off through a launcher, `type` and `terminal_type` now warn if they detect a draft waiting in the agent's input box.

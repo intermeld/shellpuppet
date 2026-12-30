@@ -103,24 +103,25 @@ it.each([['claude', 'enter', '\r'], ['codex', 'up', '\x1b[A'], ['codex', 'ctrl+m
     expect(f.writes[1]!.at - askedAt).toBeLessThan(immediateLimit);
   });
 
-it('keeps modified arrows in CSI form in application cursor mode and audits the requested names', async () => {
+it('keeps modified navigation keys in CSI form in application cursor mode and audits the requested names', async () => {
   const f = await composer();
   f.paint('\x1b[?1h' + picker);
   await session['renderer'].flush();
-  const names = ['shift+left', 'alt+up', 'ctrl+right'];
+  const names = ['shift+left', 'alt+up', 'ctrl+right', 'shift+home', 'alt+end', 'ctrl+pageup', ' Alt+PageDown '];
   for (const name of names) expect((await key(name)).body).toEqual({ ok: true, key: name });
   const invalid = await key('shift+unknown');
   expect(invalid.status).toBe(400);
-  for (const name of names) expect(invalid.body['error']).toContain(name);
-  expect(f.writes.map(w => w.data)).toEqual(['\x1b[1;2D', '\x1b[1;3A', '\x1b[1;5C']);
+  for (const name of names) expect(invalid.body['error']).toContain(name.trim().toLowerCase());
+  expect(f.writes.map(w => w.data)).toEqual(['\x1b[1;2D', '\x1b[1;3A', '\x1b[1;5C',
+    '\x1b[1;2H', '\x1b[1;3F', '\x1b[5;5~', '\x1b[6;3~']);
   expect(f.audit.mock.calls.filter(call => call[1] === 'key').map(call => call[3])).toEqual(names.map(key => ({ key })));
 });
 
-it('protects a viewer draft from modified arrows just as it does from plain arrows', async () => {
+it('protects a viewer draft from modified navigation keys just as it does from plain arrows', async () => {
   const f = await composer();
   await session.write('personal', { humanInput: true });
   await session['renderer'].flush();
-  for (const name of ['left', 'shift+left', 'ctrl+down', 'alt+right']) {
+  for (const name of ['left', 'shift+left', 'ctrl+down', 'alt+right', 'shift+home', 'alt+end', 'ctrl+pagedown']) {
     const result = await key(name);
     expect(result.status).toBe(409);
     const held = { outcome: 'withheld', reason: 'draft', acceptedChars: 0 };
@@ -243,5 +244,12 @@ it('returns the paste warning and sends modified arrows through both the CLI and
     const arrow = await client.callTool({ name: 'terminal_key', arguments: { session: 's1', key: 'shift+left' } });
     expect(arrow.content).toEqual([{ type: 'text', text: 'Sent shift+left.' }]);
     expect(f.writes.slice(-2).map(w => w.data)).toEqual(['\x1b[1;5D', '\x1b[1;2D']);
+    expect((await cli('key', 's1', 'ctrl+home')).stdout.trim()).toBe('sent ctrl+home');
+    const page = await client.callTool({ name: 'terminal_key', arguments: { session: 's1', key: 'alt+pageup' } });
+    expect(page.content).toEqual([{ type: 'text', text: 'Sent alt+pageup.' }]);
+    expect(f.writes.slice(-2).map(w => w.data)).toEqual(['\x1b[1;5H', '\x1b[5;3~']);
+    expect((await cli('key', '--help')).stdout).toContain('shift+pagedown');
+    const tool = (await client.listTools()).tools.find(t => t.name === 'terminal_key');
+    expect(tool?.description).toContain('shift+pagedown');
   } finally { await client.close(); }
 });
