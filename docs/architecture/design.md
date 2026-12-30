@@ -1691,10 +1691,15 @@ choices a few lines below it, near the bottom of the screen, matched within a li
 since OpenCode draws a sidebar on the same rows. Signatures are data: the built-in list
 covers the programs above, and requires the border they draw down the dialog's left
 edge, which a quote of the dialog's words does not carry; config `prompts.dialogs` adds
-more, so a new program's dialog is recognised without a release. Each runs under the
-regular-expression budget, and one that runs past it is reported and set aside for a
-minute, then tried again, as an agent signature is: the budget is wall-clock time, and an
-ordinary pattern can overrun it once on a loaded machine.
+more, so a new program's dialog is recognised without a release. Agent and
+dialog signatures run under the VM's 250 ms wall-clock interrupt. If the OS
+gave the thread less CPU time than that, the reader can try the same screen
+once more under an interrupt for the remaining milliseconds. On Node versions
+without thread accounting, CPU time for the whole process counts. On a busy
+computer the two timeouts can total 500 ms per reading. A screen can require
+several readings and has no aggregate budget. Exhausting the budget or
+timing out twice sets the signature aside for a minute and reports it.
+Wait, find and policy expressions retain their single attempt.
 *Set aside:* reading any row of words two spaces apart as buttons, which would flag
 tables and status lines everywhere.
 

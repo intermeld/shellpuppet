@@ -37,11 +37,10 @@ import { REGEX_BUDGET_MS } from './types.js';
 /**
  * How long a signature whose pattern ran past its budget is set aside, by the
  * dialog signatures (`dialogs.ts`) and the agent signatures (`reasoning.ts`)
- * alike. It is tried again after that: the budget is wall-clock time, so an
- * ordinary pattern can overrun once on a loaded machine, and a signature set
- * aside for good would miss its program until the daemon restarts. A pattern
- * that runs long every time costs one budget's worth a minute, and daemon.log
- * records each overrun.
+ * alike. A signature which ran long on one screen may work on the next.
+ * The two VM timeouts for a single reading can total twice the budget on a
+ * busy computer. There is no combined time limit for all readings of a screen.
+ * A signature that still overruns is logged and set aside for a minute.
  */
 export const SET_ASIDE_MS = 60_000;
 
@@ -108,5 +107,27 @@ export function withRegexBudget<T>(
     throw error;
   } finally {
     sandbox.body = previous;
+  }
+}
+
+/**
+ * A VM timeout measures elapsed time, including time the OS gave to other
+ * threads. Only screen readers can safely repeat their work. Retry once if
+ * the interrupted attempt left CPU time to spare, keeping the VM interrupt
+ * on both attempts. Never retry a caller's wait, find or policy expression.
+ *
+ * Earlier Node 22 releases lack threadCpuUsage. Process CPU time includes
+ * other threads, so it can only reduce the allowance for a second attempt.
+ */
+export function withSignatureBudget<T>(pattern: string, read: () => T): T {
+  const before = process.threadCpuUsage?.() ?? process.cpuUsage();
+  try {
+    return withRegexBudget(pattern, read);
+  } catch (error) {
+    if (!(error instanceof RegexBudgetError)) throw error;
+    const { user, system } = process.threadCpuUsage?.(before) ?? process.cpuUsage(before);
+    const remaining = error.budgetMs - Math.ceil((user + system) / 1000);
+    if (remaining < 1) throw error;
+    return withRegexBudget(pattern, read, remaining);
   }
 }

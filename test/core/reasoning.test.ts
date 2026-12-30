@@ -14,7 +14,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScreenRenderer } from '../../src/core/renderer.js';
 import type { StyledLine } from '../../src/core/renderer.js';
 import {
@@ -40,9 +40,7 @@ const FIXTURES = path.join(__dirname, '..', 'fixtures', 'reasoning');
 
 /**
  * Run `body` with the product's budget for a pattern rather than the suite's
- * (`test/regex-budget-setup.ts`). The tests that use it evaluate only a
- * runaway pattern, which no loaded machine makes finish in time, so nothing
- * they rely on can be set aside by a slow machine.
+ * (`test/regex-budget-setup.ts`).
  */
 function withProductBudget(body: () => void): void {
   setDefaultRegexBudgetForTests(REGEX_BUDGET_MS);
@@ -353,6 +351,29 @@ describe('the generic engine', () => {
     expect(filtered?.lines.join('\n')).not.toMatch(/^Thinking$/m);
   });
 
+  it('interrupts a runaway pattern even when the first attempt slept and sets it aside once', () => {
+    const reported: string[] = [];
+    useAgentSignatures([{ name: 'slow', composer: { text: '^(a+)+$' }, answer: { start: { text: 'x' } } }],
+      name => { reported.push(name); });
+    const slow = signatureFor('slow')!;
+    const pattern = slow.composer.text!;
+    const test = vi.spyOn(pattern, 'test').mockImplementationOnce(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REGEX_BUDGET_MS + 100);
+      return false;
+    });
+    const lines = [plain('a'.repeat(40) + '!')];
+    withProductBudget(() => {
+      const start = Date.now();
+      expect(hideReasoning(lines, slow)).toBeNull();
+      expect(Date.now() - start).toBeLessThan(TEST_REGEX_BUDGET_MS);
+      expect(test).toHaveBeenCalledTimes(2);
+      expect(reported).toEqual(['slow']);
+      expect(signatureFor('slow')).toBeNull();
+      expect(setAside(slow, slow.overBudgetAt! + SET_ASIDE_MS - 1)).toBe(true);
+      expect(setAside(slow, slow.overBudgetAt! + SET_ASIDE_MS)).toBe(false);
+    });
+  });
+
   it('sets a signature aside when its pattern runs past the time budget', () => {
     withProductBudget(() => {
       const slow = compileSignatures([
@@ -371,6 +392,22 @@ describe('the generic engine', () => {
 
 describe('Claude Code (built in)', () => {
   const claude = builtIn('claude');
+
+  it('keeps the reader and the answer when the thread sleeps past the first screen deadline', async () => {
+    const lines = await screen('claude-answered');
+    const reader = builtIn('claude');
+    const test = vi.spyOn(reader.composer.text!, 'test').mockImplementationOnce(() => {
+      // Elapse real wall time inside the VM without spending it on matching.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REGEX_BUDGET_MS + 100);
+      return false;
+    });
+    withProductBudget(() => {
+      expect(hideReasoning(lines, reader)?.lines).toContain('● PINEAPPLE');
+      expect(test).toHaveBeenCalled();
+      expect(reader.overBudgetAt).toBeNull();
+      expect(latestResult(lines, reader)).toMatchObject({ found: true, answer: ['● PINEAPPLE'] });
+    });
+  });
 
   it('draws no reasoning text, so nothing is hidden, in either view', async () => {
     for (const name of ['claude-thinking', 'claude-tool-call-running', 'claude-answered', 'claude-transcript-view']) {
