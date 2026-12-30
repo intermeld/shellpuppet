@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import type WebSocket from 'ws';
-import { DashboardPlacementBatch, FILLED_RESULT } from '../../src/daemon/dashboardPlacement.js';
+import type { DashboardPlacement } from '../../src/daemon/dashboardLayout.js';
+import { DashboardPlacementBatch, FILLED_RESULT, hasPlacementTarget } from '../../src/daemon/dashboardPlacement.js';
 
 it('uses explicit display state first and otherwise tests all four work area edges', () => {
   const context: Record<string, unknown> = {};
@@ -32,6 +33,27 @@ it('measures a whole frame at the origin and ignores incomplete or minimised fra
     { screenX: -32000, screenY: -32000 }, { matchMedia: (q: string) => ({ matches: q.includes('minimized') }) }]) {
     expect(frameBounds({ ...view, ...partial })).toBeNull();
   }
+  const screen = { availLeft: -32000, availTop: -32000, availWidth: 1280, availHeight: 720 };
+  const remote = { ...view, screenX: screen.availLeft, screenY: screen.availTop, screen, navigator: { platform: 'Win32' } };
+  expect(frameBounds(remote)).toEqual({ x: -32000, y: -32000, width: 800, height: 500 });
+  expect(frameBounds({ ...remote, screenX: -32800 })).toBeNull();
+  for (const navigator of [{ platform: 'Linux' }, { platform: '' }, undefined]) {
+    expect(frameBounds({ ...view, screen, outerWidth: 180, navigator })).toEqual({
+      x: 0, y: 0, width: 180, height: 500,
+    });
+  }
+});
+
+it('uses just the title bar minimum when a Windows display has no known origin', () => {
+  const context: Record<string, unknown> = {};
+  runInNewContext(readFileSync('src/viewer/dashboard-layout.js', 'utf8'), context);
+  const { frameBounds } = context['ShellPuppetDashboardLayout'] as { frameBounds: (view: object) => object | null };
+  for (const screen of [null, { availWidth: 1280, availHeight: 750 }]) {
+    const view = { screen, navigator: { platform: 'Win32' }, screenX: -900, screenY: 40, outerWidth: 200, outerHeight: 100 };
+    expect(frameBounds(view)).toEqual({ x: -900, y: 40, width: 200, height: 100 });
+    expect(frameBounds({ ...view, outerWidth: 199 })).toBeNull();
+    expect(frameBounds({ ...view, outerHeight: 99 })).toBeNull();
+  }
 });
 
 // Exercise the actual dashboard socket handlers without launching a browser.
@@ -41,6 +63,7 @@ function coveredPage() {
   const document = { hidden: true, title: 'Dashboard' };
   const screen = { width: 1600, height: 900, availLeft: 0, availTop: 0, availWidth: 1600, availHeight: 840 };
   const window = { screen, screenX: 50, screenY: 70, outerWidth: 800, outerHeight: 500, devicePixelRatio: 1,
+    navigator: { platform: 'Win32' },
     moveTo: vi.fn(), resizeTo: vi.fn() };
   const context = {
     document, window, WebSocket: { OPEN: 1 }, screenDetails: null, receivedWindowState: true,
@@ -60,7 +83,7 @@ function coveredPage() {
   return { ...page, sent, document, window, command };
 }
 
-function replay(page: ReturnType<typeof coveredPage>, status: 'placed' | 'filled' | 'unchanged') {
+function replay(page: ReturnType<typeof coveredPage>, status: 'placed' | 'filled' | 'unchanged', displayOnly = false) {
   const owner = { pid: 31, executable: 'C:\\Browser\\app.exe', profile: 'D:\\isolated' };
   const here = { x: 0, y: 0, width: 1600, height: 840 };
   const there = { x: -1280, y: -100, width: 1280, height: 960 };
@@ -98,13 +121,14 @@ function replay(page: ReturnType<typeof coveredPage>, status: 'placed' | 'filled
   }
   page.beginPlacement();
   const record = vi.fn();
-  const result = batch.place(socket, {
-    position: { x: target.x, y: target.y }, size: { width: target.width, height: target.height },
-    state: fill ? 'maximised' : 'normal', normalBounds: normal,
+  const saved: DashboardPlacement = {
+    position: displayOnly ? null : { x: target.x, y: target.y }, size: { width: target.width, height: target.height },
+    state: fill ? 'maximised' : 'normal', normalBounds: displayOnly ? undefined : normal,
     display: { width: there.width, height: there.height, availWidth: there.width,
       availHeight: there.height, availLeft: there.x, availTop: there.y },
-  }, record);
-  return { batch, result, record, commands, moves, normal, target, there, move, showTarget };
+  };
+  const result = batch.place(socket, saved, record);
+  return { batch, result, record, commands, moves, normal, target, there, move, showTarget, saved };
 }
 
 it.each(['normal', 'filled', 'display', 'manual', 'back', 'incomplete', 'minimised'] as const)(
@@ -142,6 +166,26 @@ it.each(['normal', 'filled', 'display', 'manual', 'back', 'incomplete', 'minimis
       }
     } finally { batch.stop(); vi.useRealTimers(); }
   });
+
+it.runIf(process.platform === 'win32')('checks again when a maximised window with only a saved display settles late', async () => {
+  vi.useFakeTimers();
+  const page = coveredPage();
+  const { batch, result, record, commands, moves, there, showTarget, saved } = replay(page, 'filled', true);
+  try {
+    expect(hasPlacementTarget(saved)).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    page.window.screenX = page.window.screenY = -25600;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(record).not.toHaveBeenCalled();
+    showTarget();
+    await vi.advanceTimersByTimeAsync(350);
+    const fitted = { x: -1040, y: 130, width: 800, height: 500 };
+    expect(moves).toHaveBeenCalledExactlyOnceWith(fitted);
+    expect(commands).toEqual(['identify', 'confirm', 'observe', 'observe', 'end']);
+    expect(await result).toBe(FILLED_RESULT);
+    expect(record.mock.calls[0]).toMatchObject([{}, { frame: there, normalBounds: fitted }]);
+  } finally { batch.stop(); vi.useRealTimers(); }
+});
 
 it.each([['before the first reading', 100], ['between readings', 450]] as const)(
   'leaves a window put back %s where the person left it', async (_, at) => {
@@ -228,9 +272,69 @@ it.each(['confirm', 'fit'])('cancels %s for a move with no visible page or inter
   expect(page.window.moveTo).not.toHaveBeenCalled();
 });
 
-it('reports an initially minimised frame once and checks for changes from the first usable frame', () => {
+it('leaves a window alone when a person resizes it below one pane during startup', () => {
   const page = coveredPage();
-  page.window.screenX = page.window.screenY = -32000;
+  page.beginPlacement();
+  page.command('identify');
+  page.window.outerWidth = 600;
+  page.watchPlacement();
+  page.window.outerWidth = 800;
+  page.command('fit');
+  expect(page.sent.at(-1)?.outcome).toBe('changed');
+  expect(page.window.resizeTo).not.toHaveBeenCalled();
+  expect(page.window.moveTo).not.toHaveBeenCalled();
+});
+
+it('reports a complete Windows frame when the screen has no origin or is missing', () => {
+  const page = coveredPage();
+  page.document.hidden = false;
+  Object.assign(page.window.screen, { availLeft: undefined, availTop: undefined });
+  page.reportPlacement();
+  expect(page.sent[0]).toMatchObject({ placement: { size: { width: 800, height: 500 }, display: { width: 1600 } } });
+  Object.assign(page.window, { screen: null });
+  page.reportPlacement();
+  expect(page.sent[1]).toMatchObject({ placement: { size: { width: 800, height: 500 }, display: null } });
+});
+
+it('reports the whole work area on a short display at 225% scaling', () => {
+  const page = coveredPage();
+  page.document.hidden = false;
+  Object.assign(page.window.screen, { width: 853, height: 480, availWidth: 853, availHeight: 440 });
+  Object.assign(page.window, { screenX: 0, screenY: 0, outerWidth: 853, outerHeight: 440, devicePixelRatio: 2.25 });
+  page.reportPlacement();
+  expect(page.sent[0]).toMatchObject({ type: 'window-placement', placement: {
+    state: 'maximised', size: { width: 853, height: 440 },
+  } });
+});
+
+it('answers the foreground challenge from a deliberately small dashboard', () => {
+  const page = coveredPage();
+  Object.assign(page.window, { outerWidth: 500, outerHeight: 300 });
+  page.command('foreground');
+  expect(page.sent[0]).toMatchObject({ outcome: 'ready', placement: {
+    position: { x: 50, y: 70 }, size: { width: 500, height: 300 },
+  } });
+  page.command('release');
+  expect(page.document.title).toBe('Dashboard');
+});
+
+it('withholds minimised readings even when the page reports a normal window', () => {
+  const page = coveredPage();
+  page.document.hidden = false;
+  Object.assign(page.window, { screenX: -25600, screenY: -25600, outerWidth: 160, outerHeight: 28,
+    devicePixelRatio: 1.25, matchMedia: (q: string) => ({ matches: q.includes('normal') }) });
+  page.reportPlacement();
+  Object.assign(page.window, { screenX: 0, screenY: 0, outerWidth: 177, outerHeight: 38 });
+  page.reportPlacement();
+  expect(page.sent).toEqual([]);
+  Object.assign(page.window, { screenX: -100, outerWidth: 652, outerHeight: 446 });
+  page.reportPlacement();
+  expect(page.sent).toHaveLength(1);
+});
+
+it.each([-32000, -25600, -21333])('waits for the first usable frame after starting minimised at %i', coordinate => {
+  const page = coveredPage();
+  page.window.screenX = page.window.screenY = coordinate;
   page.beginPlacement();
   page.command('identify');
   page.watchPlacement();

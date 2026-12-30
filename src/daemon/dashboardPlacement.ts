@@ -35,6 +35,12 @@ const unanswered = 'The dashboard did not answer the placement request.';
 const noFrame = 'The dashboard could not report its initial position and size. Its saved place is kept for the next restart.';
 const uncertain = 'Could not verify the restored position or size. Check this window manually.';
 
+export function hasPlacementTarget(saved: DashboardPlacement): boolean {
+  // A repaired layout can retain just the work area or the maximised state.
+  if (saved.position || saved.normalBounds) return true;
+  return process.platform === 'win32' && (saved.state === 'maximised' || workArea(saved) !== undefined);
+}
+
 /** The existing replay loop registers and places one document at a time. */
 export class DashboardPlacementBatch {
   private pending?: Reply;
@@ -147,12 +153,12 @@ export class DashboardPlacementBatch {
         const probe = await this.probe(this.helper, title);
         if (probe.success && !this.stopped) {
           const match = provedWindow(probe.data.windows, this.children.live(), title);
-          const area = targetArea(saved, probe.data.areas);
           // Windows virtualises desktop coordinates for this helper. Do not
           // mix those units with CSS when the live measurements disagree.
           const here = workArea(initial);
-          if (match && area && here && closeBounds(match.bounds, first) &&
-              probe.data.areas.some(a => closeBounds(a, here))) {
+          const current = here && probe.data.areas.find(a => closeBounds(a, here));
+          const area = targetArea(saved, probe.data.areas) ?? (saved.state === 'maximised' ? current : undefined);
+          if (match && area && here && current && closeBounds(match.bounds, first)) {
             const bounds = fitWindow(saved, first, area);
             const maximise = saved.state === 'maximised';
             const front = probe.data.foreground;

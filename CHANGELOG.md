@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On Windows, dashboard windows now reopen at a usable size after being minimised, even if maximising them is cancelled. (Fixes #647)
 - On Windows, if the daemon launcher checks finish without a suitable folder, ShellPuppet now explains each refusal, reports unset variables and suggests a fix.
 - A busy computer is less likely to interrupt prompt detection or hide an agent's answer. ShellPuppet retries an interrupted screen reading with the CPU time left.
 - When automatic Enter is off through a launcher, `type` and `terminal_type` now warn if they detect a draft waiting in the agent's input box.

@@ -333,7 +333,12 @@ folder and validated resume ID if known. Placement may include outer size,
 normal bounds and state in CSS pixels. The viewer samples visible windows
 every two seconds and on settled resize. An explicit display state wins.
 Otherwise infer maximisation when bounds cover the entire work area. Keep the
-last normal rectangle. Read version 1 with size and state unknown. Ignore
+last normal rectangle. On Windows, ignore frames narrower than 200 CSS
+pixels or shorter than 100. When the display origin is known, the window's
+own frame must also overlap that display. Check the last normal bounds by
+size alone, as the window may have moved to another display while maximised.
+On reading, discard each unusable rectangle and keep the rest of the
+placement. Read version 1 with size and state unknown. Ignore
 invalid geometry locally, reject invalid structure and limit records to 8 MB.
 No terminal data or pane dimensions are stored. A clean stop records the layout even without a reopen
 request. A refused stop writes nothing. `daemon restart --reopen-dashboards`
@@ -422,9 +427,14 @@ Discard the helper and handles on timeout, cancellation, shutdown or completion.
 
 Use logical desktop pixels only where the page and helper agree. Prefer the
 saved work area origin, otherwise the nearest current area to the old title.
+If neither is known for a maximised window, use the display where it opened.
 Map offsets and size proportionally to the available area, preserving signed
 origins. Fit every edge and recheck against live work areas. Use non-activating
-positioning and restore normal bounds before maximising. Allow activation only
+positioning and restore normal bounds before maximising. Keep a person's
+chosen size even when it is smaller than a pane. Only when a usable saved
+size is missing, use the current size enlarged to at least 652 by 446 CSS
+pixels, capped by the work area. Centre it there if the position is also
+missing. This leaves a usable window if maximisation fails. Allow activation only
 when the target is in front or the foreground window is an earlier proved
 dashboard of this replay. Require a fresh challenge on that document's original
 socket and recheck its handle and owner. Otherwise fill the work area without

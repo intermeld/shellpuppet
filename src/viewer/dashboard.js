@@ -986,11 +986,11 @@
   }
 
   function measurePlacement() {
-    const frame = ShellPuppetDashboardLayout.frameBounds(window);
-    if (!frame) return null;
     const current = screenDetails?.currentScreen;
     const screen = current || window.screen;
-    const display = [screen.width, screen.height, screen.availWidth, screen.availHeight].every(value => Number.isSafeInteger(value) && value > 0) ? {
+    const frame = ShellPuppetDashboardLayout.frameBounds(window, { screen });
+    if (!frame) return null;
+    const display = screen && [screen.width, screen.height, screen.availWidth, screen.availHeight].every(value => Number.isSafeInteger(value) && value > 0) ? {
       width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
       availLeft: Number.isSafeInteger(screen.availLeft) ? screen.availLeft : undefined,
       availTop: Number.isSafeInteger(screen.availTop) ? screen.availTop : undefined,
@@ -998,7 +998,7 @@
       ...(current ? { label: String(current.label || '').slice(0, 200), left: current.left, top: current.top,
         isPrimary: current.isPrimary, isInternal: current.isInternal } : {}),
     } : null;
-    if (!display) return null;
+    if (!display && !ShellPuppetDashboardLayout.isWindows(window)) return null;
     const position = { x: frame.x, y: frame.y };
     const size = { width: frame.width, height: frame.height };
     const state = ShellPuppetDashboardLayout.displayState(frame, display,
@@ -1007,7 +1007,7 @@
   }
 
   function placementSignature() {
-    const frame = ShellPuppetDashboardLayout.frameBounds(window);
+    const frame = ShellPuppetDashboardLayout.frameBounds(window, { screen: screenDetails?.currentScreen });
     return frame && JSON.stringify(frame);
   }
 
@@ -1097,7 +1097,7 @@
     } else if (frame.op === 'fit' && !attempt.tried) {
       attempt.tried = true;
       const { x, y, width, height } = frame.bounds;
-      const { availLeft, availTop, availWidth, availHeight } = window.screen;
+      const { availLeft, availTop, availWidth, availHeight } = window.screen || {};
       const current = placementSignature();
       if (current && (attempt.start !== current || !(x >= availLeft && y >= availTop &&
           x + width <= availLeft + availWidth && y + height <= availTop + availHeight))) attempt.changed = true;

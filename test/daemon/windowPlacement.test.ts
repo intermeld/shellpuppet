@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { DashboardLayout, parseDashboardLayout } from '../../src/daemon/dashboardLayout.js';
-import { DashboardPlacementBatch } from '../../src/daemon/dashboardPlacement.js';
+import { DashboardPlacementBatch, hasPlacementTarget } from '../../src/daemon/dashboardPlacement.js';
 import type { DashboardPlacement, WindowBounds } from '../../src/daemon/dashboardLayout.js';
 import { closeBounds, fitWindow, provedWindow, targetArea, type WindowEvidence } from '../../src/daemon/windowPlacement.js';
 import { WindowsPlacement } from '../../src/daemon/windowsPlacement.js';
@@ -49,7 +49,7 @@ it('maps negative origins and scale changes proportionally, with a reachable tit
 type Mode = 'native' | 'slow' | 'changed' | 'unproved' | 'failed' | 'scale' | 'ignored' | 'max' | 'background' | 'browser' | 'peer';
 function fixture(mode: Mode, options: {
   missing?: number; peerMissing?: number; observation?: DashboardPlacement; silent?: string; unavailableFor?: number;
-  moveReply?: object | null;
+  moveReply?: object | null; areas?: WindowBounds[];
 } = {}) {
   const steps: string[] = [];
   const titles: string[] = [];
@@ -73,7 +73,7 @@ function fixture(mode: Mode, options: {
         titles.push(token);
         return { windows: [{ ...evidence, title: token, handle: String(10000 + titles.length),
           ...(mode === 'scale' ? { bounds: { ...first, width: 1800 } } : {}),
-          ...(mode === 'unproved' ? { pid: 42 } : {}) }], areas: [main, left],
+          ...(mode === 'unproved' ? { pid: 42 } : {}) }], areas: options.areas ?? [main, left],
           foreground: mode === 'peer' ? evidence.handle : '42' };
       }
       if (options.moveReply !== undefined) return options.moveReply;
@@ -202,6 +202,82 @@ it('reports current-screen fallback for a missing desktop, failed proof, scale m
 });
 
 const maximised = { ...placement(left, left), state: 'maximised' as const, normalBounds: target };
+
+it.runIf(process.platform === 'win32').each(['changed', 'unverified'])(
+  'fits a usable window on its saved display before a maximise that returns %s', async status => {
+    const { batch, socket, requests, steps } = fixture('max', { moveReply: { status } });
+    const record = vi.fn();
+    const result = await batch.place(socket, {
+      ...maximised, normalBounds: { x: -25600, y: -25600, width: 160, height: 28 },
+    }, record);
+    expect(requests.at(-1)).toMatchObject({ op: 'place', maximise: true,
+      bounds: { x: -1090, y: -70, width: first.width, height: first.height } });
+    expect(result).toMatch(status === 'changed' ? /cancelled/ : /verify/);
+    expect(steps).toEqual(['prove', 'identify', 'probe', 'confirm', 'place', 'end']);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+it('keeps a deliberately small window in place across a save, read and restore', () => {
+  const bounds = { ...target, width: 500, height: 300 };
+  const normal = { ...placement(bounds, left), normalBounds: bounds };
+  const layout = new DashboardLayout(randomUUID());
+  layout.register('w-one', 1);
+  const record = layout.save(true, () => undefined, 2);
+  record.windows[0]!.placement = normal;
+  const parsed = parseDashboardLayout(JSON.stringify(record)).windows[0]!.placement!;
+  expect(parsed).toStrictEqual(normal);
+  expect(fitWindow(parsed, first, left)).toEqual(bounds);
+  expect(fitWindow({ ...maximised, normalBounds: bounds }, first, left)).toEqual(bounds);
+  expect(layout.observe('w-one', normal, 3)).toBe(true);
+  expect(layout.save(true, () => undefined, 4).windows[0]!.placement).toEqual(normal);
+});
+
+it('fits a saved frame with no display origin onto the current display', () => {
+  for (const display of [null, { width: 1280, height: 960, availWidth: 1280, availHeight: 960 }]) {
+    expect(fitWindow({ ...saved, display }, first, left)).toEqual(target);
+    expect(fitWindow({ ...maximised, display }, first, main)).toEqual({ ...target, x: main.x, y: main.y });
+  }
+});
+
+it('fits normal bounds from a different display before maximising', () => {
+  const moved = { ...placement(main, main), state: 'maximised' as const, normalBounds: target };
+  expect(fitWindow(moved, first, main)).toEqual({ ...target, x: main.x, y: main.y });
+});
+
+it.runIf(process.platform === 'win32').each([null, { width: 1280, height: 960, availWidth: 1280, availHeight: 960 }])(
+  'attempts maximisation on the opening display without saved rectangles or an origin (%j)', async display => {
+    const repaired = { position: null, display, state: 'maximised' as const };
+    expect.soft(hasPlacementTarget(repaired)).toBe(true);
+    expect(hasPlacementTarget({ ...repaired, state: 'normal' })).toBe(false);
+    const observation = { ...placement(main, main), state: 'maximised' as const };
+    const { batch, socket, requests, steps } = fixture('max', { observation, areas: [left, main] });
+    const record = vi.fn();
+    const result = await batch.place(socket, repaired, record);
+    const bounds = { ...first, x: 350, y: 220 };
+    expect(requests.at(-1)).toMatchObject({ op: 'place', bounds, maximise: true });
+    expect(steps).toEqual(['prove', 'identify', 'probe', 'confirm', 'place', 'observe', 'end']);
+    expect(result).toBeUndefined();
+    expect(record.mock.calls[0]).toMatchObject([observation, { area: main, normalBounds: bounds }]);
+  });
+
+it.runIf(process.platform === 'win32')('uses the saved display after removing the frame of a minimised normal window', () => {
+  const repaired = { position: null, display: saved.display, state: 'normal' as const };
+  expect(hasPlacementTarget(repaired)).toBe(true);
+  expect(targetArea(repaired, [main, left])).toEqual(left);
+  expect(fitWindow(repaired, first, left)).toEqual({ ...first, x: -1090, y: -70 });
+  expect(fitWindow({ ...repaired, normalBounds: target }, first, left)).toEqual(target);
+});
+
+it.runIf(process.platform === 'win32')('uses the pane minimum only when a saved size is unavailable', () => {
+  const small = { x: -900, y: 50, width: 900, height: 600 };
+  const tiny = { x: 0, y: 40, width: 177, height: 38 };
+  expect(fitWindow(maximised, first, small)).toMatchObject({ width: 563, height: 375 });
+  expect(fitWindow({ ...maximised, normalBounds: undefined }, tiny, small)).toEqual({
+    x: -776, y: 127, width: 652, height: 446,
+  });
+  const narrow = { ...small, width: 600, height: 400 };
+  expect(fitWindow(placement(tiny, main), tiny, narrow)).toEqual(narrow);
+});
 
 it.each([null, {}, { status: 'unverified' }])('does not risk a second move after a native reply of %j', async moveReply => {
   vi.useFakeTimers();
