@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { recordedSession } from './recorded-nudge.js';
+import { recordedSession, runRecordedInput } from './recorded-nudge.js';
 import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
 import { api, startTestDaemon } from './helpers.js';
 import type { IPty } from 'node-pty';
@@ -151,16 +151,16 @@ it.each(['on', 'auto'] as const)('submits a fresh reply over the idle Try placeh
     if (data === body) f.bytes(claudeLivePanel(120, 'draft', body).ansi);
     if (data === '\r') f.bytes(claudeLivePanel(120, 'closed').ansi);
   };
-  const result = await f.session.writeWithResult(body, { submitMode });
+  const result = await runRecordedInput(() => f.session.writeWithResult(body, { submitMode }));
   expect(f.writes.join('')).toContain(body);
-  expect(f.writes).toContain('\r');
+  expect(f.writes, result.message).toContain('\r');
   expect(result.message).not.toBe('draft');
 });
 
 it('withholds Enter for text that was already in the editor before typing', async () => {
   const body = 'Recheck the garden';
   const f = await opened(claudeLivePanel(120, 'draft', body).ansi);
-  await f.session.writeWithResult(body, { submitMode: 'on' });
+  await runRecordedInput(() => f.session.writeWithResult(body, { submitMode: 'on' }));
   expect(f.writes).not.toContain('\r');
 });
 
@@ -174,7 +174,7 @@ it('withholds Enter when a matching dim suggestion appears after typing', async 
       f.bytes(paint(rows));
     }
   };
-  await f.session.writeWithResult(body, { submitMode: 'on' });
+  await runRecordedInput(() => f.session.writeWithResult(body, { submitMode: 'on' }));
   expect(f.writes).not.toContain('\r');
 });
 
@@ -188,7 +188,7 @@ it('requires normal ink for the complete panel editor echo', async () => {
       f.bytes(paint(rows, { x: body.length + 2, y: 30 }));
     }
   };
-  await f.session.writeWithResult(body, { submitMode: 'on' });
+  await runRecordedInput(() => f.session.writeWithResult(body, { submitMode: 'on' }));
   expect(f.writes).not.toContain('\r');
 });
 
@@ -232,10 +232,12 @@ it.each([
   Reflect.set(f.session, 'command', 'claude');
   expect(f.session.planPanelOpen()).toBe(true);
   const closed = claudeLivePanel(120, 'closed').ansi.replace(' · → for plan', '');
-  for (let i = 0; i < count; i++) f.bytes(closed);
-  expect(f.session['renderer'].hasPendingWrites).toBe(true);
   const key = submitMode === 'auto' ? '\r' : '';
-  const result = await f.session.writeWithResult(body, { submitMode });
+  const result = await runRecordedInput(() => {
+    for (let i = 0; i < count; i++) f.bytes(closed);
+    expect(f.session['renderer'].hasPendingWrites).toBe(true);
+    return f.session.writeWithResult(body, { submitMode });
+  });
   expect(result.inputBytes).toBe(body.length + key.length);
   expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~' + key]);
 });
@@ -254,8 +256,8 @@ it.each(['normal', 'alternate'])('submits a shell command after a plan leaves th
   f.bytes(buffer === 'alternate' ? '\x1b[?1049l' : shell);
   await f.session.snapshot();
   f.observed.write = data => { if (data === 'echo ok') f.bytes(data); };
-  const result = await f.session.writeWithResult('echo ok', { submitMode: 'on' });
-  expect(f.writes).toEqual(['echo ok', '\r']);
+  const result = await runRecordedInput(() => f.session.writeWithResult('echo ok', { submitMode: 'on' }));
+  expect(f.writes, result.message).toEqual(['echo ok', '\r']);
   expect(result.submitted).toBe(true);
 });
 
@@ -273,8 +275,8 @@ it.each([['● Tests finished ✕', '  Please retry.'], ['● Button sample', ' 
       if (data === body) f.bytes(paint(rows, { x: 2 + body.length, y: 30 }));
       if (data === '\r') f.bytes(idle);
     };
-    const result = await f.session.writeWithResult(body, { submitMode: 'on' });
-    expect(f.writes).toEqual([body, '\r']);
+    const result = await runRecordedInput(() => f.session.writeWithResult(body, { submitMode: 'on' }));
+    expect(f.writes, result.message).toEqual([body, '\r']);
     expect(result.submitted).toBe(true);
   });
 

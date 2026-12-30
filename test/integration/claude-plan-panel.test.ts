@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { IPty } from 'node-pty';
 import { expect, it, vi } from 'vitest';
-import { recordedSession, recordedMailbox, batch } from './recorded-nudge.js';
+import { recordedSession, recordedMailbox, batch, runRecordedInput } from './recorded-nudge.js';
 import { claudePanel, claudeLivePanel, claudePlain } from '../fixtures/claudePlanPanel.js';
 import { api, claimFixtureParent, eventually, repoRoot, startTestDaemon } from './helpers.js';
 import type { SessionDeps } from '../../src/core/session.js';
@@ -43,9 +43,9 @@ it.each([90, 120, 220] as const)('submits only its own proved text in the unfocu
   f.observed.write = data => {
     if (data === 'Owned message') f.bytes(claudeLivePanel(cols, 'draft', data).ansi);
   };
-  await f.session.writeWithResult('Owned message', { submitMode: 'on' });
+  const result = await runRecordedInput(() => f.session.writeWithResult('Owned message', { submitMode: 'on' }));
   expect(f.writes).toContain('Owned message');
-  expect(f.writes).toContain('\r');
+  expect(f.writes, result.message).toContain('\r');
 });
 
 it.each([90, 120, 220] as const)('never submits a dim follow-up suggestion at %i columns', async cols => {
@@ -210,37 +210,41 @@ it('holds a synthetic mail recovery key and the extra Enter retry while the plan
 
 it.each(['plan', 'diff', 'file'] as const)('allows only an owned typed draft under a synthetic %s panel', async kind => {
   for (const state of ['empty', 'owned'] as const) {
-  const f = recordedSession('claude', { cols: 120, rows: 24 });
-  f.bytes(claudePanel(120, kind, 'idle', 'Person draft', true, false, 6, false).ansi);
-  await f.session.snapshot();
-  f.observed.write = data => {
-    if (data === 'owned body') f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
-      data, true, false, 6, false).ansi);
-  };
-  const result = await f.session.writeWithResult('owned body', { submitMode: 'on' });
-  if (state === 'empty') {
-    expect(result.message).toBe(kind === 'plan' ? 'plan-panel-open' : 'side-panel-open');
-    expect(f.writes).toEqual(['owned body']);
-  } else expect(f.writes).toContain('\r');
+    const f = recordedSession('claude', { cols: 120, rows: 24 });
+    f.bytes(claudePanel(120, kind, 'idle', 'Person draft', true, false, 6, false).ansi);
+    await f.session.snapshot();
+    f.observed.write = data => {
+      if (data === 'owned body') f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
+        data, true, false, 6, false).ansi);
+    };
+    const result = await runRecordedInput(() => f.session.writeWithResult('owned body', { submitMode: 'on' }));
+    if (state === 'empty') {
+      expect(result.message).toBe(kind === 'plan' ? 'plan-panel-open' : 'side-panel-open');
+      expect(f.writes).toEqual(['owned body']);
+    } else expect(f.writes, result.message).toContain('\r');
   }
 });
 
 it.each(['plan', 'diff', 'file'] as const)('holds a plan and checks an owned mail draft when a synthetic %s panel opens during paste', async kind => {
   for (const state of ['empty', 'owned'] as const) {
-  const f = recordedSession('claude', { cols: 120, rows: 24 });
-  f.bytes(claudePlain().ansi);
-  await f.settle();
-  f.observed.write = data => {
-    if (data.includes(batch.line)) f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
-      batch.line, true, false, 6, false).ansi);
-  };
-  const result = await f.session.deliverMailNudge(batch, () => f.session.lastChangeAt() + 2000);
-  const enters = f.writes.filter(data => data === '\r');
-  if (state === 'empty' || kind === 'plan') {
-    expect(enters).toEqual([]);
-    expect(result).toMatchObject({ outcome: 'wait', reason: kind === 'plan' ? 'plan-panel-open' : 'side-panel-open' });
-  }
-  else expect(enters).toHaveLength(1);
+    const f = recordedSession('claude', { cols: 120, rows: 24 });
+    f.bytes(claudePlain().ansi);
+    await f.settle();
+    f.observed.write = data => {
+      if (data.includes(batch.line)) f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
+        batch.line, true, false, 6, false).ansi);
+    };
+    const result = await runRecordedInput(f.deliver);
+    const pending = f.session.pendingMailReason;
+    const detail = JSON.stringify({ kind, state, result, pending });
+    if (state === 'empty' || kind === 'plan') {
+      expect(f.writes, detail).toEqual([batch.line]);
+      expect(result, detail).toMatchObject({ outcome: 'wait', reason: kind === 'plan' ? 'plan-panel-open' : 'side-panel-open' });
+    } else {
+      expect(f.writes, detail).toEqual([batch.line, '\r']);
+      // This recording never reads the inbox after Enter.
+      expect(pending, detail).toBe('pending-confirmation');
+    }
   }
 });
 
@@ -254,12 +258,12 @@ it.each(['plan', 'diff', 'file'] as const)('allows only an owned scheduled draft
       if (data === line) f.bytes(claudePanel(120, kind, state === 'owned' ? 'draft' : 'idle',
         line, true, false, 6, false).ansi);
     };
-    const result = await f.session.writeNudgeWithReason(line + '\r', () => true);
+    const result = await runRecordedInput(() => f.session.writeNudgeWithReason(line + '\r', () => true));
     const reason = kind === 'plan' ? 'plan-panel-open' : 'side-panel-open';
     if (state === 'empty') {
       expect(result).toMatchObject({ outcome: 'aborted', reason });
       expect(f.writes).toEqual([line]);
-    } else expect(f.writes).toContain('\r');
+    } else expect(f.writes, JSON.stringify(result)).toEqual([line, '\r']);
   }
 });
 

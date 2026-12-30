@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession, runRecordedInput } from './recorded-nudge.js';
 import { claudeLivePanel } from '../fixtures/claudePlanPanel.js';
 import { claudeTurn } from './nudge-frame.js';
 
@@ -13,12 +13,12 @@ for (const whenBusy of ['skip', 'queue'] as const) {
     f.bytes(draw('closed'));
     await f.settle();
     f.observed.write = text => f.bytes(draw(text === body ? 'draft' : 'closed'));
-    const result = await recordedMailbox(f.session).due(whenBusy, body);
+    const result = await runRecordedInput(() => recordedMailbox(f.session).due(whenBusy, body));
     if (state === 'repeated') {
-      expect(f.writes).toEqual([body]);
+      expect(f.writes, JSON.stringify(result)).toEqual([body]);
       expect(result).toMatchObject({ outcome: 'aborted', reason: 'plan-panel-open' });
     } else {
-      expect(f.writes).toEqual([body, '\r']);
+      expect(f.writes, JSON.stringify(result)).toEqual([body, '\r']);
       expect(result).toMatchObject({ outcome: 'sent' });
     }
   });
@@ -54,10 +54,14 @@ it.each(['mail', 'schedule', 'reply'])('allows %s delivery after closure with a 
     if (data === body) f.bytes('\x1b[31;1H❯\u00a0' + body);
     if (data === '\r') { f.bytes(screen('closed')); f.readInbox(message.ids); }
   };
-  if (path === 'mail') expect.soft(await deliver()).toMatchObject({ outcome: 'sent', ids: message.ids });
-  else if (path === 'schedule') expect.soft(await recordedMailbox(f.session).due()).toMatchObject({ outcome: 'sent' });
-  else await f.session.writeWithResult(body, { submitMode: 'on' });
-  expect(f.writes).toEqual([body, '\r']);
+  const result = await runRecordedInput(async () => {
+    if (path === 'mail') return deliver();
+    if (path === 'schedule') return recordedMailbox(f.session).due();
+    return f.session.writeWithResult(body, { submitMode: 'on' });
+  });
+  if (path === 'mail') expect.soft(result).toMatchObject({ outcome: 'sent', ids: message.ids });
+  if (path === 'schedule') expect.soft(result).toMatchObject({ outcome: 'sent' });
+  expect(f.writes, JSON.stringify(result)).toEqual([body, '\r']);
 });
 
 it.each([[90, 17], [90, 26], [90, 27], [120, 0], [120, 27]] as const)(
@@ -143,15 +147,16 @@ it('keeps held mail through a control repaint and delivers it after a deliberate
   const idle = closed.ansi.replace(closed.rows.at(-1)!, '  ? for shortcuts');
   f.bytes(idle);
   await f.session.snapshot();
-  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 15_000);
-  try {
-    f.observed.write = data => {
-      if (data === batch.line) f.line(data);
-      if (data === '\r') { f.bytes(idle); f.readInbox(); }
-    };
-    expect(await f.deliver()).toMatchObject({ outcome: 'sent', ids: batch.ids });
-    expect(f.writes).toEqual(['\r', batch.line, '\r']);
-  } finally { now.mockRestore(); }
+  f.observed.write = data => {
+    if (data === batch.line) f.line(data);
+    if (data === '\r') { f.bytes(idle); f.readInbox(); }
+  };
+  const result = await runRecordedInput(() => {
+    vi.setSystemTime(Date.now() + 15_000);
+    return f.deliver();
+  });
+  expect(result).toMatchObject({ outcome: 'sent', ids: batch.ids });
+  expect(f.writes, JSON.stringify(result)).toEqual(['\r', batch.line, '\r']);
 });
 
 it('allows explicit text under a plan but holds its submit', async () => {
