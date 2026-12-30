@@ -7,9 +7,17 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+## [0.5.31] - 2026-12-31
+
+Dashboard windows on Windows reopen at a usable size after they were minimised (#647). Starting a session and sending a message tolerate a brief file lock, sending text to PowerShell is more reliable, and an interrupted submit is reported as what it is. `key` and `terminal_key` accept Shift, Alt and Ctrl with Home, End, PageUp and PageDown.
+
 ### Added
 
 - `key` and `terminal_key` now accept Shift, Alt or Ctrl with Home, End, PageUp and PageDown as well as the arrow keys.
+
+### Changed
+
+- Since 0.5.30, `type` and `terminal_type` also press Enter for a known agent that was started through a launcher. A script that presses Enter itself should now pass `--no-enter`, or `submit: false` to `terminal_type`.
 
 ### Fixed
 
