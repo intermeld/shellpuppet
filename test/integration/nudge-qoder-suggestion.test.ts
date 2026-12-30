@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { NUDGE_QUIET_MS } from '../../src/core/nudge.js';
-import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession, runRecordedInput } from './recorded-nudge.js';
 import { eventually } from './helpers.js';
 
 const size = { cols: 120, rows: 12 };
@@ -78,8 +78,8 @@ it('sends Qoder mail from a suggestion with one wide painted grapheme', async ()
   f.bytes(cursorFrame(suggestion('列出颜色'), true));
   await f.session.snapshot();
   f.observed.write = data => f.bytes(cursorFrame(data === '\r' ? placeholder : normal + data + draftCaret + reset, true));
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line, '\r']);
+  const result = await runRecordedInput(f.deliver);
+  expect(f.writes, JSON.stringify(result)).toEqual([batch.line, '\r']);
 });
 
 it.each(placeholderFrames)('sends Enter after an exact draft replaces a %s', async (_label, editor, hidden) => {
@@ -91,8 +91,8 @@ it.each(placeholderFrames)('sends Enter after an exact draft replaces a %s', asy
       batch.line.length + 4, { hidden }) + (hidden ? '\x1b[12;120H' : ''));
     else if (data === '\r') f.bytes(cursorFrame(editor, hidden));
   };
-  await f.deliver();
-  expect(f.writes).toEqual([batch.line, '\r']);
+  const result = await runRecordedInput(f.deliver);
+  expect(f.writes, JSON.stringify(result)).toEqual([batch.line, '\r']);
 });
 
 it.each([
@@ -106,12 +106,9 @@ it.each([
   await f.session.snapshot();
   f.observed.write = data => f.bytes(data === '\r' ? cursorFrame(editor, hidden) :
     cursorFrame(normal + batch.line + (hidden ? draftCaret : '') + reset, hidden, batch.line.length + 4));
-  await mail.tick();
+  await runRecordedInput(mail.tick);
   expect(f.writes).toEqual([batch.line, '\r']);
-  await eventually(async () => {
-    await mail.tick();
-    return mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state === 'nudged';
-  });
+  expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
   const meta = { messageIds: [id], count: 1 };
   expect(mail.audits).toContainEqual({ action: 'nudge-typed', meta });
   expect(mail.audits).toContainEqual({ action: 'nudge-submitted', meta });
@@ -272,8 +269,6 @@ it.each([
 it.each([{ count: 2, rest: [hintRow(middle)] }, { count: 3, rest: [hintRow(middle), hintRow(tail)] }])(
   'replaces all $count rows of a suggestion and submits the complete nudge', async ({ rest }) => {
     const f = recordedSession('qoder', narrow);
-    const mail = recordedMailbox(f.session);
-    const id = mail.send();
     f.bytes(wrappedFrame(suggestion(head), rest));
     await f.session.snapshot();
     let editor: string[] = [head, middle, ...(rest.length === 2 ? [tail] : [])];
@@ -295,19 +290,21 @@ it.each([{ count: 2, rest: [hintRow(middle)] }, { count: 3, rest: [hintRow(middl
         f.bytes(wrappedFrame(painted[0]!, painted.slice(1)));
       }
     };
-    await mail.tick();
-    expect(f.writes).toEqual([batch.line, '\r']);
-    // Main waits on the wrapped placeholder. Its next single-row repaint confirms the submit.
-    expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
-    f.bytes(frame(placeholder, 4, { cols: narrow.cols }));
-    await f.session.snapshot();
-    await eventually(async () => {
+    await runRecordedInput(async () => {
+      const mail = recordedMailbox(f.session);
+      const id = mail.send();
       await mail.tick();
-      return mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state === 'nudged';
+      expect(f.writes).toEqual([batch.line, '\r']);
+      // The next single-row repaint confirms the submit.
+      expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
+      f.bytes(frame(placeholder, 4, { cols: narrow.cols }));
+      await f.session.snapshot();
+      await mail.tick();
+      expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('nudged');
+      expect(mail.audits).toContainEqual({ action: 'nudge', meta: { messageIds: [id], count: 1 } });
     });
     expect(f.writes).toEqual([batch.line, '\r']);
     expect(submitted).toEqual([batch.line]);
-    expect(mail.audits).toContainEqual({ action: 'nudge', meta: { messageIds: [id], count: 1 } });
   },
 );
 
@@ -419,7 +416,7 @@ it.each(['placeholder', 'suggestion'])('uses the ordinary submit decision after 
   f.observed.write = data => f.bytes(data === '\r' ? frame(placeholder) :
     frame(normal + batch.line + reset, batch.line.length + 4)
       .replace(' ▪ Example reply.', ' Session name: ' + fieldCaret + 'A' + reset + 'da'));
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 

@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { buildNudge } from '../../src/core/mailbox.js';
 import { hideReasoning, latestResult, signatureFor } from '../../src/core/reasoning.js';
 import { stringWidth } from '../../src/core/stringWidth.js';
-import { batch, recordedSession } from './recorded-nudge.js';
+import { batch, recordedSession, runRecordedInput } from './recorded-nudge.js';
 
 const reset = '\x1b[0m';
 const gold = '\x1b[38;2;255;191;0m';
@@ -55,7 +55,7 @@ it.each(['setup', 'shell'] as const)('delivers mail at the new welcome after %s'
   expect(shown.lines.slice(-4)).toEqual(lines.slice(-4).map(line => line.text));
   f.observed.write = data => f.bytes(atInput + reset + '\x1b[K' +
     (data === '\r' ? '\x1b[3;38;2;136;136;136mAsk a question' + reset + atInput : data));
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
@@ -74,7 +74,7 @@ it('accepts mail from the clipped usage row and checks the echoed draft at its e
   expect(shown.lines.slice(-4)).toEqual(lines.slice(-4).map(line => line.text));
   expect(latestResult(lines, sig)).toMatchObject({ found: true, answer: ['Synthetic answer'] });
   f.observed.write = data => f.bytes(data === '\r' ? idle : '\x1b[24;3H' + reset + '\x1b[K' + data);
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
@@ -83,10 +83,11 @@ it.each(['typing', 'mail'])('accepts %s after an unsuccessful turn without a sum
   expect(f.snapshot.cursor).toEqual({ x: 2, y: 5 });
   expect(latestResult(f.session.styledScreenNow().lines, signatureFor('hermes')!).found).toBe(false);
   if (mode === 'typing') {
-    expect(await f.session.writeWithResult('Try again', { submitMode: 'on' })).toMatchObject({ submitted: true });
+    expect(await runRecordedInput(() => f.session.writeWithResult('Try again', { submitMode: 'on' })))
+      .toMatchObject({ submitted: true });
     expect(f.writes).toEqual(['Try again', '\r']);
   } else {
-    expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+    expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
     expect(f.writes).toEqual([batch.line, '\r']);
   }
 });
@@ -101,7 +102,7 @@ it('does not reuse the previous answer or allow mail at an unfinished turn', asy
 it('ignores a framed step in a completed reply during mail delivery', async () => {
   const f = await recipient(reply);
   expect.soft(f.session.answerablePrompt(f.snapshot.screen)).toBeNull();
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent' });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent' });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
@@ -125,7 +126,8 @@ it.each([[111, 28], [112, 29]] as const)('submits the exact one-cell continuatio
   const f = await recipient([], width);
   const line = buildNudge([{ id: 'm1234', from: { id: 'sender', name: 'x'.repeat(senderLength) } }]);
   expect(line).toHaveLength(width - 1);
-  const sent = await f.session.deliverMailNudge({ ids: ['m1234'], line }, () => f.session.lastChangeAt() + 2000);
-  expect.soft(f.writes).toEqual([line, '\r']);
+  const sent = await runRecordedInput(() =>
+    f.session.deliverMailNudge({ ids: ['m1234'], line }, () => f.session.lastChangeAt() + 2000));
+  expect.soft(f.writes, JSON.stringify(sent)).toEqual([line, '\r']);
   expect(sent).toMatchObject({ outcome: 'sent' });
 });

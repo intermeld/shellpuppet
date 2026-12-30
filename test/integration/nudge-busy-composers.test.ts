@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { nudgeExitArgs, stopNudgeFixtures } from './nudge-fixture.js';
-import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession, runRecordedInput } from './recorded-nudge.js';
 
 const agents = ['codex', 'agy', 'mimo', 'qoder'] as const;
 type Agent = typeof agents[number];
@@ -282,7 +282,8 @@ it('uses the queue hint while an answer streams without a work line', async () =
       setTimeout(() => f.bytes(streaming('• Still answering', data)), 1_400);
     } else if (data === '\t') f.bytes(streaming('• Still answering', '', batch.line));
   };
-  expect(await f.session.deliverMailNudge(batch, Date.now)).toMatchObject({ outcome: 'sent', queued: true });
+  expect(await runRecordedInput(() => f.session.deliverMailNudge(batch, Date.now)))
+    .toMatchObject({ outcome: 'sent', queued: true });
   expect(f.writes).toEqual([batch.line, '\t']);
 });
 
@@ -434,8 +435,8 @@ it('clears the exact unsubmitted streaming draft before releasing input and retr
     if (data === batch.line) f.bytes(stream(data));
     else f.bytes(frame('codex', '', 'an earlier message'));
   };
-  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 12_000);
-  try {
+  await runRecordedInput(async () => {
+    vi.setSystemTime(Date.now() + 12_000);
     await mail.tick();
     expect(f.writes).toEqual([batch.line, '\x15', reply, '\r', batch.line, '\t']);
     expect(state()).toBe('waiting');
@@ -446,7 +447,7 @@ it('clears the exact unsubmitted streaming draft before releasing input and retr
     await mail.tick();
     expect(state()).toBe('nudged');
     expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
-  } finally { now.mockRestore(); }
+  });
 });
 
 function finished(agent: Agent, draft: string) {
@@ -480,7 +481,7 @@ it('audits continuing busy Antigravity mail every five minutes and delivers once
   f.bytes(finished('agy', ''));
   await f.session.snapshot();
   f.observed.write = data => f.bytes(finished('agy', data === '\r' ? '' : data));
-  await mail.tick();
+  await runRecordedInput(mail.tick);
   await mail.tick();
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })).toMatchObject([{ id, state: 'nudged' }]);
@@ -540,12 +541,14 @@ it('clears a retained Codex draft after Tab and observes its late receipt across
       f.bytes(finished('codex', editor));
     }
   };
-  await mail.tick();
-  await person;
-  expect(editor).toBe(reply);
-  expect(state()).toBe('waiting');
-  f.bytes(frame('codex', editor, batch.line));
-  await mail.tick();
+  await runRecordedInput(async () => {
+    await mail.tick();
+    await person;
+    expect(editor).toBe(reply);
+    expect(state()).toBe('waiting');
+    f.bytes(frame('codex', editor, batch.line));
+    await mail.tick();
+  });
   expect(state()).toBe('nudged');
   expect(f.writes).toEqual([batch.line, '\t', '\x15', reply]);
   expect(mail.deliveryOutcomes).toEqual([{ action: 'nudge', meta: { messageIds: [id], count: 1, queued: true } }]);
@@ -611,7 +614,7 @@ it.each([
   await f.session.snapshot();
   f.session.nudgeState(0, undefined, true);
   f.observed.write = data => f.bytes(data === '\r' ? frame('codex') : idle(data));
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent', queued: false });
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent', queued: false });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
@@ -626,7 +629,7 @@ it('keeps idle Codex mail waiting through an unrecognised repaint after Enter', 
   await f.session.snapshot();
   f.session.nudgeState(0, undefined, true);
   f.observed.write = data => f.bytes(data === '\r' ? '\x1b[2J\x1b[H' : idle(data));
-  await mail.tick();
+  await runRecordedInput(mail.tick);
   expect(f.writes).toEqual([batch.line, '\r']);
   expect(mail.mailbox.inbox(f.session.id, { markRead: false })[0]?.state).toBe('waiting');
 });
@@ -663,13 +666,15 @@ it.each(enterAgents)('%s requires the cursor at the end of its exact busy draft 
     if (data === batch.line) f.bytes(frame(agent, data, '', false, menu) + '\x1b[1;6H');
     if (data === '\r') f.bytes(frame(agent, '', batch.line));
   };
-  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
-  expect(f.writes).toEqual([batch.line]);
-  f.bytes(frame(agent, batch.line) + '\x1b[1D');
-  expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
-  expect(f.writes).toEqual([batch.line]);
-  f.bytes(frame(agent, batch.line));
-  expect(await f.deliver()).toMatchObject({ outcome: 'sent', queued: true });
+  await runRecordedInput(async () => {
+    expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+    expect(f.writes).toEqual([batch.line]);
+    f.bytes(frame(agent, batch.line) + '\x1b[1D');
+    expect(await f.deliver()).toMatchObject({ outcome: 'wait' });
+    expect(f.writes).toEqual([batch.line]);
+    f.bytes(frame(agent, batch.line));
+    expect(await f.deliver()).toMatchObject({ outcome: 'sent', queued: true });
+  });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 

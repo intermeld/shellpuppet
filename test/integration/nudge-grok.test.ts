@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batch, recordedMailbox, recordedSession } from './recorded-nudge.js';
+import { batch, recordedMailbox, recordedSession, runRecordedInput } from './recorded-nudge.js';
 import { eventually } from './helpers.js';
 import { besidePanel, sideTurn } from '../fixtures/grokPanel.js';
 import { grokWelcome } from '../fixtures/grokWelcome.js';
@@ -34,11 +34,13 @@ describe.each([129, 100, 80, 160])('Grok welcome at %i columns', cols => {
     f.observed.write = data => f.paint(data === '\r' ? '' : data);
     const line = route === 'mail' ? batch.line : 'Check the sample.';
     if (route === 'mail') {
-      await f.expectSent();
+      expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent', ids: batch.ids });
     } else if (route === 'schedule') {
-      expect(await recordedMailbox(f.session).due('skip', line)).toMatchObject({ outcome: 'sent', route: 'typed' });
+      expect(await runRecordedInput(() => recordedMailbox(f.session).due('skip', line)))
+        .toMatchObject({ outcome: 'sent', route: 'typed' });
     } else {
-      expect((await f.session.writeWithResult(line, { submitMode: 'on' })).submitted).toBe(true);
+      expect(await runRecordedInput(() => f.session.writeWithResult(line, { submitMode: 'on' })))
+        .toMatchObject({ submitted: true });
     }
     expect(f.writes).toEqual([line, '\r']);
   });
@@ -61,7 +63,7 @@ it('delivers one nudge beside a changing Grok panel after seeing the exact draft
   paint('');
   await f.settle();
   f.observed.write = data => paint(data === '\r' ? '' : data);
-  await f.expectSent();
+  expect(await runRecordedInput(f.deliver)).toMatchObject({ outcome: 'sent', ids: batch.ids });
   expect(f.writes).toEqual([batch.line, '\r']);
 });
 
