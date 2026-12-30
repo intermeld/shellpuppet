@@ -1,7 +1,7 @@
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
-import { barFrame, barHintInk, barObservation, readBarEditor, readBarInput } from '../barNudge.js';
-import { matchesWrappedDraft, onlyBlankRowsAfter } from '../nudgeReading.js';
-import { idleHint, interruptVisible } from './reading.js';
+import { barFrame, barHintInk, barObservation, readBarEditor, readBarInput, splitMimoControls } from '../barNudge.js';
+import { matchesWrappedDraft } from '../nudgeReading.js';
+import { idleHint, interruptVisible, withoutWelcomeArt } from './reading.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 
@@ -24,8 +24,12 @@ function controlInk(row: string, line: StyledLine | undefined): boolean {
 export function composerBlock(rows: readonly string[]): string {
   const bar = barFrame({ rows }, 'mimo');
   if (!bar) return rows.join('\n');
-  return rows.slice(bar.foot - 4).map(row => BUSY_CONTROLS.test(row)
-    ? row.slice(row.indexOf('esc interrupt')) : row).join('\n');
+  const left = bar.gutter.length - 1;
+  return rows.slice(bar.foot - 4).map((row, i) => {
+    if (i <= 4) return left > 2 ? row.slice(columnOffset(row, left), columnOffset(row, bar.end)).trimEnd() : row;
+    const text = withoutWelcomeArt(row);
+    return BUSY_CONTROLS.test(text) ? text.slice(text.indexOf('esc interrupt')) : text;
+  }).join('\n').trimEnd();
 }
 
 export function queuedLine(view: NudgeView, line: string): boolean {
@@ -42,12 +46,34 @@ export function inputProof(view: NudgeView) {
 
 /** The welcome screen animates outside the inset editor even while it is idle. */
 export function idlePane(view: NudgeView): string | undefined {
+  return paneKey(view, false);
+}
+
+export function paneKey(view: NudgeView, includeStatus: boolean): string | undefined {
+  return welcomePane(view, includeStatus)?.key;
+}
+
+export function welcomePane(view: NudgeView, includeStatus: boolean) {
   const { span, busy } = inputProof(view);
   if (!span || busy || span.marker.column <= 5) return undefined;
   const { from, to } = span.editable[0]!;
-  const rows = view.rows.slice(span.frame.top, span.frame.bottom + 2).map(row =>
-    row.slice(columnOffset(row, from - 3), columnOffset(row, to)).trimEnd());
-  return JSON.stringify([rows, span.cursor]);
+  const crop = (row: string) => row.slice(columnOffset(row, from - 3), columnOffset(row, to)).trimEnd();
+  const rows = view.rows.slice(span.frame.top, span.frame.bottom + 1).map(crop);
+  rows.push(withoutWelcomeArt(crop(view.rows[span.frame.bottom + 1] ?? '')));
+  // The welcome illustration can extend below the toolbar. Keep any other
+  // status text, including a new question, in the direct paste check.
+  if (includeStatus) {
+    const status = view.rows.slice(span.frame.bottom + 2).map(withoutWelcomeArt);
+    // Only the first content after the shortcut block can be the rotating
+    // tip. Preserve the continuation of a split toolbar and all later rows.
+    const split = splitMimoControls(view, span.frame.bottom, from - 3, to);
+    const tip = status.findIndex((row, i) => (i > 0 || !split) && row !== '');
+    if (tip >= 0 && /^ +● Tip \S/u.test(status[tip]!)) status[tip] = '● Tip';
+    // The renderer drops trailing empty rows. The illustration can bring them back.
+    while (status.at(-1) === '') status.pop();
+    rows.push(...status);
+  }
+  return { key: JSON.stringify([span.frame.top, rows, span.cursor]), width: to - from - 2, height: span.editable.length };
 }
 
 /** Remember only the grey suggestion in the focused editor before a direct write. */
@@ -62,7 +88,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if ('reason' in editor) return 'unknown';
   const { cursor, editable, foot: frame, busy, pieces, offsets } = editor;
   const { from: start, to: bodyLimit, row: first } = editable[0]!;
-  const crop = (row: string) => row.slice(0, columnOffset(row, bodyLimit)).trimEnd();
+  const crop = (row: string) => withoutWelcomeArt(row.slice(0, columnOffset(row, bodyLimit)));
   const footer = crop(view.rows[frame + 1] ?? '');
   const hint = crop(view.rows[frame + 2] ?? '');
   if (footer.endsWith('ctrl+p commands')) return 'unknown';
@@ -71,7 +97,7 @@ export function readiness(view: NudgeView): NudgeReadiness {
     if (busy || interruptVisible([view.rows[0]!])) return 'busy';
     // Without focus the shortcuts and their continuation must identify the last editor.
     const last = frame + (/^\s+e\s+s\s+settings\s+s\s*$/u.test(hint) ? 2 : 1);
-    if (!/tab \S+ mode *ctrl\+p/u.test(footer) || !onlyBlankRowsAfter(view.rows, last)) return 'unknown';
+    if (!/tab \S+ mode *ctrl\+p/u.test(footer) || view.rows.slice(last + 1).some(row => withoutWelcomeArt(row))) return 'unknown';
   }
   if (WRAPPED_BUSY.test(footer) && /^ +interrupt +mode +settings$/u.test(hint)) {
     // A turn starting after Enter confirms delivery only once the pasted line is gone.
@@ -85,9 +111,9 @@ export function readiness(view: NudgeView): NudgeReadiness {
   if ((view.requireDraftEnd || (cursor && expected !== undefined)) && !draftAtEnd) return 'draft';
   if (expected !== undefined) {
     const width = bodyLimit - start;
-    const matches = (size: number) => matchesWrappedDraft(pieces, expected, size, size, 'painted-words');
+    const matches = (size: number) => matchesWrappedDraft(pieces, expected, size, size, 'painted-words', view.proseWrap);
     if (!pieces.some((piece, i) => barHintInk(view, first + i, offsets[i]!, piece.length)) &&
-        (matches(width) || matches(width - 2))) return 'ready';
+        (matches(width - 2) || matches(width))) return 'ready';
     return busy ? 'busy' : 'draft';
   }
   const body = pieces[0]!;

@@ -81,7 +81,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
     expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,
     whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox,
     runningTurn: observation.runningTurn, requireDraftEnd: observation.requireDraftEnd,
-    viewerEchoPending: observation.viewerEchoPending });
+    viewerEchoPending: observation.viewerEchoPending, proseWrap: observation.proseWrap });
   if (reading === 'queue') {
     if (observation.whenBusy === 'skip') return { ready: false, reason: 'busy' };
     if (observation.expectedDraft !== undefined) return { ready: false, reason: 'busy' };

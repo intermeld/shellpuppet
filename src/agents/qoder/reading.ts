@@ -12,7 +12,7 @@ const chrome = [new RegExp(RULE_INDENTED, 'u'), /Shift\+Tab/u, /\? for shortcuts
 
 function framedComposer(lines: readonly StyledLine[], index: number) {
   return framedResultComposer(lines, index, { top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text),
-    bottom: text => PLAIN_RULE.test(text), marker, ink: frameInk },
+    bottom: text => PLAIN_RULE.test(text), marker, ink: frameInk() },
   marker, /^\s*(?:│\s*)?❯\s*\d+\.\s+\S/u);
 }
 

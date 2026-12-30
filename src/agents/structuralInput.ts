@@ -39,10 +39,12 @@ export interface FramedInputLayout {
 /** Compare rule cells across both edges of one frame, excluding any label. */
 export function matchingRuleInk() {
   let first: StyledLine['spans'][number] | undefined;
-  return (line: StyledLine) => {
+  return (line: StyledLine, allowDefault = false) => {
     if (!line.spans.length) return true;
     for (const { index } of line.text.matchAll(/[┌╭┐╮└╰┘╯─━]/gu)) {
       const cell = line.spans.find(span => span.from <= index && index < span.to);
+      if (allowDefault && cell?.fg === null && cell.bg === null &&
+        !cell.bold && !cell.dim && !cell.italic && !cell.inverse) continue;
       first ??= cell;
       if (!cell || cell.inverse || cell.fg !== first?.fg || cell.bg !== first.bg) return false;
     }

@@ -1,7 +1,9 @@
 import type { CompiledSignature } from '../core/reasoning.js';
 import type { StyledLine } from '../core/renderer.js';
 import { columnOffset, stringWidth } from '../core/stringWidth.js';
-import { idleHint as mimoHint, interruptVisible, UNTIMED_REPLY, wrappedWelcome } from './mimo/reading.js';
+import { linePaste, matchesLinePaste } from './input.js';
+import { fullEditor, matchProseRows } from './nudgeReading.js';
+import { idleHint as mimoHint, interruptVisible, withoutWelcomeArt, UNTIMED_REPLY, wrappedWelcome } from './mimo/reading.js';
 import type { InputProof } from './structuralInput.js';
 import { laterCompletedReply, laterWidget } from './structuralInput.js';
 import type { NudgeView } from './types.js';
@@ -187,6 +189,50 @@ export function barHintInk(view: NudgeView, y: number, start: number, length: nu
 
 export function barComposerVisible(view: NudgeView): boolean {
   return readBarInput(view).span !== undefined;
+}
+
+/** In the inset MiMo editor three captions wrap under their shortcut columns. */
+export function splitMimoControls(view: NudgeView, foot: number, left: number, end: number) {
+  if (left <= 2 || view.viewportCols !== end + left) return false;
+  const keys = withoutWelcomeArt(view.rows[foot + 1] ?? '');
+  const labels = withoutWelcomeArt(view.rows[foot + 2] ?? '');
+  if (keys.indexOf('tab ') !== left + 1 || !/^ +tab \w+ \w+ *ctrl\+\w +@ \w+ +\$ \w+ +\/$/u.test(keys) ||
+    stringWidth(labels) > end) return false;
+  const columns = Array.from(labels.matchAll(/\S+/gu), word => stringWidth(labels.slice(0, word.index)));
+  return columns.length === 3 && ['ctrl+', '@', '/'].every((key, i) => keys.indexOf(key) === columns[i]);
+}
+
+/** A count says nothing about adjacent input. Check the entire focused editor. */
+export function matchBarBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null,
+  agent: 'opencode' | 'mimo') {
+  const editor = readBarEditor(view, agent);
+  if ('reason' in editor) return undefined;
+  const { pieces, editable, cursor, busy, trimmedContent, offsets } = editor;
+  const first = editable[0]!;
+  const label = pieces.length === 1 ? linePaste.exec(pieces[0]!) : null;
+  if (label && body === label[1]) return;
+  if (busy || trimmedContent || view.viewerEchoPending || cursor?.y !== editable.at(-1)!.row ||
+    pieces.some((piece, i) => barHintInk(view, first.row + i, offsets[i]!, piece.length))) return label ? false : undefined;
+  if (label) {
+    // A final space in default ink may have been trimmed from the visible row.
+    const length = cursor.x - first.from;
+    return length >= pieces[0]!.length && length <= label[1]!.length + 1 &&
+      matchesLinePaste(label, body, previous) ? 'label' : false;
+  }
+  if (cursor.x !== first.from + stringWidth(pieces.at(-1)!)) return;
+  // Follow the shortcut layout. A lone Tab hint has no second key to identify it.
+  const full = previous && fullEditor(view, editor.top, editor.foot, rows => rows.length === 1 &&
+    (agent === 'mimo' ? /\btab (?:\S+ \S+ +ctrl\+[a-z] \S+|(?:switch|select) mode)$/u :
+      /\bctrl\+p \S+$/u).test(rows[0]!), agent === 'mimo' ? withoutWelcomeArt : undefined);
+  const width = first.to - first.from - 2;
+  // On the compact start screen a word can move down when the text
+  // exactly fills the row. Require both visible rows and the end caret.
+  const compact = agent === 'mimo' && pieces.length === 2 && splitMimoControls(view, editor.foot, first.from - 3, first.to);
+  const match = matchProseRows(pieces, body, compact ? width - 1 : width, full ? 'full' : undefined, width, view.proseWrap, 'bar');
+  if (match === 'folded' && !previous) return 'partial';
+  // Leave MiMo's visible wraps and their retry policy to its usual reader.
+  if (match === true && agent === 'mimo') return compact ? 'visible' : undefined;
+  return match || undefined;
 }
 
 export function barComposerGeometry(rows: readonly string[], styled?: readonly StyledLine[], agent = 'opencode'):

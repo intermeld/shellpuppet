@@ -246,8 +246,28 @@ The start-up tip can wrap onto a second row. Its wording and punctuation
 do not affect delivery to an idle editor. As text appears, Grok can hide
 the welcome panel and leave the tip and channel in place. The send keys
 can also replace the channel and the right bar can move one cell inwards.
-For mail, scheduled prompts and typed text, ShellPuppet checks the exact
-line and the cursor at its end before sending Enter.
+For mail and scheduled prompts, ShellPuppet checks the exact line and the
+cursor at its end before sending Enter. For directly typed prose in Grok,
+OpenCode and Qoder, it compares every row after removing the frame and
+continuation indent. A word break can hide a single space.
+
+If the top has scrolled out of the box, every visible character must agree
+with the end of the text and the cursor must follow it. This needs a quiet,
+empty box before typing. In Grok the prompt marker can stay on the first
+visible row. The reader checks for an upwards marker or a scroll bar that
+starts below the top and reaches the bottom of the input.
+
+In Grok, OpenCode, MiMo Code and Qoder, an editor that fills the available
+height can also explain a missing prefix. Only recognised controls and status
+rows count towards that height. Otherwise ShellPuppet wraps the entire text
+at the editor width. At least five rows and 200 visible characters must
+match the final rows of that wrap, including every break. OpenCode and MiMo
+Code can measure a word together with the space or punctuation that ends it,
+so a word can move down although its letters would still fit. ShellPuppet
+accepts either layout for these two, applied to the whole text. Without this
+evidence ShellPuppet leaves the text in the box and withholds Enter.
+Fully visible text keeps the editor's usual retry behaviour. A scrolled
+draft or a paste label can authorise only one Enter.
 
 A visible turn needs its own completion row. A timed cancellation in Grok
 2.0.25 closes the turn for input. A live spinner or cancel control still
@@ -327,8 +347,15 @@ OpenCode reads the Build or Plan composer up to its right edge, including when
 the standard sidebar shares those rows. In OpenCode 2.4.5, a path in a typed
 plain-text prompt can wrap after a slash, backslash or hyphen when the next
 part would overflow. Drafts whose first non-whitespace character is `/` use
-OpenCode's ordinary composer checks. Its long-paste label gives only a line
-count, so it cannot confirm the character count. On the welcome screen, the entire
+OpenCode's ordinary composer checks. For a bracketed paste into a quiet,
+empty box, the OpenCode and MiMo Code readers recognise `[Pasted ~1 lines]`
+and the same label with other line counts.
+It must be new, occupy the box alone and give the exact line count. The
+cursor can follow the label directly or after one space. On the MiMo Code
+start screen, moving stars outside the editor do not disturb the check.
+Qoder's `[Pasted Text: 1200 chars]` label must give the exact character count,
+with the cursor immediately after the label. Counts cannot confirm hidden words.
+On the welcome screen, the entire
 `Ask anything… "<suggestion>"` hint must use the default grey (`#808080`).
 A theme that changes the hint colour keeps the welcome nudge waiting. A custom theme
 that draws ordinary text in the default hint grey defeats the hint check, so the

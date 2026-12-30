@@ -9,8 +9,14 @@ export const UNTIMED_REPLY = /^ {5}▣ {2}[^\s·][^·]* · [^\s·][^·]*$/u;
 const interrupt = /\be?esc (?:to )?interrupt\b/u;
 const mutedThought = { text: '^ {5,}[^\\s▣]', lead: { fg: ['#808080'] } };
 
+/** The welcome picture occupies blank cells, even between a key and its caption.
+ * Preserve column positions. Never apply this to the editor or its frame. */
+export function withoutWelcomeArt(row: string): string {
+  return row.replace(/[✦✧✶\u2800-\u28ff]/gu, ' ').trimEnd();
+}
+
 export function interruptVisible(footer: readonly string[]): boolean {
-  return footer.some(row => interrupt.test(row)) ||
+  return footer.some(row => interrupt.test(withoutWelcomeArt(row))) ||
     (/\be?esc\b/u.test(footer[0] ?? '') && /\binterrupt\b/u.test(footer[1] ?? ''));
 }
 

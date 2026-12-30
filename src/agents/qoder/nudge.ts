@@ -1,6 +1,7 @@
 import type { StyledLine } from '../../core/renderer.js';
 import { stringWidth } from '../../core/stringWidth.js';
-import { bodyStyles, lastMatchingRow, matchesWrappedDraft, readingReadiness } from '../nudgeReading.js';
+import { bodyStyles, fullEditor, lastMatchingRow, matchProseRows, matchesWrappedDraft, readingReadiness } from '../nudgeReading.js';
+import { freshPasteCount } from '../input.js';
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { selectedOption } from './prompts.js';
 import { reading, RULE_INDENTED } from './reading.js';
@@ -9,6 +10,7 @@ import { frameInk, PLAIN_RULE, ruleInk, TITLED_RULE } from './frame.js';
 
 /** Grey placeholder on an idle Qoder composer. `? for shortcuts` is status above the frame. */
 const PLACEHOLDER = 'Type your message or @path/to/file';
+export const pastePlaceholder = /^ > (\[Pasted Text: (?<chars>[1-9]\d*) chars\])$/u;
 const SPINNER = /^ [⠀-⣿] .+ \(esc to cancel, [^()]+\)(?: +\? for shortcuts)?$/u;
 
 export function queuedLine(view: NudgeView, line: string): boolean {
@@ -53,7 +55,7 @@ export function readQoderInput(view: NudgeView) {
   if (!view.styled) return { reason: 'ink' as const, busy: view.rows.some(row => SPINNER.test(row)) };
   const proof = readFramedInput(view, {
     top: text => PLAIN_RULE.test(text) || TITLED_RULE.test(text), bottom: text => PLAIN_RULE.test(text),
-    marker: /^ > /u, markerWidth: 3, ink: frameInk,
+    marker: /^ > /u, markerWidth: 3, ink: frameInk(),
     busy: text => SPINNER.test(text),
     continuation: line => /^ {3}/u.test(line.text),
     caret: editorCaret,
@@ -111,12 +113,14 @@ function onlyComposerFocus(view: NudgeView, at: number, caretEnd: number): boole
   return found;
 }
 
-function matchesPastedDraft(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
-  if (!FRAME.test(view.rows[at + rows.length] ?? '')) return false;
+function pastedRows(rows: readonly StyledLine[], at: number, view: NudgeView, direct = false) {
+  if (!FRAME.test(view.rows[at + rows.length] ?? '')) return;
   const pieces: string[] = [];
   for (const [i, row] of rows.entries()) {
-    if (!row.text.startsWith(i === 0 ? ' > ' : '   ')) return false;
-    if (!inComposerInk(row, 3, TYPED)) return false;
+    if (!row.text.startsWith(i === 0 ? ' > ' : '   ')) return;
+    if (direct) {
+      if (placeholderInk(row) || bodyStyles(row, i === 0).some(style => style.dim || style.inverse)) return;
+    } else if (!inComposerInk(row, 3, TYPED)) return;
     pieces.push(row.text.slice(3));
   }
   const last = at + rows.length - 1;
@@ -124,10 +128,33 @@ function matchesPastedDraft(rows: readonly StyledLine[], at: number, view: Nudge
   if (view.cursorHidden) {
     // In this layout the painted space gives the end even with the cursor parked off the draft.
     if (!view.untrimmedRow?.(last)?.spans.some(s => s.from === tail.length && s.to === tail.length + 1 &&
-      s.fg === '#000000' && s.bg === TYPED)) return false;
-  } else if (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail)) return false;
+      s.fg === '#000000' && s.bg === TYPED)) return;
+  } else if (view.cursor?.y !== last || view.cursor.x !== stringWidth(tail)) return;
+  return pieces;
+}
+
+function matchesPastedDraft(rows: readonly StyledLine[], at: number, view: NudgeView, expected: string): boolean {
+  const pieces = pastedRows(rows, at, view);
+  if (!pieces) return false;
   // Qoder lays out wrapped input with three cells of padding on either side.
   return pieces.length === 1 ? pieces[0] === expected : matchesWrappedDraft(pieces, expected, (view.viewportCols ?? 0) - 6);
+}
+
+export function matchBox(view: NudgeView, body: string, previous: ReadonlySet<string> | null) {
+  const { span, busy } = readQoderInput(view);
+  if (!span || busy || span.trimmedContent || view.viewerEchoPending) return;
+  const { top, bottom } = span.frame;
+  const pieces = pastedRows(view.styled!.slice(top + 1, bottom), top + 1, view, true);
+  if (!pieces) return;
+  const label = pieces.length === 1 && pastePlaceholder.exec(view.rows[top + 1]!);
+  if (label && body === label[1]) return;
+  if (label) return freshPasteCount(label, body, previous) === body.length ? 'label' : false;
+  const full = previous && fullEditor(view, top, bottom, rows => rows.length === 1 &&
+    /^ \S.* · \S.* [░▒▓█]+ \d+% · \S/u.test(rows[0]!));
+  const width = (view.viewportCols ?? 0) - 6;
+  const match = matchProseRows(pieces, body, width, full ? 'full' : undefined, width, view.proseWrap);
+  if (match === 'folded' && !previous) return 'partial';
+  return match === true ? 'visible' : match || undefined;
 }
 
 function suggestedPrompt(rows: readonly StyledLine[], at: number, view: NudgeView): boolean | 'unknown' {

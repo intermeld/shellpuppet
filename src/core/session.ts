@@ -18,10 +18,12 @@ import { agentResumeIds, hasAgentShellNoColor, moduleFor, programName } from '..
 import { framedComposerVisible, isSlashDraft } from '../agents/input.js';
 import { clearedCommand, commandPanelOpened, slashCommand, slashSelection } from '../agents/slashCommand.js';
 import { barCommandList, barCommandPresent } from '../agents/barCommand.js';
-import { suggestionBeforeEdit as mimoSuggestionBeforeEdit } from '../agents/mimo/nudge.js';
+import { paneKey as mimoPaneKey, suggestionBeforeEdit as mimoSuggestionBeforeEdit, welcomePane } from '../agents/mimo/nudge.js';
+import { mayShowProseTail } from '../agents/nudgeReading.js';
 import { agyMailDraft } from '../agents/agy/nudge.js';
 import { composerVisible as codexComposerVisible } from '../agents/codex/nudge.js';
 import { musePasteWait } from '../agents/muse/nudge.js';
+import { closedGrokRequest } from '../agents/grok/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { completeClaudeQuestion } from '../agents/claude/prompts.js';
@@ -33,7 +35,7 @@ import { powerShellInputOwner } from './powerShellInputOwner.js';
 import { acquireProcessNameReader } from './windowsProcessName.js';
 import { INPUT_OCCUPIED, nudgeVerdict, NUDGE_QUIET_MS, OCCUPIED_OWN_LINE, UNCONFIRMED_OWN_LINE, unreadableInput } from './nudge.js';
 import type { NudgeBlock } from './nudge.js';
-import type { AgentModule, AgentSource, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
+import type { AgentModule, AgentSource, ProseWrap, QueueTranscript, RetainedDraftEdit } from '../agents/types.js';
 import { validateStall, possibleStall, resolveSessionAgent, signatureForSession, stallTranscriptContent, stallTurnVisible, StallScreenCache, StallTracker } from './reasoning.js';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -1031,7 +1033,7 @@ export class Session implements WaitTarget {
   private bracketedPaste = false;
   /**
    * Whether the most recent `write` took the bracketed-paste branch.
-   * Diagnostic only. A program that enabled bracketed paste can still report
+   * A program that enabled bracketed paste can still report
    * no markers, and from outside the two causes cannot be told apart: we
    * wrapped and the transport stripped the markers off the input (ConPTY
    * can), or the write raced ahead of the flag. This says which.
@@ -1135,6 +1137,9 @@ export class Session implements WaitTarget {
   private inputFailure: Error | null = null;
   private readonly conptyReplies?: ConptyReplies;
   private lastChange = Date.now();
+  /** One direct write owns this reading until its submit guard releases the queue. */
+  private mimoPane?: { key: string | undefined; since: number; revision: number };
+  private proseWrap?: ProseWrap;
   /** When typing or a nudge was last accepted, excluding terminal reports. */
   private lastInputAt = 0;
   private pasteWindowEnd = 0;
@@ -1432,6 +1437,17 @@ export class Session implements WaitTarget {
         : mail?.queued === false && (nudge?.idleMailEditor !== undefined || nudge?.idleMailRetryRows !== undefined);
       const paintRevision = trackPaint ? this.outputVersion : undefined;
       const rendered = this.renderer.write(data, paintRevision);
+      const pane = this.mimoPane;
+      if (pane) void rendered.then(() => {
+        // Compare the screen after each burst between polls. Partial frames within a burst do not count.
+        if (pane !== this.mimoPane || this.renderer.hasPendingWrites || this.exitedFlag) return;
+        const key = this.readComposer(() => mimoPaneKey(this.nudgeView(), true)) ?? undefined;
+        if (!key || key !== pane.key) {
+          pane.key = key;
+          pane.since = this.lastChange;
+          pane.revision = this.outputVersion;
+        }
+      });
       if (this.typedDraft) void rendered.then(() => this.checkTypedDraft());
       this.conptyReplies?.track(data.length, rendered);
       if (this.mailReminder.watching) void rendered.then(() => this.mailReminder.repaint());
@@ -1922,8 +1938,9 @@ export class Session implements WaitTarget {
           { writerTail, receipt: options.kind === undefined && !options.terminalReport && submitsText ? receipt : undefined,
             onTypedSubmit: (outcome) => Object.assign(result, outcome),
             launcherAuto: auto === 'launcher', automaticSubmit: auto === 'direct', explicitSubmit: submitMode === 'on' ||
-            // Claude's automatic multiline write already carries its own paste framing.
+            // These automatic multiline writes already carry their own paste framing.
             (submitMode === 'auto' && result.submitApplied && this.agent !== 'claude' &&
+              this.agent !== 'grok' && this.agent !== 'qoder' &&
               /[\r\n]/u.test(data) && this.plainTextBoxReader(data) !== undefined),
             typedText: options.kind === undefined && !options.humanInput && !options.terminalReport &&
               (submitMode === undefined ? /[^\r\n]/u.test(data) : data.length > 0 || (submitMode === 'auto' && result.submitApplied)),
@@ -1998,6 +2015,8 @@ export class Session implements WaitTarget {
     try { return await run(); }
     finally {
       request?.removeEventListener('abort', cancel);
+      this.mimoPane = undefined;
+      this.proseWrap = undefined;
       this.confirmingTypedWrite = undefined;
       this.submitGuard = undefined;
     }
@@ -3723,7 +3742,7 @@ export class Session implements WaitTarget {
   private nudgeView() {
     const styled = this.renderer.styledLines().lines;
     const view = { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
-      viewerEchoPending: this.viewerEchoPending,
+      viewerEchoPending: this.viewerEchoPending, proseWrap: this.proseWrap,
       runningTurn: this.agent === 'codex' && this.codexRunningTurn,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
       untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
@@ -3799,7 +3818,8 @@ export class Session implements WaitTarget {
     // Unruled Codex has a footer and caret proof instead of a frame.
     const focused = proof.span || (this.agent === 'codex' && !view.cursorHidden && codexComposerVisible(view, true));
     const exact = focused && draft ? this.plainTextBoxReader(draft.body)?.(view, draft.body, draft.placeholders) : undefined;
-    const reading = !focused ? 'unknown' : exact === undefined ? undefined : exact ? 'ready' : 'draft';
+    const reading = !focused ? 'unknown' : exact === undefined ? undefined :
+      exact && exact !== 'partial' ? 'ready' : 'draft';
     // Use the mail reader's empty state, including a replaceable suggestion, only before typing.
     const verdict = nudgeVerdict(this.agentModule, { ...view, stall: this.getStalled(), whenBusy: 'skip', mailbox: true,
       expectedDraft: draft?.body, requireDraftEnd: !!draft,
@@ -3885,8 +3905,9 @@ export class Session implements WaitTarget {
     return idle.ready && idle.suggestion === suggestionBeforePaste;
   }
 
-  /** Paste placeholders on the viewport before this body is written. */
+  /** Earlier paste labels or a request that a growing editor can clip. */
   private visiblePastePlaceholders(): Set<string> {
+    if (this.agent === 'grok') return closedGrokRequest(this.nudgeView().rows);
     const placeholder = this.agentModule?.input?.submit?.pastePlaceholder;
     const visible = new Set<string>();
     if (placeholder === undefined) return visible;
@@ -3912,11 +3933,13 @@ export class Session implements WaitTarget {
       const view = this.nudgeView();
       const exact = readBox(view, body, placeholdersBefore);
       if (exact !== undefined) {
-        if (!exact || this.renderer.hasPendingWrites) return false;
+        if (!exact || exact === 'partial' || (exact === 'label' && !this.lastWriteWrapped) ||
+          this.renderer.hasPendingWrites) return false;
         const verdict = nudgeVerdict(this.agentModule,
           { ...view, stall: this.getStalled(), expectedDraft: body, unchangedMs: 0 }, 'ready');
         if (!verdict.ready) return false;
-        return exact === 'folded' ? 'folded' : 'box';
+        if (exact === 'visible') return true;
+        return exact === 'folded' || exact === 'label' ? 'folded' : 'box';
       }
     }
     if (submit?.pastePlaceholder !== undefined && placeholdersBefore !== null &&
@@ -3991,9 +4014,10 @@ export class Session implements WaitTarget {
       const visible = barCommand ? !!barList :
         !paste?.partial && this.typedDraftVisible(body, placeholdersBefore, direct, mimoSuggestion);
       // A label cannot prove the hidden text a second time after a redraw.
-      if (foldedAt !== undefined && (drained !== foldedAt || visible !== 'folded')) return false;
+      const revision = this.mimoPane?.revision ?? drained;
+      if (foldedAt !== undefined && (revision !== foldedAt || visible !== 'folded')) return false;
       if (visible === 'folded' && foldedAt === undefined) {
-        foldedAt = drained;
+        foldedAt = revision;
         visibleSince = null;
       }
       const selected = command && !barCommand ? slashSelection(this.agent, this.nudgeView()) : undefined;
@@ -4005,7 +4029,8 @@ export class Session implements WaitTarget {
       // composer draft stays put. Only loss of that draft restarts its settle time.
       visibleSince = visible && (!sawList || selected === command) ? (visibleSince ?? now) : null;
       if (visibleSince !== null && now - startedAt >= minimumMs && now - visibleSince >= quietMs) {
-        if (foldedAt !== undefined || (paste && visible === 'box')) return { revision: drained };
+        if (foldedAt !== undefined) return { revision: foldedAt };
+        if (paste && visible === 'box') return { revision: drained };
         return command ? { command, revision: drained, barList } : true;
       }
       if (now >= (paste?.deadline ?? deadline)) return false;
@@ -4155,8 +4180,9 @@ export class Session implements WaitTarget {
     return Math.max(submit?.delayMs ?? 0, Math.ceil(Array.from(body).length * (submit?.perCharacterMs ?? 0)));
   }
 
-  private pasteBaselineSettled(): boolean {
-    return Date.now() - Math.max(this.lastInputAt, this.lastChange) >= TYPED_PLACEHOLDER_SETTLE_MS;
+  private pasteBaselineQuietMs(): number {
+    const changed = this.mimoPane?.since ?? this.lastChange;
+    return Math.max(0, Date.now() - Math.max(this.lastInputAt, changed));
   }
 
   private draftHoldMessage(): string {
@@ -4291,6 +4317,26 @@ export class Session implements WaitTarget {
     if (questionText !== undefined && this.renderer.hasPendingWrites) {
       await this.flushQueuedOutputBefore(typedOutputDeadline);
     }
+    let stablePane = true;
+    const inset = this.agent === 'mimo' && typedSubmit && matchBox && !terminalReport && data.length > 1 &&
+      !this.renderer.hasPendingWrites ? this.readComposer(() => welcomePane(this.nudgeView(), true)) : undefined;
+    if (inset) {
+      const revision = this.outputVersion;
+      // Only a framed paste can produce a label. A visible draft needs
+      // neither a label nor a settled screen before the body.
+      const body = data.slice(0, -1);
+      const framed = this.bracketedPaste && (body.length > WRITE_CHUNK_CHARS || /[\r\n]/u.test(body));
+      const wrap: ProseWrap = { body, widths: new Map() };
+      this.proseWrap = wrap;
+      this.mimoPane = { key: inset.key, since: this.lastChange, revision };
+      const remaining = TYPED_PLACEHOLDER_SETTLE_MS - this.pasteBaselineQuietMs();
+      if (remaining > 0 && (framed || mayShowProseTail(wrap, inset.width, inset.height))) {
+        await this.pauseSubmit(remaining);
+        const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
+        // A change here rules out a label or a tail. The exact echo can still prove the write.
+        stablePane = drained === this.outputVersion && !this.renderer.hasPendingWrites && this.mimoPane.revision === revision;
+      }
+    }
     if (questionText !== undefined && !this.questionAllowsText(questionText, undefined, true)) {
       holdInput('prompt-showing', questionOpenMessage(questionText));
       return this.getScreen(false);
@@ -4373,7 +4419,8 @@ export class Session implements WaitTarget {
     if (receipt) receipt.before = screen;
     // Nothing written and nothing painted for a while: no earlier paste can still be
     // waiting to paint its placeholder, so a new placeholder can only be this body's.
-    const settledBefore = this.pasteBaselineSettled() && (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
+    const settledBefore = stablePane && this.pasteBaselineQuietMs() >= TYPED_PLACEHOLDER_SETTLE_MS &&
+      (nudge || performance.now() >= this.pasteWindowEnd || isSlashDraft(data));
     if (!terminalReport) {
       this.lastInputAt = Date.now();
       this.inputVersion++;
@@ -4438,6 +4485,7 @@ export class Session implements WaitTarget {
       const canOwnBody = this.painted && !this.renderer.hasPendingWrites &&
         (nudge || (readableComposer && this.pendingComposerVerdict().ready));
       const outputBeforeBody = this.outputVersion;
+      const editorBeforeBody = this.mimoPane?.revision ?? outputBeforeBody;
       const bodyInputVersion = this.inputVersion;
       // The next repaint could be the viewer's echo. Keep this decision through
       // both the submit check and any cleanup if the viewer interrupts us.
@@ -4449,6 +4497,10 @@ export class Session implements WaitTarget {
       let bodyComplete = false;
       try {
         const readBox = readableComposer ? matchBox : undefined;
+        // The unsent draft, the submit polls and the receipt can all see the same echo.
+        if (readBox && submit?.scrolls && this.proseWrap?.body !== expected) {
+          this.proseWrap = { body: expected, widths: new Map() };
+        }
         const boxBefore = readBox?.(this.nudgeView(), expected, null);
         const claudeBefore = this.agent === 'claude' && readableComposer && expected && this.typedDraftVisible(expected, null);
         const barBefore = !nudge && readableComposer && (this.agent === 'opencode' || this.agent === 'mimo') &&
@@ -4468,6 +4520,12 @@ export class Session implements WaitTarget {
           // The last output drain can finish after the shell has taken focus.
           // The text can still go through, but the submit must stop here.
           if (launcherSubmit && !this.launcherBoxFocused(true)) currentBefore = false;
+          // A line count or a scrolled tail cannot rule out a pre-existing prefix.
+          // Require the same empty editor right up to this direct write.
+          if (readBox && submit?.scrolls && (!canOwnBody || prefix || this.viewerEchoPending ||
+            (this.mimoPane?.revision ?? this.outputVersion) !== editorBeforeBody || this.renderer.hasPendingWrites)) {
+            placeholdersBefore = null;
+          }
           if (!bracketed) return;
           // Only a single framed paste can claim a new Claude paste number.
           // The earlier empty editor must still be the last complete output.
@@ -4497,7 +4555,7 @@ export class Session implements WaitTarget {
           holdInput('line-not-seen', lineNotSeen);
           return screen;
         }
-        if (!currentBefore || boxBefore === true) {
+        if (!currentBefore || boxBefore === true || boxBefore === 'visible') {
           onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
@@ -4635,7 +4693,7 @@ export class Session implements WaitTarget {
           const drained = await this.flushOutputBefore(performance.now() + TYPED_SUBMIT_WAIT_MS);
           // A new command list or a different folded paste can arrive during the last drain.
           typedDraftSeen = drained === this.outputVersion && !this.renderer.hasPendingWrites &&
-            (!settled || settled.revision === drained);
+            (!settled || settled.revision === (settled.command ? drained : this.mimoPane?.revision ?? drained));
           if (!readableComposer && !typedDraftSeen) {
             holdInput('line-not-seen');
             return screen;
@@ -4660,13 +4718,14 @@ export class Session implements WaitTarget {
         // Viewer clicks are terminal reports. They advance the write queue even
         // though they do not count as typing and can still be waiting for this slot.
         const guardedPaste = proof === 'folded' || (this.agent === 'muse' && proof === 'box' && placeholdersBefore);
-        const queuedDuringPreflight = settled?.barList && writerTail !== this.writeChain;
+        const queuedDuringPreflight = (settled?.barList || (guardedPaste && submit?.scrolls)) && writerTail !== this.writeChain;
+        const revision = proof === 'folded' ? this.mimoPane?.revision ?? this.outputVersion : this.outputVersion;
         if (queuedDuringPreflight || ((guardedPaste || settled?.barList) &&
-            (settled?.revision !== this.outputVersion || this.writeQueueVersion !== queuedWriteVersion))) {
+            (settled?.revision !== revision || this.writeQueueVersion !== queuedWriteVersion || this.renderer.hasPendingWrites))) {
           holdInput('line-not-seen', lineNotSeen);
           return screen;
         }
-        // A viewer click can move the caret without counting as typed input.
+        // A viewer click can move the caret after a MiMo suggestion was replaced.
         if (this.agent === 'mimo' && proof === 'box' && this.writeQueueVersion !== queuedWriteVersion) {
           holdInput('line-not-seen', lineNotSeen);
           return screen;
@@ -4674,7 +4733,9 @@ export class Session implements WaitTarget {
         if ((readableComposer && !proof) || (launcherSubmit && !settled?.barList && !this.launcherBoxFocused())) {
           const panelHold = this.panelHoldReason(expected, true);
           if (panelHold) holdInput(panelHold);
-          else onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
+          else if (readBox?.(this.nudgeView(), expected, placeholdersBefore) === 'partial') {
+            holdInput('line-not-seen', 'The end of the typed text is in the input box. The full text could not be checked. Enter was not sent.');
+          } else onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });
           return screen;
         }
         // On Windows the program can end before its exit event; never send Enter after it.
@@ -4839,17 +4900,28 @@ export class Session implements WaitTarget {
       }
       return { submitRetried: false, message: 'Submit key sent. The screen did not confirm the command.' };
     }
-    if (!this.typedDraftVisible(body, placeholdersBefore)) {
+    const remaining = this.typedDraftVisible(body, placeholdersBefore);
+    if (!remaining) {
       const verdict = this.pendingComposerVerdict();
       if ((draftSeen && verdict.ready) || (!wasBusy && !verdict.ready && verdict.reason === 'busy') ||
         this.typedLineInTranscript(body, beforeSubmitScreen)) {
         return { submitted: true, submitRetried: false };
       }
+      // OpenCode can remove the start box before drawing the conversation.
+      // Take one more reading in that gap. Never retry the key here.
+      if (this.agent === 'opencode' && draftSeen === 'box' && !verdict.ready && verdict.reason === 'input-box-not-found') {
+        const refreshed = await this.waitForSubmitRepaint(settleMs);
+        if (refreshed && this.writeQueueVersion === queuedWriteVersion && !this.exited && !this.isKilled && !this.programEnded &&
+          !this.typedDraftVisible(body, placeholdersBefore)) {
+          const next = this.pendingComposerVerdict();
+          if (next.ready || (!wasBusy && next.reason === 'busy')) return { submitted: true, submitRetried: false };
+        }
+      }
       return { submitRetried: false, message: submitUnconfirmed };
     }
     this.refuseIfInputFailed();
     this.refuseIfEnded();
-    if (draftSeen === 'box' || draftSeen === 'folded' || this.agent === 'codex') {
+    if (draftSeen === 'box' || draftSeen === 'folded' || remaining !== true || this.agent === 'codex') {
       return { submitRetried: false, message: 'Submit key sent; the input box still shows the draft.' };
     }
     // A prompt or changed composer can appear while the first Enter settles.
@@ -4950,6 +5022,7 @@ export class Session implements WaitTarget {
     // The viewer's terminal has already encoded its paste, including any bracket markers.
     if ((data.length <= WRITE_CHUNK_CHARS && !(literalBody && this.bracketedPaste && /[\r\n]/u.test(data))) ||
       (verbatim && this.bracketedPaste)) {
+      this.lastWriteWrapped = false;
       await beforeChunk(data);
       return;
     }

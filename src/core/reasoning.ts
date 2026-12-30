@@ -1119,6 +1119,16 @@ function stallTests(shape: StallSignature) {
   return tests;
 }
 
+/** A wrapped control first has to establish its own row. Once the frame
+ * is known, require the control at its particular position below the edge. */
+function stallControl(shape: StallSignature, line: StyledLine, index?: number): boolean {
+  const tests = stallTests(shape).bottom;
+  const text = shape.bottomText?.(line.text) ?? line.text;
+  if (index === undefined) return tests.some(test => test.text?.test(text));
+  const test = tests[index];
+  return test !== undefined && lineFits(text === line.text ? line : { ...line, text }, test);
+}
+
 /** Cheap viewport comparison; cursor, styles and known controls are not output. */
 function stallScreenFrame(lines: readonly string[], shapes: readonly StallSignature[]): { content: string; footer: number } {
   const framed = stallRegion(lines, shapes);
@@ -1283,7 +1293,7 @@ export function stallTranscriptContent(lines: readonly (string | StyledLine)[], 
       }
       for (let n = 0; n < tests.bottom.length; n++) {
         const i = composer.line + 1 + n;
-        if (content[i] !== undefined && lineFits(content[i], tests.bottom[n]!)) omitted.add(i);
+        if (content[i] !== undefined && stallControl(shape, content[i], n)) omitted.add(i);
       }
     }
   }
@@ -1338,9 +1348,9 @@ function logicalStallLines(physical: readonly StyledLine[], shapes: readonly Sta
     const firstInk = first < 0 ? undefined : row.spans.find(span => span.from <= first && span.to > first)?.fg;
     const framed = frameAnchor && (firstInk === '#fb8147' || firstInk === '#ff8040');
     const footer = footerAnchor && firstInk === '#fb8147';
-    const belowEdge = previous !== undefined &&
-      (/^ {2}╹▀+/u.test(previous.text) || shapes.some(shape => stallTests(shape).bottom.some(test => test.text?.test(previous.text)))) &&
-      shapes.some(shape => stallTests(shape).bottom.some(test => test.text?.test(row.text)));
+    const belowEdge = row.wrapped && previous !== undefined &&
+      (/^ {2}╹▀+/u.test(previous.text) || shapes.some(shape => stallControl(shape, previous))) &&
+      shapes.some(shape => stallControl(shape, row));
     const busyBelowFooter = previous !== undefined && /^ {5}▣ {2}Build · /u.test(previous.text) &&
       /^ {3}esc (?:to )?interrupt\s*$/u.test(row.text);
     const ownRow = shapes.length > 0 && (framed || footer || belowEdge || busyBelowFooter);
@@ -1396,7 +1406,7 @@ export function validateStall(physical: readonly StyledLine[], signature: Compil
       const tests = stallTests(shape);
       if (!lineFits(lines[composer.line]!, tests.composer)) continue;
       if (lines.slice(composer.line + 1).some((line, index) =>
-        !blank(line) && (tests.bottom[index] === undefined || !lineFits(line, tests.bottom[index])))) continue;
+        !blank(line) && !stallControl(shape, line, index))) continue;
       const rules = moduleFor(signature.name)?.readingRules;
       const rawInput = lines.slice(composer.chrome, composer.line + 1);
       const input = rules?.inputRegion?.(rawInput, rawInput.length - 1) ?? rawInput;

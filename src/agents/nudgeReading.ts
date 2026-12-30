@@ -7,7 +7,7 @@
 import type { AgentSignature } from '../core/reasoning.js';
 import type { CellStyle, StyledLine } from '../core/renderer.js';
 import { stringWidth } from '../core/stringWidth.js';
-import type { NudgeReadiness, NudgeView } from './types.js';
+import type { NudgeReadiness, NudgeView, ProseRow, ProseWrap } from './types.js';
 import type { OwnedInputSpan } from './structuralInput.js';
 
 interface WordLayout {
@@ -296,35 +296,188 @@ function matchesMultilineDraft(pieces: readonly string[], body: string, width: n
   return width > 0 && (matches(false) || matches(true));
 }
 
+function sameWrap(piece: string | undefined, row: { text: string; separator?: boolean }, painted: boolean) {
+  return piece === row.text || (painted && row.separator === true && piece === row.text + ' ');
+}
+
 /** Only the right padding of a non-final row is lost to the viewport reader.
  * Compare complete rows, including leading input spaces and the final tail. */
 export function matchesWrappedDraft(pieces: readonly string[], expected: string, width: number, firstWidth = width,
-  layout: 'cells' | 'cells-or-words' | 'painted-words' | 'paths' | WordLayout = 'cells-or-words'): boolean {
+  layout: 'cells' | 'cells-or-words' | 'painted-words' | 'paths' | WordLayout = 'cells-or-words',
+  wrap?: ProseWrap): boolean {
   if (!expected || /[\r\n\t]/u.test(expected) || width <= 0 || firstWidth <= 0 || !pieces.length) return false;
   if (pieces.some((piece, i) => stringWidth(piece) > (i ? width : firstWidth))) return false;
   if (pieces.length === 1) return pieces[0] === expected;
   // OpenCode and MiMo can paint the separator before the overflowing word.
   const painted = layout === 'painted-words' || layout === 'paths';
-  const matches = (tokens: readonly string[], wrapWords = true) => {
+  const matches = (rows: Iterable<ProseRow>) => {
     let i = 0;
-    for (const { text, separator } of wrappedPieces(tokens, firstWidth, width, wrapWords)) {
-      const piece = pieces[i++];
-      if (piece !== text && !(painted && separator && piece === text + ' ')) return false;
+    for (const row of rows) {
+      if (!sameWrap(pieces[i++], row, painted)) return false;
     }
     return i === pieces.length;
   };
-  if (matches([expected], false)) return true;
-  if (layout === 'cells') return false;
+  // For a fully visible bar, compare from the first row under one layout
+  // throughout. Reuse the same predictions as for a scrolled editor.
+  const bar = painted && width === firstWidth;
+  if (bar) {
+    if (!expected.startsWith(pieces[0]!)) return false;
+    const rows = predictedRows(expected, width, wrap);
+    if (matches(rows.words)) return true;
+    // The editor reserves two cells for an emoji even when the terminal
+    // reports one. Keep that measurement separate from a hidden tail.
+    const wide = /\p{Emoji_Presentation}/u.test(expected);
+    const key = wide ? 'wideBreaks' : 'breaks';
+    if (matches(rows[key] ??= barBreakRows(expected, width, wide))) return true;
+  }
+  if (matches(wrappedPieces([expected], firstWidth, width, false))) return true;
+  if (layout === 'cells' || (bar && layout !== 'paths')) return false;
+  const matchesWords = (tokens: readonly string[]) => matches(wrappedPieces(tokens, firstWidth, width, true));
   const words = expected.match(/ *[^ ]+| +$/gu) ?? [];
-  if (matches(words)) return true;
-  if (layout === 'paths') return matches(words.flatMap(word => word.split(/(?<=[/\\-])(?=\S)/u)));
+  if (!bar && matchesWords(words)) return true;
+  if (layout === 'paths') return matchesWords(words.flatMap(word => word.split(/(?<=[/\\-])(?=\S)/u)));
   if (typeof layout === 'string') return false;
   // Muse measures the spaces with the preceding word. Grok measures them
   // with the following word. Only a row end can hide those cells.
   const measured = layout.countTrailingSpaces ? expected.match(/ *[^ ]+ *| +$/gu) ?? [] : words;
   const parts = measured.flatMap(word => word.split(layout.breaks));
   // A part too wide for a fresh row has no proven punctuation layout.
-  return parts.every(part => stringWidth(part.replace(/^ +/u, '')) <= width) && matches(parts);
+  return parts.every(part => stringWidth(part.replace(/^ +/u, '')) <= width) && matchesWords(parts);
+}
+
+/** The renderer drops trailing blank rows. Allow a bottom spacer beneath
+ * the controls, without counting unused screen space as part of the box. */
+export function fullEditor(view: NudgeView, top: number, bottom: number, footer: (rows: readonly string[]) => boolean,
+  readFooter?: (row: string) => string) {
+  if (top !== 0 || !view.viewportRows) return false;
+  const below = view.rows.slice(bottom + 1);
+  if (readFooter) for (let i = 0; i < below.length; i++) below[i] = readFooter(below[i]!);
+  while (below.length && !below.at(-1)!.trim()) below.pop();
+  const unused = view.viewportRows - bottom - 1 - below.length;
+  if (unused < 0 || unused > 1) return false;
+  return !below.length || footer(below);
+}
+
+/** A cut can end part way through a row or even a word. Compare the last
+ * piece at each earlier row start, with all preceding breaks in place. */
+function earlierWrap(body: string, pieces: readonly string[], rows: readonly ProseRow[]) {
+  const last = pieces.at(-1)!;
+  let offset = 0;
+  for (let i = 0; i < rows.length && offset + last.length < body.length; i++) {
+    const start = i + 1 - pieces.length;
+    if (start >= 0 && body.startsWith(last, offset) &&
+        pieces.every((piece, j) => j === pieces.length - 1 || sameWrap(piece, rows[start + j]!, true))) return true;
+    const row = rows[i]!;
+    if (row.next !== undefined) offset = row.next;
+    else {
+      offset += row.text.length;
+      while (body[offset] === ' ') offset++;
+    }
+  }
+  return false;
+}
+
+const MIN_TAIL_ROWS = 5;
+const MIN_TAIL_CHARS = 200;
+
+function predictedRows(body: string, width: number, wrap?: ProseWrap) {
+  const widths = wrap?.body === body ? wrap.widths : undefined;
+  let rows = widths?.get(width);
+  if (!rows) {
+    const words = body.match(/ *[^ ]+| +$/gu) ?? [];
+    rows = { words: Array.from(wrappedPieces(words, width, width, true)) };
+    widths?.set(width, rows);
+  }
+  return rows;
+}
+
+const barBreak = /^[ \t/\\.,;:!?()[\]{}\u00a0\u00ad\u1680\u2000-\u200b\u2010\u202f\u205f\u3000-\u3002\uff01\uff0c\uff1a\uff1f-]/u;
+
+/** Some bar editors measure each piece through its final space or punctuation.
+ * Move back to the last such break on overflow. Only split an oversized piece. */
+function barBreakRows(body: string, width: number, wideEmoji = false): ProseRow[] {
+  const rows: ProseRow[] = [];
+  let start = 0;
+  let cells = 0;
+  let lastBreak = 0;
+  let used = 0;
+  for (const { segment, index } of graphemes.segment(body)) {
+    const cellsInGlyph = stringWidth(segment);
+    const size = wideEmoji && cellsInGlyph === 1 && /^\p{Emoji_Presentation}$/u.test(segment) ? 2 : cellsInGlyph;
+    if (size > width) return [];
+    // After moving the piece, a wide glyph may still need a fresh row.
+    while (cells + size > width) {
+      const next = lastBreak > start ? lastBreak : index;
+      const separator = body[next - 1] === ' ';
+      rows.push({ text: body.slice(start, next - Number(separator)), separator, next });
+      cells = lastBreak > start ? cells - used : 0;
+      start = next;
+    }
+    cells += size;
+    if (barBreak.test(segment)) {
+      lastBreak = index + segment.length;
+      used = cells;
+    }
+  }
+  rows.push({ text: body.slice(start) });
+  return rows;
+}
+
+/** An inset editor without a scroll mark needs at least this many visible
+ * rows after the first hidden row. Reuse the prediction when the echo arrives. */
+export function mayShowProseTail(wrap: ProseWrap, width: number, height: number): boolean {
+  if (wrap.body.length <= MIN_TAIL_CHARS || width <= 0) return false;
+  const rows = predictedRows(wrap.body, width, wrap);
+  const limit = Math.max(height, MIN_TAIL_ROWS);
+  return rows.words.length > limit || (rows.breaks ??= barBreakRows(wrap.body, width)).length > limit;
+}
+
+/** Compare from the caret back to the first visible character. The editor
+ * has already removed its borders and continuation indents. A soft wrap
+ * can hide one word separator. Never discard a visible space or skip a row. */
+export function matchProseRows(pieces: readonly string[], body: string, width: number,
+  scroll?: 'above' | 'full', wrapWidth = width, wrap?: ProseWrap, layout: 'words' | 'bar' = 'words'):
+  boolean | 'folded' | 'partial' {
+  if (!pieces.length || width <= 0 || /\p{Cc}/u.test(body) || pieces.some(piece => !piece.trim())) return false;
+  let end = body.length;
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const piece = pieces[i]!;
+    if (!body.endsWith(piece, end)) return false;
+    end -= piece.length;
+    if (i && body[end - 1] === ' ' && !piece.startsWith(' ') && !pieces[i - 1]!.endsWith(' ')) end--;
+  }
+  const cells = stringWidth(body);
+  if (end === 0) return scroll !== 'above' && pieces.length > 1 && cells > width;
+  if (cells <= width || end === 1) return false;
+  // We matched every row after the first, plus the visible part of the
+  // first. With no following row, require 200 visible characters instead.
+  const enough = pieces.length > 1 || Array.from(pieces[0]!).length >= 200;
+  const clipped = enough && (scroll === 'above' || (scroll === 'full' && cells > width * pieces.length));
+  const last = pieces.at(-1)!;
+  const repeated = body.indexOf(last) < body.length - last.length;
+  if (clipped && !repeated) return 'folded';
+  // Without a scroll mark, predict the breaks from the beginning of the
+  // message. Matching a suffix alone cannot establish the first visible break.
+  if (wrapWidth > 0 && (clipped || (pieces.length >= MIN_TAIL_ROWS && Array.from(pieces.join('')).length >= MIN_TAIL_CHARS))) {
+    // Only the predicted rows survive a poll. Compare the actual rows and
+    // check for an ambiguous ending again on every reading.
+    const matches = (rows: readonly ProseRow[]) => {
+      const first = rows.length - pieces.length;
+      return first > 0 && pieces.every((piece, i) => sameWrap(piece, rows[first + i]!, true));
+    };
+    const rows = predictedRows(body, wrapWidth, wrap);
+    if (repeated && earlierWrap(body, pieces, rows.words)) return 'partial';
+    const words = clipped || matches(rows.words);
+    // A complete match under one layout cannot rule out a shorter echo
+    // under the other. Compare the entire tail under each layout in turn.
+    if (layout === 'bar' && (repeated || !words)) {
+      const breaks = rows.breaks ??= barBreakRows(body, wrapWidth);
+      if (repeated && earlierWrap(body, pieces, breaks)) return 'partial';
+      if (matches(breaks)) return 'folded';
+    }
+    if (words) return 'folded';
+  }
+  return 'partial';
 }
 
 /** Restore spaces beyond the visible text only as far as the insertion point. */

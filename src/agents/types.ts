@@ -108,6 +108,8 @@ export interface StallSignature {
   idleClipped?: { row: LineTest; rightInset: number };
   /** Positional rows immediately below the closing edge; later rows are output. */
   bottom: LineTest[];
+  /** Read painted shortcut cells without altering the transcript or input. */
+  bottomText?: (row: string) => string;
   /** A live modal banner may interrupt a busy turn without an idle footer. */
   overlay?: { message: LineTest; background: string; centreOffset: number };
 }
@@ -135,6 +137,19 @@ export type RetainedDraftEdit =
   | { key: '\x7f'; suffixLength: number }
   | { key: '\x15'; bodyLength: number };
 
+export interface ProseRow {
+  text: string;
+  separator?: boolean;
+  /** Exact start of the next row when a space can open it. */
+  next?: number;
+}
+
+/** Predicted text rows for one direct write, independent of the current screen. */
+export interface ProseWrap {
+  body: string;
+  widths: Map<number, { words: readonly ProseRow[]; breaks?: readonly ProseRow[]; wideBreaks?: readonly ProseRow[] }>;
+}
+
 /**
  * One visible viewport. Plain rows are enough for a recorded transcript.
  * When styled rows are set, their text is that same viewport: the ink tells
@@ -153,6 +168,7 @@ export interface NudgeView {
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */
   expectedDraft?: string;
+  proseWrap?: ProseWrap;
   /** A viewer key still awaited a repaint when this write began. */
   viewerEchoPending?: boolean;
   /** Omitted before paste. Afterwards only these same suggestion rows can qualify, or null for an ordinary paste. */
@@ -217,9 +233,13 @@ export interface AgentModule {
       pastePlaceholderBody?: RegExp;
       /** Additional editor geometry recognised for plain-text submissions. */
       boxVisible?: (view: NudgeView) => boolean;
-      /** A focused box that takes one Enter. A folded label also needs an unchanged
-       * paint and input queue. Undefined defers to the ordinary composer reader. */
-      matchBox?: (view: NudgeView, body: string, previous: ReadonlySet<string> | null) => boolean | 'folded' | undefined;
+      /** An editor that can hide earlier rows needs a clean start and a stable final check. */
+      scrolls?: boolean;
+      /** Visible prose keeps the ordinary retry policy. A true result proves a box
+       * that takes one Enter. A folded paste or scrolled tail also needs an unchanged
+       * paint and input queue. A partial match only explains a refusal. */
+      matchBox?: (view: NudgeView, body: string, previous: ReadonlySet<string> | null) =>
+        boolean | 'visible' | 'label' | 'folded' | 'partial' | undefined;
     };
     resizeBehindSubmit?: boolean;
     verifyMs?: VerifyTiming;

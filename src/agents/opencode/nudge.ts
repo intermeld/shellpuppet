@@ -1,6 +1,6 @@
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
-import { barFrame, barHintInk, barObservation, composerTop, readBarEditor, readBarInput } from '../barNudge.js';
+import { barFrame, barHintInk, barObservation, composerTop, matchBarBox, readBarEditor, readBarInput } from '../barNudge.js';
 import { isSlashDraft } from '../input.js';
 import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 import { matchesWrappedDraft } from '../nudgeReading.js';
@@ -105,7 +105,8 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
         (!cursor || cursor.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     const width = end - inset.length - 2;
     if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
-    return matchesWrappedDraft(pieces, view.expectedDraft, width, width, typedBox ? 'paths' : 'painted-words') ? 'ready' : occupied;
+    const layout = typedBox ? 'paths' : 'painted-words';
+    return matchesWrappedDraft(pieces, view.expectedDraft, width, width, layout, view.proseWrap) ? 'ready' : occupied;
   }
   // A blank bar can hold mail without proving a personal draft.
   if (view.proveDraft && pieces.every(piece => piece === '')) return 'unknown';
@@ -119,8 +120,10 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
 }
 
 /** The editor can also wrap a path after a slash or hyphen, before the next part overflows. */
-export function matchBox(view: NudgeView, expectedDraft: string): boolean | undefined {
+export function matchBox(view: NudgeView, expectedDraft: string, previous: ReadonlySet<string> | null = null) {
   if (isSlashDraft(expectedDraft)) return undefined;
+  const paste = matchBarBox(view, expectedDraft, previous, 'opencode');
+  if (paste !== undefined) return paste;
   const bar = barFrame(view);
   if (!bar || bar.foot - composerTop(view.rows, bar.foot, bar.gutter) <= 4) return undefined;
   return readiness({ ...view, expectedDraft }, true) === 'ready';

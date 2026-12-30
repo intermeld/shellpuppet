@@ -1,7 +1,7 @@
 import type { ReadingRules } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 import { barContentRegion, barFrame, barResultComposer } from '../barNudge.js';
-import { interruptVisible } from './reading.js';
+import { interruptVisible, withoutWelcomeArt } from './reading.js';
 import { columnOffset } from '../../core/stringWidth.js';
 
 /** The composer edge and its gutter run establish the adjacent panel columns. */
@@ -34,6 +34,17 @@ export function withoutSidePanel(lines: readonly StyledLine[], composer?: number
 
 export const readingRules: ReadingRules = {
   composer: barResultComposer,
+  answerFloor(lines, limit) {
+    // A star beside the inset editor can land at the five-cell reply
+    // indent. Any transcript or turn marker in that margin keeps the
+    // ordinary answer search, including replies that begin with a star.
+    const edge = lines[limit]?.text.indexOf('╹▀') ?? -1;
+    if (edge <= 5) return 0;
+    for (let i = 0; i <= limit; i++) {
+      if (withoutWelcomeArt(lines[i]!.text.slice(0, edge))) return 0;
+    }
+    return limit;
+  },
   contentRegion(lines) {
     const framed = barContentRegion(lines, 'mimo');
     return framed === lines ? withoutSidePanel(lines) : framed;
