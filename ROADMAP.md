@@ -54,6 +54,7 @@ Releases carry npm provenance through trusted publishing from the first.
 
 The [CHANGELOG](CHANGELOG.md) has the full notes for each one.
 
+- **0.5.31** (2026-12-31). Dashboard windows that reopen at a usable size, steadier starts and sends on Windows, and more keys with Shift, Alt and Ctrl.
 - **0.5.30** (2026-12-28). Unsent text and quiet sessions shown in the list, no console hosts left behind on Windows, and messages for new Grok sessions.
 - **0.5.29** (2026-12-27). Dashboard windows and sessions back in place after a restart, one waiting time for each open question, and multiline drafts sent in Claude Code and Muse Code.
 - **0.5.28** (2026-12-25). Claude Code is seen as ready in every approval mode, and long lines with paths or web addresses are sent in Muse Code and Grok.
