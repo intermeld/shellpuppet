@@ -37,6 +37,7 @@
  */
 
 import type { StyledLine } from './renderer.js';
+import { stringWidth } from './stringWidth.js';
 import { dialogDetectionPending, dialogPrompt } from './dialogs.js';
 import { AGENT_MODULES, moduleFor, promptShapesFor, MuseMenuSettler } from '../agents/index.js';
 import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../agents/claude/nudge.js';
@@ -624,8 +625,8 @@ function keyHintBlock(tail: Line[], shapes: PromptRows[]): Block | null {
     const key = (match[3] ?? '').toLowerCase();
     if (label.charAt(0).toLowerCase() !== key) continue;
     // Rows of one chooser line up on both the indent and the key's column.
-    const indent = (match[1] ?? '').length;
-    const keyColumn = line.text.length - 1;
+    const indent = stringWidth(match[1] ?? '');
+    const keyColumn = stringWidth(line.text) - 1;
     const lineLayout = `${String(indent)}:${String(keyColumn)}`;
     if (line.index !== lastIndex + 1 || lineLayout !== layout) {
       rows = [];

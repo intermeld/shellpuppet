@@ -2,7 +2,7 @@ import type { AgentModule } from '../types.js';
 import { actionBoxFooter } from './actionBox.js';
 import { supersedesGrokBox } from './nudge.js';
 import { emptyBoxRow, reportRegion } from '../../core/promptText.js';
-import { stringWidth } from '../../core/stringWidth.js';
+import { columnOffset, stringWidth } from '../../core/stringWidth.js';
 
 const BAR = /^ {2}│(?: {2}| *$)/u;
 const RADIO = /^ {2}│ {2}(?:[1-9]\d*| ) \([○•●]\) \S/u;
@@ -85,8 +85,9 @@ export const permissionPreview: NonNullable<AgentModule['permissionPreview']> = 
     if (row <= 0) return false;
     if (widths[row - 1] === margin) return true;
     // A double-width character may have moved to the next row one cell early.
-    const firstCodePoint = rows[row]!.codePointAt(0);
-    return widths[row - 1] === margin - 1 && firstCodePoint !== undefined && stringWidth(String.fromCodePoint(firstCodePoint)) === 2;
+    // A joined pictograph can be wider than its first code point.
+    const next = rows[row]!;
+    return widths[row - 1] === margin - 1 && next.length > 0 && columnOffset(next, 1) === 0;
   };
   let footerRow = rows.length - 1;
   while (footerRow > first && !actionBoxFooter.test(rows[footerRow]!)) {

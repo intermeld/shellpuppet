@@ -5,6 +5,7 @@ import xterm from '@xterm/headless';
 import type { Terminal } from '@xterm/headless';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
+import { panePrelude } from '../../src/daemon/paneScript.js';
 import { api, connectWsWithCookie, eventually, makeTempHome, redeemViewerUrl, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon, WsClient } from './helpers.js';
 
@@ -27,7 +28,7 @@ function pane(identity: Record<string, unknown>, client?: WsClient) {
   const window = { queueMicrotask } as {
     ShellPuppetPane?: { create(options: object): { getTerminal(): Terminal; destroy(): void } };
   };
-  runInNewContext(readFileSync(join(repoRoot, 'src/viewer/pane.js'), 'utf8'), {
+  runInNewContext(panePrelude + readFileSync(join(repoRoot, 'src/viewer/pane.js'), 'utf8'), {
     Terminal: Screen, window, document: new EventTarget(), location: {}, navigator: {}, clearTimeout,
     WebSocket: function () { return socket; }, ArrayBuffer, Uint8Array,
   });

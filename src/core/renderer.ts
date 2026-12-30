@@ -21,6 +21,7 @@ import serializeAddon from '@xterm/addon-serialize';
 import type { SerializeAddon as XtermSerializeAddon } from '@xterm/addon-serialize';
 import { DEFAULT_COLS, DEFAULT_ROWS, DEFAULT_SCROLLBACK } from './types.js';
 import { WindowsShellEcho } from './windowsShellEcho.js';
+import { installTerminalWidth } from './terminalWidth.js';
 import type { CursorPosition } from './types.js';
 import { markSelectedOption } from './selection.js';
 import { detectPrompt } from './promptDetector.js';
@@ -143,6 +144,7 @@ export class ScreenRenderer {
       scrollback: options.scrollback ?? DEFAULT_SCROLLBACK,
       allowProposedApi: true,
     });
+    installTerminalWidth(this.term);
     this.serializer = new SerializeAddon();
     this.term.loadAddon(this.serializer);
     this.term.parser.registerCsiHandler({ final: 'J' }, params => {

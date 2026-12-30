@@ -74,7 +74,7 @@ function fixture(captureMode = false, withScreen = false, dashboard = false) {
     performance: { now: () => Date.now() },
   });
   vm.runInNewContext(fs.readFileSync('src/viewer/pane.js', 'utf8'), {
-    window, document,
+    window, document, installTerminalWidth() {},
     navigator: { userAgent: 'test', clipboard }, location: { host: 'localhost' },
     Terminal, WebSocket: Socket, ArrayBuffer, Uint8Array, Date, setTimeout, clearTimeout,
   });

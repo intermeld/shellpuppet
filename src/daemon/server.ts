@@ -27,6 +27,7 @@ import { OCCUPIED_OWN_LINE, unreadableInput, type UnreadableReason } from '../co
 import { readingContext } from '../core/readingContext.js';
 import { signatureOverBudgetLog, DEFAULT_VIEWER_LAUNCH_MODE, buildMessagingPolicy, DEFAULT_NUDGE_INTERVAL_MS, DEFAULT_NUDGES_PER_MINUTE } from './config.js';
 import { NudgeScheduler } from './nudgeScheduler.js';
+import { panePrelude } from './paneScript.js';
 import { MailboxFeeds } from './mailboxFeeds.js';
 import { ConfigReload, parseConfigCandidate, unavailableConfig } from './configReload.js';
 import { ConfigPermissions, ConfigWatcher } from './configWatcher.js';
@@ -3280,6 +3281,7 @@ export class Daemon {
           'content-type': asset.binary === true ? asset.type : `${asset.type}; charset=utf-8`,
           'cache-control': 'no-store',
         });
+        if (url.pathname === '/viewer/pane.js') res.write(panePrelude);
         res.end(body);
         return;
       }

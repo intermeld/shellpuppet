@@ -269,6 +269,10 @@ evidence ShellPuppet leaves the text in the box and withholds Enter.
 Fully visible text keeps the editor's usual retry behaviour. A scrolled
 draft or a paste label can authorise only one Enter.
 
+On Windows, Grok drops emoji above U+FFFF, such as U+1F337, as they are typed
+into its input box. The box then differs from the text that was sent, so
+ShellPuppet withholds Enter. Emoji up to U+FFFF, such as U+2705, arrive.
+
 A visible turn needs its own completion row. A timed cancellation in Grok
 2.0.25 closes the turn for input. A live spinner or cancel control still
 signals work in progress. Status and notice rows outside

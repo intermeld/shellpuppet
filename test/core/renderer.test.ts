@@ -315,7 +315,7 @@ describe('ScreenRenderer.flush', () => {
 
 describe('ScreenRenderer.styledLines', () => {
   it('keeps string offsets and visible padding styles across wide and combined characters', async () => {
-    const r = makeRenderer(9, 5);
+    const r = makeRenderer(10, 5);
     await r.write('\x1b[31m你🙂e\u0301\x1b[44m  \x1b[0mX\x1b[42m  Y');
     const { lines } = r.styledLines();
     expect(lines.map(line => line.text)).toEqual(['你🙂e\u0301  X', 'Y']);

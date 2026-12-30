@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- Text after an emoji now lines up in the dashboard, and ShellPuppet sends Enter when it sees your complete message with emoji. (Fixes #650)
 - ShellPuppet now sends Enter for long text it recognises across wrapped rows, in a scrolled input box or from a new paste label with the right line count. (Fixes #639)
 
 ## [0.5.31] - 2026-12-31

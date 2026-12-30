@@ -50,6 +50,7 @@ import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
 import { RegexBudgetError, SET_ASIDE_MS, withSignatureBudget } from './regexBudget.js';
 import { detectPrompt } from './promptDetector.js';
+import { stringWidth } from './stringWidth.js';
 import type { DetectedPrompt } from './promptDetector.js';
 import type { CellStyle, StyledLine } from './renderer.js';
 import type { StallState } from './types.js';
@@ -1411,12 +1412,15 @@ export function validateStall(physical: readonly StyledLine[], signature: Compil
       const rawInput = lines.slice(composer.chrome, composer.line + 1);
       const input = rules?.inputRegion?.(rawInput, rawInput.length - 1) ?? rawInput;
       const clipped = shape.idleClipped;
-      const rightEdge = lines[composer.line]!.text.length - (clipped?.rightInset ?? 0);
+      const rightEdge = stringWidth(lines[composer.line]!.text) - (clipped?.rightInset ?? 0);
       // A row cut off at the edge after a space renders without that space,
       // one cell short; it counts when the restored space completes the rule.
-      const clippedAtEdge = (line: StyledLine): boolean => tests.idleClipped !== undefined && (
-        (line.text.length === rightEdge && lineFits(line, tests.idleClipped)) ||
-        (line.text.length === rightEdge - 1 && lineFits({ ...line, text: `${line.text} ` }, tests.idleClipped)));
+      const clippedAtEdge = (line: StyledLine): boolean => {
+        if (!tests.idleClipped) return false;
+        const width = stringWidth(line.text);
+        return (width === rightEdge && lineFits(line, tests.idleClipped)) ||
+          (width === rightEdge - 1 && lineFits({ ...line, text: `${line.text} ` }, tests.idleClipped));
+      };
       if (input.some(line =>
         !blank(line) && !tests.idle.some(test => lineFits(line, test)) && !clippedAtEdge(line))) continue;
       let end = composer.chrome - 1;
@@ -1498,7 +1502,7 @@ function validateOverlayStall(lines: readonly StyledLine[], shape: StallSignatur
   const message = compileLine(overlay.message, 'stall.overlay.message').text;
   const styleAt = (line: StyledLine, column: number) => line.spans.find(span => span.from <= column && span.to > column);
   const visibleRows = lines.length - firstVisible;
-  const visibleWidth = Math.max(...lines.slice(firstVisible).map(line => line.text.length));
+  const visibleWidth = Math.max(...lines.slice(firstVisible).map(line => stringWidth(line.text)));
   for (let i = firstVisible; i + 3 < lines.length; i++) {
     const title = lines[i]!;
     if (!shape.marker.text.test(title.text)) continue;
