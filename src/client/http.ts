@@ -35,6 +35,7 @@ import {
   daemonStatePath,
   ensureHome,
   hasRestartEvidence,
+  LauncherDirectoryError,
   readDaemonState,
   removeDaemonStateIf,
   shellpuppetHome,
@@ -237,8 +238,9 @@ function prepareStart(home: string, overallDeadline: number, reserveLauncher = f
   try {
     const launcher = ensureHome(home, deadline, reserveLauncher);
     return { log: createFileLogger(daemonLogPath(home)), launcher };
-  } catch {
+  } catch (error) {
     if (Date.now() >= deadline) throw stageTimeout('client permission check', since);
+    if (error instanceof LauncherDirectoryError) throw new DaemonStartError(error.message);
     throw new DaemonStartError('Could not prepare the ShellPuppet home. SHELLPUPPET_HOME must name a writable private directory.');
   }
 }

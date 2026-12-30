@@ -351,7 +351,14 @@ script, normally in the temporary folder under the account's local application
 data. The local application data, user profile and Windows temporary folders
 are fallback locations. The client keeps the private home out of the added
 arguments and checks that other ordinary users cannot replace the file
-through its directory.
+through its directory. If the checks finish without a suitable folder,
+the error lists the folders refused and the reason for each. It uses
+Windows environment variable names to keep private paths out of the
+message and reports unset variables. A timeout or a PowerShell failure
+can interrupt the checks before the client can give that list.
+Check that `%LOCALAPPDATA%\Temp` exists, is writable by you and prevents
+other ordinary users from replacing files. Keep the launcher folder
+outside the ShellPuppet home.
 The script preserves the caller's absolute home path, including directory
 junctions. If the wrapper filters the startup environment, the client reports
 this and the script supplies the home and the proof for this start.

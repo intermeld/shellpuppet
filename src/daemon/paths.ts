@@ -122,25 +122,46 @@ $acl.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;' + $sid.Value + ')', 'Access')
 $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
 $replace = [Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
 function Reserve-Launcher($root, $target) {
-  if ($target.IndexOf($env:SP_LAUNCH_HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
+  if ($target.IndexOf($env:SP_LAUNCH_HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    [Console]::Write('|home')
+    return
+  }
   # A directory grant to delete children would allow the script to be replaced despite its DACL.
   try {
+    # GetAccessControl can report a missing parent as an opaque Windows error.
+    # GetAttributes distinguishes a missing directory from access denied.
+    if (!([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::Directory)) {
+      [Console]::Write('|file')
+      return
+    }
     $directoryAcl = [IO.Directory]::GetAccessControl($root)
-    if ($directoryAcl.GetOwner($sid.GetType()).Value -notin $trusted) { return }
+    if ($directoryAcl.GetOwner($sid.GetType()).Value -notin $trusted) { [Console]::Write('|owner'); return }
     $unsafe = $directoryAcl.GetAccessRules($true, $true, $sid.GetType()) | Where-Object {
       $_.AccessControlType -eq 'Allow' -and !($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
         $_.IdentityReference.Value -notin $trusted -and ($_.FileSystemRights -band $replace)
     }
-    if ($unsafe) { return }
+    if ($unsafe) { [Console]::Write('|unsafe'); return }
     $stream = [IO.FileStream]::new($target, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write,
       'None', 4096, 'None', $acl)
-  } catch [UnauthorizedAccessException] { return }
-    catch [IO.DirectoryNotFoundException] { return }
+  } catch [UnauthorizedAccessException] { [Console]::Write('|access'); return }
+    catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { [Console]::Write('|missing'); return }
   $stream.Dispose()
   [Console]::Write('|' + $target)
 }
 Reserve-Launcher $env:SP_SCRIPT_ROOT $env:SP_SCRIPT_PATH
 `;
+
+// Only fixed folder labels and known reasons may reach a client or the log.
+const launcherRefusals = new Map([
+  ['home', 'would reveal the ShellPuppet home in the launcher path'],
+  ['file', 'is not a folder'],
+  ['owner', 'has an untrusted owner'],
+  ['unsafe', 'allows other users to replace the launcher'],
+  ['access', 'denied access'],
+  ['missing', 'does not exist'],
+]);
+
+export class LauncherDirectoryError extends Error {}
 
 function windowsHomeEnv(home: string, files = ['daemon.json', 'launcher-claims.json', 'parent-observations.json', 'previous-sessions.json', 'dashboard-layout.json', 'restart-source.json', 'session-sequence.json', 'session-sequence.backup.json', 'message-sequence.json', 'message-sequence.backup.json', 'config.json', 'daemon.log', 'audit.log']) {
   return { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', SP_PRIVATE_HOME: path.resolve(home), SP_PRIVATE_FILES: files.join('|') };
@@ -175,19 +196,30 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
     const launcherName = launchHome === undefined ? undefined : 'daemon-start-' + randomUUID() + '.mjs';
     const local = process.env['LOCALAPPDATA'];
     const profile = process.env['USERPROFILE'];
-    const roots = launchHome === undefined ? [undefined] : [
-      local && path.win32.join(local, 'Temp'), local, profile,
-      path.win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Temp'),
-    ].filter((root): root is string => !!root);
+    const roots: [string, string | undefined][] = launchHome === undefined ? [['', undefined]] : [
+      ['%LOCALAPPDATA%', local],
+      ['%USERPROFILE%', profile],
+      ['%SystemRoot%\\Temp', path.win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Temp')],
+    ];
+    // If LOCALAPPDATA is unset, report it once for both dependent folders.
+    if (launchHome !== undefined && local) roots.unshift(['%LOCALAPPDATA%\\Temp', path.win32.join(local, 'Temp')]);
+    const refused: string[] = [];
     const script = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n' +
       windowsAclScript + (launchHome === undefined ? '' : reserveWindowsLauncher) + '[Console]::WriteLine()\n';
-    for (const root of roots) {
+    for (const [label, root] of roots) {
+      if (launchHome !== undefined && !root) {
+        refused.push(label + ' is not set');
+        continue;
+      }
       const timeout = checkDeadline - Date.now();
       if (timeout <= 0) throw windowsHomeFailure('PowerShell home ACL check', 'deadline expired before starting');
       const expectedLauncher = root === undefined ? undefined : path.win32.join(root, launcherName!);
       // The target is chosen here; the reader may only confirm this exact spelling.
       if (expectedLauncher && (!path.win32.isAbsolute(expectedLauncher) ||
-          !/^[A-Za-z]:\\/.test(expectedLauncher) || expectedLauncher.includes('..'))) continue;
+          !/^[A-Za-z]:\\/.test(expectedLauncher) || expectedLauncher.includes('..'))) {
+        refused.push(label + ' needs an absolute local drive path without ".."');
+        continue;
+      }
       const identity = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
         Buffer.from(script, 'utf16le').toString('base64')], {
         windowsHide: true, stdio: 'pipe', timeout, encoding: 'utf8',
@@ -195,16 +227,24 @@ function secureWindowsHome(home: string, deadline = Infinity, launchHome?: strin
             SP_LAUNCH_HOME: launchHome, SP_SCRIPT_ROOT: root, SP_SCRIPT_PATH: expectedLauncher, SP_SCRIPT_NAME: launcherName,
           }) },
       });
-      let line: string;
-      try { line = windowsReaderLine(identity); }
-      catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
-      if (expectedLauncher && line.split('|').length === 2) continue;
-      try { return windowsHomeIdentity(home, line, expectedLauncher); }
-      catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
+      try {
+        const line = windowsReaderLine(identity);
+        if (expectedLauncher) {
+          const fields = line.split('|');
+          const reason = fields.length === 3 && launcherRefusals.get(fields[2]!);
+          if (reason) {
+            windowsHomeIdentity(home, fields.slice(0, 2).join('|'));
+            refused.push(label + ' ' + reason);
+            continue;
+          }
+        }
+        return windowsHomeIdentity(home, line, expectedLauncher);
+      } catch { throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity'); }
     }
-    throw windowsHomeFailure('PowerShell home ACL check', 'returned an invalid identity');
+    throw new LauncherDirectoryError('Could not reserve the Windows daemon launcher. ' +
+      refused.join('. ') + '. Make sure %LOCALAPPDATA%\\Temp is a private, writable folder outside the ShellPuppet home and try again.');
   } catch (error) {
-    if (error instanceof HomeIdentityError) throw error;
+    if (error instanceof HomeIdentityError || error instanceof LauncherDirectoryError) throw error;
     const failure = error as NodeJS.ErrnoException & { status?: number; killed?: boolean };
     const reason = failure.code === 'ETIMEDOUT' || failure.killed ? 'timed out' :
       typeof failure.status === 'number' ? `exited with code ${failure.status}` :

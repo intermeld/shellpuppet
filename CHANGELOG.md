@@ -13,6 +13,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On Windows, if the daemon launcher checks finish without a suitable folder, ShellPuppet now explains each refusal, reports unset variables and suggests a fix.
 - A busy computer is less likely to interrupt prompt detection or hide an agent's answer. ShellPuppet retries an interrupted screen reading with the CPU time left.
 - When automatic Enter is off through a launcher, `type` and `terminal_type` now warn if they detect a draft waiting in the agent's input box.
 - If a submit check is interrupted after the terminal accepts Enter, ShellPuppet reports the result as unconfirmed and counts the key in the reply and audit.
