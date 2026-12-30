@@ -193,9 +193,13 @@ export class DashboardPlacementBatch {
               const filled = result.data.status === 'filled';
               for (let sample = 0; sample < 2; sample++) {
                 const observed = await this.afterMove(socket);
-                if (typeof observed === 'string') return observed;
-                const actual = measured(observed);
-                if (!actual) return uncertain;
+                if (typeof observed === 'string' && observed !== uncertain) return observed;
+                const actual = typeof observed === 'string' ? undefined : measured(observed);
+                if (typeof observed === 'string' || !actual) {
+                  // No whole frame while the window settles, or a person minimised it.
+                  unchanged = false;
+                  continue;
+                }
                 const display = workArea(observed);
                 unchanged &&= closeBounds(first, actual, 0) && initial.state === observed.state &&
                   !!display && closeBounds(here, display);

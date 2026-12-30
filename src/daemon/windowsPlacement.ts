@@ -142,7 +142,9 @@ public static class Desktop {
         Math.Abs(placed.right-x-w)>3 || Math.Abs(placed.bottom-y-height)>3) {
       // Restoring a maximised window has already changed it.
       if (!zoomed && old.Equals(placed) && !IsZoomed(h)) return "unchanged";
-      return "changed";
+      // The browser may already have resized its frame for the scale of the
+      // new display. Its settled reading decides whether this is the place.
+      return maximise ? "unverified" : "placed";
     }
     if (maximise) {
       // SW_MAXIMIZE activates its target. An earlier dashboard must still
