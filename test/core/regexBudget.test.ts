@@ -8,10 +8,11 @@
  * own deadline all stop with it.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Script } from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { findOnScreen } from '../../src/core/find.js';
 import { compilePolicy, evaluateCommand } from '../../src/core/policy.js';
-import { RegexBudgetError, setDefaultRegexBudgetForTests, withRegexBudget } from '../../src/core/regexBudget.js';
+import { RegexBudgetError, setDefaultRegexBudgetForTests, withRegexBudget, withSignatureBudget } from '../../src/core/regexBudget.js';
 import { REGEX_BUDGET_MS } from '../../src/core/types.js';
 import { WaitConditionError, waitFor } from '../../src/core/waiter.js';
 import type { WaitTarget } from '../../src/core/waiter.js';
@@ -68,6 +69,23 @@ describe('the budget at each caller', () => {
   // runaway pattern in time with the figure the daemon runs with.
   beforeAll(() => setDefaultRegexBudgetForTests(REGEX_BUDGET_MS));
   afterAll(() => setDefaultRegexBudgetForTests(TEST_REGEX_BUDGET_MS));
+
+  it('limits the retry timeout to the budget left after charging user and system CPU time', () => {
+    // Simulate a timeout after 80.001 ms of CPU time without depending on the host clock.
+    const cpu = vi.spyOn(process, typeof process.threadCpuUsage === 'function' ? 'threadCpuUsage' : 'cpuUsage')
+      .mockReturnValueOnce({ user: 0, system: 0 })
+      .mockReturnValueOnce({ user: 70_000, system: 10_001 });
+    const run = vi.spyOn(Script.prototype, 'runInContext').mockImplementationOnce(() => {
+      throw Object.assign(new Error('Timed out'), { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
+    });
+    try {
+      expect(withSignatureBudget('sample', () => 'read')).toBe('read');
+      expect(run.mock.calls.map(([, options]) => options?.timeout)).toEqual([REGEX_BUDGET_MS, REGEX_BUDGET_MS - 81]);
+    } finally {
+      run.mockRestore();
+      cpu.mockRestore();
+    }
+  });
 
   it('a wait on a hostile pattern is refused, rather than freezing everything', async () => {
     const startedAt = Date.now();

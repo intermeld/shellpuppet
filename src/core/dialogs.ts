@@ -37,7 +37,7 @@
 
 import { readingContext } from './readingContext.js';
 import { BUILT_IN_DIALOGS, promptShapesFor } from '../agents/index.js';
-import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
+import { RegexBudgetError, SET_ASIDE_MS, withSignatureBudget } from './regexBudget.js';
 import { reportRegion, SELECTED_OPTION_MARKER, type ReadPromptRows } from './promptText.js';
 import type { DetectedPrompt } from './promptDetector.js';
 
@@ -217,7 +217,7 @@ export function dialogPrompt(
     if (dialog.overBudgetAt !== null && now - dialog.overBudgetAt < SET_ASIDE_MS) continue;
     let found: DialogMatch | null = null;
     try {
-      found = withRegexBudget(dialog.source, () => matchDialog(raw, dialog));
+      found = withSignatureBudget(dialog.source, () => matchDialog(raw, dialog));
     } catch (error) {
       if (!(error instanceof RegexBudgetError)) throw error;
       if (!observe) continue;

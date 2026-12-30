@@ -10,11 +10,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileDialogs, dialogPrompt, useDialogSignatures } from '../../src/core/dialogs.js';
 import { detectPrompt } from '../../src/core/promptDetector.js';
 import { setDefaultRegexBudgetForTests } from '../../src/core/regexBudget.js';
 import { ScreenRenderer } from '../../src/core/renderer.js';
+import { REGEX_BUDGET_MS } from '../../src/core/types.js';
 import { TEST_REGEX_BUDGET_MS } from '../regex-budget-setup.js';
 
 /** How long a signature that ran past its budget is set aside. */
@@ -358,6 +359,19 @@ describe('dialog signatures from config', () => {
     expect(usable).toEqual([5]);
     expect(problems).toHaveLength(5);
     expect(problems[0]).toBe('prompts.dialogs[0] (Broken) has a pattern that does not compile: ignored');
+  });
+
+  it('still recognises a dialog when the thread sleeps through one scan', () => {
+    const { dialogs } = compileDialogs([{ name: 'Fine', title: 'wants to run a command', choices: '\\[ Approve \\]' }]);
+    vi.spyOn(dialogs[0]!.choices, 'exec').mockImplementationOnce(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REGEX_BUDGET_MS + 100);
+      return null;
+    });
+    setDefaultRegexBudgetForTests(REGEX_BUDGET_MS);
+    try {
+      expect(dialogPrompt(PLAIN_DIALOG.split('\n'), dialogs)?.question).toBe('wants to run a command');
+      expect(dialogs[0]!.overBudgetAt).toBeNull();
+    } finally { setDefaultRegexBudgetForTests(TEST_REGEX_BUDGET_MS); }
   });
 
   it('sets aside a pattern that runs past its budget for a minute, keeps the others working, then tries it again', () => {

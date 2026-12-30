@@ -48,7 +48,7 @@ import { commandList as museCommandList, voiceFrame } from '../agents/muse/input
 import { barFrame, barPrompt, barText } from '../agents/barNudge.js';
 import { laterCompletedReply } from '../agents/structuralInput.js';
 import type { AgentSource, StallSignature } from '../agents/types.js';
-import { RegexBudgetError, SET_ASIDE_MS, withRegexBudget } from './regexBudget.js';
+import { RegexBudgetError, SET_ASIDE_MS, withSignatureBudget } from './regexBudget.js';
 import { detectPrompt } from './promptDetector.js';
 import type { DetectedPrompt } from './promptDetector.js';
 import type { CellStyle, StyledLine } from './renderer.js';
@@ -545,7 +545,7 @@ function blockEnd(
 /** Run `body` under the budget; a signature that overruns is set aside. */
 function guarded<T>(signature: CompiledSignature, body: () => T): T | null {
   try {
-    return withRegexBudget(signature.name, body);
+    return withSignatureBudget(signature.name, body);
   } catch (error) {
     if (!(error instanceof RegexBudgetError)) throw error;
     // Reported each time it trips: a person reading daemon.log sees whether

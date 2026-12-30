@@ -551,6 +551,12 @@ past the regular-expression time budget is reported in `daemon.log` as a
 meanwhile. A built-in signature that does is set aside the same way and
 logged as `signature set aside`, with nothing to change.
 
+Each reading by an agent or dialog signature has a 250 ms wall-clock
+timeout. If it times out before using its CPU allowance, ShellPuppet
+retries once with the time left. On a busy computer the two timeouts can
+add up to twice the budget, or 500 ms per reading. One screen can require
+several readings. There is no overall time limit for the screen.
+
 ## Recognising a program's own permission dialog
 
 ShellPuppet notices a session waiting on a permission prompt by the shapes
