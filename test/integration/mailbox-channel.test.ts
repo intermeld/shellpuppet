@@ -141,16 +141,20 @@ it('delivers channel mail eight seconds apart and holds the third notification a
 
 it('keeps the per-recipient interval for a session using typed delivery', async () => {
   const f = await mailFixture();
-  const scheduler = f.td.daemon['nudges'];
-  let now = Date.now();
-  const clock = vi.spyOn(scheduler['options'], 'now').mockImplementation(() => now);
-  onTestFinished(() => clock.mockRestore());
-  scheduler.setLimits(30_000, 20);
   echoBeforeSubmit(f.session);
   const first = await f.send();
-  await f.tick();
+  await f.confirmed(first.id);
   expect(f.audit('nudge-typed').at(-1)?.meta.messageIds).toEqual([first.id]);
-  now += 8_000;
+  expect(f.input()).toBe(first.line + '\r');
+  // The inbox receipt can arrive before the empty editor repaints.
+  await eventually(() => f.session.nudgeReady(Date.now()));
+
+  // A late receipt can need another scan, so freeze the scheduler only after confirmation.
+  const scheduler = f.td.daemon['nudges'];
+  const sentAt = scheduler['lastSent'].get(f.session.id)!;
+  scheduler.setLimits(30_000, 20);
+  const clock = vi.spyOn(scheduler['options'], 'now').mockReturnValue(sentAt + 8_000);
+  onTestFinished(() => clock.mockRestore());
   const second = await f.send();
   await f.tick();
   expect(f.audit('nudge-held').at(-1)?.meta).toMatchObject({ reason: 'nudge-interval', messageIds: [second.id] });
