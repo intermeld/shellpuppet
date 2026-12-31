@@ -8,14 +8,20 @@
  * `test/core/sessionKillRecordedExit.test.ts`.
  */
 
+import { execFile, type ChildProcess } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import type * as net from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { basename, join } from 'node:path';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
 import type { Session } from '../../src/core/session.js';
 import { howSessionEnded, listedState } from '../../src/core/types.js';
 import type { Logger } from '../../src/core/types.js';
-import { api, connectWs, eventually, interactiveShell, processAlive, startTestDaemon } from './helpers.js';
+import { registerTools } from '../../src/mcp/tools.js';
+import { syntheticPty } from '../fixtures/syntheticPty.js';
+import { api, connectWs, eventually, interactiveShell, outsideSessionEnv, processAlive, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 const managers: SessionManager[] = [];
@@ -47,7 +53,164 @@ function failOutput(session: Session): void {
 const ignore = (): void => undefined;
 const quiet: Logger = { debug: ignore, info: ignore, warn: ignore, error: ignore };
 
+function readCli(td: TestDaemon, id: string, action: string): Promise<{ stdout: string; stderr: string }> {
+  const args = [join(repoRoot, 'dist', 'cli', 'index.js'), action === 'snapshot' ? 'snap' : action];
+  if (action !== 'list') args.push(id);
+  if (action === 'wait') args.push('--text', 'absent');
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, args, { env: outsideSessionEnv(td.home), windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error && error.code !== 3) reject(new Error(error.message, { cause: error }));
+        else resolve({ stdout, stderr });
+      });
+  });
+}
+
+function syntheticSession(td: TestDaemon, platform: 'linux' | 'win32' = 'linux') {
+  const pty = syntheticPty(platform);
+  const manager = td.daemon['manager'];
+  Object.assign(manager['sessionDeps'], pty.deps);
+  const session = manager.create({ command: process.execPath, agent: 'muse' });
+  return { id: session.id, session, ...pty };
+}
+
+function mcpReads(td: TestDaemon, id: string) {
+  type Tool = (args: object, context: { signal: AbortSignal }) => Promise<{ content: { text: string }[] }>;
+  const tools = new Map<string, Tool>();
+  const close = registerTools({ registerTool(name: string, _spec: unknown, handler: Tool) {
+    tools.set(name, handler);
+  } } as unknown as McpServer, { home: td.home, autoStart: false });
+  async function read(action: string) {
+    const args = action === 'wait' ? { session: id, text: 'absent' } : { session: id };
+    const reply = await tools.get('terminal_' + action)!(args, new AbortController());
+    return reply.content[0]?.text;
+  }
+  return { read, close };
+}
+
+it('refuses HTTP input and keys while the Windows exit code is pending', async () => {
+  const td = await startTestDaemon();
+  daemons.push(td);
+  const { id, session, end, record, writes } = syntheticSession(td, 'win32');
+  const ended = new Promise<number | null>(resolve => session.onExit(resolve));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    end();
+    await vi.advanceTimersByTimeAsync(10);
+    for (const [action, body] of [['input', { data: 'x' }], ['key', { key: 'enter' }]] as const) {
+      const refusal = await api(td.port, td.token, `/sessions/${id}/${action}`, { body });
+      expect.soft(refusal.status, action).toBe(409);
+      expect.soft(refusal.body['error'], action).toBe(
+        `Session ${id} is ending and no longer accepts input or geometry changes.`);
+    }
+    expect(session.exited).toBe(false);
+    expect(writes).toEqual([]);
+  } finally {
+    record(0);
+    await vi.advanceTimersByTimeAsync(100);
+    vi.useRealTimers();
+  }
+  expect(await ended).toBe(0);
+});
+
+it.each([0, 3])('adds no exit line to CLI reads or MCP wait and result when the exit code is %i', async code => {
+  const td = await startTestDaemon();
+  daemons.push(td);
+  const { id, end } = syntheticSession(td);
+  end(code);
+  expect((await readCli(td, id, 'list')).stdout).toContain(`exited(${String(code)})`);
+  for (const action of ['snap', 'result', 'wait']) {
+    const { stderr } = await readCli(td, id, action);
+    expect.soft(stderr, action).not.toContain('Session exited');
+  }
+  const { read, close } = mcpReads(td, id);
+  try {
+    const wait = await read('wait');
+    const result = await read('result');
+    expect(wait).toContain('Did NOT match: exited');
+    expect(result).toContain('No result:');
+    expect.soft(wait).not.toContain('Session exited');
+    expect.soft(result).not.toContain('Session exited');
+  } finally { await close(); }
+});
+
+it('distinguishes an unknown exit code from failed output on every read and on both viewer paths', async () => {
+  const td = await startTestDaemon();
+  daemons.push(td);
+  const { id, end } = syntheticSession(td);
+  const watching = await connectWs(td.port, id, td.token);
+  const status = { exitCode: null, exitCodeUnknown: true };
+  const notice = '[session ended: exit code unknown]';
+  try {
+    await watching.waitForControl(c => c['type'] === 'identity');
+    end();
+    expect(await watching.waitForControl(c => c['type'] === 'exited')).toMatchObject(status);
+    await watching.waitForData(notice);
+  } finally { watching.close(); }
+  const late = await connectWs(td.port, id, td.token);
+  try {
+    expect(await late.waitForControl(c => c['type'] === 'identity')).toMatchObject(status);
+    await late.waitForData(notice);
+    late.ws.send('x');
+    expect(await late.waitForControl(c => c['type'] === 'input-refused')).toMatchObject(status);
+  } finally { late.close(); }
+  const path = `/sessions/${id}`;
+  for (const action of ['snapshot', 'result', 'wait?text=absent', 'wait?text=absent&hideReasoning=true']) {
+    const response = await api(td.port, td.token, `${path}/${action}`);
+    expect(response.body).toMatchObject({ ...status, exited: true });
+  }
+  const listed = await api(td.port, td.token, '/sessions');
+  expect(listed.body['sessions']).toMatchObject([{ id, exited: true, ...status }]);
+  for (const action of ['input', 'key', 'resize']) {
+    const refusal = await api(td.port, td.token, `${path}/${action}`, { body: {} });
+    expect(refusal.status).toBe(409);
+    expect(refusal.body['error']).toContain('has ended (exit code unknown)');
+  }
+
+  const { read, close } = mcpReads(td, id);
+  try {
+    for (const action of ['list', 'snapshot', 'wait', 'result']) {
+      expect(await read(action)).toContain('exit code unknown');
+      const result = await readCli(td, id, action);
+      expect(action === 'list' ? result.stdout : result.stderr).toContain('exit code unknown');
+      if (action !== 'list') expect(result.stdout).not.toContain('exit code unknown');
+    }
+  } finally { await close(); }
+});
+
 describe.skipIf(process.platform !== 'win32')('a session whose output failed', () => {
+  it('ends a detached child with taskkill alone, without a helper program', async () => {
+    // Exclude the independent console-host check after the walk.
+    const manager = new SessionManager(compilePolicy(undefined), quiet, {
+      registerConsoleHostWindow: ignore, queueConsoleHostEnd: ignore,
+    });
+    managers.push(manager);
+    // The child also has its own backstop if the tree walk regresses.
+    const script = [
+      "const child = require('node:child_process').spawn(process.execPath,",
+      "  ['-e', 'setTimeout(() => {}, 90000)'], { detached: true, windowsHide: true, stdio: 'ignore' });",
+      "console.log('detached=' + child.pid + '.');",
+    ].join('\n');
+    const session = manager.create({ command: process.execPath, args: ['-e', script], shell: false });
+    const child = () => /detached=(\d+)\./.exec(session.getScreen())?.[1];
+    await eventually(() => child() !== undefined);
+    const pid = Number(child());
+    expect(processAlive(pid)).toBe(true);
+    const ended = new Promise<number | null>(resolve => session.onExit(resolve));
+    const spawned: ChildProcess[] = [];
+    const capture = (message: unknown) => { spawned.push((message as { process: ChildProcess }).process); };
+    subscribe('child_process', capture);
+    try {
+      failOutput(session);
+      expect(await ended).toBeNull();
+      await session.kill();
+    } finally { unsubscribe('child_process', capture); }
+    expect(listedState(session.summary())).toBe('ended(output failed)');
+    await eventually(() => !processAlive(pid));
+    expect(spawned.map(child => basename(child.spawnfile).toLowerCase())).toEqual(['taskkill']);
+    expect(spawned[0]?.spawnargs.slice(1)).toEqual(['/T', '/F', '/PID', String(session.pid)]);
+  });
+
   it('reads the same on every surface after node-pty has recorded the code', async () => {
     const td = await startTestDaemon();
     daemons.push(td);

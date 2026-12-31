@@ -183,7 +183,7 @@ window.ShellPuppetPane = (() => {
     };
     refreshTitle();
 
-    const showEnded = (exitCode) => {
+    const showEnded = ({ exitCode, exitCodeUnknown, fault }) => {
       if (sessionEnded) return;
       sessionEnded = true;
       if (promptWaiting) clearPromptAlert();
@@ -195,6 +195,8 @@ window.ShellPuppetPane = (() => {
       if (elements.modeHint) {
         elements.modeHint.textContent = withCode
           ? `the program has exited (code ${String(exitCode)}); this session no longer accepts input`
+          : exitCodeUnknown ? 'the session has ended (exit code unknown). It no longer accepts input'
+          : fault ? `the session has ended (${fault}). It no longer accepts input`
           : 'the session has ended: its output failed; it no longer accepts input';
       }
       refreshTitle();
@@ -227,7 +229,7 @@ window.ShellPuppetPane = (() => {
         showReadOnly();
       }
 
-      if (identity.exited === true) showEnded(identity.exitCode);
+      if (identity.exited === true) showEnded(identity);
       if (identity.inputFailed === true) showInputFailed();
 
       identityTitle = `${identity.session} ${purpose} · ShellPuppet`;
@@ -1196,9 +1198,9 @@ window.ShellPuppetPane = (() => {
             pendingTakeGrid = false;
             pendingTakeSize = null;
             pendingTakeSocket = null;
-            showEnded(control.exitCode);
+            showEnded(control);
           } else if (control && control.type === 'input-refused') {
-            if (control.reason === 'exited') showEnded(control.exitCode);
+            if (control.reason === 'exited') showEnded(control);
             else if (control.reason === 'input-failed') showInputFailed();
           } else if (control && control.type === 'prompt-stall') {
             showPromptAlert(control);

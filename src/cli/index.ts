@@ -37,7 +37,7 @@ import type { ConfigReloadStatus } from '../daemon/configReload.js';
 import { isEnvNamesProblem, readDaemonConfig } from '../daemon/config.js';
 import { agentNameFor } from '../core/reasoning.js';
 import { knownKeys } from '../core/keys.js';
-import { listedReadiness, listedState, stallLine, startReadyLine, unchangedLabel, unchangedMinutes, waitingLabel, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { listedReadiness, listedState, sessionEndLine, stallLine, startReadyLine, unchangedLabel, unchangedMinutes, waitingLabel, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
 import type { StallState, StartReadyResult } from '../core/types.js';
 import { installDesktopShortcut, uninstallDesktopShortcut, userShortcutOptions } from './desktopShortcut.js';
 import type { Logger, SessionSummary } from '../core/types.js';
@@ -354,6 +354,11 @@ function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+function reportEndWithoutCode(result: Body): void {
+  const line = sessionEndLine(result);
+  if (line) console.error(line);
+}
+
 function printableMessages(payload: Body): Body {
   const sanitise = (entry: unknown): unknown => {
     if (typeof entry !== 'object' || entry === null) return entry;
@@ -646,7 +651,7 @@ async function main(): Promise<void> {
         }
         const readyWait = result['readyWait'] as StartReadyResult | undefined;
         if (readyWait !== undefined) {
-          console.log(startReadyLine(readyWait, result['exitCode'] as number | null, result['readyReason']));
+          console.log(startReadyLine(readyWait, result['exitCode'] as number | null, result['readyReason'], result));
           if (readyWait.prompt !== undefined) console.log(JSON.stringify(readyWait.prompt, null, 2));
         } else if (result['ready'] !== true) {
           console.log('ready: false. First paint is not readiness; wait before typing.');
@@ -747,6 +752,7 @@ async function main(): Promise<void> {
       if (wantJson) printJson(result);
       else if (last !== undefined) console.log((result['lastLines'] as string[]).join('\n'));
       else console.log(String(result['screen']));
+      if (!wantJson) reportEndWithoutCode(result);
       break;
     }
 
@@ -763,6 +769,7 @@ async function main(): Promise<void> {
         // The prompt it answers, on stderr: stdout stays the answer alone.
         if (typeof result['prompt'] === 'string') console.error(`in answer to: ${result['prompt'].trim()}`);
       } else console.error(resultRefusal(String(result['reason'])));
+      if (!wantJson) reportEndWithoutCode(result);
       if (result['found'] !== true) process.exit(3);
       break;
     }
@@ -871,6 +878,7 @@ async function main(): Promise<void> {
         // The waiter's own explanation of a non-match ("has not painted
         // anything yet"), when it has one. It goes to stderr, with the outcome
         // line.
+        reportEndWithoutCode(result);
         if (typeof result['detail'] === 'string') console.error(result['detail']);
         if (result['stalled'] !== undefined) console.error(stallLine(result['stalled'] as StallState));
         const detected = result['prompt'] as { question: string; options: string[]; selectedOption?: number } | undefined;

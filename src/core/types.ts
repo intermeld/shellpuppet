@@ -137,8 +137,16 @@ export interface ProfileOrigin {
   resumeId?: string;
 }
 
+/** An ended session with no code used to mean only a broken output stream.
+ * Keep that wire representation for older clients and mark an unknown code. */
+export interface SessionExit {
+  exitCode: number | null;
+  exitCodeUnknown?: true;
+  fault?: string;
+}
+
 /** One session's public state, as returned by `terminal_list`. */
-export interface SessionSummary {
+export interface SessionSummary extends SessionExit {
   /** An idle input box still holds text typed through the client. Only lists carry the age. */
   unsent?: true;
   unsentMs?: number;
@@ -193,33 +201,29 @@ export interface SessionSummary {
    */
   geometryHeld: boolean;
   exited: boolean;
-  /**
-   * The program's exit code once the session has ended. Null while it runs,
-   * and for a session that ended with no code because its output failed
-   * (`howSessionEnded`).
-   */
-  exitCode: number | null;
-  /** Reason a session ended before its program reported an exit. */
-  fault?: string;
   /** Number of connected viewer/WebSocket clients. */
   watchers: number;
   createdAt: string;
 }
 
-/**
- * How a session's end reads for a person: by its program's exit code or, for
- * a session that ended with no code, by its failed output (Windows: node-pty
- * closed the terminal when its output socket failed, and the session then
- * ended its program).
- */
-export function howSessionEnded(exitCode: number | null): string {
-  return exitCode === null ? 'its output failed' : `code ${String(exitCode)}`;
+type EndDetails = Pick<SessionExit, 'exitCodeUnknown' | 'fault'>;
+
+export function howSessionEnded(exitCode: number | null, details: EndDetails = {}): string {
+  if (exitCode !== null) return `code ${String(exitCode)}`;
+  return details.fault ?? (details.exitCodeUnknown ? 'exit code unknown' : 'its output failed');
 }
 
-/** A session's state in a list: `live`, `exited(<code>)` or `ended(output failed)`. */
-export function listedState(session: { exited: boolean; exitCode: number | null }): string {
+export function listedState(session: SessionExit & { exited: boolean }): string {
   if (!session.exited) return 'live';
-  return session.exitCode === null ? 'ended(output failed)' : `exited(${String(session.exitCode)})`;
+  if (session.exitCode !== null) return `exited(${String(session.exitCode)})`;
+  if (!session.exitCodeUnknown && !session.fault) return 'ended(output failed)';
+  return `ended(${howSessionEnded(null, session)})`;
+}
+
+/** Explain an end without a code outside the CLI or MCP screen or answer. */
+export function sessionEndLine(payload: Record<string, unknown>): string {
+  if (payload['exited'] !== true || payload['exitCode'] !== null) return '';
+  return `Session ended (${howSessionEnded(null, payload)}).`;
 }
 
 export const MAX_UNCHANGED_MINUTES = Math.floor(Number.MAX_SAFE_INTEGER / 60_000);
@@ -261,14 +265,13 @@ export interface CursorPosition {
 }
 
 /** The rendered screen, as returned by `terminal_snapshot` and `terminal_wait`. */
-export interface ScreenSnapshot {
+export interface ScreenSnapshot extends SessionExit {
   id: string;
   label: string;
   cols: number;
   rows: number;
   cursor: CursorPosition;
   exited: boolean;
-  exitCode: number | null;
   /** Text screen, including any selection annotation, with trailing blanks trimmed. */
   screen: string;
 }
@@ -383,11 +386,12 @@ export interface StartReadyResult {
 }
 
 /** Shared wording for CLI and MCP, excluding untrusted question text. */
-export function startReadyLine(result: StartReadyResult, exitCode: number | null, readyReason: unknown): string {
+export function startReadyLine(result: StartReadyResult, exitCode: number | null, readyReason: unknown,
+  details: EndDetails = {}): string {
   switch (result.reason) {
     case 'condition-met': return 'Started and ready: the readiness condition held.';
     case 'prompt': return 'Started, waiting for an answer to this question:';
-    case 'exited': return `Started, then exited (${howSessionEnded(exitCode)}).`;
+    case 'exited': return `Started, then ${details.exitCodeUnknown ? 'ended' : 'exited'} (${howSessionEnded(exitCode, details)}).`;
     case 'timeout': return 'Started, not ready yet: the time limit ran out. The session is still running.' +
       (readyReason === 'pending' ? ' Its readiness is still tracked.' :
         readyReason === 'never-held' ? ' Readiness tracking has ended.' : '');

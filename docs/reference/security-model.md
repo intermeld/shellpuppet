@@ -723,16 +723,15 @@ record the command line.
     could hit something unrelated. A grandchild that outlived its parent is
     left running. Kill the session yourself while it is alive if
     that matters: `terminal_kill` on a live session does walk the tree. A
-    session that ended because its terminal closed when its output failed
-    (Windows) is not one of these: its program had not exited, and the
-    session ends it at once with the same tree kill. Every tree kill starts
-    from a pid: node-pty holds a running program's handle and closes it as it
-    sees the program end, a moment before the exit code is recorded, so a kill
-    in that moment can reach a pid just freed, the same kind of race every
-    kill has while `taskkill` enumerates the processes. Once the code is
-    recorded the pid is not walked. Under ConPTY, a pid that is still live is not logged as
-    this session's root having survived, because the handle is already closed
-    and the pid may have been given out. The host check runs asynchronously,
+    session that loses output while its program is running on Windows
+    still ends the tree. A socket close can precede the program's exit
+    code. The daemon allows 50 ms and a turn of the event loop for node-pty's
+    original process watcher. It never looks up an exit code by pid. Once
+    the watcher records the code or the session reports an unknown code,
+    the daemon leaves the pid alone. Every Windows tree kill has a narrow
+    race. The watcher closes the handle just before recording the code.
+    Windows can reuse the pid in that interval or while `taskkill`
+    enumerates the processes. The host check runs asynchronously,
     so the daemon keeps answering while it runs. There is no winpty path any more: node-pty 1.2.0 removed it, so
     every Windows session runs on ConPTY. The DLL path never lists processes
     to kill. A Windows build below the ConPTY floor (build 18309, so
