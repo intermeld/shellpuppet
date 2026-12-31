@@ -263,9 +263,10 @@ function rowDifferenceDiagnostics(expected: readonly string[], actual: readonly 
  * to someone who joined during the fifteen-minute grace. An end with no exit
  * code says why the session ended (`howSessionEnded`).
  */
-function exitNotice(exitCode: number | null): string {
+function exitNotice(session: Session): string {
+  const { exitCode } = session;
   const notice =
-    exitCode === null ? `session ended: ${howSessionEnded(null)}` : `process exited: ${String(exitCode)}`;
+    exitCode === null ? `session ended: ${howSessionEnded(null, session.exitDetails)}` : `process exited: ${String(exitCode)}`;
   return `\r\n\x1b[90m[${notice}]\x1b[0m\r\n`;
 }
 
@@ -446,11 +447,20 @@ function offeredProtocols(req: http.IncomingMessage): string[] {
     .filter((part) => part !== '');
 }
 
+function writeRefusal(session: Session, error: unknown, action: 'input' | 'key'): string {
+  if (error instanceof SessionProgramEndedError) return endedRefusal(session, session.exited ? session.exitCode : error.exitCode);
+  if (error instanceof SessionInputFailedError) return error.message;
+  return `Session ${session.id} exited while the ${action} was being written: ${String(error)}`;
+}
+
 /** The 409 for input, a key or a resize sent to a session that has ended. */
-function endedRefusal(id: string, exitCode: number | null, fault: string | null = null): string {
+function endedRefusal(session: Session, exitCode = session.exitCode): string {
+  if (!session.exited && exitCode === null) {
+    return `Session ${session.id} is ending and no longer accepts input or geometry changes.`;
+  }
   return (
-    `Session ${id} has ${exitCode === null ? 'ended' : 'exited'} ` +
-    `(${fault ?? howSessionEnded(exitCode)}) and no longer accepts input or geometry changes.`
+    `Session ${session.id} has ${exitCode === null ? 'ended' : 'exited'} ` +
+    `(${howSessionEnded(exitCode, session.exitDetails)}) and no longer accepts input or geometry changes.`
   );
 }
 
@@ -4795,7 +4805,7 @@ export class Daemon {
           if (this.stopping) { json(res, 503, { error: 'The daemon is stopping.' }); return; }
         }
         if (session.exited) {
-          json(res, 409, { error: endedRefusal(id, session.exitCode, session.fault) });
+          json(res, 409, { error: endedRefusal(session) });
           return;
         }
         if (session.geometryHeld) {
@@ -4885,7 +4895,7 @@ export class Daemon {
         if (abort.signal.aborted || res.writableEnded) return;
         if (session.exited || readError instanceof SessionProgramEndedError) {
           const code = readError instanceof SessionProgramEndedError ? readError.exitCode : session.exitCode;
-          json(res, 409, { error: endedRefusal(id, code, session.fault) });
+          json(res, 409, { error: endedRefusal(session, code) });
         } else if (readError instanceof TemporaryResizeNotReadyError) {
           json(res, 409, { error: readError.message });
         } else if (readError !== undefined) {
@@ -4904,21 +4914,18 @@ export class Daemon {
           id: session.id,
           agent: signature.name,
           exited: session.exited,
-          exitCode: session.exitCode,
+          ...session.exitDetails,
           ...latestResult(lines, signature, session.rows),
         });
         return;
       }
 
-      // resize is refused alongside input/key once the session has ended. In
-      // the moment before that, once node-pty has seen the program end,
-      // `Session.resize` refuses it itself, and the route below answers that
-      // with the same 409.
+      // Output can close before the program's exit code is available.
       if (
         (action === 'input' || action === 'key' || action === 'resize') &&
-        session.exited
+        (session.exited || session.closingAfterOutput)
       ) {
-        json(res, 409, { error: endedRefusal(id, session.exitCode) });
+        json(res, 409, { error: endedRefusal(session) });
         return;
       }
 
@@ -4963,12 +4970,7 @@ export class Daemon {
           });
         } catch (error) {
           if (request.signal.aborted || res.destroyed) return;
-          json(res, 409, {
-            error:
-              error instanceof SessionInputFailedError
-                ? error.message
-                : `Session ${id} exited while the input was being written: ${String(error)}`,
-          });
+          json(res, 409, { error: writeRefusal(session, error, 'input') });
           return;
         } finally { res.off('close', cancel); }
         const reporting = written.writeWithheld ? submitOutcome(written)
@@ -5033,12 +5035,7 @@ export class Daemon {
             json(res, 409, { error: error.message, ...reporting });
             return;
           }
-          json(res, 409, {
-            error:
-              error instanceof SessionInputFailedError
-                ? error.message
-                : `Session ${id} exited while the key was being written: ${String(error)}`,
-          });
+          json(res, 409, { error: writeRefusal(session, error, 'key') });
           return;
         }
         this.audit.record(actor, 'key', id, { key }, undefined, 'client');
@@ -5122,7 +5119,7 @@ export class Daemon {
         // Nobody to answer, and writing to a closed response throws.
         if (abort.signal.aborted) return;
         if (result.reason === 'stalled') {
-          json(res, 200, { ...result, id: session.id, exited: session.exited, exitCode: session.exitCode });
+          json(res, 200, { ...result, id: session.id, exited: session.exited, ...session.exitDetails });
           return;
         }
         if (reader !== null) {
@@ -5132,7 +5129,7 @@ export class Daemon {
               reasoning: { agent: reader.name, hiddenLines: matchView.filtered.hiddenLines, hiddenBlocks: matchView.filtered.hiddenBlocks },
               id: session.id,
               exited: session.exited,
-              exitCode: session.exitCode,
+              ...session.exitDetails,
             });
             return;
           }
@@ -5167,7 +5164,7 @@ export class Daemon {
             reasoning: { agent: reader.name, hiddenLines: filtered.hiddenLines, hiddenBlocks: filtered.hiddenBlocks },
             id: session.id,
             exited: session.exited,
-            exitCode: session.exitCode,
+            ...session.exitDetails,
           });
           return;
         }
@@ -5175,7 +5172,7 @@ export class Daemon {
           ...result,
           id: session.id,
           exited: session.exited,
-          exitCode: session.exitCode,
+          ...session.exitDetails,
         });
         return;
       }
@@ -5255,7 +5252,7 @@ export class Daemon {
           }
         } catch (error) {
           if (!(error instanceof SessionProgramEndedError)) throw error;
-          json(res, 409, { error: endedRefusal(id, error.exitCode) });
+          json(res, 409, { error: endedRefusal(session, error.exitCode) });
           return;
         }
         json(res, 200, { ok: true, cols, rows, geometryHeld: session.geometryHeld });
@@ -5602,7 +5599,7 @@ export class Daemon {
       // Without the reason, `ready: true` is ambiguous: it may mean nothing
       // was checked. Callers need to tell those apart before they type.
       readyReason: session.readyReason,
-      ...(readyWait === undefined ? {} : { readyWait, exited: session.exited, exitCode: session.exitCode }),
+      ...(readyWait === undefined ? {} : { readyWait, exited: session.exited, ...session.exitDetails }),
       geometryHeld: session.geometryHeld,
       viewer: {
         opened: opened.launched,
@@ -7441,7 +7438,7 @@ export class Daemon {
         // exits, and a viewer joining in that window is told so at once,
         // rather than shown a terminal that looks alive.
         exited: session.exited,
-        exitCode: session.exitCode,
+        ...session.exitDetails,
         // Likewise a session whose input has failed, before the viewer types.
         inputFailed: session.inputFailed,
       }),
@@ -7525,7 +7522,7 @@ export class Daemon {
     // AFTER the resync, so the gate holds it behind the snapshot instead of
     // letting the snapshot's wipe erase it.
     if (session.exited) {
-      sync.deliver(session.fault === null ? exitNotice(session.exitCode) : `session ended: ${session.fault}`);
+      sync.deliver(exitNotice(session));
     }
 
     // A stall is announced once, at the moment it trips. Someone who opens the
@@ -7550,13 +7547,12 @@ export class Daemon {
 
     const unsubscribeData = session.onData((data) => sync.deliver(data));
     this.updateFeedSession(session.id);
-    const unsubscribeExit = session.onExit((exitCode) => {
-      sync.deliver(session.fault === null ? exitNotice(exitCode) : `session ended: ${session.fault}`);
+    const unsubscribeExit = session.onExit(() => {
+      sync.deliver(exitNotice(session));
       // The notice is bytes on the terminal; the page needs a frame to change
       // its own state.
       if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify({ type: 'exited', exitCode,
-          ...(session.fault === null ? {} : { fault: session.fault }) }));
+        ws.send(JSON.stringify({ type: 'exited', ...session.exitDetails }));
       }
     });
 
@@ -7829,7 +7825,7 @@ export class Daemon {
             JSON.stringify({
               type: 'input-refused',
               reason: 'exited',
-              exitCode: session.exitCode,
+              ...session.exitDetails,
             }),
           );
         }

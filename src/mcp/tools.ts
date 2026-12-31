@@ -31,7 +31,7 @@ import { planPassedEnv } from './config.js';
 import { agentNameFor } from '../core/reasoning.js';
 import type { AgentSignature } from '../core/reasoning.js';
 import { knownKeys } from '../core/keys.js';
-import { howSessionEnded, listedReadiness, listedState, stallLine, startReadyLine, unchangedLabel, waitingLabel, MAX_UNCHANGED_MINUTES, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
+import { howSessionEnded, listedReadiness, listedState, sessionEndLine, stallLine, startReadyLine, unchangedLabel, waitingLabel, MAX_UNCHANGED_MINUTES, SESSION_IDENTITY_ENV_NAMES, SESSION_IDENTITY_ENV_RULE } from '../core/types.js';
 import type { StallState, StartReadyResult } from '../core/types.js';
 
 const SCREEN_FRAME = {
@@ -537,7 +537,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         const { payload, warnings } = await call('POST', '/sessions', body, signal, { expectedInstanceId: parentInstance });
         const readyWait = payload['readyWait'] as StartReadyResult | undefined;
         const outcome = readyWait === undefined ? '' :
-          `${startReadyLine(readyWait, payload['exitCode'] as number | null, payload['readyReason'])}\n` +
+          `${startReadyLine(readyWait, payload['exitCode'] as number | null, payload['readyReason'], payload)}\n` +
           (readyWait.prompt === undefined ? '' : `${frame(JSON.stringify(readyWait.prompt, null, 2))}\n`);
         return text(
           withWarnings(
@@ -600,7 +600,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         const status =
           `Session ${String(payload['id'])}: ${String(payload['cols'])}x${String(payload['rows'])}, ` +
           `cursor ${JSON.stringify(payload['cursor'])}, exited: ${String(payload['exited'])}` +
-          (payload['exited'] === true ? ` (${howSessionEnded(payload['exitCode'] as number | null)})` : '') +
+          (payload['exited'] === true ? ` (${howSessionEnded(payload['exitCode'] as number | null, payload)})` : '') +
           (payload['restored'] === false ? '\nGrid changed during the wider read; the original grid was not restored.' : '') +
           (reasoning !== undefined
             ? `\nReasoning hidden (read as ${reasoning.agent}): ` +
@@ -809,7 +809,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
           'GET',
           `/sessions/${session}/wait?${params.toString()}`,
         );
-        const outcome =
+        const match =
           payload['matched'] === true
             ? `Matched (${String(payload['reason'])}) after ${String(payload['waitedMs'])} ms.`
             : `Did NOT match: ${String(payload['reason'])} after ${String(payload['waitedMs'])} ms.` +
@@ -820,6 +820,8 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
               (payload['reason'] === 'timeout'
                 ? ' If the app may still be starting, retry with a longer timeout.'
                 : '');
+        const end = sessionEndLine(payload);
+        const outcome = end ? `${match} ${end}` : match;
         const detected = payload['prompt'] as
           | { question: string; options: string[]; selectedOption?: number }
           | undefined;
@@ -954,6 +956,8 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
           stalled?: StallState;
           exited: boolean;
           exitCode: number | null;
+          exitCodeUnknown?: true;
+          fault?: string;
           watchers: number;
           agent?: string | null;
           parent?: string;
@@ -1015,11 +1019,13 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
     async ({ session }) =>
       run(async () => {
         const { payload, warnings } = await call('GET', `/sessions/${session}/result`);
+        const line = sessionEndLine(payload);
+        const end = line ? line + '\n' : '';
         const status = (payload['status'] as string[] | undefined) ?? [];
         const statusText = status.length > 0 ? `\nStatus:\n${status.join('\n')}` : '';
         if (payload['found'] !== true) {
           return text(
-            withWarnings(warnings, `${resultRefusal(String(payload['reason']))}${statusText === '' ? '' : `\n${frame(statusText.trimStart())}`}`),
+            withWarnings(warnings, `${end}${resultRefusal(String(payload['reason']))}${statusText === '' ? '' : `\n${frame(statusText.trimStart())}`}`),
           );
         }
         const answer = [
@@ -1033,7 +1039,7 @@ export function registerTools(server: McpServer, options: McpToolOptions = {}): 
         return text(
           withWarnings(
             warnings,
-            `Result of session ${session} (read as ${String(payload['agent'])}):\n` +
+            `${end}Result of session ${session} (read as ${String(payload['agent'])}):\n` +
               frame(`${answer.join('\n')}${promptText}${statusText}`),
           ),
         );

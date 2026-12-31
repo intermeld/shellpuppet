@@ -410,7 +410,7 @@ accept them and always return without waiting for readiness.
 |---|---|
 | Ready condition held | `Started and ready`, with readiness condition met |
 | Recognised trust question, sign-in, update notice or other question | Returns immediately, names the question and choices inside the untrusted-data frame; answer it before waiting again |
-| Program exited | Reports the exit code, or that its output failed |
+| Program exited | Reports the exit code, `exit code unknown` or a failure that ended the session |
 | Time limit reached | `Started, not ready yet`; the session remains running, and the text says whether readiness is still tracked or tracking has ended |
 | No caller condition and no module signal | Refuses before starting, asking for `readyText` or `readyQuiet` |
 
@@ -480,6 +480,15 @@ and existing viewer fields. Only an opted-in response adds `exited`,
   "readyWait": { "reason": "timeout", "waitedMs": 30000 }
 }
 ```
+
+An ended session has `exited: true`. When the program ended without an
+available code, `exitCode` is null and `exitCodeUnknown` is true. The list
+shows `ended(exit code unknown)`. A Windows output failure that ended a
+running program keeps `ended(output failed)` and a null code without that
+flag. A renderer failure carries its own `fault`. These fields also apply to
+snapshots, results, single-session waits and the dashboard feed.
+`terminal_wait` and `terminal_result` add a separate explanation only
+when the session ended without a code.
 
 `readyWait.reason` is `condition-met`, `prompt`, `exited` or `timeout`.
 `prompt` adds `readyWait.prompt` with `question`, `options`, `signature`

@@ -344,7 +344,7 @@ Codex's first input box must remain visible for three seconds before it counts
 as ready, since a folder trust question can replace it. A question is reported
 as soon as it appears.
 
-An exit reports its code, or that its output failed. These are all successful
+An exit reports its code, `exit code unknown` or a failure that ended the session. These are all successful
 starts and exit 0. Invalid input, including an unknown ready signal without
 an explicit condition, exits 2 and starts nothing. `--json` returns the
 [HTTP response](mcp.md#http-representation), including `readyWait` when asked.
@@ -355,6 +355,13 @@ See the [agent recipes](agent-profiles.md#recipes) for answering first-use
 questions and verifying typed prompts.
 
 ## Listing and supervising sessions
+
+`list` shows `exited(0)` for a successful exit and `ended(exit code unknown)`
+when the program ended without a code. On Windows, `ended(output failed)`
+means the session lost output while the program was still running.
+`snap`, `result` and `wait` add a line on stderr only when the session
+ended without a code. The screen or answer stays on stdout. JSON output
+carries the [exit fields](mcp.md#http-representation).
 
 On Windows, `shellpuppet daemon status` shows how many ended sessions still await console
 host release. The JSON field is `pendingConsoleHostReleases`. A host still

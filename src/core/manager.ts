@@ -367,7 +367,9 @@ export class SessionManager {
     // connection); such a session's own kill waits for the pid and then walks
     // its tree, and a start whose connection failed has nothing to walk.
     const pids = sessions
-      .filter((session) => !session.programEnded && session.pid > 0)
+      // A socket close may still be waiting for its code or walking its
+      // own tree. Its kill joins that work below.
+      .filter((session) => !session.closingAfterOutput && !session.programEnded && session.pid > 0)
       .map((session) => session.pid);
     if (pids.length === 0) return;
     const failure = await (this.sessionDeps.treeKiller ?? taskkillTrees)(pids);

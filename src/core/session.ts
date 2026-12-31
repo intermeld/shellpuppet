@@ -215,6 +215,7 @@ import type {
   Logger,
   ScreenSnapshot,
   SessionEnvMode,
+  SessionExit,
   SessionOptions,
   SessionSummary,
   StartReadyResult,
@@ -265,6 +266,8 @@ export function windowsArgument(arg: string): string {
  * either the pid arrives, or the session does.
  */
 const PROGRAM_PID_WAIT_MS = 8_000;
+/** Only a Windows socket close without a code needs the other exit notification. */
+const CONPTY_EXIT_GRACE_MS = 50;
 const CONPTY_WORKER_TIMEOUT = 'Timed out waiting for ConPTY output worker';
 
 /** What a `taskkill` run reported when it did not simply succeed. */
@@ -596,19 +599,19 @@ export class SessionInputFailedError extends Error {
 }
 
 /**
- * A resize of a session whose program node-pty has seen end: refused, as there
- * is no terminal left to resize. It can be asked for in the moment between that
- * end and the session's exit, which follows once node-pty has flushed the last
- * output. The daemon answers it with the 409 a session that has exited gets.
+ * Input or a resize can be refused before the final exit announcement.
+ * The daemon answers with the same 409 as for an ended session.
  */
 export class SessionProgramEndedError extends Error {
   constructor(
     readonly sessionId: string,
     readonly exitCode: number | null,
+    operation: 'input' | 'resize' = 'resize',
   ) {
-    super(exitCode === null
-      ? `Cannot resize session ${sessionId}: it has ended or is being killed.`
-      : `Cannot resize session ${sessionId}: its program has exited (code ${String(exitCode)}).`);
+    super(operation === 'input' ? `Session ${sessionId} exited while input was being written.`
+      : exitCode === null
+        ? `Cannot resize session ${sessionId}: it has ended or is being killed.`
+        : `Cannot resize session ${sessionId}: its program has exited (code ${String(exitCode)}).`);
     this.name = 'SessionProgramEndedError';
   }
 }
@@ -1163,6 +1166,8 @@ export class Session implements WaitTarget {
   private exitedFlag = false;
   private exitedAtValue: number | null = null;
   private exitCodeValue: number | null = null;
+  private unknownCode = false;
+  private closingOutput?: Promise<void>;
   private rendererFault: string | null = null;
   private conptyStartError: Error | null = null;
   private conptyStartCancelled?: boolean;
@@ -1395,7 +1400,7 @@ export class Session implements WaitTarget {
       this.renderer.onConptyReply(this.conptyReplies.collect);
     }
     this.pty.onData((data) => {
-      if (this.exitedFlag || this.isKilled) return;
+      if (this.exitedFlag || this.closingOutput || this.isKilled) return;
       if (startupOutput) {
         data = startupOutput(data);
         if (data === '') return;
@@ -1475,32 +1480,19 @@ export class Session implements WaitTarget {
       for (const listener of this.dataListeners) listener(data);
     });
 
-    this.pty.onExit(({ exitCode: reported }) => {
+    this.pty.onExit(({ exitCode }) => {
       if (this.exitedFlag) return;
-      // node-pty closes a Windows terminal whose output socket failed and
-      // reports an exit with no code, while the program runs on: the session
-      // can no longer be read or typed into, so it has ended, and its program
-      // is ended at once rather than left running where nobody can see or
-      // reach it (`endProgram`).
-      const exitCode = typeof reported === 'number' ? reported : null;
-      this.exitedFlag = true;
-      this.clearTypedDraftReport();
-      this.conptyReplies?.stop();
-      this.expireMail('session-ended');
-      this.clearStallTimer();
-      this.publishStall(undefined);
-      this.exitedAtValue = Date.now();
-      this.exitCodeValue = exitCode;
-      this.lastChange = Date.now();
-      this.logger.info('session exit', { id, exitCode });
-      if (!this.programEnded) this.endingProgram = this.endProgram();
-      for (const listener of this.exitListeners) listener(exitCode);
-      // Keep the root alive for a tree walk after a broken output stream.
-      // An explicit kill releases the input itself after its walk finishes.
-      if (!this.isKilled) {
-        if (this.endingProgram === null) this.queueConsoleHost();
-        else void this.endingProgram.then(() => this.queueConsoleHost());
+      if (typeof exitCode === 'number') return this.finishExit(exitCode);
+      if (this.closingOutput) return;
+      if (this.platform !== 'win32' || !canReadExitCode(this.pty) || this.pty.pid <= 0) {
+        return this.finishExit(null);
       }
+      const recorded = recordedExitCode(this.pty);
+      if (recorded !== undefined) return this.finishExit(recorded);
+      this.conptyReplies?.stop();
+      this.closingOutput = this.resolveOutputClose(this.pty.pid).finally(() => {
+        this.closingOutput = undefined;
+      });
     });
 
     // Readiness (§3.1): first paint ≠ ready. With no condition given the
@@ -1618,17 +1610,60 @@ export class Session implements WaitTarget {
   get exitedAt(): number | null {
     return this.exitedAtValue;
   }
-  /**
-   * The program's exit code once the session has ended. Null while it runs,
-   * and for a session that ended with no code because its output failed: the
-   * code node-pty records for its program afterwards is not reported
-   * (`howSessionEnded`).
-   */
   get exitCode(): number | null {
     return this.exitCodeValue;
   }
   get fault(): string | null {
     return this.rendererFault;
+  }
+  get exitDetails(): SessionExit {
+    return {
+      exitCode: this.exitCodeValue,
+      ...(this.unknownCode && { exitCodeUnknown: true }),
+      ...(this.rendererFault === null ? {} : { fault: this.rendererFault }),
+    };
+  }
+
+  // windowsTerminal.js samples the code on socket close. The native waiter
+  // delivers it independently, including after a clean EOF. Give that callback
+  // a turn before making a single, final announcement or starting a tree walk.
+  private async resolveOutputClose(pid: number): Promise<void> {
+    // Absence is conclusive. A pid that reappears belongs to someone else.
+    const present = this.processAlive(pid);
+    await new Promise(resolve => setTimeout(resolve, CONPTY_EXIT_GRACE_MS));
+    // After a stall the timer can run before an exit callback already waiting
+    // for poll. Let the loop service it before checking the pid again.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (this.exitedFlag) return;
+    const code = recordedExitCode(this.pty);
+    if (code !== undefined) return this.finishExit(code);
+    const running = present && this.pty.pid === pid && this.processAlive(pid);
+    this.finishExit(null, running);
+    // Shutdown can retry a live root once the session's own walk has finished.
+    if (this.endingProgram) await this.endingProgram;
+  }
+
+  private finishExit(exitCode: number | null, outputFailed = false): void {
+    this.exitedFlag = true;
+    this.unknownCode = exitCode === null && !outputFailed;
+    this.exitCodeValue = exitCode;
+    this.clearTypedDraftReport();
+    this.conptyReplies?.stop();
+    this.expireMail('session-ended');
+    this.clearStallTimer();
+    this.publishStall(undefined);
+    this.exitedAtValue = Date.now();
+    this.lastChange = Date.now();
+    this.logger.info('session exit', { id: this.id, ...this.exitDetails });
+    if (outputFailed && !this.isKilled) {
+      this.endingProgram = Promise.resolve().then(() => this.endProgram());
+    }
+    for (const listener of this.exitListeners) listener(exitCode);
+    // Closing input can end a live root before taskkill reaches its children.
+    if (!this.isKilled) {
+      if (this.endingProgram === null) this.queueConsoleHost();
+      else void this.endingProgram.then(() => this.queueConsoleHost());
+    }
   }
 
   /** A broken emulator ends only its own session, including a queued resize. */
@@ -1652,20 +1687,18 @@ export class Session implements WaitTarget {
     });
   }
   /**
-   * Whether the session's program is known to have ended: node-pty has
-   * recorded its exit code, or its exit came with a code. Until then its
-   * tree is walked. The recorded code is enough on its own, before this
-   * session's exit event: node-pty closes the process handle first, so the
-   * pid is already free. Where node-pty records none (`canReadExitCode`),
-   * an exit with no code counts as the end: a pid nothing vouches for is
-   * never walked.
+   * The native waiter releases the Windows pid before it records the code.
+   * Respect that record even while the last output drains. An unknown code
+   * also rules out a tree walk, including on a later reap or shutdown.
    */
   get programEnded(): boolean {
-    // node-pty records the code only after it has closed the process handle,
-    // which frees the pid, and about a second before this session's exit.
-    // The pid is already not the program's, so it is not walked.
     if (recordedExitCode(this.pty) !== undefined) return true;
-    return this.exitedFlag && (this.exitCodeValue !== null || !canReadExitCode(this.pty));
+    return this.exitedFlag && (this.unknownCode || this.exitCodeValue !== null || !canReadExitCode(this.pty));
+  }
+
+  /** Exclude this root from the shutdown batch only during the decision and walk. */
+  get closingAfterOutput(): boolean {
+    return this.closingOutput !== undefined;
   }
   /** Tell viewers before they parse any output, including the first snapshot. */
   get answersTerminalQueries(): boolean { return this.conptyReplies !== undefined; }
@@ -4739,9 +4772,7 @@ export class Session implements WaitTarget {
           return screen;
         }
         // On Windows the program can end before its exit event; never send Enter after it.
-        if (this.agentModule?.nudge !== undefined && this.programEnded) {
-          throw new Error(`Session ${this.id} exited while input was being written.`);
-        }
+        if (this.agentModule?.nudge !== undefined) this.refuseIfEnded();
         this.submitGuard?.signal.throwIfAborted();
         const submitPanelHold = this.panelHoldReason(expected, true);
         if (submitPanelHold) {
@@ -4955,6 +4986,8 @@ export class Session implements WaitTarget {
 
   /** Carry proof across the attempt's writes and recognised terminal replies. */
   private writePty(data: string | Buffer, mail?: MailAttempt, submit?: SubmitReceipt, onAccepted?: () => void): void {
+    // Plain keys and text can reach the PTY without a composer check.
+    if (this.closingOutput) this.refuseIfEnded();
     // A throw from write leaves delivery unknown. A normal return accepts the
     // whole chunk, even if the request was cancelled inside the call.
     if (submit) submit.queueVersion = this.writeQueueVersion;
@@ -5075,8 +5108,9 @@ export class Session implements WaitTarget {
 
   private refuseIfEnded(): void {
     // On Windows the program can end before its exit event; an agent session never gets input after it.
-    if (this.exitedFlag || this.isKilled || (this.agentModule?.nudge !== undefined && this.programEnded)) {
-      throw new Error(`Session ${this.id} exited while input was being written.`);
+    if (this.exitedFlag || this.closingOutput || this.isKilled || (this.agentModule?.nudge !== undefined && this.programEnded)) {
+      const code = this.exitedFlag ? this.exitCodeValue : recordedExitCode(this.pty) ?? null;
+      throw new SessionProgramEndedError(this.id, code, 'input');
     }
   }
 
@@ -5134,7 +5168,7 @@ export class Session implements WaitTarget {
   }
 
   private resizeNow(cols: number, rows: number, options: { hold?: boolean; temporarySignal?: AbortSignal }): void {
-    if (this.exitedFlag || this.isKilled) throw new SessionProgramEndedError(this.id, this.exitCodeValue);
+    if (this.exitedFlag || this.closingOutput || this.isKilled) throw new SessionProgramEndedError(this.id, this.exitCodeValue);
     if (options.temporarySignal?.aborted) throw new Error('Temporary resize was cancelled.');
     if (options.temporarySignal !== undefined && this.platform === 'win32' && !temporaryResizeReady(this.pty)) {
       throw new TemporaryResizeNotReadyError();
@@ -5521,7 +5555,7 @@ export class Session implements WaitTarget {
       rows: rendered.rows,
       cursor: rendered.cursor,
       exited: this.exitedFlag,
-      exitCode: this.exitCode,
+      ...this.exitDetails,
       screen: rendered.screen,
       ...(includePromptFrame ? { promptFrame: {
         inputRevision, resizeRevision, cells: rendered.promptRows, width: rendered.cols, height: rendered.rows,
@@ -5624,8 +5658,7 @@ export class Session implements WaitTarget {
       readyReason: this.readyReason,
       geometryHeld: this.geometryHeldFlag,
       exited: this.exitedFlag,
-      exitCode: this.exitCode,
-      ...(this.rendererFault === null ? {} : { fault: this.rendererFault }),
+      ...this.exitDetails,
       watchers: this.watchers,
       createdAt: this.createdAt.toISOString(),
     };
@@ -5654,13 +5687,9 @@ export class Session implements WaitTarget {
    * could take down something unrelated; on Windows `taskkill` cannot walk a
    * tree from a dead root either. So a grandchild that outlived its parent is
    * left alone rather than guessed at, a residual risk stated in
-   * `docs/reference/security-model.md`. A session whose program has not been
-   * seen to end (`programEnded`) is walked, whether or not the session has
-   * ended. node-pty holds such a program's handle while it runs and closes it
-   * as it sees the program end, a moment before the code is recorded, so a
-   * kill in that moment can reach a pid just freed: the same kind of race
-   * every kill has while `taskkill` enumerates the processes. Once the code
-   * is recorded the pid is not walked.
+   * `docs/reference/security-model.md`. Every Windows walk has a narrow
+   * race between node-pty closing the process handle and recording the
+   * exit code, as well as during taskkill's enumeration.
    */
   kill(): Promise<void> {
     this.killPromise ??= this.killOnce();
@@ -5686,6 +5715,7 @@ export class Session implements WaitTarget {
     // reports an exit instead. The wait keeps the tree kill below from
     // skipping a program that is about to exist (`programPid`).
     const pid = await this.programPid();
+    if (this.closingOutput) await this.closingOutput;
     this.logger.info('session kill', { id: this.id, pid });
     const rootBefore = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null;
     // Taken before the kill. The kill itself makes node-pty record the exit,
@@ -5711,17 +5741,14 @@ export class Session implements WaitTarget {
     // A full descendant walk needs recursive process queries that are far
     // slower than the kill itself (measured in minutes). The root dying is
     // what the caller actually contracted for.
-    // When the exit was already recorded, node-pty had already closed the
-    // process handle and Windows may have given the pid out. A live pid is
-    // then not reported as this session's root surviving: it may be someone
-    // else's process. A pid that is gone is still the result worth logging.
-    // A code recorded by this kill is not that case: the tree was still ours.
+    // Once the program has ended, Windows may have given the pid out again.
     // A pid of 0 means no program was ever created, and on Windows a liveness
     // probe of it answers as though something were there: nothing is probed
     // and no survivor is claimed for it.
     const originalTick = rootBefore?.startTick ?? null;
     let rootAfter = this.platform === 'linux' ? readLinuxProcessIdentity(pid) : null;
-    let alive = pid > 0 && this.processAlive(pid, originalTick, rootAfter);
+    const released = this.platform === 'win32' && this.programEnded;
+    let alive = pid > 0 && !released && this.processAlive(pid, originalTick, rootAfter);
     const verificationStarted = performance.now();
     if (alive && this.platform === 'linux' && !exitAlreadyRecorded) {
       const deadline = performance.now() + ROOT_EXIT_VERIFY_MS;
@@ -5835,17 +5862,11 @@ export class Session implements WaitTarget {
     return 'the ConPTY output worker never connected, so node-pty never created the program';
   }
 
-  /**
-   * End the program of a session that ended with no exit code: node-pty
-   * closed its terminal when its output failed, and the program would run on
-   * where nobody can read or type into it, for an agent CLI still acting and
-   * spending. The same tree kill a kill uses. It runs only after the exit, so
-   * the pid is never waited for here; a pid of 0 (no program was created) is
-   * skipped by the tree kill. Never rejects.
-   */
+  /** End a program left running behind a failed output stream or renderer. */
   private async endProgram(): Promise<void> {
-    const pid = await this.programPid();
-    this.logger.warn('session output failed: ending its program', { id: this.id, pid });
+    const pid = this.pty.pid;
+    if (this.platform === 'win32' && this.programEnded) return;
+    if (!this.rendererFault) this.logger.warn('session output failed: ending its program', { id: this.id, pid });
     await this.killTree(pid);
   }
 
@@ -5861,10 +5882,9 @@ export class Session implements WaitTarget {
     // there, so the checks below would not say no.
     if (pid <= 0) return;
     if (this.platform === 'win32') {
-      // A root that has already died leaves no tree to walk. At daemon
-      // shutdown this is the usual case: `killAll` has just killed every
-      // session's tree in one run.
-      const failure = this.processAlive(pid) ? await this.treeKiller([pid]) : null;
+      // Recheck the original terminal before walking, even if the pid still exists.
+      if (this.programEnded || !this.processAlive(pid)) return;
+      const failure = await this.treeKiller([pid]);
       if (failure !== null) {
         // Three very different things land here, so report which
         // actually happened.

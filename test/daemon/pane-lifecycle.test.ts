@@ -19,6 +19,7 @@ function fixture(captureMode = false, withScreen = false, dashboard = false) {
   const element = new EventTarget();
   const clipboard = { writeText: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined) };
   const banner = { hidden: true, textContent: '', querySelector: () => null };
+  const modeHint = { textContent: '' };
   const showBanner = vi.spyOn(banner, 'querySelector');
   const document = Object.assign(new EventTarget(), { fonts, activeElement: textarea, hasFocus: (): boolean => true });
   let osc!: (data: string) => boolean;
@@ -85,10 +86,10 @@ function fixture(captureMode = false, withScreen = false, dashboard = false) {
     registerLayout(eligible: boolean, real?: boolean): void; autoFitGrid(): boolean;
   } }).create({ container: { clientWidth: 889, clientHeight: 606, parentElement: withScreen ? screen : null, dataset: {} },
     sessionId: 'fixture',
-    captureMode, initialFontOverride: 13, elements: { banner },
+    captureMode, initialFontOverride: 13, elements: { banner, modeHint },
     ...(dashboard ? { dashboardProof: 'test-proof', onGeometryReady: (reason: string) => readyReasons.push(reason) } : {}) });
   return {
-    pane, calls, window, clipboard, document, textarea, sent, banner, showBanner,
+    pane, calls, window, clipboard, document, textarea, sent, banner, showBanner, modeHint,
     readyReasons, closeSocket: () => sockets.at(-1)!.close(), openSocket: () => sockets.at(-1)!.onopen(),
     control: (frame: Record<string, unknown>) => { message({ data: JSON.stringify({ type: 'geometry', ...frame }) }); },
     input: (data: string) => input(data), binaryInput: (data: string) => binaryInput(data),
@@ -108,6 +109,14 @@ function fixture(captureMode = false, withScreen = false, dashboard = false) {
     paint: () => { while (frames.length > 0) frames.shift()!(); },
   };
 }
+
+it.each(['identity', 'exited', 'input-refused'])('shows an unknown exit code from %s', type => {
+  const f = fixture();
+  try {
+    f.control({ type, exited: true, reason: 'exited', exitCode: null, exitCodeUnknown: true });
+    expect(f.modeHint.textContent).toContain('ended (exit code unknown)');
+  } finally { f.pane.destroy(); }
+});
 
 describe('pane binary input', () => {
   it('sends one byte per onBinary character in one binary frame', () => {

@@ -9,11 +9,17 @@
  */
 
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import { MessageChannel } from 'node:worker_threads';
 import type { IPty } from 'node-pty';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SessionManager } from '../../src/core/manager.js';
+import { compilePolicy } from '../../src/core/policy.js';
+import { listedState } from '../../src/core/types.js';
 import type { Logger } from '../../src/core/types.js';
 import { readLinuxThreadCount } from '../../src/core/linuxProcess.js';
-import { Session } from '../../src/core/session.js';
+import { Session, SessionProgramEndedError } from '../../src/core/session.js';
 import type { TreeKiller } from '../../src/core/session.js';
 import { releaseFailedStarts } from '../../src/core/windowsPtyStart.js';
 
@@ -75,6 +81,209 @@ function stayingProgram(): { pid: number; stop: () => void } {
 
 const ignore = (): void => undefined;
 const quiet: Logger = { debug: ignore, info: ignore, warn: ignore, error: ignore };
+
+describe('output close and program exit', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function terminal(platform: NodeJS.Platform = 'win32', logger: Logger = quiet) {
+    expect(releaseFailedStarts()).toBe(true);
+    vi.useFakeTimers();
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (platform === 'win32') return true;
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    });
+    const tree = vi.fn<TreeKiller>().mockResolvedValue(null);
+    const pty = new FakePty(4321);
+    const output = Object.assign(new EventEmitter(), { destroyed: false });
+    // Run the installed agent's native callback separately from the socket's
+    // close handler, which samples agent.exitCode just once (windowsTerminal.js).
+    const { WindowsPtyAgent } = createRequire(import.meta.url)('node-pty/lib/windowsPtyAgent.js') as {
+      WindowsPtyAgent: { prototype: { _$onProcessExit(code: number): void } };
+    };
+    const agent = Object.assign(Object.create(WindowsPtyAgent.prototype) as {
+      exitCode?: number; _$onProcessExit(code: number): void;
+    }, { _useConptyDll: true, _outSocket: output, _onError: { event: ignore } });
+    if (platform === 'win32') pty._agent = agent;
+    const manager = new SessionManager(compilePolicy(undefined), logger, {
+      platform, spawn: () => pty, treeKiller: tree,
+      registerConsoleHostWindow: ignore, queueConsoleHostEnd: ignore,
+    });
+    const session = manager.create({ command: 'cmd.exe', shell: true });
+    const exits: (number | null)[] = [];
+    session.onExit(code => exits.push(code));
+    output.on('error', () => { output.destroyed = true; });
+    output.on('close', () => pty.exitListeners[0]?.({ exitCode: agent.exitCode as number }));
+    function fail() {
+      output.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+      output.emit('close');
+    }
+    return { manager, session, exits, probe, tree, fail, record: (code: number) => agent._$onProcessExit(code) };
+  }
+
+  it('recovers zero after the output error, before publishing any exit or touching a reused pid', async () => {
+    const { session, exits, probe, tree, fail, record } = terminal();
+    fail();
+    expect(probe.mock.calls).toEqual([[4321, 0]]);
+    probe.mockClear();
+    await Promise.resolve();
+    record(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(exits).toEqual([0]);
+    expect(listedState(session.summary())).toBe('exited(0)');
+    await session.kill();
+    expect(tree).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('publishes the code immediately when the program exit comes first', async () => {
+    const { session, exits, tree, fail, record, probe } = terminal();
+    record(7);
+    fail();
+    expect(exits).toEqual([7]);
+    await session.kill();
+    expect(probe).not.toHaveBeenCalled();
+    expect(tree).not.toHaveBeenCalled();
+  });
+
+  it('refuses a plain write while the exit code is pending', async () => {
+    const { session, fail, record } = terminal();
+    fail();
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(session.write('x')).rejects.toBeInstanceOf(SessionProgramEndedError);
+    record(0);
+    await vi.advanceTimersByTimeAsync(100);
+    await session.kill();
+  });
+
+  it('joins a pending close on a concurrent kill without walking a recycled pid', async () => {
+    const { session, exits, tree, fail, record, probe } = terminal();
+    fail();
+    probe.mockClear();
+    const killing = session.kill();
+    await vi.advanceTimersByTimeAsync(0);
+    record(19);
+    await vi.advanceTimersByTimeAsync(100);
+    await killing;
+    expect(exits).toEqual([19]);
+    expect(probe).not.toHaveBeenCalled();
+    expect(tree).not.toHaveBeenCalled();
+  });
+
+  it('lets an already queued exit callback run after a stall outlasts the grace timer', async () => {
+    const { session, tree, fail, probe, exits, record } = terminal();
+    const { port1, port2 } = new MessageChannel();
+    try {
+      fail();
+      probe.mockClear();
+      const delivered = new Promise<void>(resolve => {
+        port1.once('message', (code: number) => { record(code); resolve(); });
+      });
+      port2.postMessage(0);
+      // Expire the timer synchronously, without letting the loop poll the port.
+      vi.advanceTimersByTime(50);
+      await delivered;
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+    await session.kill();
+    expect(exits).toEqual([0]);
+    expect(probe).not.toHaveBeenCalled();
+    expect(tree).not.toHaveBeenCalled();
+  });
+
+  it('includes a still live root in the shutdown run after its own walk times out', async () => {
+    const { manager, session, fail, tree, record } = terminal();
+    let finish!: () => void;
+    tree.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ timedOut: true, exitCode: null, elapsedMs: 30_000 });
+    }));
+    fail();
+    expect(session.closingAfterOutput).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tree).toHaveBeenCalledOnce();
+    expect(session.closingAfterOutput).toBe(true);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.programEnded).toBe(false);
+    tree.mockImplementationOnce(() => { record(1); return Promise.resolve(null); });
+    await manager.killAll();
+    expect(tree.mock.calls).toEqual([[[4321]], [[4321]]]);
+    expect(session.closingAfterOutput).toBe(false);
+  });
+
+  it('ends the live tree once and never substitutes the code caused by the kill', async () => {
+    const { session, exits, tree, fail, record, probe } = terminal();
+    fail();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(exits).toEqual([null]);
+    expect(tree.mock.calls).toEqual([[[4321]]]);
+    record(1);
+    probe.mockClear();
+    await session.kill();
+    expect(probe).not.toHaveBeenCalled();
+    expect(listedState(session.summary())).toBe('ended(output failed)');
+    expect(tree).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('verifies the root after output failure before a code arrives (alive: %s)', async alive => {
+    const messages: string[] = [];
+    const log = (message: string) => { messages.push(message); };
+    const { session, tree, fail, probe } = terminal('win32', { ...quiet, info: log, warn: log, error: log });
+    fail();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tree).toHaveBeenCalledOnce();
+    probe.mockClear();
+    if (!alive) probe.mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+    await session.kill();
+    expect(probe.mock.calls).toEqual([[4321, 0]]);
+    expect(messages).toContain(alive ? 'session root SURVIVED the kill and may still be running' : 'session tree killed');
+    expect(messages).not.toContain('session root exit not yet confirmed');
+    expect(tree).toHaveBeenCalledOnce();
+  });
+
+  it('remembers a missing root even if its pid is subsequently reused and no code ever arrives', async () => {
+    const { session, probe, tree, fail, exits } = terminal();
+    probe.mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+    fail();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(exits).toEqual([null]);
+    expect(session.programEnded).toBe(true);
+    expect(listedState(session.summary())).toBe('ended(exit code unknown)');
+    probe.mockClear().mockReturnValue(true);
+    await session.kill();
+    expect(probe).not.toHaveBeenCalled();
+    expect(tree).not.toHaveBeenCalled();
+  });
+
+  it('never revisits a pid seen to be gone at close, even during the grace period', async () => {
+    const { session, probe, tree, fail } = terminal();
+    probe.mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+    fail();
+    probe.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(listedState(session.summary())).toBe('ended(exit code unknown)');
+    await session.kill();
+    expect(probe.mock.calls).toEqual([[4321, 0]]);
+    expect(tree).not.toHaveBeenCalled();
+  });
+
+  it.each(['linux', 'darwin'] as const)('keeps reported and missing codes synchronous on %s', async platform => {
+    for (const code of [4, undefined]) {
+      const { session, exits, fail, record, tree } = terminal(platform);
+      if (code !== undefined) record(code);
+      fail();
+      expect(exits).toEqual([code ?? null]);
+      expect(listedState(session.summary())).toBe(code === undefined ? 'ended(exit code unknown)' : 'exited(4)');
+      await session.kill();
+      expect(tree).not.toHaveBeenCalled();
+    }
+  });
+});
 
 describe('a kill once node-pty has recorded the program end', () => {
   it('reads the kernel thread count from injected status content', () => {

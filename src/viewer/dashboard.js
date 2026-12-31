@@ -906,6 +906,8 @@
       ? `${summary.deliveryAbort.source === 'schedule' ? `Scheduled prompt ${summary.deliveryAbort.name || ''}` : 'Notice'} was typed but not submitted (${summary.deliveryAbort.reason}). Check the composer.`
       : summary.unsent ? 'Text typed by a client is still in the input box.'
       : summary.exited !== true ? ''
+      : summary.fault ? `Ended (${summary.fault})`
+      : summary.exitCodeUnknown ? 'Ended (exit code unknown)'
       : summary.exitCode === null || summary.exitCode === undefined
         ? 'Ended: its output failed'
         : `Ended (code ${String(summary.exitCode)})`;
