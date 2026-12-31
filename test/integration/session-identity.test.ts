@@ -8,7 +8,7 @@ import { request } from '../../src/client/http.js';
 import { createAuditor } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
 import { daemonLogPath } from '../../src/daemon/paths.js';
-import { api, connectWs, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, hasContent, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 const home = makeTempHome('shellpuppet-identity-');
@@ -37,7 +37,7 @@ async function startReporter(file: string, headers: Record<string, string> = {})
     command: process.execPath, args: ['-e', liveReporter, file], shell: false,
   }, headers });
   expect(started.status, JSON.stringify(started.body)).toBe(200);
-  await eventually(() => fs.existsSync(file), 15_000);
+  await eventually(() => hasContent(file), 15_000);
   const env = JSON.parse(fs.readFileSync(file, 'utf8')) as {
     id: string; token: string; instance: string; cli: string;
   };
@@ -138,7 +138,7 @@ describe('session identity', () => {
       command: process.execPath, args: ['-e', publishIdentity, file], shell: false, openViewer: false,
     } });
     expect(started.status, JSON.stringify(started.body)).toBe(200);
-    await eventually(() => fs.existsSync(file));
+    await eventually(() => hasContent(file));
     const identity = JSON.parse(fs.readFileSync(file, 'utf8')) as { id: string; token: string };
     await eventually(async () => {
       const listed = await api(td.port, td.token, '/sessions');
@@ -161,7 +161,7 @@ describe('session identity', () => {
       shell: false, openViewer: false, env: { SHELLPUPPET_HOME: home },
     } });
     expect(started.status, JSON.stringify(started.body)).toBe(200);
-    await eventually(() => fs.existsSync(parentFile) && fs.existsSync(childFile), 30_000);
+    await eventually(() => hasContent(parentFile) && hasContent(childFile), 30_000);
     const parent = JSON.parse(fs.readFileSync(parentFile, 'utf8')) as { id: string; token: string };
     const child = JSON.parse(fs.readFileSync(childFile, 'utf8')) as { id: string; token: string; instance: string };
     expect(parent.id).toBe(started.body['id']);

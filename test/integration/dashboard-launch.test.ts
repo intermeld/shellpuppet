@@ -28,6 +28,7 @@ import {
   api,
   connectWsWithCookie,
   eventually,
+  hasContent,
   interactiveShell,
   makeTempHome,
   redeemViewerUrl,
@@ -69,7 +70,7 @@ it('starts the replacement relative program without the previous conversation ID
         return id;
       } });
     const receipt = path.join(td.home, 'second', 'received.json');
-    await eventually(() => fs.existsSync(receipt), 12_000);
+    await eventually(() => hasContent(receipt), 12_000);
     expect(JSON.parse(fs.readFileSync(receipt, 'utf8'))).toEqual([]);
     expect(result.probe).toBe('');
   } finally { await td.stop(); }
@@ -481,7 +482,7 @@ describe('dashboard session names', () => {
       messaging: { enabled: true, allow: [{ group: 'chairs', members: ['outside'], roles: ['chair'] }] },
     });
     const first = await launch(daemon, { profile: 'lead' });
-    await eventually(() => fs.existsSync(identityFile));
+    await eventually(() => hasContent(identityFile));
     const identity = JSON.parse(fs.readFileSync(identityFile, 'utf8')) as { id: string; token: string };
     const second = await launch(daemon, { profile: 'lead' });
     const third = await launch(daemon, { profile: 'lead', name: 'lead' });
