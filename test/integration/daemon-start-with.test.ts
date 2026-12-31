@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadNodePty } from '../../src/core/nativePty.js';
 import { WRAPPED_START_TIMEOUT_MS } from '../../src/client/http.js';
 import { readDaemonState } from '../../src/daemon/paths.js';
-import { api, distDaemonEntry, eventually, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
+import { api, distDaemonEntry, eventually, hasContent, makeTempHome, processAlive, removeTempHome, repoRoot } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const cli = path.join(repoRoot, 'dist', 'cli', 'index.js');
@@ -245,7 +245,7 @@ describe('configured daemon start wrapper', () => {
     try {
       expect((await runCli(home, ['daemon', 'start', '--direct'])).code).toBe(0);
       const restart = runCli(home, ['daemon', 'restart', '--json']);
-      await eventually(() => fs.existsSync(path.join(home, 'launcher-exited')) && fs.existsSync(path.join(home, 'starting-pid')), 45_000);
+      await eventually(() => fs.existsSync(path.join(home, 'launcher-exited')) && hasContent(path.join(home, 'starting-pid')), 45_000);
       const peer = runCli(home, ['daemon', 'start', '--direct', '--json']);
       // Keep the detached entry alive beyond the grace for a wrapper that never launched it.
       await new Promise(resolve => setTimeout(resolve, 12_000));
