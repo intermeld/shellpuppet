@@ -23,8 +23,8 @@ often look for) and its NOTICE convention. MIT would also have fitted the
 model.
 
 Apache-2.0 §6 grants no trademark rights. The names are protected separately
-([TRADEMARKS.md](../../TRADEMARKS.md)); UK trade mark applications for
-ShellPuppet and Intermeld are pending.
+([TRADEMARKS.md](../../TRADEMARKS.md)); ShellPuppet and Intermeld are
+registered UK trade marks.
 
 ## Alternatives considered
 
