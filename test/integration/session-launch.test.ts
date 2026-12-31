@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SessionOptions } from '../../src/core/types.js';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
 import { createAuditor } from '../../src/daemon/audit.js';
-import { api, eventually, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
+import { api, eventually, hasContent, makeTempHome, startTestDaemon, type TestDaemon } from './helpers.js';
 
 it('sets the mailbox switch only for an effective interactive channel launch', async () => {
   const home = makeTempHome();
@@ -69,7 +69,7 @@ it('forwards the channel flags and environment to a wrapper on launch and resume
       const launch = await api(td.port, td.token, '/launcher/launch', { headers, body: { profile: 'wrapped', resumeId } });
       expect(launch.status).toBe(200);
       const receipt = join(td.home, String(launch.body.id) + '.json');
-      await eventually(() => existsSync(receipt));
+      await eventually(() => hasContent(receipt));
       expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ channel: '1',
         argv: ['--no-warnings', script, '--channels', 'plugin:shellpuppet@intermeld', '--verbose',
           ...(resumeId ? ['--resume', resumeId] : [])] });
@@ -89,7 +89,7 @@ it('strips channel switches from ordinary start overrides regardless of case', a
       shell: false, cwd: td.home, args: ['record.cjs'], openViewer: false,
       env: { SHELLPUPPET_MAILBOX_CHANNEL: '1', shellpuppet_mailbox_channel: '1', EXAMPLE: 'kept' } } });
     expect(launched.status).toBeLessThan(300);
-    await eventually(() => existsSync(receipt));
+    await eventually(() => hasContent(receipt));
     expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual([[], 'kept']);
   } finally { await td.stop(); }
 });
@@ -151,7 +151,7 @@ describe('session launch grants', () => {
     const list = await api(td.port, td.token, '/sessions');
     expect(list.body['sessions']).toEqual([expect.objectContaining({ role: 'chair', name: 'review', purpose: 'Review resumable',
       startedBy: 'supervisor' })]);
-    await eventually(() => existsSync(launchedFile));
+    await eventually(() => hasContent(launchedFile));
     const readChild = () => JSON.parse(readFileSync(launchedFile, 'utf8')) as { token: string };
     const child = readChild();
     expect(child).toMatchObject({ args: ['--resume', 'Thread-12'], env: 'private-value' });

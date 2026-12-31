@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { createAuditor } from '../../src/daemon/audit.js';
-import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, eventually, hasContent, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let daemon: TestDaemon;
@@ -67,7 +67,7 @@ describe('message delivery and claims over HTTP', () => {
       command: process.execPath, args: ['-e', code, identityFile], shell: false, openViewer: false,
     } });
     expect(started.status).toBe(200);
-    await eventually(() => fs.existsSync(identityFile), 15_000);
+    await eventually(() => hasContent(identityFile), 15_000);
     const identity = JSON.parse(fs.readFileSync(identityFile, 'utf8')) as { id: string; token: string };
     const marked = await api(daemon.port, daemon.token, '/messages/claims', {
       body: { name: 'outside' }, headers: { 'x-shellpuppet-inside-session': '1' },

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { WebSocket } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
-import { api, connectWs, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, connectWs, eventually, hasContent, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import type { TestDaemon } from './helpers.js';
 
 let td: TestDaemon;
@@ -140,7 +140,7 @@ it.each(['envNames', 'agents.passEnv'])('selects caller values from the saved %s
     { env: { ...process.env, SHELLPUPPET_HOME: td.home, [marker]: 'present' }, windowsHide: true });
   await save(section === 'envNames' ? { envNames: [marker] } : { agents: { passEnv: { codex: [marker] } } });
   await run();
-  await eventually(() => existsSync(file), 5000);
+  await eventually(() => hasContent(file), 5000);
   expect(readFileSync(file, 'utf8')).toBe('true');
 });
 

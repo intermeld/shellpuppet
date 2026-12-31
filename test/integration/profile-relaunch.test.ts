@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { parseDaemonConfig } from '../../src/daemon/config.js';
-import { api, eventually, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
+import { api, eventually, hasContent, makeTempHome, repoRoot, startTestDaemon } from './helpers.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -64,7 +64,7 @@ it('records a live agent conversation before restart and relaunches it from the 
     const runCli = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], { env, timeout: 45000 });
     await runCli('launch', 'worker', '--folder', 'repo', '--name', 'my-worker');
     const observed = join(home, 'observed.json');
-    await eventually(() => existsSync(observed), 30000);
+    await eventually(() => hasContent(observed), 30000);
     expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ success: true, args: [] });
     const record = join(home, 'previous-sessions.json');
     expect((await api(td.port, td.token, '/daemon/shutdown', { body: { restart: true } })).status).toBe(409);

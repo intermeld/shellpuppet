@@ -5,7 +5,7 @@ import { buildNudge } from '../../src/core/mailbox.js';
 import { NUDGE_SUBMIT_DELAY_MS } from '../../src/core/session.js';
 import { createAuditor, auditLogPath } from '../../src/daemon/audit.js';
 import { createFileLogger } from '../../src/daemon/logger.js';
-import { api, connectWs, eventually, makeTempHome } from './helpers.js';
+import { api, connectWs, eventually, hasContent, makeTempHome } from './helpers.js';
 import { echoBeforeSubmit, startNudgeDaemon } from './nudge-fixture.js';
 import { recordedSession } from './recorded-nudge.js';
 
@@ -228,7 +228,7 @@ describe('fixed message nudges through a real terminal', () => {
       await eventually(async () => (await outbox()).find((entry) => entry.id === sent.get('ready'))?.state === 'read');
       expect((await outbox()).find((entry) => entry.id === second.body['id'])?.state).toBe('read');
       // The fixture writes its result after the read marks the messages read.
-      await eventually(() => fs.existsSync(`${files('ready').signal}.result`));
+      await eventually(() => hasContent(`${files('ready').signal}.result`));
       expect(fs.readFileSync(`${files('ready').signal}.result`, 'utf8')).toContain(marker);
       // A transient failed config read must not turn off this test's file-backed messaging.
       td.daemon['reload']!.reject('Simulated configuration read failure.');

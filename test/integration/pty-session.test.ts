@@ -13,7 +13,7 @@ import { SessionManager } from '../../src/core/manager.js';
 import { compilePolicy } from '../../src/core/policy.js';
 import { keyToBytes } from '../../src/core/keys.js';
 import type { Session } from '../../src/core/session.js';
-import { eventually, interactiveShell, makeTempHome, processAlive, removeTempHome } from './helpers.js';
+import { eventually, hasContent, interactiveShell, makeTempHome, processAlive, removeTempHome } from './helpers.js';
 
 /**
  * Sink programs live as real files under test/fixtures rather than being
@@ -417,7 +417,7 @@ describe('PTY sessions', () => {
       const manager = makeManager();
       const session = manager.create({ command: process.execPath, args, shell: true });
 
-      await eventually(() => fs.existsSync(pidFile), 20_000, 100, 'the grandchild to publish its PID');
+      await eventually(() => hasContent(pidFile), 20_000, 100, 'the grandchild to publish its PID');
       const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(Number.isInteger(grandchildPid)).toBe(true);
       expect(grandchildPid).toBeGreaterThan(0);

@@ -370,6 +370,11 @@ export function interactiveShell(): { command: string; shell: false } {
 }
 
 /** Poll until `predicate` holds or the timeout lapses. */
+/** Whether a program has written to the file: it exists, empty, a moment before. */
+export function hasContent(file: string): boolean {
+  return (fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 0;
+}
+
 export async function eventually(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs = 15_000,
