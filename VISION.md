@@ -277,7 +277,7 @@ names rather than one because it makes the boundary above legible by
 construction: what carries the ShellPuppet name is open source, and what
 carries the Intermeld name is the platform. The names and logos are
 trademarks; how you may use them is set out in [TRADEMARKS.md](TRADEMARKS.md),
-and UK trade mark applications for both are pending. The code is free; the
+and both names are registered UK trade marks. The code is free; the
 names are how you know what you're getting.
 Decision record: [ADR-001](docs/decisions/ADR-001-two-brand-open-core-naming.md).
 

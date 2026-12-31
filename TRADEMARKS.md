@@ -1,10 +1,10 @@
 # Trademark policy
 
 ShellPuppet and Intermeld are trademarks of Red Eagle Tech Ltd, as are the
-ShellPuppet and Intermeld logos. UK trade mark applications for both names are
-pending. This policy says how you can use the names, and it exists for one
-reason: so that anyone who sees the ShellPuppet name knows they're getting
-ShellPuppet.
+ShellPuppet and Intermeld logos. Both names are registered UK trade marks:
+ShellPuppet is UK00004440060 and Intermeld is UK00004440095. This policy says
+how you can use the names, and it exists for one reason: so that anyone who sees
+the ShellPuppet name knows they're getting ShellPuppet.
 
 The software is licensed under [Apache-2.0](LICENSE), and that licence
 deliberately grants no trademark rights (section 6). The code is free to use,
