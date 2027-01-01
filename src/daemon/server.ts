@@ -5024,7 +5024,8 @@ export class Daemon {
         let warning: string | undefined;
         try {
           if (key.trim().toLowerCase() === 'enter') warning = await session.writeEnter();
-          // Ctrl+J and Ctrl+M submit too, so an open plan panel must not hold them.
+          // Keep explicit keys on the viewer path. Ctrl+M is Enter, while
+          // Ctrl+J inserts a line break in Claude Code.
           else if (bytes === '\r' || bytes === '\n') await session.write(bytes, { humanInput: true, explicitKey: true });
           else await session.write(bytes);
         } catch (error) {
