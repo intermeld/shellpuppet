@@ -9,6 +9,7 @@ version may change behaviour, and every such change is listed here.
 
 ### Fixed
 
+- On Windows, Ctrl+J now adds a line in Claude Code without sending the message.
 - At a custom PowerShell prompt on Windows, ShellPuppet now waits for the command to finish repainting before sending Enter, even when the cursor returns to the first input cell.
 - On Windows, a session whose output closes just before its program exits now reports the exit code when available, or says the code is unknown. (Fixes #638)
 - Text after an emoji now lines up in the dashboard, and ShellPuppet sends Enter when it sees your complete message with emoji. (Fixes #650)

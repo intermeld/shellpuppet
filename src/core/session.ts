@@ -540,6 +540,51 @@ export function bracketedPasteAfter(scan: string, current: boolean): boolean {
 /** One short of the longest mode sequence: enough to rejoin any split of one. */
 const MODE_SCAN_TAIL_CHARS = PASTE_MODE_ON.length - 1;
 
+// Bundled ConPTY reads LF as Ctrl+Enter. Give it the Win32 Ctrl+J down
+// and up events so it can apply the program's current keyboard mode,
+// including any request for key releases.
+const CTRL_J = '\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_';
+const LITERAL_LF = '\x1b[0;0;10;1;0;1_';
+
+class ConptyInput {
+  private pasting = false;
+  private matched = 0;
+
+  constructor(private readonly pty: IPty) {}
+
+  write(data: string): void {
+    let { pasting, matched } = this;
+    let output = '';
+    let start = 0;
+    for (let i = 0; i < data.length; i++) {
+      const ch = data[i]!;
+      // Write each piece immediately. Only the match position crosses
+      // writes, so a lone Escape never waits for the next key.
+      const marker = pasting ? PASTE_END : PASTE_START;
+      if (ch === marker[matched]) {
+        if (++matched === marker.length) {
+          pasting = !pasting;
+          matched = 0;
+        }
+        continue;
+      }
+      matched = ch === '\x1b' ? 1 : 0;
+      // Even if the paste never ends, CR must still reach the host as Enter.
+      if (ch !== '\n') continue;
+
+      // A character with no virtual key stays literal. A release would
+      // repeat it in modes that report both events. Keep CRLF together
+      // as text, but never merge separate Enter and Ctrl+J presses.
+      const literal = pasting || data[i - 1] === '\r';
+      output += data.slice(start, i) + (literal ? LITERAL_LF : CTRL_J);
+      start = i + 1;
+    }
+    this.pty.write(output + data.slice(start));
+    this.pasting = pasting;
+    this.matched = matched;
+  }
+}
+
 /**
  * A command that cannot be started as given: a bare name not on PATH, a path
  * that is not an executable file, or on Windows a script started without the
@@ -1139,6 +1184,7 @@ export class Session implements WaitTarget {
   /** Why the input pipe failed (Windows), once it has: input is refused from then on. */
   private inputFailure: Error | null = null;
   private readonly conptyReplies?: ConptyReplies;
+  private readonly conptyInput?: ConptyInput;
   private lastChange = Date.now();
   /** One direct write owns this reading until its submit guard releases the queue. */
   private mimoPane?: { key: string | undefined; since: number; revision: number };
@@ -1392,6 +1438,7 @@ export class Session implements WaitTarget {
       this.agentModule?.nudge && spawn && !deps.powerShellInputOwner;
     const startupOutput = this.platform === 'win32' ? conptyStartupOutput(this.pty) : undefined;
     if (startupOutput) {
+      this.conptyInput = new ConptyInput(this.pty);
       this.conptyReplies = new ConptyReplies(this.pty, error => {
         this.inputFailure ??= error;
         this.ownerCheck?.abort('ended');
@@ -4993,7 +5040,8 @@ export class Session implements WaitTarget {
     // A throw from write leaves delivery unknown. A normal return accepts the
     // whole chunk, even if the request was cancelled inside the call.
     if (submit) submit.queueVersion = this.writeQueueVersion;
-    this.pty.write(data);
+    if (this.conptyInput && typeof data === 'string') this.conptyInput.write(data);
+    else this.pty.write(data);
     if (submit) submit.acceptedKeys++;
     onAccepted?.();
     if (data.length === 0) return;
@@ -5091,6 +5139,8 @@ export class Session implements WaitTarget {
         if (end < data.length) {
           const code = data.charCodeAt(end - 1);
           if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+          // The bundled console distinguishes CRLF in text from two separate keys.
+          if (this.conptyInput && code === 13 && data[end] === '\n') end -= 1;
         }
 
         await beforeChunk(data.slice(offset, end));

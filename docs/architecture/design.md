@@ -1927,6 +1927,16 @@ echo or Enter. A backed-up input pipe waits for drain. At 65,536 characters
 of outstanding output and replies the session pauses its PTY reader until
 the backlog falls. A replay, a check renderer and a resize send no replies.
 
+With detailed key reporting enabled, bundled ConPTY interprets LF as
+Ctrl+Enter. At the final text write the session supplies Win32 key records
+for Ctrl+J so the console can apply the program's current keyboard mode.
+The LF travels as a literal character inside a bracketed paste, and
+after a CR in the same input.
+The session tracks split paste markers without delaying Escape. Until a
+closing marker arrives, subsequent line feeds remain literal. Enter always
+passes through unchanged, even after an interrupted paste. Input checks
+and receipts use the original text. Binary input passes through.
+
 On Windows, node-pty reads the agent's current exit code when the output
 socket closes. Its watcher takes the code from the original process handle
 and records it on the agent independently. Only a close that precedes the

@@ -101,6 +101,121 @@ function queuedOnce(queued: readonly QueuedConsoleHost[]): QueuedConsoleHost {
   return item;
 }
 
+describe('bundled ConPTY keyboard input', () => {
+  const ctrlJ = '\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_';
+  const lf = '\x1b[0;0;10;1;0;1_';
+  const open = '\x1b[200~';
+  const close = '\x1b[201~';
+
+  it('distinguishes Ctrl+J from Enter and both forms of Ctrl+Enter', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      const ctrlEnter = '\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_';
+      for (const key of ['\r', '\n', '\x1b[13;5u', ctrlEnter, '\t', '\x7f']) {
+        await session.write(key, { humanInput: true });
+      }
+      expect(pty.input).toEqual(['\r', ctrlJ, '\x1b[13;5u', ctrlEnter, '\t', '\x7f']);
+    } finally { await session.kill(); }
+  });
+
+  it('preserves the viewer’s Ctrl+Backspace byte outside and inside paste markers', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      const paste = open + '\b\n' + close;
+      await session.write('\b', { humanInput: true });
+      await session.write(paste, { humanInput: true });
+      expect(pty.input).toEqual(['\b', open + '\b' + lf + close]);
+    } finally { await session.kill(); }
+  });
+
+  it('keeps Enter as a key after an unfinished paste', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      for (const frame of [open, '\r', '\n', close, '\n']) await session.write(frame, { humanInput: true });
+      expect(pty.input).toEqual([open, '\r', lf, close, ctrlJ]);
+    } finally { await session.kill(); }
+  });
+
+  it('counts the original text and preserves CRLF even at a chunk boundary', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      session['pauseSubmit'] = async () => {};
+      const prefix = 'x'.repeat(1023);
+      const text = prefix + '\r\na\nb🙂\r\nz';
+      const result = await session.writeWithResult(text);
+      expect(result.inputBytes).toBe(text.length);
+      expect(session.lastInput()).toBe(text);
+      expect(pty.input.join('')).toBe(prefix + '\r' + lf + 'a' + ctrlJ + 'b🙂\r' + lf + 'z');
+    } finally { await session.kill(); }
+  });
+
+  it('recognises either paste marker split anywhere without holding back a partial key', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      for (let i = 1; i < open.length; i++) {
+        const parts = [open.slice(0, i), open.slice(i) + 'a\nb' + close.slice(0, i), close.slice(i) + '\n'];
+        for (const part of parts) await session.write(part, { humanInput: true });
+        expect(pty.input.splice(0)).toEqual([parts[0], open.slice(i) + 'a' + lf + 'b' + close.slice(0, i), close.slice(i) + ctrlJ]);
+      }
+    } finally { await session.kill(); }
+  });
+
+  it('keeps pasted line feeds literal and resumes keys within the same write', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      const paste = open + 'a\n' + close;
+      await session.write('\n' + paste + paste + '\n', { humanInput: true });
+      expect(pty.input).toEqual([ctrlJ + (open + 'a' + lf + close).repeat(2) + ctrlJ]);
+    } finally { await session.kill(); }
+  });
+
+  it('keeps the session’s own multiline paste in one write and leaves the final Enter outside', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      pty.data('\x1b[?2004h');
+      await session.snapshot();
+      const prefix = 'p'.repeat(1024);
+      const text = prefix + '\r\nrest\r';
+      const result = await session.writeWithResult(text);
+      expect(result.inputBytes).toBe(text.length);
+      expect(pty.input).toEqual([open + prefix + '\r' + lf + 'rest' + close + '\r']);
+    } finally { await session.kill(); }
+  });
+
+  it('leaves binary input and mouse reports alone alongside a viewer key', async () => {
+    const { session, pty } = start('win32', true);
+    try {
+      const binary = Buffer.from([0xff, 10, 8]);
+      const mouse = Buffer.from([27, 91, 77, 32, 10, 8]);
+      const sgr = '\x1b[<0;10;8M';
+      await session.writeBinary(binary);
+      await session.writeBinary(mouse, { terminalReport: true });
+      await session.write(sgr, { terminalReport: true });
+      await session.write('\n', { humanInput: true });
+      expect(pty.input).toEqual([binary, mouse, sgr, ctrlJ]);
+    } finally { await session.kill(); }
+  });
+
+  it('translates only on bundled ConPTY and keeps paste state local to that session', async () => {
+    const a = start('win32', true);
+    const b = start('win32', true);
+    try {
+      await a.session.write(open);
+      for (const platform of ['linux', 'darwin', 'win32'] as const) {
+        const { session, pty } = start(platform, platform !== 'win32');
+        try {
+          const text = '\b\n\r\n' + open + '\n' + close;
+          await session.write(text);
+          expect(pty.input).toEqual([text]);
+        } finally { await session.kill(); }
+      }
+      await b.session.write('\n');
+      await a.session.write('\n');
+      expect([a.pty.input, b.pty.input]).toEqual([[open, lf], [ctrlJ]]);
+    } finally { await a.session.kill(); await b.session.kill(); }
+  });
+});
+
 it('answers the split opening request once and the next request as the Windows terminal', async () => {
   const { session, pty } = start('win32', true);
   const seen: string[] = [];
