@@ -187,24 +187,25 @@ it('gives a long raw viewer frame priority during a stalled echo wait', async ()
   const f = terminal('codex');
   await f.paint('review> ');
   let drain!: ReturnType<typeof stallRenderer>;
-  let firstViewerWriteAt = 0;
+  let released = false;
+  let stalledAtFirstViewerWrite = false;
   vi.spyOn(f.pty, 'write').mockImplementation(data => {
     f.writes.push(data);
     if (f.writes.length === 1) drain = stallRenderer(f.session);
-    if (f.writes.length === 2) firstViewerWriteAt = performance.now();
+    if (f.writes.length === 2) stalledAtFirstViewerWrite = !released;
   });
   const submitting = f.session.writeWithResult('launch', { submitMode: 'on' });
   await vi.waitFor(() => expect(drain).toBeDefined());
   await drain.entered;
   const frame = 'v'.repeat(2050) + '\r';
-  const start = performance.now();
   const viewer = [frame, '\x1b', '\x03'].map(key => f.session.write(key, { humanInput: true }));
-  const result = await submitting.finally(drain.release);
+  const result = await submitting.finally(() => { released = true; drain.release(); });
   await Promise.all(viewer);
   expect(f.writes[0]).toBe('launch');
   expect(f.writes.slice(1).join('')).toBe(frame + '\x1b\x03');
   expect(submitOutcome(result, true)).toEqual({ outcome: 'withheld', reason: 'other-input-arrived' });
-  expect(firstViewerWriteAt - start).toBeLessThan(100);
+  // The person's keys go out while the submit is still waiting, not after it.
+  expect(stalledAtFirstViewerWrite).toBe(true);
 });
 
 it('releases a stalled drain to the viewer even with a second submit queued', async () => {
