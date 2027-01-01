@@ -240,3 +240,29 @@ it('publishes the current watcher health after asynchronous grant preparation', 
   await saving;
   expect(reload.status).toMatchObject({ revision: 2, outcome: 'applied', watcher: 'polling' });
 });
+
+it.each([undefined, '{}'])('keeps settings given by an embedded caller when a failed read recovers (file: %s)', async text => {
+  const candidate = parseConfigCandidate(text);
+  const audit = vi.fn(), changed = vi.fn();
+  const reload = new ConfigReload({ ...candidate, config: { ...candidate.config,
+    messaging: { enabled: true, allow: ['parent-child'] } } }, { ownsHome: () => true, audit, changed, log: vi.fn() });
+  reload.reject('Could not read config.json.');
+  await reload.reconcile({ text, current: () => true });
+  expect(reload.state.messaging.enabled).toBe(true);
+  expect(changed).not.toHaveBeenCalled();
+  expect(audit).not.toHaveBeenCalled();
+  expect(reload.status).toMatchObject({ revision: 1, outcome: 'unchanged' });
+  expect(reload.status.reason).toBeUndefined();
+});
+
+it('reports an invalid file again when a failed read recovers', async () => {
+  const text = JSON.stringify({ mcp: null });
+  const reload = new ConfigReload(parseConfigCandidate('{}'),
+    { ownsHome: () => true, audit: vi.fn(), changed: vi.fn(), log: vi.fn() });
+  await reload.reconcile({ text, current: () => true });
+  const { reason } = reload.status;
+  expect(reason).toBeDefined();
+  reload.reject('Could not read config.json.');
+  await reload.reconcile({ text, current: () => true });
+  expect(reload.status).toMatchObject({ outcome: 'rejected', reason });
+});
