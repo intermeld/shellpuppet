@@ -177,7 +177,8 @@ export class ConfigReload {
   private previousText?: string;
   private hadFile: boolean;
   private readFailed = false;
-  private textRejected: boolean;
+  private acceptedText?: string;
+  private hasAccepted: boolean;
   state: {
     config: DaemonConfig;
     agents: ReturnType<typeof agentReadings>;
@@ -198,7 +199,8 @@ export class ConfigReload {
   }, private readonly defaultViewer: ViewerLaunchMode = DEFAULT_VIEWER_LAUNCH_MODE) {
     this.desired = this.boot = fields(candidate, this.defaultViewer);
     this.previousText = candidate.text;
-    this.textRejected = candidate.reason !== undefined;
+    this.acceptedText = candidate.text;
+    this.hasAccepted = candidate.reason === undefined;
     this.hadFile = candidate.text !== undefined || candidate.reason !== undefined;
     const schedules = new ScheduleStore();
     schedules.replace(candidate.config.schedules);
@@ -220,10 +222,13 @@ export class ConfigReload {
     if (!this.hooks.ownsHome()) return;
     if (read.text === undefined && this.hadFile) { this.reject('config.json missing, previous settings active.'); return; }
     if (read.text === this.previousText && !this.readFailed) return;
-    if (read.text === this.previousText && !this.textRejected) {
-      // The file is as it was accepted, so a failed read in between changes
-      // nothing. Applying it again would drop settings an embedded caller gave.
+    if (this.hasAccepted && read.text === this.acceptedText) {
+      // The file is as it was accepted, so a failed read or an invalid edit in
+      // between changes nothing. Applying it again would drop settings an
+      // embedded caller gave.
+      if (!read.current()) return;
       const now = new Date().toISOString();
+      this.previousText = read.text;
       this.readFailed = false;
       this.status = { ...this.status, outcome: 'unchanged', reason: undefined, lastAttempt: now, lastAccepted: now };
       return;
@@ -232,7 +237,6 @@ export class ConfigReload {
     if (candidate.reason) {
       this.reject(candidate.reason);
       this.previousText = read.text;
-      this.textRejected = true;
       this.readFailed = false;
       return;
     }
@@ -279,7 +283,8 @@ export class ConfigReload {
       outcome: applied ? 'applied' : sections.length ? 'pending' : 'unchanged' };
     this.hadFile ||= read.text !== undefined;
     this.previousText = read.text;
-    this.textRejected = false;
+    this.acceptedText = read.text;
+    this.hasAccepted = true;
     this.readFailed = false;
     if (sections.length) {
       if (savingGrants) {

@@ -266,3 +266,28 @@ it('reports an invalid file again when a failed read recovers', async () => {
   await reload.reconcile({ text, current: () => true });
   expect(reload.status).toMatchObject({ outcome: 'rejected', reason });
 });
+
+it.each([undefined, '{}'])('keeps settings given by an embedded caller when an invalid edit is undone (file: %s)', async text => {
+  const candidate = parseConfigCandidate(text);
+  const changed = vi.fn();
+  const reload = new ConfigReload({ ...candidate, config: { ...candidate.config,
+    messaging: { enabled: true, allow: ['parent-child'] } } }, { ownsHome: () => true, audit: vi.fn(), changed, log: vi.fn() });
+  await reload.reconcile({ text: JSON.stringify({ mcp: null }), current: () => true });
+  expect(reload.status.outcome).toBe('rejected');
+  await reload.reconcile({ text, current: () => true });
+  expect(reload.state.messaging.enabled).toBe(true);
+  expect(changed).not.toHaveBeenCalled();
+  expect(reload.status).toMatchObject({ revision: 1, outcome: 'unchanged' });
+  expect(reload.status.reason).toBeUndefined();
+});
+
+it('keeps a failure while the file it read has been replaced', async () => {
+  const reload = new ConfigReload(parseConfigCandidate('{}'),
+    { ownsHome: () => true, audit: vi.fn(), changed: vi.fn(), log: vi.fn() });
+  reload.reject('Could not read config.json.');
+  const { lastAccepted } = reload.status;
+  await reload.reconcile({ text: '{}', current: () => false });
+  expect(reload.status).toMatchObject({ outcome: 'rejected', reason: 'Could not read config.json.', lastAccepted });
+  await reload.reconcile({ text: '{}', current: () => true });
+  expect(reload.status.outcome).toBe('unchanged');
+});
