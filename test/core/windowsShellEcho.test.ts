@@ -381,6 +381,99 @@ function submitRedraw(f: Awaited<ReturnType<typeof powerShell>>, repaint: () => 
   return submitAfterReads(f, body, repaint);
 }
 
+const customPrompt = '› work ';
+const glyphCommand = "Set-Content glyph.txt 'ok'";
+const inputStart = '\x1b[1;8H';
+
+it('waits for a split repaint at a custom PowerShell prompt', async () => {
+  const f = await powerShell(customPrompt);
+  // Windows, Node 22. The last redraw starts with a separate cursor address
+  // while the entire command except the closing quote is still on screen.
+  const paint = '\x1b[0m\x1b[93mSet-Content\x1b[0m\x1b[39;49m \x1b[0m\x1b[37mglyph.txt\x1b[0m\x1b[39;49m \x1b[0m\x1b[36m';
+  f.observed.write = data => {
+    if (data === glyphCommand) f.bytes(hide + inputStart + paint + "'ok" + normal + reset + '\x1b[1;33H' + show);
+  };
+  const result = await submitAfterReads(f, glyphCommand,
+    () => f.bytes(hide + inputStart),
+    () => f.bytes(paint + "'ok'" + normal + reset + '\x1b[1;34H' + show));
+  expect(f.session.getScreen()).toBe(customPrompt + glyphCommand);
+  expect(result).toEqual({
+    states: ['partial', 'partial', 'complete'], writes: [glyphCommand, '\r'], bytes: glyphCommand.length + 1, outcome: 'submitted',
+  });
+  expect(f.owner).toHaveBeenCalledTimes(2);
+});
+
+it('does not confirm a custom PowerShell echo while the caret stays hidden', async () => {
+  const f = await powerShell(customPrompt);
+  f.observed.write = data => { if (data === glyphCommand) f.bytes(hide + glyphCommand); };
+  const result = await submitAfterReads(f, glyphCommand);
+  expect(result).toMatchObject({
+    writes: [glyphCommand], bytes: glyphCommand.length, outcome: 'withheld', reason: 'shell-echo-timeout',
+  });
+  expect(f.owner).toHaveBeenCalledOnce();
+});
+
+it('submits at a custom PowerShell prompt that hid the caret before typing', async () => {
+  const f = await powerShell(hide + customPrompt);
+  f.observed.write = data => { if (data === glyphCommand) f.bytes(glyphCommand); };
+  const result = await submitAfterReads(f, glyphCommand);
+  expect(result).toMatchObject({ writes: [glyphCommand, '\r'], outcome: 'submitted' });
+  expect(f.owner).toHaveBeenCalledTimes(2);
+});
+
+it('rejects a caret moved into a custom prompt that ends like the default one', async () => {
+  const f = await powerShell('work> ');
+  const echo = f.renderer.trackInputEcho(glyphCommand, true, true)!;
+  f.bytes(glyphCommand + '\x1b[1;5H');
+  await f.renderer.flush();
+  expect(echo.read()).toBe('changed');
+});
+
+it('waits through a late suggestion and a three-part repaint of a custom PowerShell line', async () => {
+  const f = await powerShell(customPrompt);
+  f.observed.write = data => {
+    if (data !== glyphCommand) return;
+    setTimeout(() => f.bytes(hide + glyphCommand), 900);
+    setTimeout(() => f.bytes("\x1b[2;3m # previous\x1b[m" + inputStart + show), 1_100);
+    setTimeout(() => f.bytes(hide + inputStart + 'Set-'), 1_300);
+    setTimeout(() => f.bytes('Content glyph.txt '), 1_500);
+    setTimeout(() => f.bytes("'ok'\x1b[K" + inputStart), 1_700);
+    setTimeout(() => f.bytes('\x1b[1;34H' + show), 1_850);
+  };
+  vi.useFakeTimers();
+  const pending = f.session.writeWithResult(glyphCommand, { submitMode: 'on' });
+  await vi.advanceTimersByTimeAsync(1_800);
+  expect(f.writes).toEqual([glyphCommand]);
+  expect(f.owner).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(submitOutcome(await pending, true)).toEqual({ outcome: 'submitted' });
+  expect(f.writes).toEqual([glyphCommand, '\r']);
+  expect(f.owner).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['a different prefix', 'Set-Contents' + inputStart],
+  ['a changed prompt', 'Set-\x1b[1;1HX' + inputStart],
+  ['more text after the command', glyphCommand + '!' + inputStart],
+  ['a prediction list', glyphCommand + '\x1b[s\r\n  [History]\r\n  > Set-Content paste.txt\x1b[u'],
+])('rejects %s during a custom PowerShell repaint', async (_, paint) => {
+  const f = await powerShell(customPrompt);
+  f.observed.write = data => { if (data === glyphCommand) f.bytes(paint); };
+  const result = await submitAfterReads(f, glyphCommand, () => f.bytes('\x1b[H\x1b[J' + customPrompt + glyphCommand));
+  expect(result).toMatchObject({
+    states: ['changed'], writes: [glyphCommand], bytes: glyphCommand.length, outcome: 'withheld', reason: 'line-not-seen',
+  });
+  expect(f.owner).toHaveBeenCalledOnce();
+});
+
+it('never moves a custom prompt to a default PowerShell delimiter on another row', async () => {
+  const f = await powerShell('x'.repeat(80) + '\r\n' + customPrompt);
+  const echo = f.renderer.trackInputEcho(glyphCommand, true, true)!;
+  f.bytes('S\x1b[3;6H> \x1b[93m' + glyphCommand);
+  await f.renderer.flush();
+  expect(echo.read()).toBe('changed');
+});
+
 // The two recordings differ only in chunk boundaries. The directory in the
 // anchor has the same width as the original. Both reads land just before '> '.
 const redraw = JSON.parse(readFileSync(new URL('../fixtures/pwsh-redraw.json', import.meta.url), 'utf8')) as {

@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
-import type { Session } from '../../src/core/session.js';
+import { submitOutcome, type Session } from '../../src/core/session.js';
 import { auditLogPath, createAuditor } from '../../src/daemon/audit.js';
 import { api, connectWs, eventually, interactiveShell, makeTempHome, repoRoot, startTestDaemon, type TestDaemon } from './helpers.js';
+import { tracePowerShellEnter } from './pwsh-enter-diagnostics.js';
 
 it('runs short and wrapping shell commands with CLI --enter and audits each submission', async () => {
   const td = await startTestDaemon();
@@ -135,9 +136,18 @@ it.runIf(process.platform === 'win32').each(['before', 'after'] as const)(
 
 it.runIf(process.platform === 'win32')('submits at a PowerShell prompt with the Codex glyph', async () => {
   await withPowerShell('› work ', async (td, session) => {
-    const written = await session.writeWithResult("Set-Content glyph.txt 'ok'", { submitMode: 'on' });
-    expect(written.plainSubmitSent).toBe(true);
-    await eventually(() => existsSync(join(td.home, 'glyph.txt')));
+    const trace = tracePowerShellEnter(session);
+    try {
+      const command = "Set-Content glyph.txt 'ok'";
+      trace.decide('command', { command, before: session.getScreen(false) });
+      const written = await session.writeWithResult(command, { submitMode: 'on' });
+      trace.decide('write result', { ...written, ...submitOutcome(written, true), after: session.getScreen(false) });
+      expect(written.plainSubmitSent).toBe(true);
+      const marker = join(td.home, 'glyph.txt');
+      await eventually(() => existsSync(marker) && readFileSync(marker, 'utf8').trim() === 'ok');
+    } catch (error) {
+      throw new Error(`${String(error)}\nPowerShell Enter diagnostics\n${await trace.report()}`, { cause: error });
+    } finally { trace.stop(); }
   });
 });
 

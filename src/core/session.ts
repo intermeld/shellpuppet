@@ -2127,9 +2127,11 @@ export class Session implements WaitTarget {
     if (!SHELL_PROGRAMS.has(shell)) return undefined;
     const echo = this.renderer.trackInputEcho(body, POWERSHELL_PROGRAMS.has(shell), this.powerShellOwner !== undefined);
     if (!echo || !/(?:[>$#%❯›]$|^[❯›](?:\s|$))/u.test(echo.prompt.trimEnd())) return undefined;
-    if (this.powerShellOwner && POWERSHELL_PROMPT.test(echo.prompt.trimEnd())) {
+    const hiddenCustomPrompt = this.cursorHidden && !POWERSHELL_PROMPT.test(echo.prompt.trimEnd());
+    if (this.powerShellOwner && !hiddenCustomPrompt) {
       // PSReadLine can finish the text before it restores the visible caret.
       // Starting the console snapshot then would let that last paint invalidate it.
+      // A custom prompt that already hid the caret gives no such signal to wait for.
       return { prompt: echo.prompt, read: () => {
         const state = echo.read();
         return state === 'complete' && this.cursorHidden ? 'partial' as const : state;
