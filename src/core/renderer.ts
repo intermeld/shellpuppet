@@ -303,9 +303,10 @@ export class ScreenRenderer {
     const rows = this.plainViewport();
     if (!prompt.trim() || rows.slice(cursorY + 1).some(row => row.trim())) return undefined;
     let redraw: ReturnType<WindowsShellEcho['track']> | undefined;
-    if (windowsConsole && powerShell && prompt.endsWith('> ') && POWERSHELL_PROMPT.test(prompt.trimEnd())) {
+    if (windowsConsole && powerShell) {
       this.windowsShellEcho ??= new WindowsShellEcho(this.term);
-      redraw = this.windowsShellEcho.track(buffer, caretRow, cursorX, cols, prompt, body);
+      const defaultPrompt = prompt.endsWith('> ') && POWERSHELL_PROMPT.test(prompt.trimEnd());
+      redraw = this.windowsShellEcho.track(buffer, caretRow, cursorX, cols, prompt, body, defaultPrompt);
     }
     return { prompt, read: () => {
       const current = this.term.buffer.active;

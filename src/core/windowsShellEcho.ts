@@ -28,7 +28,7 @@ export class WindowsShellEcho {
     });
   }
 
-  track(buffer: IBuffer, row: number, col: number, cols: number, prompt: string, body: string) {
+  track(buffer: IBuffer, row: number, col: number, cols: number, prompt: string, body: string, defaultPrompt: boolean) {
     const since = this.sequence;
     const addressed = (at: Address | undefined, y: number, x: number) =>
       at !== undefined && at.sequence > since && at.row === y && at.col === x;
@@ -44,11 +44,12 @@ export class WindowsShellEcho {
     const nextWasEmpty = buffer.getLine(row + 1)?.translateToString(true) === '';
     const positioning = (y: number, x: number) => addressed(this.address, y, x) &&
       buffer.baseY + buffer.cursorY === y && buffer.cursorX >= x && buffer.cursorX <= x + 2;
-    // PSReadLine can repaint from either the '>' or the first input cell.
+    // PSReadLine can address the first input cell even at a custom prompt.
     // A chunk can end anywhere in the delimiter or the old echo, even on a
     // continuation row. Stop treating it as a redraw once the caret catches up.
     const insideRedraw = () => {
-      if (col < 2 || col >= cols || !(addressed(this.address, row, col - 2) || addressed(this.address, row, col))) return false;
+      if (col >= cols || !(addressed(this.address, row, col) ||
+        (defaultPrompt && addressed(this.address, row, col - 2)))) return false;
       const end = buffer.baseY + buffer.cursorY;
       if (end < row) return false;
       if (end === row && buffer.cursorX < col) return positioning(row, col - 2);
@@ -65,6 +66,8 @@ export class WindowsShellEcho {
       const line = buffer.getLine(row);
       if (!line) return undefined;
       if (insideRedraw()) return { prompt, inputRedraw: true };
+      // Only the default prompt can justify moving the delimiter at a margin.
+      if (!defaultPrompt) return undefined;
       if (pathChar) {
         // At the right edge the native cursor is clamped to the last cell.
         // Only the final path cell and the delimiter can be repainted here.

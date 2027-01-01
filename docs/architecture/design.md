@@ -1372,6 +1372,11 @@ Typed text is checked against the composer only when the agent's own composer is
 readable on screen before the body is written. A launch line typed at a shell prompt
 before the agent starts receives an explicit Enter once the shell echoes the
 complete line at the original caret and the session rechecks ownership.
+On Windows, PowerShell can move the caret back to the first input cell
+before repainting a command, including at a custom prompt. An intact
+prompt and matching prefix during that redraw allow the session to keep
+waiting. Enter requires the full command with the caret visible at its end,
+unless a custom prompt had already hidden the caret before the command was typed.
 When a recognised agent shows a question, menu or approval, the serial input
 queue checks the latest rendered screen immediately before a typed body and
 again before Enter. A single character, a displayed option number or key, or
