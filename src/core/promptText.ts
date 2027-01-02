@@ -107,6 +107,9 @@ function hasRadioCursor(rows: readonly string[], choices: ReadonlySet<number>): 
 
 function choiceText(text: string, drawing: Drawing, radioCursor: boolean): string {
   if (drawing === 'muse') return text.replace(/^⟩ /u, '  ');
+  // Hermes also uses bracketed numbers and checkboxes. Only the pointer
+  // moves with focus, the check mark belongs to the decision.
+  if (drawing === 'hermes') return text.replace(/^(│ +)❯(?= )/u, '$1 ');
   if (drawing === 'clack-select' || drawing === 'clack-confirm') {
     const row = text.replace(/^(│ {2})●(?= )/u, '$1○');
     return drawing === 'clack-confirm' ? row.replace(/( \/ )●(?= )/u, '$1○') : row;

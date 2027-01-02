@@ -26,6 +26,8 @@ import { agyMailDraft } from '../agents/agy/nudge.js';
 import { composerVisible as codexComposerVisible } from '../agents/codex/nudge.js';
 import { musePasteWait } from '../agents/muse/nudge.js';
 import { closedGrokRequest } from '../agents/grok/nudge.js';
+import { keysOnly as hermesKeysOnly } from '../agents/hermes/panel.js';
+import { HermesPanel } from '../agents/hermes/nudge.js';
 import { grokView } from '../agents/grok/panel.js';
 import { claudePanel, claudePanelPart } from '../agents/claude/panel.js';
 import { completeClaudeQuestion } from '../agents/claude/prompts.js';
@@ -1179,7 +1181,7 @@ export class Session implements WaitTarget {
   private nudgeComposerKey = '';
   private nudgeComposerSince = 0;
   private submissionsQueued = 0;
-  private submitGuard?: AbortController;
+  private submitGuard?: AbortController & { hermesPanel?: HermesPanel };
   private ownerCheck?: AbortController;
   /** Queue position of a typed write that has sent Enter and is only checking its repaint. */
   private confirmingTypedWrite?: Promise<void>;
@@ -1191,6 +1193,7 @@ export class Session implements WaitTarget {
   private readonly conptyInput?: ConptyInput;
   private lastChange = Date.now();
   private barBefore?: ReturnType<typeof beforeBarSubmit>;
+  private hermesDrawnAt = 0;
   /** One direct write owns this reading until its submit guard releases the queue. */
   private submitPane?: {
     kind: SubmitPaneKind;
@@ -1512,6 +1515,7 @@ export class Session implements WaitTarget {
           pane.revision = this.outputVersion;
         }
       } : undefined);
+      if (this.agent === 'hermes') void rendered.then(() => { this.hermesDrawnAt = Date.now(); });
       if (pane) void rendered.then(() => {
         // Compare the screen after each burst between polls. Partial frames within a burst do not count.
         if (pane !== this.submitPane || this.renderer.hasPendingWrites || this.exitedFlag) return;
@@ -2661,6 +2665,7 @@ export class Session implements WaitTarget {
       }
       return { outcome: 'wait', reason: this.idleMailHold || this.busyMailHold ? UNCONFIRMED_OWN_LINE : 'renderer-timeout' };
     }
+    if (this.agent === 'hermes' && !this.beginHermesSubmission(now())) return { outcome: 'wait', reason: 'prompt' };
     const busyHold = this.busyMailHold;
     if (busyHold) {
       const { attempt } = busyHold;
@@ -3730,7 +3735,7 @@ export class Session implements WaitTarget {
 
   private readNudgeState(now: number, whenBusy: 'skip' | 'queue' | undefined, mailbox: boolean,
     ignoreRecentInput: boolean): ReturnType<Session['nudgeState']> {
-    const view = this.nudgeView();
+    const view = this.nudgeView(now);
     const nudge = this.agentModule?.nudge;
     const pane = nudge?.idlePane?.({ ...view, whenBusy }, mailbox);
     const key = pane ?? nudge?.composerBlock?.(view.rows, view.cursor) ?? composerBlockKey(view.rows);
@@ -3847,13 +3852,33 @@ export class Session implements WaitTarget {
     },
   });
 
-  private nudgeView() {
+  private hermesPanelAge(now: number): number {
+    return now - Math.max(this.lastChangeAt(), this.hermesDrawnAt);
+  }
+
+  /** Capture only after the queue has drained the output preceding this write.
+   * The guard is discarded in withSubmitGuard, including on cancellation. */
+  private beginHermesSubmission(now: number): boolean {
+    const guard = this.submitGuard;
+    if (!guard || this.renderer.hasPendingWrites) return false;
+    guard.hermesPanel = HermesPanel.begin(this.renderer.styledLines().lines, this.hermesPanelAge(now));
+    return guard.hermesPanel !== undefined;
+  }
+
+  private nudgeView(now?: number) {
     const styled = this.renderer.styledLines().lines;
     const view = { styled, rows: styled.map(line => line.text), cursor: this.renderer.cursor, cursorHidden: this.cursorHidden,
       viewerEchoPending: this.viewerEchoPending, proseWrap: this.proseWrap, barBefore: this.barBefore,
       runningTurn: this.agent === 'codex' && this.codexRunningTurn,
       viewportRows: this.renderer.rows, viewportCols: this.renderer.cols,
       untrimmedRow: (y: number, includeUnderline?: boolean) => this.renderer.untrimmedRow(y, includeUnderline) };
+    if (this.agent === 'hermes') {
+      // A readiness scan supplies its own clock and never inherits the writer's panel.
+      const panel = now === undefined ? this.submitGuard?.hermesPanel : undefined;
+      const age = this.hermesPanelAge(now ?? Date.now());
+      return { ...view, pendingPanel: (top: number, bottom: number) =>
+        panel ? panel.pending(styled, top, bottom) : HermesPanel.recent(styled, top, age) };
+    }
     if (this.agent === 'grok') return grokView(view);
     if (this.agent === 'codex') {
       const proof = this.agentModule?.nudge?.inputProof?.(view);
@@ -4201,7 +4226,8 @@ export class Session implements WaitTarget {
   /** Run inside the input queue, against the latest complete screen. */
   private questionAllowsText(text: string, expectedDraft?: string, startingEdit = false): boolean {
     if (this.agent === 'generic') return true;
-    const screen = this.getScreen(false);
+    const { screen, lines } = this.renderer.snapshot(false);
+    if (this.agent === 'hermes' && hermesKeysOnly(lines, () => this.renderer.styledLines().lines)) return false;
     if (!this.questionOpen({ screen, expectedDraft, startingEdit })) return true;
     if (this.shellPromptBeforeAgent()) return true;
     const prompt = this.inputQuestion(screen);
@@ -4479,6 +4505,10 @@ export class Session implements WaitTarget {
         // A change here rules out a label or a tail. The exact echo can still prove the write.
         stablePane = drained === this.outputVersion && !this.renderer.hasPendingWrites && this.submitPane.revision === revision;
       }
+    }
+    if (typedSubmit && this.agent === 'hermes' && !this.beginHermesSubmission(Date.now())) {
+      holdInput('prompt-showing');
+      return this.getScreen(false);
     }
     if (questionText !== undefined && !this.questionAllowsText(questionText, undefined, true)) {
       holdInput('prompt-showing', questionOpenMessage(questionText));
@@ -4887,7 +4917,8 @@ export class Session implements WaitTarget {
         }
         if ((readableComposer && !proof) || (launcherSubmit && !settled?.barList && !this.launcherBoxFocused())) {
           const panelHold = this.panelHoldReason(expected, true);
-          if (panelHold) holdInput(panelHold);
+          if (this.submitGuard?.hermesPanel?.changed) holdInput('prompt-showing');
+          else if (panelHold) holdInput(panelHold);
           else if (readBox?.(this.nudgeView(), expected, placeholdersBefore) === 'partial') {
             holdInput('line-not-seen', 'The end of the typed text is in the input box. The full text could not be checked. Enter was not sent.');
           } else onTypedSubmit?.({ submitted: false, submitRetried: false, message: lineNotSeen });

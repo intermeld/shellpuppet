@@ -15,6 +15,7 @@ version may change behaviour, and every such change is listed here.
 
 - On Windows, Ctrl+J now adds a line in Claude Code without sending the message.
 - OpenCode and MiMo Code now send Enter when your message is ready even while the reply is growing or the status display is changing. (Fixes #655)
+- ShellPuppet now reports when Hermes asks permission to use a connected tool and keeps the question and choices visible when reasoning is hidden. (Fixes #662)
 - At a custom PowerShell prompt on Windows, ShellPuppet now waits for the command to finish repainting before sending Enter, even when the cursor returns to the first input cell.
 - On Windows, a session whose output closes just before its program exits now reports the exit code when available, or says the code is unknown. (Fixes #638)
 - Text after an emoji now lines up in the dashboard, and ShellPuppet sends Enter when it sees your complete message with emoji. (Fixes #650)

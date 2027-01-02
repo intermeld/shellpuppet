@@ -429,9 +429,17 @@ exactly the unsent mail line with the cursor at its end. The viewer's
 keystrokes go through immediately even when the echo has yet to appear.
 
 The first-use confirmation, four-choice command approval and single-question
-clarification each have a measured selection and footer. The approval can
-also show a compact usage footer ending in the shortened working directory.
-All three prompts hold nudges. The captures established no stall signature.
+clarification each have a measured selection and footer. The reader also
+follows the Hermes drawing code for connected tool approvals, compact panels,
+numbered clarifications and slash confirmations. Filtered reads keep the
+visible part of a recognised question, including its choices and controls.
+Use deliberate keys to answer a panel. A numbered shortcut can act
+immediately, so ShellPuppet holds mail and typed submissions. When a
+question has lost its controls and a complete editor appears beneath it,
+ShellPuppet waits for ten seconds of stillness before using the editor.
+Each submission checks the screen afresh. A repaint starts the wait again,
+even for an identical question. Ordinary replies need no extra wait.
+The captures established no stall signature.
 Chat help documents the id printed on exit and the `--resume SESSION_ID`
 argument. A child environment variable for that id remains unverified.
 

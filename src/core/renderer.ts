@@ -778,7 +778,7 @@ export class ScreenRenderer {
   /** Cell styles and soft wraps for menus whose text alone is ambiguous. */
   promptStyles(lines: readonly string[]): StyledLine[] | undefined {
     if (this.agent === 'grok') lines = grokPanel(lines)?.rows ?? lines;
-    return hasClippedQuestionShape(lines, this.rows) || hasActionBoxFooter(lines) || hasPromptFooter(lines) ||
+    return hasClippedQuestionShape(lines, this.rows) || hasActionBoxFooter(lines) || hasPromptFooter(lines, this.agent) ||
       (this.agent === 'claude' && lines.some(line => countdownStart.test(line)))
       ? this.styledLines().lines : undefined;
   }
