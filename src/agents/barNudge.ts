@@ -1,25 +1,16 @@
 import type { CompiledSignature } from '../core/reasoning.js';
 import type { StyledLine } from '../core/renderer.js';
 import { columnOffset, stringWidth } from '../core/stringWidth.js';
+import { barFrame, barHistoryLine, barHistoryText } from './barFrame.js';
 import { linePaste, matchesLinePaste } from './input.js';
 import { fullEditor, matchProseRows } from './nudgeReading.js';
 import { idleHint as mimoHint, interruptVisible, withoutWelcomeArt, UNTIMED_REPLY, wrappedWelcome } from './mimo/reading.js';
+import { newBarControls } from './opencode/prompts.js';
 import type { InputProof } from './structuralInput.js';
 import { laterCompletedReply, laterWidget } from './structuralInput.js';
 import type { NudgeView } from './types.js';
 
-/** The last bar foot and its aligned gutter in a single viewport. */
-export function barFrame(view: NudgeView, agent = 'opencode'): { foot: number; gutter: string; end: number } | null {
-  if (view.styled !== undefined && (view.styled.length !== view.rows.length ||
-    view.styled.some((line, index) => line.text !== view.rows[index]))) return null;
-  for (let i = view.rows.length - 1; i >= 0; i--) {
-    const match = (agent === 'mimo' ? /^(.*?)╹▀{8,}/u : /^( *)╹▀{8,}/u).exec(view.rows[i]!);
-    if (match !== null) return i < 4 ? null : {
-      foot: i, gutter: ' '.repeat(stringWidth(match[1]!)) + '┃', end: stringWidth(match[0]),
-    };
-  }
-  return null;
-}
+export { barFrame };
 
 /** First gutter row of the uninterrupted input block above the status. */
 export function composerTop(rows: readonly string[], foot: number, gutter: string): number {
@@ -56,7 +47,15 @@ function barLayout(view: NudgeView, agent: string, mode?: 'command') {
   // A slash list sits immediately above a single-line editor and shares
   // its gutter. Only the command reader separately verifies that list.
   let top = mode === 'command' ? foot - 4 : foot - 2;
-  if (mode !== 'command') while (top > 0 && main(top - 1).startsWith(prefix)) top--;
+  const before = view.barBefore;
+  const knownEdge = before?.end === end && before.gutter === gutter;
+  if (mode !== 'command') {
+    while (top > 0 && main(top - 1).startsWith(prefix)) top--;
+    // Split only after the whole turn that touched the empty editor.
+    // Matching its last row alone can cut a draft at an interior blank.
+    if (knownEdge && before.touching?.every((text, i) =>
+      text === barHistoryText(view.rows[top + i] ?? '', end))) top += before.touching.length;
+  }
   // Only MiMo's inset welcome editor has stars right up against its edge.
   const outside = (row: number) => left > 2 ? '' : view.rows[row]!.slice(columnOffset(view.rows[row]!, end));
   if (foot - top < 4 || main(top) !== prefix || main(foot - 2) !== prefix ||
@@ -66,10 +65,10 @@ function barLayout(view: NudgeView, agent: string, mode?: 'command') {
     return view.styled?.[row]?.spans.some(span => span.from <= at && span.to > at &&
       (span.fg === '#0a0a0a' || span.fg === '#fb7185'));
   })) return failed('ink');
-  // Blank space beside the editor needs no labels. Cropping visible input
-  // requires a separate pane established outside the editable rows.
+  // A sidebar can paint one row at a time. The same edge measured before
+  // typing also establishes the boundary, even on its first paint.
   const gap = outside(top).search(/\S/u);
-  const paneGap = gap >= 4 && outside(foot - 2).search(/\S/u) === gap ? gap : Infinity;
+  const paneGap = knownEdge ? 4 : gap >= 4 && outside(foot - 2).search(/\S/u) === gap ? gap : Infinity;
   const divider = [top, foot - 2, foot - 1, foot].some(row => outside(row).startsWith('█'));
   const editable = [];
   let decorated = false;
@@ -189,6 +188,58 @@ export function barHintInk(view: NudgeView, y: number, start: number, length: nu
 
 export function barComposerVisible(view: NudgeView): boolean {
   return readBarInput(view).span !== undefined;
+}
+
+/** Read the single empty input row independently of a turn touching its top. */
+export function beforeBarSubmit(view: NudgeView, agent: string): NudgeView['barBefore'] {
+  const box = readBarEditor(view, agent, 'command');
+  if (!view.styled || 'reason' in box || box.occupied || box.trimmedContent ||
+      box.cursor?.x !== box.editable[0]!.from) return;
+  const { top, end, gutter } = box;
+  const above = view.styled.slice(0, top).map(line => barHistoryLine(line, end));
+  if (above.at(-1)?.text.startsWith(gutter)) {
+    // A command list shares the editor's gutter. A previous turn starts
+    // with text and has a distinct gutter from the empty editor.
+    const first = composerTop(view.rows, box.foot, gutter);
+    const ink = (row: number) => view.styled![row]!.spans.find(span =>
+      span.from < gutter.length && span.to >= gutter.length)?.fg;
+    if (!view.rows[first]!.startsWith(gutter + '  ') || ink(top - 1) === ink(top)) return;
+    return { above, end, gutter, agent, touching: above.slice(first).map(line => line.text) };
+  }
+  return { above, end, gutter, agent };
+}
+
+/** Compare only the focused frame and any attached command rows. The answer
+ * can grow above them and a sidebar can share the same physical lines. */
+export function barSubmitPane(view: NudgeView, agent: string, command: boolean) {
+  const box = readBarEditor(view, agent, command ? 'command' : undefined);
+  if ('reason' in box || !box.cursor || box.trimmedContent) return;
+  const { top, foot, end, cursor, editable } = box;
+  const left = editable[0]!.from - 3;
+  let first = top;
+  if (command) {
+    while (first > 0) {
+      const row = view.rows[first - 1]!;
+      if (row[columnOffset(row, left)] !== '┃' && row[columnOffset(row, end - 1)] !== '┃') break;
+      first--;
+    }
+  }
+  if (newBarControls(view, first, end)) return;
+  const rows = [];
+  for (let i = first; i <= foot; i++) {
+    const line = view.untrimmedRow?.(i, true);
+    if (!line) return;
+    const from = columnOffset(line.text, left);
+    const to = columnOffset(line.text, end);
+    const spans = line.spans.filter(span => span.to > from && span.from < to).map(span => ({
+      ...span, from: Math.max(span.from, from) - from, to: Math.min(span.to, to) - from,
+    }));
+    rows.push([line.text.slice(from, to), spans]);
+  }
+  const key = JSON.stringify([left, end, cursor.x, cursor.y - top, rows]);
+  const label = editable.length === 1 && linePaste.test(box.pieces[0]!)
+    ? { row: cursor.y, from: editable[0]!.from, to: cursor.x } : undefined;
+  return { key, label };
 }
 
 /** In the inset MiMo editor three captions wrap under their shortcut columns. */

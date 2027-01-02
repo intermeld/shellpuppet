@@ -44,6 +44,7 @@ import { completedBeforeEditor, composerSpan as claudeComposerSpan } from '../ag
 import { promptCommandList } from '../agents/muse/input.js';
 import { afterMuseApproval } from '../agents/muse/prompts.js';
 import { barComposerGeometry } from '../agents/barNudge.js';
+import { quotedBarPermission } from '../agents/opencode/prompts.js';
 import { grokPanel, grokView } from '../agents/grok/panel.js';
 import { readFrameGeometry } from '../agents/structuralInput.js';
 import { reading as qoderReading } from '../agents/qoder/reading.js';
@@ -278,7 +279,8 @@ export function hasNudgePrompt(rows: readonly string[], module: AgentModule, vie
   }
   const prompt = detectPlainPrompt(rows, module.name, viewportRows, styled, true,
     module.nudge?.queuedLine ? 'queue' : 'submit', undefined, cols);
-  return prompt !== null && !(module.name === 'claude' && editor && supersededClaudeMenu(prompt, editor));
+  return prompt !== null && !(editor?.barBefore && quotedBarPermission(prompt, editor)) &&
+    !(module.name === 'claude' && editor && supersededClaudeMenu(prompt, editor));
 }
 
 /** An older list can win the chooser search. Check below it for a newer question too. */

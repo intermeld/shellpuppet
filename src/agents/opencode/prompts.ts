@@ -1,10 +1,11 @@
 import type { DetectedPrompt } from '../../core/promptDetector.js';
-import type { PromptShape } from '../types.js';
+import type { NudgeView, PromptShape } from '../types.js';
 import { normalise, reportRegion, SELECTED_OPTION_MARKER } from '../../core/promptText.js';
 
 import type { DialogSignature } from '../../core/dialogs.js';
 import type { StyledLine } from '../../core/renderer.js';
-import { laterCompletedReply, menuIsHistorical } from '../structuralInput.js';
+import { barFrame, barHistoryLine, barHistoryText } from '../barFrame.js';
+import { COMPLETED_REPLY, laterCompletedReply, menuIsHistorical } from '../structuralInput.js';
 
 /** The fixed controls at the foot of OpenCode and MiMo Code's question menu. */
 const QUESTION_MENU_FOOTER = /^ *┃ {2}↑↓ select {2}enter submit {2}esc dismiss\s*$/u;
@@ -53,6 +54,80 @@ function questionBody(raw: readonly string[], end: number) {
   if (!question.length) return null;
   return { question: normalise(question.reverse().join(' ')), first: row + 1, questionEnd, options,
     optionRanges, optionRows: optionRanges.map(range => range.numbered) };
+}
+
+/** Compare content, including selection, without relying on viewport coordinates.
+ * Scrolling can remove the beginning of a turn. */
+function inEarlierTurn(old: readonly StyledLine[] | undefined, current: readonly StyledLine[] | undefined,
+  first: number, last: number, requireLead = false): boolean {
+  if (!old || !current?.[last]) return false;
+  const lines = current.slice(first, last + 1);
+  // A second copy below the quotation is a new panel.
+  const copies = (rows: readonly StyledLine[], lead = false) => rows.filter((line, index) =>
+    line.text === lines[0]!.text && (!lead || QUESTION_MENU_TEXT.test(rows[index - 1]?.text ?? '')) &&
+    lines.every((row, i) => row.text === rows[index + i]?.text &&
+      JSON.stringify(row.spans) === JSON.stringify(rows[index + i]!.spans))).length;
+  return copies(old, requireLead) >= copies(current.slice(0, last + 1));
+}
+
+/** An exact dialog signature can occur inside the user's previous message.
+ * A standalone permission request must still block typing. */
+export function quotedBarPermission(prompt: DetectedPrompt, view: NudgeView): boolean {
+  if (prompt.notice?.kind !== 'permission' || prompt.selectedOption !== undefined || !view.barBefore) return false;
+  const [title, choices] = prompt.rows;
+  const frame = barFrame(view, view.barBefore.agent);
+  if (!frame) return false;
+  const current = view.styled?.slice(0, choices + 1).map(line => barHistoryLine(line, frame.end));
+  return inEarlierTurn(view.barBefore.above, current, title, choices, true);
+}
+
+/** The question reader normally retires a menu above a newer editor.
+ * A redraw can leave the old editor visible under new controls. */
+export function newBarControls(view: NudgeView, top: number, end = barFrame(view, view.barBefore?.agent)?.end): boolean {
+  if (end === undefined) return false;
+  // Use this drawing's edge even after a resize. A sidebar beside an empty
+  // divider must not hide a new question from the structural check.
+  const styled = view.styled?.slice(0, top).map(line => barHistoryLine(line, end));
+  const rows = styled?.map(line => line.text) ?? view.rows.slice(0, top).map(row => barHistoryText(row, end));
+  const earlier = (from: number, to: number) => inEarlierTurn(view.barBefore?.above, styled, from, to);
+  let last = top - 1;
+  while (last >= 0 && !/^ *┃/u.test(rows[last]!)) {
+    if (COMPLETED_REPLY.test(rows[last]!) || /^ *(?:╹▀{8,}|▣ {2}\S)/u.test(rows[last]!)) return false;
+    last--;
+  }
+  const gutter = /^ *┃/u.exec(rows[last] ?? '')?.[0];
+  if (!gutter) return false;
+  let first = last;
+  while (first > 0 && rows[first - 1]!.startsWith(gutter)) first--;
+  let heading: number | undefined;
+  for (let i = first; i <= last; i++) {
+    const row = rows[i]!;
+    const text = row.slice(gutter.length).trim();
+    if (/^△\s+\S/u.test(text)) heading = i;
+    if (heading !== undefined && i > heading && /\S {2,}\S/u.test(text)) {
+      // A selected permission button uses the gutter ink as its fill.
+      const spans = styled?.[i]?.spans ?? [];
+      const ink = spans.find(span => span.from < gutter.length && span.to >= gutter.length)?.fg;
+      const marked = spans.some(span => span.to > gutter.length && (span.inverse || (ink && span.bg === ink)));
+      if ((marked || /⇆ \S.*? {2,}enter \S/u.test(text)) && !earlier(heading, i)) return true;
+    }
+    if (/^\/\S+ .*┃$/u.test(text) && !earlier(first, i)) return true;
+    if (!QUESTION_MENU_OPTION.test(row) && !QUESTION_MENU_DESCRIPTION.test(row)) continue;
+    while (i < last && (QUESTION_MENU_OPTION.test(rows[i + 1]!) || QUESTION_MENU_DESCRIPTION.test(rows[i + 1]!))) i++;
+    const body = questionBody(rows, i);
+    if (!body) continue;
+    let keys = i + 1;
+    while (keys <= last && QUESTION_MENU_BAR.test(rows[keys]!)) keys++;
+    const controls = keys <= last && /^ *┃ +↑↓ \S.*? {2,}enter \S/u.test(rows[keys]!);
+    const fills = body.optionRows.map(index => {
+      const label = rows[index]!.indexOf('. ') + 2;
+      const span = styled?.[index]?.spans.find(run => run.from <= label && run.to > label);
+      return span?.inverse || span?.bg;
+    });
+    const selected = fills.some(fill => fill && fills.indexOf(fill) === fills.lastIndexOf(fill));
+    if ((controls || selected) && !earlier(body.first, controls ? keys : i)) return true;
+  }
+  return false;
 }
 
 function hasClippedOptions(raw: readonly string[]): boolean {

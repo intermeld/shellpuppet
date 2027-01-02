@@ -88,5 +88,5 @@ export function barCommandList(agent: string, view: NudgeView, body: string) {
   }
   const selected = selectedEntry(entries, draft, ink, mimo);
   if (selected?.command !== body) return;
-  return { foot: box.foot, drawing: JSON.stringify([row, from, box.end, entries, draft, ink]) };
+  return { foot: box.foot, drawing: JSON.stringify([from, box.end, entries, draft, ink]) };
 }

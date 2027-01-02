@@ -1480,6 +1480,25 @@ colours are distinct. An unfamiliar or monochrome list still needs one
 clear mark on the exact command. Keep the choices visible when hiding
 reasoning and keep the draft occupied for mail.
 
+In OpenCode and MiMo Code a typed conversation draft settles with its
+frame, attached choices and caret. Measure the caret from the frame so
+the answer can move the intact box down the screen. Check the whole
+viewport for prompts. A new panel can leave the old editor visible.
+Compare its controls with the conversation above the focused box before
+typing, so a quoted question can scroll without taking Enter. Numbered
+lines and aligned columns alone are ordinary text. Use each drawing's
+own box edge to exclude sidebar text and styles from the draft and the
+conversation above it. A wide character belongs to the pane where its
+first cell falls. Reprinting a paste label can replace the hidden text
+with the same count and invalidates that proof. A complete visible
+OpenCode wrap can queue during a verified running turn, with the same
+row and final caret checks as an idle wrap. In MiMo Code the usage
+display can appear between the interrupt and mode shortcuts. Check the
+keys and captions in their respective inks, allowing the figures to
+change. When the toolbar wraps, each caption must start under its key.
+A visible draft still blocks a second write while the controls repaint.
+Recognising these layouts does not open a new queue slot for mail.
+
 OpenCode and MiMo Code also use that single Enter for a bare slash
 command. A single-line box must hold exactly the typed command. Between
 the full-height left gutter and the right border, each row of the attached
@@ -1496,7 +1515,7 @@ or missing cursor breaks the quiet period without extending the deadline.
 The cursor, command, selection, descriptions and list geometry must
 settle together for 150 ms.
 MiMo's stars outside the box can move throughout. A viewer key, queued
-click, new question or repaint during the final check prevents Enter.
+click, new question or change to the editor or list during the final check prevents Enter.
 A bare command without its list could be a prefix such as `/ex`.
 Withhold Enter in that case. An argument or path such as `/export notes.md`
 or `/tmp/x` uses the ordinary draft and caret checks with the list closed.

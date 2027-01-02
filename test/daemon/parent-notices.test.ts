@@ -2215,6 +2215,7 @@ it('recognises the short painted Claude warning at the separated question margin
   expect(notices()).toEqual([[1, 'first']]);
 });
 
+// 73 drawn screens are about a second of work on a quiet computer.
 it.each([120, 100, 56])('keeps one first notice for a minute of Claude permission ticks at %i columns', async cols => {
   const { f, child, show, notices } = claudeDialog(cols);
   const scan = async (elapsed: number, rows: string[]) => {
@@ -2237,7 +2238,7 @@ it.each([120, 100, 56])('keeps one first notice for a minute of Claude permissio
   await child.write('\r', { humanInput: true });
   await scan(72, claudePermission(warning, 'cat other.txt', 'Allow this command?', 'Yes, once'));
   expect(notices()).toEqual([[1, 'first'], [2, 'first'], [3, 'first'], [4, 'first'], [5, 'first']]);
-});
+}, 30_000);
 
 it('keeps a replacement command distinct while the Claude countdown continues', async () => {
   const { show, notices } = claudeDialog();

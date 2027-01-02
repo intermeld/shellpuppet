@@ -200,6 +200,19 @@ for (const agent of agents) {
     expect(drains).toBeGreaterThanOrEqual(2);
   });
 
+  it(agent + ' keeps the same selected command when only the conversation changes at the final drain', async () => {
+    const f = await editor(agent, false);
+    const renderer = f.session['renderer'];
+    const flush = renderer.flush.bind(renderer);
+    let drains = 0;
+    vi.spyOn(renderer, 'flush').mockImplementation(() => {
+      if (performance.now() === 150 && ++drains === 2) f.bytes('\x1b7' + at(0) + 'Updated answer\x1b8');
+      return flush();
+    });
+    expect(await f.submit(f.draw('/exit', { names: choices }))).toEqual({ writes: ['/exit', '\r'], outcome: 'submitted' });
+    expect(drains).toBeGreaterThanOrEqual(2);
+  });
+
   it(agent + ' refuses a click queued before the body reaches the PTY', async () => {
     const f = await editor(agent);
     const sending = f.submit(f.draw('/exit', { names: choices }));

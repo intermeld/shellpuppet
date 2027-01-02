@@ -66,3 +66,20 @@ export function mimoWelcome(cols: number, body: string | string[], x = 11): BarO
   return { cols, indent: 8, end: cols - 8, prior: [], margin: [' ✦', '  界', '   ✧'],
     body, x, y: 1, mode: 'Build · MiMo-Local Xiaomi', footer: '   tab switch mode  ctrl+p settings' };
 }
+
+/** Busy conversation after the first answer. The narrow toolbar uses two rows. */
+export function mimoControls(cols: number, usage = '13.1K/661K↓ (2%) · $0.00', tick = 0) {
+  const key = (text: string) => ink(colours.typed, text);
+  const caption = (text: string) => ink(colours.grey, text);
+  const spinner = ('   ' + ' '.repeat(tick % 10) + '🛸∙˙·∙˙').padEnd(20);
+  const start = spinner + key('esc');
+  if (cols === 80) {
+    const footer = start + '     ' + caption(usage) + '  ' + key('tab') + ' ' + caption('switch') + '  ' + key('ctrl+p');
+    const second = ' '.repeat(20) + caption('interrupt') + ' '.repeat(stringWidth(usage) + 1) +
+      caption('mode') + ' '.repeat(8) + caption('settings');
+    return { footer, after: [second] };
+  }
+  const footer = start + ' ' + caption('interrupt') + ' '.repeat(9) + caption(usage) +
+    '  ' + key('tab') + ' ' + caption('switch mode') + '  ' + key('ctrl+p') + ' ' + caption('settings');
+  return { footer, after: [] };
+}
