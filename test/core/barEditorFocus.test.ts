@@ -11,7 +11,7 @@ const line = 'Review the sample';
 
 for (const [agent, module] of [['opencode', opencode], ['mimo', mimo]] as const) {
   it.each(['answer', 'new input', 'hidden cursor'])(agent + ' checks a fully rendered %s that overtakes the last drain', async change => {
-    const f = recordedSession(agent, { cols: 80, rows: 24, command: agent });
+    const f = recordedSession(agent, { cols: 80, rows: 24, command: agent, shell: true });
     const draw = (body: string, prior?: string[]) => barFrame(agent, { cols: 80, body, prior }).bytes;
     f.bytes(draw(''));
     await f.session.snapshot();
