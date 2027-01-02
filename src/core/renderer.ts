@@ -191,13 +191,13 @@ export class ScreenRenderer {
    * returned promise resolves once this chunk has been applied. Streaming
    * callers may ignore it, but anything about to read the screen must `flush()`.
    */
-  write(data: string, paintRevision?: number): Promise<void> {
+  write(data: string, paintRevision?: number, onPrint?: (row: number, from: number, to: number) => void): Promise<void> {
     if (this.closed) return Promise.resolve();
-    if (paintRevision === undefined) return this.enqueue(data);
+    if (paintRevision === undefined && !onPrint) return this.enqueue(data);
     // Put the observer around exactly these bytes, even if earlier output is
     // still in xterm's queue or the parser splits a control sequence across writes.
     let finish: (() => void) | undefined;
-    const begin = () => { finish = this.observePrintedRows(paintRevision); };
+    const begin = () => { finish = this.observePrintedRows(paintRevision, onPrint); };
     if (this.hasPendingWrites) void this.enqueue('', begin);
     else begin();
     return this.enqueue(data, () => finish?.());
@@ -209,7 +209,7 @@ export class ScreenRenderer {
 
   /** xterm's refresh range can include untouched rows between the spinner and
    * cursor. Its print handler runs only for decoded text, including spaces. */
-  private observePrintedRows(revision: number): (() => void) | undefined {
+  private observePrintedRows(revision?: number, onPrint?: (row: number, from: number, to: number) => void): (() => void) | undefined {
     const core = this.printCore;
     const handler = core?._inputHandler;
     if (!core || typeof handler?.print !== 'function' || typeof core.buffer?.lines?.get !== 'function') return;
@@ -230,6 +230,8 @@ export class ScreenRenderer {
         first = x >= this.term.cols - 1 ? y + 1 : y;
       }
       for (let i = first; i <= last; i++) {
+        onPrint?.(i, i === y ? x : 0, i === last ? buffer.x : this.term.cols);
+        if (revision === undefined) continue;
         const row = buffer.lines.get(buffer.ybase + i);
         if (row) this.rowPaints.set(row, revision);
       }

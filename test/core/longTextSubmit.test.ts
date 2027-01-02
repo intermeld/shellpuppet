@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readGrokInput } from '../../src/agents/grok/nudge.js';
 import { matchProseRows } from '../../src/agents/nudgeReading.js';
 import { submitOutcome } from '../../src/core/session.js';
-import { barFrame, colours, ink, question } from '../fixtures/opencodeMimoFrames.js';
+import { barFrame, colours, ink, mimoControls, question } from '../fixtures/opencodeMimoFrames.js';
 import { grokBox, paragraphs, qoderBox, welcome } from '../fixtures/longTextFrames.js';
 import { recordedSession, runRecordedInput } from '../integration/recorded-nudge.js';
 
@@ -188,6 +188,305 @@ function wrap(body: string, width: number) {
   }
   return [...rows, body];
 }
+
+it.each([
+  { length: 142, rows: 2, busy: false, repaint: false, mode: 'on' },
+  { length: 140, rows: 2, busy: true, repaint: false, mode: 'on' },
+  { length: 264, rows: 4, busy: true, repaint: true, mode: 'on' },
+  { length: 264, rows: 4, busy: true, repaint: true, mode: 'auto' },
+] as const)('submits $length visible characters in OpenCode ($mode, busy $busy, repaint $repaint)', async ({ length, rows, busy, repaint, mode }) => {
+  const body = prose(length);
+  const pieces = wrap(body, 87);
+  expect(pieces).toHaveLength(rows);
+  const draw = (text: string[], tick = 0) => barFrame('opencode', {
+    cols: 96, body: text, busy, prior: ['    Answer ' + tick, ''],
+  }).bytes;
+  const f = await launcher('opencode', draw(pieces), draw(['']), 96, 30);
+  const result = await f.submit(body, ms => {
+    if (f.writes.includes('\r')) return;
+    if (ms === 50) expect(f.session.nudgeReadyWithLine(body)).toBe(true);
+    if (repaint) f.bytes(draw(pieces, ms));
+  }, mode);
+  expect(submitOutcome(result).outcome).not.toBe('withheld');
+  expect(f.writes).toEqual([body, '\r']);
+});
+
+for (const [cols, rows] of [[110, 30], [80, 24]] as const) {
+  const draw = (body: string, tick = 0) => barFrame('mimo', { cols, body: wrap(body, cols - 9),
+    prior: ['    Answer ' + tick, ''], ...mimoControls(cols, undefined, tick) }).bytes;
+
+  it.each([60, 140])('submits %i characters in busy MiMo with usage at ' + cols + ' columns', async length => {
+    const body = prose(length);
+    const f = await launcher('mimo', draw(body), draw(''), cols, rows);
+    await f.submit(body, ms => {
+      if (!f.writes.includes('\r')) f.bytes(draw(body, ms / 50));
+    }, 'on');
+    expect(f.writes).toEqual([body, '\r']);
+  });
+
+  it('does not append a second text to a busy MiMo draft at ' + cols + ' columns', async () => {
+    const body = prose(140);
+    const f = await launcher('mimo', draw(prose(60) + body), draw(prose(60)), cols, rows);
+    const result = await f.submit(body, undefined, 'on');
+    expect.soft(f.writes).toEqual([]);
+    expect(result).toMatchObject({ submitted: false, writeWithheld: 'draft',
+      message: 'The input box already contains another draft. No text was written.' });
+  });
+}
+
+for (const agent of ['opencode', 'mimo'] as const) {
+  for (const busy of [false, true]) {
+    const state = agent + (busy ? ' busy' : ' idle');
+    const line = 'Review the sample';
+    const numbered = ['  ┃  Please fix these two things:', '  ┃', '  ┃  1. First thing', '  ┃  2. Second thing'];
+    const answer = ['', '     Working on the first fix.', ''];
+    const tool = ['  ┃  quoted output', '  ┃  △ note', '  ┃  a  b'];
+    const permission = ['  ┃  △ Permission required', '  ┃   Allow once   Reject'];
+    const quoted = ['  ┃  Explain this:', ...permission];
+    const marked = ['  ┃  △ Share this note?', '  \x1b[36m┃\x1b[0m  Proceed    \x1b[46mCancel\x1b[0m'];
+    const draw = (body: string, prior: string[]) => barFrame(agent, { cols: 80, busy, body, prior }).bytes;
+
+    it.each([
+      { name: 'list with reply', prior: [...numbered, ...answer] },
+      { name: 'turn awaiting a reply', prior: [...numbered, ''] },
+      { name: 'turn touching the top gutter', prior: numbered },
+      { name: 'tool output', prior: [...tool, ''] },
+      { name: 'quoted permission', prior: [...quoted, ''] },
+      { name: 'quoted buttons', prior: [...marked, ''] },
+      { name: 'quoted question', prior: [...question, ''] },
+    ])(state + ' accepts a line below a previous $name', async ({ prior }) => {
+      const f = await launcher(agent, draw(line, prior), draw('', prior));
+      await f.submit(line, undefined, 'on');
+      expect(f.writes).toEqual([line, '\r']);
+    });
+
+    it(state + ' does not type through a standalone permission request', async () => {
+      const f = await launcher(agent, draw(line, []), draw('', [...permission, '']));
+      await f.submit(line, undefined, 'on');
+      expect(f.writes).toEqual([]);
+    });
+
+    it.each([
+      { name: 'numbered turn and answer', next: [...numbered, ...answer], send: true },
+      { name: 'tool drawing columns', next: tool, send: true },
+      { name: 'unmarked columns', next: ['  ┃  △ Share this note?', '  ┃  Proceed    Cancel'], send: true },
+      { name: 'scrolling tool', old: tool, next: tool.slice(1), send: true },
+      { name: 'highlighted tool column', next: ['  ┃  summary', '  ┃  \x1b[7mused\x1b[0m    free'], send: true },
+      { name: 'scrolled permission quote', old: quoted, next: permission, send: true },
+      { name: 'moving old question', old: question, next: ['   Earlier', ...question], send: true },
+      { name: 'partly scrolled quote', old: question, next: question.slice(1), send: true },
+      { name: 'live question', next: question, send: false },
+      { name: 'second copy of a question', old: question, next: [...question, '', ...question], send: false },
+      { name: 'different question with the same keys', old: question,
+        next: question.map(row => row.replace('notebook', 'garden')), send: false },
+      { name: 'live permission', next: permission, send: false },
+      { name: 'button controls', next: ['  ┃  △ Share this note?', '  ┃  Proceed    Cancel', '  ┃  ⇆ choose  enter confirm'], send: false },
+      { name: 'permission after a quote', old: quoted, next: [...quoted, '', ...permission], send: false },
+      { name: 'highlighted option', next: [...question.slice(0, 4), '  ┃  \x1b[45m2. Large\x1b[0m'], send: false },
+      { name: 'newly marked choice', next: marked, send: false },
+    ])(state + ' checks $name drawn during the wait', async ({ old = [], next, send }) => {
+      const f = await launcher(agent, draw(line, [...old, '']), draw('', [...old, '']));
+      let painted = false;
+      await f.submit(line, ms => {
+        if (ms !== 50) return;
+        painted = true;
+        f.bytes(draw(line, [...next, '']));
+      }, 'on');
+      expect(painted).toBe(true);
+      expect(f.writes).toEqual(send ? [line, '\r'] : [line]);
+    });
+
+    it(state + ' keeps extra input above a blank line in the box', async () => {
+      const f = await launcher(agent, barFrame(agent, { cols: 80, busy, prior: numbered,
+        body: ['2. Second thing', '', line] }).bytes, draw('', numbered));
+      await f.submit(line, undefined, 'on');
+      expect(f.writes).toEqual([line]);
+    });
+
+    const side = (text: string, row = 2, column = 84) => '\x1b7\x1b[' + row + ';' + column + 'H\x1b[K' + text + '\x1b8';
+    const picture = (body: string, prior = [...question, ''], cols = 120, end = 78) =>
+      barFrame(agent, { cols, end, busy, body, prior }).bytes;
+
+    it(state + ' ignores sidebar text and width beside a quoted question', async () => {
+      const paint = (body: string) => picture(body) + side('SideA');
+      for (const text of ['SideA', 'SideB', 'A longer sidebar', 'B', '\x1b[45mSideA\x1b[0m']) {
+        const f = await launcher(agent, paint(line), paint(''), 120, 30);
+        await f.submit(line, ms => {
+          if (ms === 50 && text !== 'SideA') f.bytes(side(text));
+        }, 'on');
+        expect.soft(f.writes, text).toEqual([line, '\r']);
+      }
+    });
+
+    it(state + ' ignores the first sidebar paint beside a turn touching the editor', async () => {
+      const f = await launcher(agent, picture(line, numbered), picture('', numbered), 120, 30);
+      await f.submit(line, ms => {
+        if (ms === 50) f.bytes(numbered.map((_, i) => side('Project', i + 1)).join(''));
+      }, 'on');
+      expect(f.writes).toEqual([line, '\r']);
+    });
+
+    it.each(['text', 'selection'])(state + ' holds a changed %s left of a sidebar spanning the question divider', async change => {
+      const f = await launcher(agent, picture(line), picture(''), 120, 30);
+      await f.submit(line, ms => {
+        if (ms !== 50) return;
+        const next = [...question, ''];
+        if (change === 'text') next[1] = '  ┃  Which garden?';
+        else next[4] = '  ┃  \x1b[45m2. Large\x1b[0m';
+        f.bytes(picture(line, next) + side('SideB') + side('Files', 3));
+      }, 'on');
+      expect(f.writes).toEqual([line]);
+    });
+
+    it(state + ' keeps a wide glyph starting in the last cell of a quote intact', async () => {
+      const paint = (body: string, glyph: string) => picture(body) + side(glyph, 2, 78);
+      for (const glyph of ['界', '林']) {
+        const f = await launcher(agent, paint(line, '界'), paint('', '界'), 120, 30);
+        await f.submit(line, ms => {
+          if (ms === 50) f.bytes(paint(line, glyph) + side('Files'));
+        }, 'on');
+        expect.soft(f.writes, glyph).toEqual(glyph === '界' ? [line, '\r'] : [line]);
+      }
+    });
+
+    it.each([true, false])(state + ' uses each picture’s own box edge after a resize (wider %s)', async wider => {
+      const paint = (body: string) => picture(body) + side('SideA');
+      const f = await launcher(agent, paint(line), paint(''), 120, 30);
+      await f.submit(line, ms => {
+        if (ms !== 50) return;
+        const cols = wider ? 140 : 100;
+        // Both agents apply the resize in the same turn as the redraw.
+        void f.session.resize(cols, 30);
+        // On expansion the same characters at column 84 are now inside the quote.
+        f.bytes(picture(line, undefined, cols, wider ? 100 : 58) + side('SideA', 2, wider ? 84 : 64));
+      }, 'on');
+      expect(f.writes).toEqual(wider ? [line] : [line, '\r']);
+    });
+
+    it.each(['visible', 'folded', 'inside'])(state + ' checks the first sidebar paint (%s)', async kind => {
+      const folded = kind === 'folded';
+      const body = folded ? prose(1200) : line;
+      const frame = (text: string) => barFrame(agent, { cols: 120, end: 78, busy, body: text }).bytes;
+      const f = await launcher(agent, frame(folded ? label : line), frame(''), 120, 30);
+      await f.submit(body, ms => {
+        if (ms === 50) f.bytes('\x1b7\x1b[4;' + (kind === 'inside' ? 70 : 84) + 'HProject\x1b8');
+      }, 'on');
+      const typed = folded ? '\x1b[200~' + body + '\x1b[201~' : line;
+      expect(f.writes).toEqual(kind === 'inside' || (folded && busy) ? [typed] : [typed, '\r']);
+    });
+  }
+
+  it(agent + ' checks the running controls again after draining queued output', async () => {
+    const line = 'Review the sample';
+    const f = await launcher(agent, box(agent, [line]));
+    const read = f.session['typedDraftVisible'].bind(f.session);
+    const target = f.session as unknown as { typedDraftVisible: typeof read };
+    let injected = false;
+    afterDraft(f, () => {
+      vi.spyOn(target, 'typedDraftVisible').mockImplementationOnce((...args) => {
+        const proof = read(...args);
+        f.bytes('\x1b7\x1b[8;1H\x1b[2K   esc interrupt\x1b8');
+        injected = true;
+        return proof;
+      });
+    });
+    await f.submit(line, undefined, 'on');
+    expect(injected).toBe(true);
+    expect(f.writes).toEqual([line]);
+  });
+
+  it(agent + ' keeps the label when the sidebar changes on the same row', async () => {
+    const draw = (body: string) => barFrame(agent, { cols: 120, end: 78, body }).bytes +
+      '\x1b7\x1b[3;84HProject\x1b[4;84HFiles\x1b[5;84HFolder\x1b8';
+    const f = await launcher(agent, draw(label), draw(''), 120, 30);
+    afterDraft(f, () => f.bytes('\x1b7\x1b[4;84HNotes\x1b8'));
+    await f.submit(prose(1200));
+    expect(f.writes.at(-1)).toBe('\r');
+  });
+
+  it.each(['poll', 'final drain'])(agent + ' keeps a fresh paste label across a transcript repaint at %s', async when => {
+    const body = prose(1200);
+    const f = await launcher(agent, box(agent, [label]));
+    const repaint = () => f.bytes('\x1b7\x1b[1;1HAnswer growing\x1b8');
+    if (when === 'final drain') afterDraft(f, repaint);
+    const result = await f.submit(body, ms => {
+      if (when === 'poll' && ms === 50) repaint();
+    });
+    expect(submitOutcome(result)).toEqual({ outcome: 'submitted' });
+    expect(f.writes).toEqual(['\x1b[200~' + body + '\x1b[201~', '\r']);
+  });
+
+  it(agent + ' ignores the clock and scroll bar while the same scrolled draft stays focused', async () => {
+    const body = prose(620);
+    const pieces = wrap(body, 71).slice(-5);
+    const f = await launcher(agent, box(agent, pieces));
+    const tick = (n: number) => f.bytes('\x1b7\x1b[1;80H█\x1b[14;1H' + n + ' seconds\x1b8');
+    afterDraft(f, () => tick(200));
+    await f.submit(body, tick);
+    expect(f.writes).toEqual([body, '\r']);
+  });
+
+  it.each(['same text', 'edited', 'suggestion', 'missing edge', 'cursor', 'question', 'permission', 'menu', 'mode',
+    'new wording', 'columns', 'buttons', 'bordered list'])(
+    agent + ' rechecks a moving conversation box at the final drain (%s)', async change => {
+      const body = prose(140);
+      const pieces = wrap(body, 71);
+      const f = await launcher(agent, box(agent, pieces));
+      afterDraft(f, () => {
+        const prior = ['    A growing answer', '    Another row', ''];
+        if (change === 'question') prior.push(...question, '');
+        if (change === 'permission') prior.push('  ┃  △ Permission required', '  ┃  Allow once    Reject', '');
+        if (change === 'menu') prior.push('  ┃ /alpha   First', '  ┃ /beta    Second');
+        if (change === 'new wording') prior.push(...question.slice(0, 5), '  ┃', '  ┃  ↑↓ choose   enter confirm');
+        if (change === 'columns') prior.push('  ┃  △ Share this note?', '  ┃  Proceed    Cancel');
+        if (change === 'buttons') prior.push('  ┃  △ Share this note?', '  ┃  \x1b[7mProceed\x1b[0m    Cancel');
+        if (change === 'bordered list') prior.push('  ┃ /alpha   First    ┃', '  ┃ /beta    Second   ┃');
+        if (['same text', 'new wording', 'columns', 'buttons', 'bordered list'].includes(change)) prior.push('    Unfamiliar status text', '');
+        const moved = barFrame(agent, { cols: 80, prior,
+          body: change === 'edited' ? [pieces[0]!, pieces[1]! + 'x'] : pieces,
+          bodyInk: change === 'suggestion' ? colours.grey : undefined,
+          mode: change === 'mode' ? 'Plan · Example' : undefined,
+          x: change === 'cursor' ? 5 : undefined }).bytes;
+        f.bytes(change === 'missing edge' ? moved.replace('╹', ' ') : moved);
+      });
+      await f.submit(body);
+      expect(f.writes).toEqual(change === 'same text' || change === 'columns' ? [body, '\r'] : [body]);
+    });
+
+  it.each(['cursor', 'question', 'broken', 'other text', 'style'])(agent + ' notices a transient %s between paste polls', async change => {
+    const draft = box(agent, [label]);
+    const f = await launcher(agent, draft);
+    await f.submit(prose(1200), async ms => {
+      if (ms !== 50) return;
+      const altered = barFrame(agent, { cols: 80, body: change === 'other text' ? 'Edited' : label,
+        x: change === 'cursor' ? 5 : undefined, after: change === 'question' ? question : undefined,
+        bodyInk: change === 'style' ? '120;210;180' : undefined }).bytes;
+      f.bytes(change === 'broken' ? altered.replace('╹', ' ') : altered);
+      await f.session['renderer'].flush();
+      f.bytes(draft);
+    });
+    expect(f.writes).not.toContain('\r');
+  });
+}
+
+it.each(['changed', 'cursor', 'hint', 'partial footer', 'torn frame', 'viewer'])(
+  'protects a busy wrapped OpenCode draft against a %s', async change => {
+    const body = prose(264);
+    const pieces = wrap(body, 87);
+    const empty = barFrame('opencode', { cols: 96, busy: true }).bytes;
+    const draft = barFrame('opencode', { cols: 96, busy: true,
+      body: change === 'changed' ? pieces.slice(1) : pieces, x: change === 'cursor' ? 6 : undefined,
+      bodyInk: change === 'hint' ? colours.grey : undefined,
+      footer: change === 'partial footer' ? '   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt' : undefined }).bytes;
+    const f = await launcher('opencode', change === 'torn frame' ? draft.replace('╹', ' ') : draft, empty, 96, 30);
+    let viewer: Promise<unknown> | undefined;
+    await f.submit(body, ms => {
+      if (ms === 100 && change === 'viewer') viewer = f.session.write('x', { humanInput: true });
+    }, 'on');
+    await viewer;
+    expect(f.writes[0]).toBe(body);
+    expect(f.writes).not.toContain('\r');
+  });
 
 it.each(['ok', 'hidden', 'missing', 'misplaced', 'wrong', 'caret', 'old', 'extra', 'other row', 'prior prose', 'occupied'])(
   'checks a Qoder character label in a ruled editor (%s)', async state => {
@@ -726,7 +1025,7 @@ it.each(['idle', 'working'])('skips full MiMo screen reads on %s output', async 
     await renderer.flush();
   }
   expect(styled).not.toHaveBeenCalled();
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 it('allows a calm MiMo label after a slow initial flush and a full quiet interval', async () => {
@@ -786,7 +1085,7 @@ it.each(['stars', 'before typing', 'toolbar', 'missing editor'])('checks MiMo re
   let moved = false;
   await f.submit(prose(1200), async () => {
     if (!f.writes.length) {
-      expect(f.session['mimoPane']?.since).toBeGreaterThanOrEqual(latest);
+      expect(f.session['submitPane']?.since).toBeGreaterThanOrEqual(latest);
       settled = true;
       if (state === 'before typing') {
         await paint(startPage(['Another draft']));
@@ -805,7 +1104,7 @@ it.each(['stars', 'before typing', 'toolbar', 'missing editor'])('checks MiMo re
   expect(moved).toBe(true);
   expect(f.writes[0]).toBe('\x1b[200~' + prose(1200) + '\x1b[201~');
   expect(f.writes.includes('\r')).toBe(state === 'stars');
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 it.each([
@@ -860,7 +1159,7 @@ it.each([
   expect(f.writes).toEqual(sent ? [typed, '\r'] : [typed]);
   expect(waited).toBe(!visible);
   expect(checked).toBe(state !== 'unsettled tail');
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 it.each(['tail', 'label', 'changed key', 'missing letter'])(
@@ -922,7 +1221,7 @@ it('ignores a MiMo render that finishes after a failed write', async () => {
   finish();
   await rendered;
   expect(styled).not.toHaveBeenCalled();
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 it('stops following the MiMo pane when a draft prevents the write', async () => {
@@ -930,7 +1229,7 @@ it('stops following the MiMo pane when a draft prevents the write', async () => 
   const result = await f.submit(prose(1200));
   expect(result.writeWithheld).toBe('draft');
   expect(f.writes).toEqual([]);
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 it.each(['viewer input', 'input failure', 'exit'])('stops following the MiMo pane after %s', async event => {
@@ -938,7 +1237,7 @@ it.each(['viewer input', 'input failure', 'exit'])('stops following the MiMo pan
   let viewer: Promise<string> | undefined;
   f.observed.write = data => {
     if (data === '!') return;
-    expect(f.session['mimoPane']).toBeDefined();
+    expect(f.session['submitPane']).toBeDefined();
     f.bytes(startPage([label]));
     if (event === 'viewer input') viewer = f.session.write('!', { humanInput: true });
     if (event === 'input failure') f.session['inputFailure'] = new Error('Broken pipe');
@@ -952,7 +1251,7 @@ it.each(['viewer input', 'input failure', 'exit'])('stops following the MiMo pan
   } else await expect(result).rejects.toThrow(event === 'exit' ? /exited/u : /input pipe/u);
   await f.session['renderer'].flush();
   expect(f.writes).not.toContain('\r');
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
   expect(f.session['proseWrap']).toBeUndefined();
 });
 
@@ -975,12 +1274,12 @@ it('ignores the first MiMo render callback while the next write owns the pane', 
   await f.submit(prose(1200), async () => {
     if (checked || f.writes.length !== 3) return;
     await renderer.flush();
-    const revision = f.session['mimoPane']!.revision;
+    const revision = f.session['submitPane']!.revision;
     const styled = vi.spyOn(renderer, 'styledLines');
     release();
     await late;
     expect(styled).not.toHaveBeenCalled();
-    expect(f.session['mimoPane']!.revision).toBe(revision);
+    expect(f.session['submitPane']!.revision).toBe(revision);
     checked = true;
   });
   expect(checked).toBe(true);
@@ -992,7 +1291,7 @@ it.each(['successive', 'queued'])('follows each of two %s MiMo writes separately
   followSubmitClock();
   const panes = new Set<object>();
   f.observed.write = data => {
-    const pane = f.session['mimoPane'];
+    const pane = f.session['submitPane'];
     if (data !== '\r' && pane) panes.add(pane);
     f.bytes(startPage([data === '\r' ? '' : data.includes('First') ? 'First' : label]));
   };
@@ -1004,7 +1303,7 @@ it.each(['successive', 'queued'])('follows each of two %s MiMo writes separately
   await Promise.all([first, second]);
   expect(panes.size).toBe(2);
   expect(f.writes.filter(write => write === '\r')).toHaveLength(2);
-  expect(f.session['mimoPane']).toBeUndefined();
+  expect(f.session['submitPane']).toBeUndefined();
 });
 
 for (const [agent, length, width] of [['opencode', 451, 69], ['grok', 458, 65], ['qoder', 436, 76]] as const) {

@@ -70,14 +70,14 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   const panel = module.name === 'claude' ? claudePanel(screen.rows) : null;
   if (panel) return { ready: false, reason: panel.plan ? 'plan-panel-open' : 'side-panel-open' };
   if (hasNudgePrompt(screen.rows, module, observation.viewportRows, screen.styled, observation.viewportCols,
-    observation.expectedDraft ? observation : undefined)) return { ready: false, reason: 'prompt' };
+    observation.expectedDraft || observation.barBefore ? observation : undefined)) return { ready: false, reason: 'prompt' };
   if (module.nudge.blocked?.({ ...observation, rows: screen.rows, styled: screen.styled })) {
     return { ready: false, reason: 'stalled' };
   }
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
   const reading = boxReading ?? module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
-    untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols,
+    untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols, barBefore: observation.barBefore,
     expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,
     whenBusy: observation.whenBusy, queueDraft: observation.queueDraft, mailbox: observation.mailbox,
     runningTurn: observation.runningTurn, requireDraftEnd: observation.requireDraftEnd,

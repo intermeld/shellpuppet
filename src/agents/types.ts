@@ -164,6 +164,8 @@ export interface NudgeView {
   cursor?: CursorPosition;
   cursorHidden?: boolean;
   untrimmedRow?: (y: number, includeUnderline?: boolean) => StyledLine | undefined;
+  /** The focused, empty bar and conversation immediately before direct typing. */
+  barBefore?: { agent: string; end: number; gutter: string; above: readonly StyledLine[]; touching?: string[] };
   rows: readonly string[];
   styled?: readonly StyledLine[];
   /** Exact daemon line allowed in the composer during a delayed submission. */

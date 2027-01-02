@@ -6,19 +6,53 @@ import type { NudgeReadiness, NudgeView } from '../types.js';
 import type { StyledLine } from '../../core/renderer.js';
 
 // ConPTY can retain isolated letters from the idle controls on this row.
-const BUSY_CONTROLS = /^ {3}[˙·∙🛸 ]+(?:e +)?esc interrupt +(?:s +)?tab switch mode +ctrl\+p settings(?: +[ets])*$/u;
-const USAGE = String.raw`\d+(?:\.\d+)?[KMGB]?/\d+(?:\.\d+)?[KMGB]?↓? \(\d+%\) · \$\d+(?:\.\d+)?`;
-const WRAPPED_BUSY = new RegExp(String.raw`^ +[˙·∙🛸 ]+esc +${USAGE} +tab switch +ctrl\+p$`, 'u');
+const BUSY_START = /^ {3}[˙·∙🛸 ]+(?:e +)?esc\b/u;
+const SHORTCUTS = / tab switch mode +ctrl\+p settings(?: +[ets])*$/u;
+const SPLIT_KEYS = / tab switch +ctrl\+p$/u;
+const SPLIT_CAPTIONS = /^ +interrupt +mode +settings$/u;
 
-function controlInk(row: string, line: StyledLine | undefined): boolean {
-  if (!BUSY_CONTROLS.test(row) || !line) return false;
-  const esc = row.indexOf('esc interrupt');
-  const colour = (at: number) => line.spans.find(span => span.from <= at && at < span.to)?.fg;
-  const key = colour(esc);
-  const caption = colour(esc + 4);
-  return !!key && !!caption && key !== caption &&
-    [0, 1, 2].every(offset => colour(esc + offset) === key) &&
-    Array.from({ length: 9 }, (_, offset) => colour(esc + 4 + offset) === caption).every(Boolean);
+function colour(line: StyledLine, at: number) {
+  return line.spans.find(span => span.from <= at && at < span.to)?.fg;
+}
+
+function inInk(line: StyledLine, from: number, to: number, ink: string): boolean {
+  for (let i = from; i < to; i++) {
+    if (line.text[i] !== ' ' && colour(line, i) !== ink) return false;
+  }
+  return true;
+}
+
+/** The usage display can change format. Only the shortcut pairs identify the toolbar. */
+function controls(row: string, hint: string, line?: StyledLine, next?: StyledLine) {
+  if (!line || !BUSY_START.test(row)) return;
+  const split = SPLIT_KEYS.test(row);
+  const esc = row.indexOf('esc');
+  if (split) {
+    if (!SPLIT_CAPTIONS.test(hint)) return;
+  } else if (!SHORTCUTS.test(row) || !row.startsWith('esc interrupt ', esc)) return;
+  const captions = split ? hint : row;
+  const below = split ? next : line;
+  if (!below) return;
+  const tab = row.lastIndexOf('tab switch');
+  const ctrl = row.lastIndexOf('ctrl+p');
+  const interrupt = captions.indexOf('interrupt');
+  const mode = captions.lastIndexOf('mode');
+  const settings = captions.lastIndexOf('settings');
+  // Styles use string offsets. Alignment uses terminal columns, including the moving sign.
+  if (split && [esc, tab, ctrl].some((at, i) =>
+    stringWidth(row.slice(0, at)) !== [interrupt, mode, settings][i])) return;
+  const key = colour(line, esc);
+  const caption = colour(below, interrupt);
+  if (!key || !caption || key === caption || !inInk(line, esc, esc + 3, key) ||
+      !inInk(below, interrupt, interrupt + 9, caption)) return;
+  const start = split ? esc + 3 : interrupt + 9;
+  const middle = row.slice(start, tab);
+  // The original unmetered controls need only the two inks of the interrupt pair.
+  if (!split && /^ +(?:s +)?$/u.test(middle)) return 'plain';
+  if (!middle.startsWith(' ') || /[?？─-╿]/u.test(middle) || !inInk(line, start, tab, caption)) return;
+  if (inInk(line, tab, tab + 3, key) && inInk(line, tab + 4, tab + 10, caption) &&
+      inInk(below, mode, mode + 4, caption) && inInk(line, ctrl, ctrl + 6, key) &&
+      inInk(below, settings, settings + 8, caption)) return 'verified';
 }
 
 export function composerBlock(rows: readonly string[]): string {
@@ -28,7 +62,7 @@ export function composerBlock(rows: readonly string[]): string {
   return rows.slice(bar.foot - 4).map((row, i) => {
     if (i <= 4) return left > 2 ? row.slice(columnOffset(row, left), columnOffset(row, bar.end)).trimEnd() : row;
     const text = withoutWelcomeArt(row);
-    return BUSY_CONTROLS.test(text) ? text.slice(text.indexOf('esc interrupt')) : text;
+    return BUSY_START.test(text) && (SHORTCUTS.test(text) || SPLIT_KEYS.test(text)) ? text.slice(text.indexOf('esc')) : text;
   }).join('\n').trimEnd();
 }
 
@@ -86,11 +120,13 @@ export function suggestionBeforeEdit(view: NudgeView): string | undefined {
 export function readiness(view: NudgeView): NudgeReadiness {
   const editor = readBarEditor(view, 'mimo');
   if ('reason' in editor) return 'unknown';
-  const { cursor, editable, foot: frame, busy, pieces, offsets } = editor;
+  const { cursor, editable, foot: frame, pieces, offsets } = editor;
   const { from: start, to: bodyLimit, row: first } = editable[0]!;
   const crop = (row: string) => withoutWelcomeArt(row.slice(0, columnOffset(row, bodyLimit)));
   const footer = crop(view.rows[frame + 1] ?? '');
   const hint = crop(view.rows[frame + 2] ?? '');
+  // Either half of a split toolbar can arrive first. Never read it as idle.
+  const busy = editor.busy || BUSY_START.test(footer) || SPLIT_CAPTIONS.test(hint);
   if (footer.endsWith('ctrl+p commands')) return 'unknown';
   if (!cursor) {
     if (!barObservation(view)) return 'unknown';
@@ -99,14 +135,19 @@ export function readiness(view: NudgeView): NudgeReadiness {
     const last = frame + (/^\s+e\s+s\s+settings\s+s\s*$/u.test(hint) ? 2 : 1);
     if (!/tab \S+ mode *ctrl\+p/u.test(footer) || view.rows.slice(last + 1).some(row => withoutWelcomeArt(row))) return 'unknown';
   }
-  if (WRAPPED_BUSY.test(footer) && /^ +interrupt +mode +settings$/u.test(hint)) {
-    // A turn starting after Enter confirms delivery only once the pasted line is gone.
-    const empty = editable.length === 1 && !editor.occupied && cursor?.x === start;
-    return empty ? 'busy' : 'unknown';
-  }
-  // A submission check needs the running state even if the editor could take a queued message.
-  if (busy && (view.exactEmpty || view.whenBusy === 'skip' || !controlInk(footer, view.styled?.[frame + 1]))) return 'busy';
+  if (busy && (view.exactEmpty || view.whenBusy === 'skip')) return 'busy';
   const expected = view.expectedDraft;
+  if (busy) {
+    const toolbar = controls(footer, hint, view.styled?.[frame + 1], view.styled?.[frame + 2]);
+    if (expected !== undefined && !toolbar) return 'busy';
+    // A focused draft blocks another write even before the toolbar finishes painting.
+    // Keep the old empty queue policy and require a cleared box to acknowledge mail.
+    const checkingDraft = editor.occupied && (view.proveDraft || view.reminderDisplacement);
+    if (expected === undefined && toolbar !== 'plain' && !checkingDraft) {
+      const empty = editable.length === 1 && !editor.occupied && cursor?.x === start;
+      return SPLIT_KEYS.test(footer) && !empty ? 'unknown' : 'busy';
+    }
+  }
   const draftAtEnd = cursor?.y === first + pieces.length - 1 && cursor.x === start + stringWidth(pieces.at(-1)!);
   if ((view.requireDraftEnd || (cursor && expected !== undefined)) && !draftAtEnd) return 'draft';
   if (expected !== undefined) {

@@ -90,7 +90,7 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
   }
   if (rows[foot]!.trimEnd().length !== end) return 'unknown';
 
-  const top = composerTop(rows, foot, gutter);
+  const top = bar.top;
   if (foot - top < 4 || rows[top]!.trimEnd() !== gutter || rows[foot - 2]!.trimEnd() !== gutter) return 'unknown';
   for (let i = top + 1; i < foot - 2; i++) {
     const row = rows[i]!.replace(/ +$/u, '');
@@ -101,10 +101,12 @@ export function readiness(view: NudgeView, typedBox = false): NudgeReadiness {
     if (pieces.some((piece, offset) => barHintInk(view, top + 1 + offset, inset.length, piece.length))) return occupied;
     if (busy && view.whenBusy === 'skip') return 'busy';
     if (cursor && (cursor.y <= top || cursor.y >= foot - 2 || cursor.x < inset.length || cursor.x >= end)) return occupied;
-    if ((view.requireDraftEnd || view.mailbox || view.whenBusy !== undefined) &&
+    // A verified running turn can queue a complete visible wrap. Keep the
+    // final caret and every measured break, even for a direct write.
+    if (typedBox && bar.trimmedContent) return occupied;
+    if ((typedBox || view.requireDraftEnd || view.mailbox || view.whenBusy !== undefined) &&
         (!cursor || cursor.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     const width = end - inset.length - 2;
-    if (typedBox && (busy || cursor?.y !== foot - 3 || cursor.x !== inset.length + stringWidth(pieces.at(-1)!))) return occupied;
     const layout = typedBox ? 'paths' : 'painted-words';
     return matchesWrappedDraft(pieces, view.expectedDraft, width, width, layout, view.proseWrap) ? 'ready' : occupied;
   }
