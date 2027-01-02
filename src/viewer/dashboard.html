@@ -13,6 +13,7 @@
 <body>
 <header>
   <h1>ShellPuppet</h1><span id="connection" class="hint">Connecting</span>
+  <button id="launcher-toggle" type="button" aria-haspopup="dialog" aria-controls="launcher" aria-expanded="false" hidden>Start session</button>
   <span class="spacer"></span>
   <button id="messages-toggle" type="button" aria-controls="messages-view" aria-expanded="false">Messages</button>
   <button id="auto" type="button">Auto</button><button id="grid" type="button">Grid</button><button id="focus" type="button">Focus</button>
@@ -21,19 +22,43 @@
   <button id="new-window" type="button">New window</button>
   <span id="text-size" aria-label="Text size"><button id="text-smaller" type="button" aria-label="Smaller text">Smaller</button><button id="text-auto" type="button" aria-label="Auto text">Auto text</button><button id="text-larger" type="button" aria-label="Larger text">Larger</button></span>
   <button id="shortcut" type="button" title="Choose the navigation shortcut">Shortcut: Ctrl+Shift+A</button>
-  <span id="launcher" hidden>
-    <label>Profile <select id="profile" aria-describedby="profile-purpose"></select></label>
-    <span id="profile-purpose" class="hint" tabindex="0"></span>
-    <label>Parent session <select id="parent-session"><option value="">None</option></select></label>
-    <label id="resume-field" hidden>Resume session id <input id="resume-id" type="text" maxlength="128" autocomplete="off"></label>
-    <label>Name <input id="session-name" type="text" maxlength="40" autocomplete="off"></label>
-    <span id="folder-field" hidden><span id="bounded-folder"><label>Filter folders <input id="folder-filter" type="search" autocomplete="off"></label><label>Folder <select id="folder"></select></label><span id="recent-folders"></span></span><span id="any-folder" hidden><label>Folder <input id="folder-path" list="folder-path-options" autocomplete="off" placeholder="Type or choose a folder path"></label><datalist id="folder-path-options"></datalist><button id="browse-folder" type="button">Browse</button></span></span>
-    <button id="start" type="button" disabled>Start</button>
-  </span>
   <span id="watch-only" class="hint" hidden>No profile is loaded.</span>
   <span id="share-count" class="hint" aria-live="polite"></span>
   <button id="attention-count" class="hint" type="button" aria-live="polite" aria-label="Select a waiting pane"></button>
 </header>
+<dialog id="launcher" aria-labelledby="launcher-title">
+  <form id="launcher-form">
+    <h2 id="launcher-title">Start session</h2>
+    <div id="launcher-problems" class="hint" role="status" hidden>There are problems in the configuration. Close this panel to read them.</div>
+    <label>Profile <select id="profile" aria-describedby="profile-purpose" autofocus></select></label>
+    <div id="profile-purpose" class="hint" tabindex="0"></div>
+    <div id="folder-field" hidden>
+      <div id="bounded-folder">
+        <label>Filter folders <input id="folder-filter" type="search" autocomplete="off"></label>
+        <label>Folder <select id="folder"></select></label>
+        <div class="recent-choices">
+          <div id="recent-label" class="hint">Start now in a recent folder</div>
+          <div id="recent-folders" role="group" aria-labelledby="recent-label"></div>
+        </div>
+      </div>
+      <div id="any-folder" hidden>
+        <label>Folder <input id="folder-path" list="folder-path-options" autocomplete="off" placeholder="Type or choose a folder path"></label>
+        <datalist id="folder-path-options"></datalist>
+        <button id="browse-folder" type="button">Browse</button>
+      </div>
+    </div>
+    <label>Name <input id="session-name" type="text" maxlength="40" autocomplete="off"></label>
+    <label>Parent session <select id="parent-session"><option value="">None</option></select></label>
+    <label id="resume-field" hidden>Resume session id <input id="resume-id" type="text" maxlength="128" autocomplete="off"></label>
+    <div>
+      <div id="launcher-error" role="alert" aria-atomic="true"></div>
+      <div class="launcher-actions">
+        <button id="start" class="active" type="submit" disabled>Start</button>
+        <button id="launcher-cancel" type="button">Cancel</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 <p id="profile-problems" class="hint" hidden></p>
 <div id="layout-recovery-row" hidden><p id="layout-recovery" class="hint" role="status" tabindex="0"></p><button id="dismiss-recovery" type="button" aria-label="Dismiss the awaiting relaunch names in this window" title="Dismiss the awaiting relaunch names in this window" hidden>Dismiss</button></div>
 <div id="error" role="status" hidden><span id="error-message"></span><button id="error-close" type="button" aria-label="Close error">Close</button></div>
@@ -51,6 +76,7 @@
 <script src="/viewer/pane.js"></script>
 <script src="/viewer/dashboard-layout.js"></script>
 <script src="/viewer/dashboard-folders.js"></script>
+<script src="/viewer/dashboard-launcher.js"></script>
 <script id="dashboard-asset-guard">
 (() => {
   'use strict';
@@ -84,6 +110,7 @@
       typeof window.ShellPuppetPane?.create !== 'function' ||
       typeof window.ShellPuppetDashboardLayout?.MIN_PANE_WIDTH !== 'number' ||
       typeof window.ShellPuppetDashboardFolders?.order !== 'function' ||
+      typeof window.ShellPuppetDashboardLauncher?.create !== 'function' ||
       !stylesheetLoaded('/vendor/xterm.css') ||
       !stylesheetLoaded('/viewer/dashboard.css')) {
     recover();

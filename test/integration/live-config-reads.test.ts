@@ -262,12 +262,15 @@ for (const change of ['removed', 'new command', 'new resume arguments']) it('cle
     expect((await api(td.port, td.token, '/dashboard/open', { body: {} })).status).toBe(200);
     const result = await captureDashboard({ browser, viewerUrl: url, width: 1000, height: 700, drive: true, probeOnly: true,
       timeoutMs: 35_000, probe: "document.getElementById('profile')?.value === 'first'", interact: async ({ evaluate }) => {
+        await evaluate("document.getElementById('launcher-toggle').click()");
         await evaluate("document.getElementById('resume-id').value = 'first-conversation'");
         const replacement = change === 'removed' ? profile('second') : { ...profile('first'), label: 'Replacement',
           ...(change === 'new command' ? { command: 'claude' } : { resume: ['replacement.mjs', '{id}'] }) };
         await save(td, { launcher: { profiles: [replacement] } });
         await eventually(async () => change === 'removed'
-          ? await evaluate("document.getElementById('profile')?.value") === 'second'
+          ? await evaluate(`document.getElementById('profile').value === '' &&
+              document.getElementById('profile').selectedOptions[0]?.text === 'Choose a profile' &&
+              !!document.querySelector('#profile option[value="second"]') && document.getElementById('start').disabled`) === true
           : String(await evaluate("document.getElementById('profile').selectedOptions[0]?.textContent")).includes('Replacement'));
         return evaluate("document.getElementById('resume-id').value");
       } });

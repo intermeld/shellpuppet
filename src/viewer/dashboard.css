@@ -7,7 +7,7 @@ header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-heig
 header { max-height: 50vh; overflow-y: auto; overflow-wrap: anywhere; }
 header > *, header button { min-width: 0; max-width: 100%; }
 /* Keep a single grapheme wider than a whole line within its own control. */
-header h1, header .hint, header button, #launcher label { overflow-x: auto; }
+header h1, header .hint, header button { overflow-x: auto; }
 #text-size { display: inline-flex; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 14px; }
 .spacer { flex: 1; }
@@ -82,21 +82,36 @@ button.active { color: #9dd4ff; border-color: #4b9adc; background: #173249; }
 .pane-size { color: #8b97a6; font-size: 11px; }
 #empty { position: absolute; top: 50%; width: 100%; text-align: center; pointer-events: none; }
 #help { position: absolute; z-index: 5; top: 50px; right: 12px; max-width: 330px; padding: 12px; background: #192331; border: 1px solid #6cb6ff; line-height: 1.5; }
-#launcher, #folder-field, #bounded-folder, #any-folder, #recent-folders {
-  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%;
+#launcher {
+  position: fixed; inset: 48px auto auto 12px; margin: 0;
+  width: min(390px, 100vw - 24px); max-width: none; max-height: calc(100dvh - 60px);
+  padding: 16px; overflow: auto; scroll-padding: 12px; overscroll-behavior: contain; overflow-wrap: anywhere;
+  color: inherit; background: #141922; border: 1px solid #455366; border-radius: 6px;
+  box-shadow: 0 8px 24px #0008;
 }
-#launcher label:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
-#launcher input, #launcher select { min-width: 0; }
-#profile, #folder { max-width: 24em; }
-#profile-purpose { max-width: min(48ch, 100%); }
-#profile-purpose:empty { display: none; }
-#folder-filter { width: 10em; font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
-#folder-path { width: 20em; font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
-#recent-folders { gap: 3px; }
-#recent-folders button { padding: 2px 5px; text-align: start; }
-#launcher[hidden], #folder-field[hidden], #bounded-folder[hidden], #any-folder[hidden], #watch-only[hidden], #profile-problems[hidden] { display: none; }
+#launcher::backdrop { background: #0b0e1466; }
+#launcher-form, #bounded-folder:not([hidden]), #any-folder:not([hidden]) {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+}
+#launcher-title { margin: 0; font-size: 14px; }
+#launcher label:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+#launcher input, #launcher select {
+  min-width: 0; width: 100%; padding: 5px 7px; font: inherit; color: #d7e3ee;
+  background: #1c2633; border: 1px solid #455366; border-radius: 4px;
+}
+#profile-purpose { overflow-x: auto; line-height: 1.45; margin-top: -6px; }
+#profile-purpose:empty, .recent-choices:has(#recent-folders:empty) { display: none; }
+#recent-label { margin-bottom: 4px; }
+#recent-folders, .launcher-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#recent-folders button { overflow-x: auto; max-width: 100%; padding: 2px 5px; text-align: start; }
+#browse-folder { justify-self: start; }
+#launcher-error:not(:empty) { color: #ffa198; background: #3d1d1f; margin-bottom: 12px; padding: 8px; border-radius: 4px; }
+#launcher-toggle[aria-expanded="true"] { border-color: #79b8f5; }
+#launcher :focus-visible, #launcher-toggle:focus-visible { outline: 2px solid #79b8f5; outline-offset: 2px; }
+#start[aria-disabled="true"], #start:disabled { opacity: .65; cursor: default; }
 select { font: inherit; color: #d7e3ee; background: #1c2633; border: 1px solid #455366; border-radius: 4px; }
-#profile-problems { margin: 0; padding: 4px 12px; max-height: 15vh; overflow: auto; background: #3d2f14; color: #e8b85f; }
+#profile-problems, #launcher-problems { margin: 0; padding: 4px 12px; background: #3d2f14; color: #e8b85f; }
+#profile-problems { max-height: 15vh; overflow: auto; }
 #layout-recovery-row { display: flex; flex: none; align-items: center; gap: 8px; padding: 4px 12px; }
 #layout-recovery-row[hidden], #dismiss-recovery[hidden] { display: none; }
 #layout-recovery { margin: 0; min-width: 0; max-height: 20vh; overflow-y: auto; overflow-wrap: anywhere; }

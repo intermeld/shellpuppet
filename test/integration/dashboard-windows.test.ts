@@ -222,10 +222,10 @@ it('places a profile launch in its own window regardless of designation', async 
   if (!browser) { context.skip(); return; }
   const result = await exercise(0, async (primary, openChild) => {
     const child = await openChild();
-    await until(async () => await child.evaluate(`!document.getElementById('launcher').hidden &&
+    await until(async () => await child.evaluate(`!document.getElementById('launcher-toggle').hidden &&
       document.getElementById('profile').value === 'lead' &&
       document.getElementById('start').disabled === false`) ? true : null);
-    await child.evaluate(`document.getElementById('start').click()`);
+    await child.evaluate(`document.getElementById('launcher-toggle').click(); document.getElementById('start').click()`);
     await until(async () => (await ids(child.evaluate) as string[])[0] ?? null, 30_000);
     return { primary: await ids(primary.evaluate), child: await ids(child.evaluate),
       primaryDesignated: await primary.evaluate(`document.getElementById('designated-window').getAttribute('aria-pressed')`) };
@@ -318,6 +318,7 @@ it('applies a Focus reply that arrives before the first assignment', async (cont
         for (const event of held) receive.call(feed, event);
       };
       document.getElementById('grid').click();
+      document.getElementById('launcher-toggle').click();
       document.getElementById('start').click();
     })()`);
     const id = await until(async () => await primary.evaluate(`Object.values(${feedEntry}.windowState.assignments).flat()[0]`) as string ?? null);
@@ -345,10 +346,12 @@ it.for(['feed re-registration', 'a live move', 'a live round trip'])(
     await primary.send('Fetch.enable', { patterns: [{ urlPattern: '*/v1/supervised/dashboard/launch', requestStage: 'Response' }] });
     try {
       setPhase('pause the launch response');
-      await primary.evaluate("document.getElementById('grid').click(); document.getElementById('start').click()");
+      await primary.evaluate(`document.getElementById('grid').click();
+        document.getElementById('launcher-toggle').click(); document.getElementById('start').click()`);
       const paused = await until(() => reply ?? null);
       setPhase('successful launch response');
       expect(paused.responseStatusCode).toBe(200);
+      await primary.evaluate("document.getElementById('launcher-cancel').click()");
       setPhase('first assignment in the launching window');
       const id = await until(async () => (await ids(primary.evaluate) as string[])[0] ?? null);
       setPhase(ordering === 'feed re-registration' ? 'close the feed' : 'intercept the drag from the launching window');
@@ -732,7 +735,7 @@ it('preserves both launcher records and offers Restart to the receiving window',
     const child = await openChild();
     const launch = async (page: Page) => {
       await until(async () => await page.evaluate("!document.getElementById('start').disabled") ? true : null);
-      await page.evaluate("document.getElementById('start').click()");
+      await page.evaluate("document.getElementById('launcher-toggle').click(); document.getElementById('start').click()");
       return until(async () => await page.evaluate("document.querySelector('.pane:has([data-action=restart]:not([hidden]))')?.dataset.session") as string ?? null);
     };
     const [a, b] = await Promise.all([launch(primary), launch(child)]);

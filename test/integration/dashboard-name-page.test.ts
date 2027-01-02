@@ -94,6 +94,12 @@ describe('dashboard naming controls', () => {
           return panes.find(matches)!;
         };
 
+        const openLauncher = async () => {
+          await eventually(async () => await evaluate("document.getElementById('launcher-toggle').ariaExpanded") === 'false');
+          await evaluate("document.getElementById('launcher-toggle').click()");
+          expect(await evaluate('document.activeElement.id')).toBe('profile');
+        };
+        await openLauncher();
         await evaluate("document.getElementById('start').click()");
         phase = 'waiting for default session name';
         let leadId: string | undefined;
@@ -103,6 +109,7 @@ describe('dashboard naming controls', () => {
           return leadId !== undefined;
         }, 15_000, 100, 'the default session name', () => ({ launches, responses }));
         await waitForPane('the first launch to appear in this window', pane => pane.id === leadId);
+        await openLauncher();
         expect(await evaluate("document.getElementById('resume-field').hidden")).toBe(true);
         await evaluate(`(() => {
           const profile = document.querySelector('#launcher select');
@@ -116,6 +123,7 @@ describe('dashboard naming controls', () => {
           document.getElementById('start').click();
         })()`);
         const launched = await waitForPane('the pane labelled from-page', pane => pane.label === 'from-page');
+        await eventually(async () => await evaluate("document.getElementById('launcher-toggle').ariaExpanded") === 'false');
         await evaluate(`(() => {
           const pane = document.querySelector('.pane[data-session="' + ${JSON.stringify(launched.id)} + '"]');
           pane.querySelector('button[aria-label="Rename"]').click();
@@ -124,6 +132,7 @@ describe('dashboard naming controls', () => {
           input.closest('form').requestSubmit();
         })()`);
         const renamed = await waitForPane('the renamed pane', pane => pane.id === launched.id && pane.label === 'renamed-page');
+        await openLauncher();
         return { label: labelFact(renamed.label), role: renamed.role === 'delegate' ? 'delegate' : 'other',
           nameBox: labelFact(await evaluate("document.getElementById('session-name').value")) };
       },

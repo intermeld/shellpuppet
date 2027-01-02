@@ -1,5 +1,5 @@
 /** The dashboard's feed, arrangement, launch controls and human controls. */
-/* global ShellPuppetPane, ShellPuppetDashboardLayout, ShellPuppetDashboardFolders */
+/* global ShellPuppetPane, ShellPuppetDashboardLayout, ShellPuppetDashboardFolders, ShellPuppetDashboardLauncher */
 (() => {
   'use strict';
 
@@ -37,7 +37,6 @@
   const folderPath = document.getElementById('folder-path');
   const folderPathOptions = document.getElementById('folder-path-options');
   const browseFolder = document.getElementById('browse-folder');
-  const launcher = document.getElementById('launcher');
   const watchOnly = document.getElementById('watch-only');
   const profileProblems = document.getElementById('profile-problems');
   const main = document.createElement('div');
@@ -320,6 +319,9 @@
   let feed = null;
   let retry = null;
   let profiles = [];
+  let renderedProfile = null;
+  let missingProfile = '';
+  let missingFolder = '';
   /** Sessions this page started: profile name and, where used, folder name. */
   const launches = loadLaunches();
   let recent = {};
@@ -506,8 +508,45 @@
     const count = daemonWindows.length;
     shareCount.textContent = `${here} of ${total} here, ${count} ${count === 1 ? 'window' : 'windows'}`;
   }
-  const closeError = () => { error.hidden = true; document.getElementById('error-message').textContent = ''; };
-  const showError = (message) => { document.getElementById('error-message').textContent = message; error.hidden = false; };
+  // A reconnect or a successful catalogue refresh resolves only its own message.
+  const errors = new Map();
+  function renderErrors() {
+    const text = [...errors.values()].join(' ');
+    const stripText = launcher.open ? '' : text;
+    document.getElementById('error-message').textContent = stripText;
+    error.hidden = !stripText;
+    if (launcher.open) launcher.showMessage(text);
+  }
+  function showError(message, source = 'page') {
+    if (message && errors.get(source) === message) return;
+    if (message) errors.set(source, message);
+    else if (!errors.delete(source)) return;
+    renderErrors();
+  }
+  function closeError() {
+    // Closing the strip must not hide a reason why Start is still disabled
+    // when the person opens the dialog again.
+    for (const key of errors.keys()) {
+      if (key !== 'connection' && key !== 'choice') errors.delete(key);
+    }
+    error.hidden = true;
+    document.getElementById('error-message').textContent = '';
+  }
+  const launcher = ShellPuppetDashboardLauncher.create({
+    start: startSelected,
+    onStartError: message => showError(message, 'start'),
+    onClose() {
+      root.style.marginTop = '';
+      renderErrors();
+    },
+    onOpen() {
+      // Keep the panes in place while the panel takes over the strip's message.
+      if (!error.hidden) root.style.marginTop = error.getBoundingClientRect().height + 'px';
+      renderErrors();
+      navigation = false;
+      if (choosingPrefix) { choosingPrefix = false; showPrefix(); }
+    },
+  });
   function closeVisibleError() {
     if (!error.hidden) { closeError(); return true; }
     const focusedCard = document.activeElement?.closest('.pane');
@@ -1568,13 +1607,15 @@
       stopped = true;
       clearTimeout(retry);
       connection.textContent = 'Daemon stopped';
-      showError('The daemon stopped. Close this dashboard window.');
+      launcher.setConnected(false);
+      showError('The daemon stopped. Close this dashboard window.', 'connection');
       window.close();
       return;
     }
     if (frame.type === 'window-registration-refused') {
       stopped = true;
-      showError('This dashboard window could not register. Open a new dashboard.');
+      launcher.setConnected(false);
+      showError('This dashboard window could not register. Open a new dashboard.', 'connection');
       if (reservedWindowId) window.close();
       return;
     }
@@ -1610,7 +1651,8 @@
       toggle.setAttribute('aria-pressed', String(designated));
       toggle.classList.toggle('active', designated);
       toggle.disabled = false;
-      document.getElementById('start').disabled = launcher.hidden;
+      launcher.setConnected(true);
+      showError('', 'connection');
       let ids = Array.isArray(frame.assignments[ownPair()]) ? frame.assignments[ownPair()] : [];
       receivedWindowState = true;
       if (placementAttempt && !placementAttempt.identified) finishPlacement();
@@ -1687,7 +1729,7 @@
   function connect() {
     feed = new WebSocket(`ws://${location.host}/dashboard/events`, [`sp-csrf.${proof}`]);
     feed.onopen = () => {
-      connection.textContent = 'Connected'; error.hidden = true;
+      connection.textContent = 'Connected';
       scheduleMessageRefresh();
       void loadProfiles();
       if (registered) {
@@ -1729,10 +1771,16 @@
       toggle.classList.remove('active');
       toggle.setAttribute('aria-pressed', 'false');
       toggle.disabled = true;
-      document.getElementById('start').disabled = true;
-      if (!stopped) retry = setTimeout(connect, 2000);
+      launcher.setConnected(false);
+      if (!stopped) {
+        showError('Not connected. Reconnecting...', 'connection');
+        retry = setTimeout(connect, 2000);
+      }
     };
-    feed.onerror = () => showError('Could not connect to the dashboard session feed.');
+    feed.onerror = () => {
+      launcher.setConnected(false);
+      if (!stopped) showError('Not connected. Reconnecting...', 'connection');
+    };
   }
 
   async function killSession(id) {
@@ -1787,17 +1835,17 @@
   }
 
   function enactOpen(id) {
-    const open = pendingOpen.get(id);
-    if (open === undefined) return;
+    const request = pendingOpen.get(id);
+    if (!request || !assigned.has(id)) return;
+    const { open, focus } = request;
     if (open === 'window') {
-      if (!assigned.has(id)) return;
       pendingOpen.delete(id);
       popOut(id);
       return;
     }
+    if (!panes.has(id)) return;
+    pendingOpen.delete(id);
     if (open === 'focus') {
-      if (!assigned.has(id) || !panes.has(id)) return;
-      pendingOpen.delete(id);
       mode = 'focus';
       focusId = id;
       selected = id;
@@ -1807,18 +1855,30 @@
       if (autoFit) scheduleAutoFit([panes.get(id)], 'focus-open');
       else fitWhenReady(id, ownPair());
     }
+    // The reply, the catalogue and the window assignment can arrive in any order.
+    if (!focus || launcher.open) return;
+    if (!messagesView.hidden) closeMessages();
+    if (enlarged && enlarged !== id) { enlarged = null; arrange('restore'); }
+    const item = panes.get(id);
+    if (item.card.parentElement === strip) {
+      item.card.scrollIntoView({ block: 'nearest' });
+      syncVisibility();
+    }
+    if (selected !== id) select(id);
+    item.client?.getTerminal().focus();
   }
 
-  function applyOpen(id, open) {
-    if (open !== 'focus' && open !== 'window') return;
-    pendingOpen.set(id, open);
+  function applyOpen(id, open, focus) {
+    if (open !== 'focus' && open !== 'window' && !focus) return;
+    pendingOpen.set(id, { open, focus });
     enactOpen(id);
   }
 
-  async function postLaunch(body) {
+  async function postLaunch(body, panel) {
+    const refuse = panel?.refuse ?? showError;
     const launchingWindow = ownPair();
     if (feed?.readyState !== WebSocket.OPEN || !daemonWindows.includes(launchingWindow)) {
-      showError('The dashboard window is reconnecting. Try again when it is connected.');
+      refuse('The dashboard window is reconnecting. Try again when it is connected.');
       return;
     }
     let response;
@@ -1829,16 +1889,17 @@
         body: JSON.stringify({ ...body, window: launchingWindow }),
       });
     } catch {
-      showError('The profile did not start.');
+      refuse('The profile did not start.');
       return;
     }
     let payload;
     try { payload = await response.json(); } catch { payload = {}; }
-    if (!response.ok) {
-      showError(typeof payload.error === 'string' ? payload.error : 'The profile did not start.');
+    if (!response.ok || typeof payload?.id !== 'string') {
+      refuse(typeof payload?.error === 'string' ? payload.error : 'The profile did not start.');
       return;
     }
-    if (typeof payload.id !== 'string') return;
+    showError('', 'picker');
+    const focus = panel?.started();
     const profile = profiles.find((item) => item?.name === body.profile);
     const root = profile?.anyFolder && body.rootIndex !== undefined
       ? profile.rootFolders?.find((item) => item.rootIndex === body.rootIndex && item.name === body.folder) : null;
@@ -1846,7 +1907,7 @@
     const item = panes.get(payload.id);
     if (item) updateCard(item);
     if (feed?.readyState === WebSocket.OPEN && ownPair() === launchingWindow && !movedSessions.has(payload.id)) {
-      applyOpen(payload.id, payload.open);
+      applyOpen(payload.id, payload.open, focus);
     }
   }
 
@@ -1854,11 +1915,55 @@
     return profiles.find((profile) => profile && profile.name === profileSelect.value) || null;
   }
 
+  // Rebuilding a select normally chooses its first item. After a removal,
+  // leave the choice to the person, even across further catalogue updates.
+  function requireChoice(select, label) {
+    const placeholder = new window.Option(label, '');
+    placeholder.disabled = true;
+    select.prepend(placeholder);
+    select.value = '';
+  }
+
+  function updateChoice() {
+    launcher.setAvailable(watchOnly.hidden, !!profileSelect.value && !missingFolder);
+    const message = missingProfile ? `The profile ${missingProfile} is no longer available. Choose another profile.`
+      : missingFolder ? `The folder ${missingFolder} is no longer available, so choose another folder.` : '';
+    showError(message, 'choice');
+  }
+
+  function folderChosen() {
+    if (!(selectedProfile()?.anyFolder ? folderPath.value : folderSelect.value)) return;
+    showError('', 'picker');
+    if (!missingFolder) return;
+    missingFolder = '';
+    updateChoice();
+  }
+
   function renderProfileFields() {
+    const previous = renderedProfile;
+    const profile = selectedProfile();
+    renderedProfile = profile;
+    const changed = previous?.name !== profile?.name;
+    if (changed && sessionName.value === (previous?.name || '')) sessionName.value = profile?.name || '';
+    if (changed || previous?.command !== profile?.command || previous?.canResume !== profile?.canResume ||
+      previous?.resumeCwd !== profile?.resumeCwd ||
+      JSON.stringify(previous?.args) !== JSON.stringify(profile?.args) ||
+      JSON.stringify(previous?.resumeArgs) !== JSON.stringify(profile?.resumeArgs)) resumeId.value = '';
+
+    // Folder names and paths belong to a profile. Even the same text can
+    // refer to a different location in another profile.
+    if (changed || !profile?.folderRequired || !!previous?.anyFolder !== !!profile.anyFolder) {
+      if (changed || !profile?.folderRequired) missingFolder = '';
+      else if (launcher.open) missingFolder = folderPath.value || folderSelect.selectedOptions[0]?.dataset.name || missingFolder;
+      folderSelect.replaceChildren();
+      folderPath.value = '';
+      folderFilter.value = '';
+    }
     profilePurpose.textContent = profileSelect.selectedOptions[0]?.title || '';
     profilePurpose.title = profilePurpose.textContent;
-    resumeField.hidden = !selectedProfile()?.canResume;
+    resumeField.hidden = !profile?.canResume;
     renderFolders();
+    updateChoice();
   }
 
   function renderFolders() {
@@ -1880,37 +1985,46 @@
     const named = Array.isArray(profile?.folders) ? profile.folders : [];
     const rooted = Array.isArray(profile?.rootFolders) ? profile.rootFolders : [];
     const folders = [
-      ...named.filter((folder) => folder && typeof folder.name === 'string').map((folder) => ({ name: folder.name, value: folder.name })),
+      ...named.filter((folder) => folder && typeof folder.name === 'string').map((folder) => ({ name: folder.name, value: folder.name, path: folder.path })),
       ...rooted.filter((folder) => folder && typeof folder.name === 'string' && Number.isInteger(folder.rootIndex)).map((folder) => ({ name: folder.name, value: `root:${folder.rootIndex}:${folder.name}`, rootIndex: folder.rootIndex })),
     ];
     const remembered = Array.isArray(recent[profile?.name]) ? recent[profile.name] : [];
     const ordered = ShellPuppetDashboardFolders.order(folders, recent, profile?.name);
     const query = folderFilter.value.trim().toLocaleLowerCase();
-    const previous = folderSelect.value;
+    const previous = folderSelect.selectedOptions[0];
+    // A filter can hide an option without removing it from the catalogue.
+    if (launcher.open && previous?.value && !folders.some(folder =>
+      folder.value === previous.value && folder.path === previous.dataset.path)) {
+      missingFolder = previous.dataset.name;
+    }
     folderSelect.textContent = '';
     recentFolders.textContent = '';
-    folderField.hidden = !(profile && profile.folderRequired && folders.length > 0);
+    folderField.hidden = !(profile?.folderRequired && (folders.length || missingFolder));
     for (const folder of ordered) {
       if (query && !folder.name.toLocaleLowerCase().includes(query)) continue;
       const option = document.createElement('option');
       option.value = folder.value;
       option.textContent = folder.rootIndex === undefined ? folder.name : `${folder.name} (root ${folder.rootIndex + 1})`;
       option.dataset.name = folder.name;
+      if (folder.path !== undefined) option.dataset.path = folder.path;
       if (folder.rootIndex !== undefined) option.dataset.rootIndex = String(folder.rootIndex);
       folderSelect.append(option);
     }
-    if (Array.from(folderSelect.options).some((option) => option.value === previous)) folderSelect.value = previous;
+    if (missingFolder) requireChoice(folderSelect, 'Choose a folder');
+    else if (Array.from(folderSelect.options).some(option => option.value === previous?.value)) folderSelect.value = previous.value;
     for (const folder of ordered.filter((choice) => remembered.includes(choice.value))) {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = folder.rootIndex === undefined ? folder.name : `${folder.name} (root ${folder.rootIndex + 1})`;
-      button.title = `Start in ${button.textContent}`;
-      button.addEventListener('click', () => { folderFilter.value = ''; renderFolders(); folderSelect.value = folder.value; startSelected(); });
+      button.title = `Start now in ${button.textContent}`;
+      button.setAttribute('aria-label', button.title);
+      button.addEventListener('click', () => { void launcher.launch(folder.value); });
       recentFolders.append(button);
     }
   }
 
-  function renderProfiles(previousProfile) {
+  function renderProfiles() {
+    const focused = document.activeElement;
     const previous = profileSelect.value;
     profileSelect.textContent = '';
     for (const profile of profiles) {
@@ -1921,78 +2035,74 @@
       option.title = typeof profile.purpose === 'string' ? profile.purpose.trim() : '';
       profileSelect.append(option);
     }
-    const retained = profiles.some(profile => profile?.name === previous);
-    if (retained) profileSelect.value = previous;
-    const loaded = profileSelect.options.length > 0;
-    launcher.hidden = !loaded;
-    document.getElementById('start').disabled = !loaded || !daemonWindows.includes(ownPair());
-    watchOnly.hidden = loaded;
+    watchOnly.hidden = profileSelect.options.length > 0;
+    if (profiles.some(profile => profile?.name === previous)) profileSelect.value = previous;
+    else if (previous && launcher.open) missingProfile = previous;
+    if (missingProfile) requireChoice(profileSelect, 'Choose a profile');
     renderProfileFields();
-    const selected = selectedProfile();
-    if (!retained || previousProfile?.command !== selected?.command || previousProfile?.canResume !== selected?.canResume ||
-      previousProfile?.resumeCwd !== selected?.resumeCwd ||
-      JSON.stringify(previousProfile?.args) !== JSON.stringify(selected?.args) ||
-      JSON.stringify(previousProfile?.resumeArgs) !== JSON.stringify(selected?.resumeArgs)) resumeId.value = '';
-    if (!retained) {
-      sessionName.value = selectedProfile()?.name || '';
+    if (launcher.open && !focused.getClientRects().length) {
+      const folder = selectedProfile()?.anyFolder ? folderPath : folderSelect;
+      (missingFolder ? folder : profileSelect).focus();
     }
   }
 
   let profileRequest = 0;
   async function loadProfiles() {
     const request = ++profileRequest;
-    let response;
-    try {
-      response = await fetch('/dashboard/profiles', { headers: { 'x-shellpuppet-csrf': proof } });
-    } catch {
-      if (request === profileRequest) showError('The profile list could not be loaded.');
-      return;
-    }
-    if (request !== profileRequest) return;
-    if (!response.ok) {
-      showError('The profile list could not be loaded.');
-      return;
-    }
     let body;
-    try { body = await response.json(); } catch { body = {}; }
+    try {
+      const response = await fetch('/dashboard/profiles', { headers: { 'x-shellpuppet-csrf': proof } });
+      if (response.ok) body = await response.json();
+    } catch { /* Keep the last good catalogue and report the failure below. */ }
     if (request !== profileRequest) return;
-    const previousProfile = selectedProfile();
-    profiles = Array.isArray(body.profiles) ? body.profiles : [];
+    if (!Array.isArray(body?.profiles)) {
+      showError('The profile list could not be loaded.', 'catalogue');
+      return;
+    }
+    showError('', 'catalogue');
+    profiles = body.profiles;
     const problems = Array.isArray(body.problems) ? body.problems.filter((line) => typeof line === 'string') : [];
     profileProblems.textContent = problems.join(' ');
     profileProblems.hidden = problems.length === 0;
-    renderProfiles(previousProfile);
+    document.getElementById('launcher-problems').hidden = profileProblems.hidden;
+    renderProfiles();
   }
 
-  function startSelected() {
+  function startSelected(recentFolder, panel) {
     const profile = selectedProfile();
     if (profile === null) return;
+    if (recentFolder !== undefined) {
+      folderFilter.value = '';
+      renderFolders();
+      folderSelect.value = recentFolder;
+      folderChosen();
+      folderSelect.focus();
+    }
     const body = { profile: profile.name };
     if (parentSelect.value) body.parent = parentSelect.value;
     if (sessionName.value !== profile.name) body.name = sessionName.value;
     if (profile.canResume && resumeId.value) body.resumeId = resumeId.value;
     if (profile.folderRequired) {
       if (profile.anyFolder) {
-        if (folderPath.value === '') { showError('Choose a folder.'); return; }
+        if (folderPath.value === '') { panel.refuse('Choose a folder.'); return; }
         const rootChoice = profile.rootFolders?.find((item) => item.path === folderPath.value);
         if (rootChoice) { body.folder = rootChoice.name; body.rootIndex = rootChoice.rootIndex; }
         else body.folderPath = folderPath.value;
-        void postLaunch(body);
-        return;
+      } else {
+        const option = folderSelect.selectedOptions[0];
+        if (!option || !option.value) { panel.refuse('Choose a folder.'); return; }
+        body.folder = option.dataset.name;
+        if (option.dataset.rootIndex !== undefined) body.rootIndex = Number(option.dataset.rootIndex);
       }
-      if (folderSelect.value === '') { showError('Choose a folder.'); return; }
-      const option = folderSelect.selectedOptions[0];
-      if (!option) { showError('Choose a folder.'); return; }
-      body.folder = option.dataset.name;
-      if (option.dataset.rootIndex !== undefined) body.rootIndex = Number(option.dataset.rootIndex);
     }
-    void postLaunch(body);
+    return postLaunch(body, panel);
   }
 
   async function browseForFolder() {
     const profile = selectedProfile();
     if (!profile?.anyFolder) return;
     browseFolder.disabled = true;
+    showError('', 'picker');
     try {
       const response = await fetch('/dashboard/folder-picker', {
         method: 'POST',
@@ -2001,10 +2111,16 @@
       });
       if (response.status === 204) return;
       const payload = await response.json();
-      if (!response.ok) { showError(payload.error || 'The folder picker failed.'); return; }
-      if (typeof payload.path === 'string') folderPath.value = payload.path;
-    } catch { showError('The folder picker failed.'); }
-    finally { browseFolder.disabled = false; }
+      if (!response.ok) { showError(payload.error || 'The folder picker failed.', 'picker'); return; }
+      if (typeof payload.path === 'string' && selectedProfile()?.name === profile.name && selectedProfile().anyFolder) {
+        folderPath.value = payload.path;
+        folderChosen();
+      }
+    } catch { showError('The folder picker failed.', 'picker'); }
+    finally {
+      browseFolder.disabled = false;
+      if (launcher.open && document.activeElement === document.body) folderPath.focus();
+    }
   }
 
   function restartSession(id) {
@@ -2140,12 +2256,11 @@
     const waiting = shown().find((item) => attention(item) && item.id !== selected) || shown().find(attention);
     if (waiting) select(waiting.id);
   });
-  profileSelect.addEventListener('change', () => { resumeId.value = ''; sessionName.value = selectedProfile()?.name || ''; renderProfileFields(); });
+  profileSelect.addEventListener('change', () => { missingProfile = ''; renderProfileFields(); });
+  folderSelect.addEventListener('change', folderChosen);
+  folderPath.addEventListener('input', folderChosen);
   folderFilter.addEventListener('input', renderFolders);
-  folderFilter.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); startSelected(); } });
-  folderPath.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); startSelected(); } });
   browseFolder.addEventListener('click', () => { void browseForFolder(); });
-  document.getElementById('start').addEventListener('click', startSelected);
   if (channel !== null) channel.onmessage = onWindowMessage;
   document.addEventListener('visibilitychange', () => {
     watchPlacement();
@@ -2180,6 +2295,7 @@
   document.addEventListener('pointerdown', cancelCloseForPerson, true);
   document.addEventListener('keydown', cancelCloseForPerson, true);
   document.addEventListener('keydown', (event) => {
+    if (launcher.open) return;
     if (event.target.closest?.('.prompt-toggle') && ['Enter', ' ', 'Tab'].includes(event.key)) return;
     if (choosingPrefix) {
       event.preventDefault(); event.stopPropagation();

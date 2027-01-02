@@ -182,6 +182,7 @@ describe('passive dashboard page', () => {
             }
           });
           observer.observe(document.getElementById('panes'), { childList: true });
+          document.getElementById('launcher-toggle').click();
           document.getElementById('start').click();
         });
         return { before: node?.textContent, after: attention.textContent, sameNode: attention.firstChild === node,

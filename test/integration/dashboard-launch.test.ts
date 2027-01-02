@@ -60,7 +60,8 @@ it('starts the replacement relative program without the previous conversation ID
     await configure('first');
     expect((await api(td.port, td.token, '/dashboard/open', { body: {} })).status).toBe(200);
     const result = await captureDashboard({ browser, viewerUrl, width: 1000, height: 700, drive: true, probeOnly: true,
-      timeoutMs: 35_000, probe: "document.getElementById('profile')?.value === 'work'", interact: async ({ evaluate }) => {
+      timeoutMs: 35_000, probe: "document.getElementById('profile')?.value === 'work' && !document.getElementById('start').disabled", interact: async ({ evaluate }) => {
+        await evaluate("document.getElementById('launcher-toggle').click()");
         await evaluate("document.getElementById('resume-id').value = 'first-conversation'");
         await evaluate("window.oldProfileOption = document.getElementById('profile').selectedOptions[0]");
         await configure('second');

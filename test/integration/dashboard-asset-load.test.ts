@@ -28,6 +28,7 @@ async function openWithAssetFailure(path: string, failures: number) {
 const requiredAssets = [
   '/viewer/dashboard-layout.js',
   '/viewer/dashboard-folders.js',
+  '/viewer/dashboard-launcher.js',
   '/viewer/dashboard.js',
   '/viewer/pane.js',
   '/vendor/xterm.js',
