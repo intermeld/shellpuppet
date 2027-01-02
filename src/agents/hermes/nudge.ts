@@ -1,6 +1,7 @@
 import type { NudgeReadiness, NudgeView } from '../types.js';
 import { busyHint, composer, draftInk, idleHint, ink } from './frame.js';
 import type { Composer } from './frame.js';
+import { panelAbove } from './panel.js';
 import type { StyledLine } from '../../core/renderer.js';
 import type { CursorPosition } from '../../core/types.js';
 import { cursorTail, matchesTerminalWrap, matchesWrappedDraft } from '../nudgeReading.js';
@@ -8,21 +9,76 @@ import { stringWidth } from '../../core/stringWidth.js';
 import { inputSpan, type InputProof } from '../structuralInput.js';
 
 const queueTitle = /^ Queue · \d+ queued · \/queue list · Ctrl\+R collapse$/u;
+// A busy Hermes can pause mid-paint for two seconds, but after ten seconds
+// a hang is as hard to detect as one before the first row appears.
+const repaintMs = 10_000;
+
+/** Only this submission can reuse the panel it saw before typing.
+ * The draft echo changes the screen clock. A different panel ends the proof. */
+export class HermesPanel {
+  private held = false;
+
+  private constructor(private readonly initial?: readonly string[], private readonly height = 0) {}
+
+  get changed(): boolean { return this.held; }
+
+  static recent(lines: readonly StyledLine[], top: number, age: number): boolean {
+    return age < repaintMs && panelAbove(lines, top) !== undefined;
+  }
+
+  static begin(lines: readonly StyledLine[], unchangedMs: number): HermesPanel | undefined {
+    const frame = composer(lines, true);
+    const first = frame && panelAbove(lines, frame.top);
+    if (!frame || first === undefined) return new HermesPanel();
+    if (unchangedMs < repaintMs) return;
+    const rows = lines.slice(first, frame.top).map(row => JSON.stringify(row));
+    return new HermesPanel(rows, frame.bottom - frame.top);
+  }
+
+  pending(lines: readonly StyledLine[], top: number, bottom: number): boolean {
+    this.held ||= !this.matches(lines, top, bottom);
+    return this.held;
+  }
+
+  private matches(lines: readonly StyledLine[], top: number, bottom: number): boolean {
+    if (!this.initial) return panelAbove(lines, top) === undefined;
+    const start = top - this.initial.length;
+    // Only growth of this editor can push the first rows out of view.
+    // The remaining rows may be too few to recognise as a panel on their own.
+    if (start < 0) {
+      if (bottom - top - this.height < -start) return false;
+    } else if (panelAbove(lines, top) !== start) return false;
+    for (let i = Math.max(0, start); i < top; i++) {
+      if (JSON.stringify(lines[i]) !== this.initial[i - start]) return false;
+    }
+    return true;
+  }
+}
+
+function editor(view: NudgeView, allowCompletion = false) {
+  const lines = view.styled;
+  if (!lines) return;
+  const frame = composer(lines, allowCompletion);
+  if (!frame) return;
+  const pending = view.pendingPanel?.(frame.top, frame.bottom) ??
+    HermesPanel.recent(lines, frame.top, view.unchangedMs ?? 0);
+  return pending ? undefined : frame;
+}
 
 export function idleMailRetryRows(view: NudgeView) {
-  const frame = view.styled && composer(view.styled);
+  const frame = editor(view);
   return frame?.busy ? undefined : frame;
 }
 
 export function confirmQueued(view: NudgeView): boolean {
-  const frame = view.styled && composer(view.styled);
+  const frame = editor(view);
   return frame?.busy === true && view.rows[frame.first] === busyHint &&
     view.rows.slice(0, frame.top).some(row => queueTitle.test(row));
 }
 
 /** Check the same editor before typing and when the command is echoed. */
 function inputFrame(view: NudgeView) {
-  return view.styled && composer(view.styled, !view.mailbox && (view.proveDraft || view.whenBusy === undefined));
+  return editor(view, !view.mailbox && (view.proveDraft || view.whenBusy === undefined));
 }
 
 /** The status row is Hermes's other resting place for an idle insertion cursor. */

@@ -76,6 +76,7 @@ export function nudgeVerdict(module: AgentModule | undefined, observation: Nudge
   }
   if (observation.stall !== undefined) return { ready: false, reason: 'stalled' };
   const reading = boxReading ?? module.nudge.readiness({ rows: screen.rows, styled: screen.styled, viewportRows: observation.viewportRows,
+    unchangedMs: observation.unchangedMs, pendingPanel: observation.pendingPanel,
     cursor: observation.cursor, cursorHidden: observation.cursorHidden,
     untrimmedRow: observation.untrimmedRow, viewportCols: observation.viewportCols, barBefore: observation.barBefore,
     expectedDraft: observation.expectedDraft, suggestionBeforePaste: observation.suggestionBeforePaste, exactEmpty: observation.exactEmpty,

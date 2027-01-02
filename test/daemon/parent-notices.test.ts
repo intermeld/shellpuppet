@@ -1486,7 +1486,11 @@ it.each(['generic', 'custom', 'claude', 'opencode', 'mimo', 'grok', 'hermes', 'm
     const target = '/example/workspace';
     const paint = (value: string) => {
       const line = 'Target folder: ' + value;
-      if (family === 'hermes') return hermes.replace('xxxx xxxxxxxx x xxxxxxxxxx xxxxxxxxxx xxxxxxxx x    ', value);
+      if (family === 'hermes') {
+        // Keep both ends of the argument visible and pad back to the painted border.
+        const slot = 'xxxx xxxxxxxx x xxxxxxxxxx xxxxxxxxxx xxxxxxxx x    ';
+        return hermes.replace(slot, ('make_note "' + value + '"').padEnd(slot.length));
+      }
       let rows: string[];
       switch (family) {
         case 'custom': rows = ['Approval', value, 'Accept  Decline']; break;
@@ -1540,7 +1544,11 @@ it.each(['generic', 'custom', 'claude', 'opencode', 'mimo', 'grok', 'hermes', 'm
       };
       for (const label of labels[family]!) {
         expect(frame).toContain(label);
-        await pair(frame, frame.replace(label, label + ' '));
+        // In a padded box insert the extra space within the label and use one padding cell.
+        const changed = family === 'hermes'
+          ? frame.replace(label + ' ', label.slice(0, -1) + ' ' + label.slice(-1))
+          : frame.replace(label, label + ' ');
+        await pair(frame, changed);
       }
     };
     try {

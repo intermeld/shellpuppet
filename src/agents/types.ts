@@ -52,7 +52,7 @@ export interface ReadingRules {
   composerFrame?: (lines: readonly StyledLine[]) =>
     { top: number; first: number; bottom: number; busy: boolean; summary?: number } | undefined;
   /** Hidden row ranges for a reader that can positively identify only framed output. */
-  hiddenRanges?: (lines: readonly StyledLine[], limit: number) => [number, number][];
+  hiddenRanges?: (lines: readonly StyledLine[], limit: number, firstVisible: number) => [number, number][];
   /** Transcript rows identified by their enclosing layout, even when they resemble controls. */
   reasoningRows?: (lines: readonly StyledLine[]) => ReadonlySet<number>;
   /** Earliest possible answer row for a completed turn with a distinct closing frame. */
@@ -156,6 +156,10 @@ export interface ProseWrap {
  * the recorded placeholder from a draft. A difference is not judged.
  */
 export interface NudgeView {
+  /** Screen age for distinguishing a partial repaint from settled output. */
+  unchangedMs?: number;
+  /** A session can recognise a settled panel across an edit of the draft below it. */
+  pendingPanel?: (editorTop: number, editorBottom: number) => boolean;
   /** Physical viewport height, including blank rows after the footer. */
   viewportRows?: number;
   /** Terminal width in cells, when known. */

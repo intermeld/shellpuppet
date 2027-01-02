@@ -1,7 +1,7 @@
 import type { AgentSignature } from '../../core/reasoning.js';
 import type { StyledLine } from '../../core/renderer.js';
 import { colour, completed, composer, CREAM, GOLD, ink, summary, transcriptRule } from './frame.js';
-import { activePrompt } from './prompts.js';
+import { activePrompt, hasPromptFooter } from './prompts.js';
 
 const body = { text: '\\S', lead: { fg: [CREAM], bold: false } };
 export const reading: AgentSignature = {
@@ -39,17 +39,23 @@ export function answerFloor(lines: readonly StyledLine[], limit: number): number
 }
 
 /** Only restore content whose enclosing frame identifies its speaker or tool. */
-export function hiddenRanges(lines: readonly StyledLine[], limit: number): [number, number][] {
+export function hiddenRanges(lines: readonly StyledLine[], limit: number, firstVisible = 0): [number, number][] {
   const kept = new Set<number>();
   const frame = limit === lines.length ? composer(lines) : undefined;
-  const modal = activePrompt(lines.map(line => line.text), lines);
+  // Scrollback can end with unrelated text or even another panel. Try the
+  // live viewport on its own before using a complete box crossing its edge.
+  const viewport = firstVisible ? lines.slice(firstVisible) : lines;
+  const live = activePrompt(viewport.map(line => line.text), viewport);
+  const modal = live ?? (firstVisible && hasPromptFooter(lines.slice(-3).map(line => line.text))
+    ? activePrompt(lines.map(line => line.text), lines) : null);
+  const offset = live ? firstVisible : 0;
   // The tip below the greeting can contain arbitrary text.
   if (frame?.welcome !== undefined) kept.add(frame.welcome);
   for (let i = 0; i < limit; i++) {
     const line = lines[i]!;
     const preceding = lines[i - 1]?.text === '' ? i - 2 : i - 1;
     if ((frame && i >= frame.top + (frame.busy ? 1 : 0) && i <= frame.bottom + 1) ||
-        (modal && ((i >= modal.rows[0] && i <= modal.rows[1]) || i > modal.rows[1] + 1)) ||
+        (modal && ((i >= offset + modal.rows[0] && i <= offset + modal.rows[1]) || i > offset + modal.rows[1] + 1)) ||
         line.text === '' || transcriptRule(line) ||
         i === frame?.summary || (completed(line) && transcriptRule(lines[preceding]))) {
       kept.add(i);

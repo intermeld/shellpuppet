@@ -663,9 +663,10 @@ function reasoningRanges(
   signature: CompiledSignature,
   limit: number,
   claimed?: ReadonlySet<number> | null,
+  firstVisible = 0,
 ): [number, number][] {
   const rules = signature.builtIn ? moduleFor(signature.name)?.readingRules : undefined;
-  if (rules?.hiddenRanges) return rules.hiddenRanges(lines, limit);
+  if (rules?.hiddenRanges) return rules.hiddenRanges(lines, limit, firstVisible);
   const transcript = rules?.reasoningRows?.(lines);
   const ranges: [number, number][] = [];
   let i = 0;
@@ -798,7 +799,7 @@ function filterLines(lines: readonly StyledLine[], signature: CompiledSignature,
     const list = composer && signature.builtIn && signature.name === 'muse'
       ? museCommandList(lines.map(line => line.text), lines) : undefined;
     const limit = list && list.first === composer?.line ? Math.min(list.start, list.first) : composer?.line ?? lines.length;
-    const ranges = reasoningRanges(lines, signature, limit, claimed);
+    const ranges = reasoningRanges(lines, signature, limit, claimed, firstVisible);
     const out: FilteredLines = { lines: [], rows: [], markers: [], hiddenLines: 0, hiddenBlocks: 0 };
     const keep = (i: number): void => {
       out.lines.push(lines[i]!.text);

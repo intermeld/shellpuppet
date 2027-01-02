@@ -3,7 +3,8 @@ import { stringWidth } from '../../core/stringWidth.js';
 
 export const GOLD = '#ffbf00';
 export const CREAM = '#fff8dc';
-const GREY = '#8b8682';
+export const GREY = '#8b8682';
+export const BRONZE = '#cd7f32';
 export const busyHint = '☤ ❯ type to redirect this turn · Tab queues it for after';
 export const summary = /^─ (?:\d+m)?\d+(?:\.\d+)?s · (?:.+ · )?\d{1,2}:\d{2} [AP]M$/u;
 const plainRule = /^─{4,}$/u;
@@ -108,15 +109,13 @@ export function idleHint(line: StyledLine): boolean {
     s => s.fg === fg && s.italic && !s.bold && !s.dim && !s.inverse));
 }
 
-function paintedFooter(footer: StyledLine, edge: StyledLine) {
-  if (!plainRule.test(edge.text) || !colour(edge, GREY)) return;
+export function paintedStatus(footer: StyledLine): boolean {
   const { text } = footer;
-  if (!text.startsWith(' ☤ ') || footer.wrapped) return;
+  if (!text.startsWith(' ☤ ') || footer.wrapped) return false;
   const grey = ink(footer, 0, text.length, s => !s.dim && !s.italic && !s.inverse &&
     (s.fg === GREY && !s.bold || s.fg === '#ffd700' && s.bold));
-  if (!grey && !(ink(footer, 1, 2, s => s.fg === '#c0c0c0') &&
-      ink(footer, 3, 4, s => s.fg === '#ffd700' && s.bold))) return;
-  return running.test(text) ? 'busy' : 'idle';
+  return grey || (ink(footer, 1, 2, s => s.fg === '#c0c0c0') &&
+    ink(footer, 3, 4, s => s.fg === '#ffd700' && s.bold));
 }
 
 /** A single slash completion can sit between the lower rule and usage row.
@@ -140,8 +139,10 @@ export function composer(lines: readonly StyledLine[], allowCompletion = false):
   const completion = allowCompletion && commandCompletion(lines[foot - 1]!);
   const bottom = foot - (completion ? 2 : 1);
   const edge = lines[bottom]!;
-  const kind = paintedFooter(lines[foot]!, edge);
-  if (!kind || (completion && kind !== 'idle') || lines[foot + 1]?.wrapped) return;
+  const footer = lines[foot]!;
+  if (!plainRule.test(edge.text) || !colour(edge, GREY) || !paintedStatus(footer)) return;
+  const kind = running.test(footer.text) ? 'busy' : 'idle';
+  if ((completion && kind !== 'idle') || lines[foot + 1]?.wrapped) return;
   let first = bottom - 1;
   // Locate the styled upper edge first. Neither a trimmed space nor a
   // double-width glyph changes which rows the two painted rules enclose.
