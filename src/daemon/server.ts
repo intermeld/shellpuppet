@@ -289,6 +289,7 @@ const STATIC_ASSETS: Readonly<
   '/viewer/dashboard.js': { file: path.join(viewerDir, 'dashboard.js'), type: 'text/javascript' },
   '/viewer/dashboard-layout.js': { file: path.join(viewerDir, 'dashboard-layout.js'), type: 'text/javascript' },
   '/viewer/dashboard-folders.js': { file: path.join(viewerDir, 'dashboard-folders.js'), type: 'text/javascript' },
+  '/viewer/dashboard-launcher.js': { file: path.join(viewerDir, 'dashboard-launcher.js'), type: 'text/javascript' },
   '/viewer/dashboard.css': { file: path.join(viewerDir, 'dashboard.css'), type: 'text/css' },
   // The mark. SVG first (crisp at any size, and what the tab uses); the PNGs
   // are for Windows, which wants a raster for the taskbar button of a Chrome

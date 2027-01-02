@@ -60,21 +60,25 @@ describe('any-folder dashboard controls', () => {
       probe: `(() => document.getElementById('profile')?.value === 'open' &&
         document.getElementById('start')?.disabled === false ? true : null)()`,
       interact: async ({ evaluate }) => evaluate(`(async () => {
+        const toggle = document.getElementById('launcher-toggle');
+        toggle.click();
         const box = document.getElementById('folder-path');
         const browse = document.getElementById('browse-folder');
-        const visible = !document.getElementById('any-folder').hidden &&
+        const visible = box.getClientRects().length > 0 && !document.getElementById('any-folder').hidden &&
           document.getElementById('bounded-folder').hidden && !browse.hidden;
         const remembered = async (path) => {
-          while (JSON.parse(localStorage.getItem('shellpuppet.dashboard.recentFolders') || '{}').open?.[0] !== path)
+          while (toggle.ariaExpanded !== 'false' ||
+              JSON.parse(localStorage.getItem('shellpuppet.dashboard.recentFolders') || '{}').open?.[0] !== path)
             await new Promise(resolve => requestAnimationFrame(resolve));
         };
         browse.click();
-        for (let index = 0; index < 40 && !box.value; index++)
-          await new Promise(resolve => setTimeout(resolve, 50));
+        while (browse.disabled) await new Promise(resolve => requestAnimationFrame(resolve));
+        if (toggle.ariaExpanded !== 'true') throw new Error('Browse closed the launcher');
         const picked = box.value;
         box.value = 'C:\\\\typed\\\\folder';
         document.getElementById('start').click();
         await remembered(box.value);
+        toggle.click();
         const rootPath = ${JSON.stringify(rootPath)};
         const rootOffered = [...document.querySelectorAll('#folder-path-options option')]
           .some(option => option.value === rootPath);

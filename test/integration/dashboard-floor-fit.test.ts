@@ -252,7 +252,7 @@ it('scrolls a short Focus menu to its Restart and Dismiss actions', async (conte
     probe: `window.__paneClients?.size === 1 && !document.getElementById('start')?.disabled ? true : null`,
     interact: async ({ evaluate, send }) => {
       phase = 'launching the short pane';
-      await evaluate("document.getElementById('start').click()");
+      await evaluate("document.getElementById('launcher-toggle').click(); document.getElementById('start').click()");
       let launched = '';
       phase = 'waiting for the launched session';
       await eventually(async () => {

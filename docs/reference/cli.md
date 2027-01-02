@@ -223,8 +223,28 @@ An outside name created with `session_claim` also stays active while its MCP
 connection is open. Disconnect starts a full idle period.
 Treat a claim as a local same-user credential and keep it out of logs.
 
-The dashboard launcher has a Name box filled with the selected profile's
-name. Rename in a live pane's menu changes its label and messaging address.
+When profiles are available, **Start session** in the dashboard header opens
+a panel over the panes. Choose a profile to read its purpose. If it asks for
+a folder, filter the list and choose one. Pressing a folder under
+**Start now in a recent folder** starts the session there immediately.
+Profiles that accept any folder let you type a path, choose a suggestion
+or use **Browse**.
+
+**Name** starts with the profile's name. You can change it, choose a parent
+session and, if the profile supports it, enter a session id to resume.
+Press **Start** or press Enter in a text box, including **Name** and
+**Resume session id**. To close the panel and keep your choices, press
+**Cancel** or Escape, or click outside. If **Filter folders** contains
+text and has focus, Escape clears the filter first. Press Escape again to
+close the panel.
+
+If a profile or folder disappears while you are choosing, the panel asks
+you to choose again and keeps your typed name. A resume id belongs to its
+profile. If a start is refused, the panel shows the reason and keeps your
+entries. Closing the panel leaves outstanding errors in the dashboard's
+error strip.
+
+**Rename** in a live pane's menu changes its label and messaging address.
 The dashboard checks its credential, document proof and same-origin request
 for each rename. Neither the CLI nor MCP tools can rename a session.
 

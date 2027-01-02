@@ -7,6 +7,10 @@ version may change behaviour, and every such change is listed here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Start session** opens the dashboard's profile and folder choices in a panel, leaving more room for your terminals.
+
 ### Fixed
 
 - On Windows, Ctrl+J now adds a line in Claude Code without sending the message.

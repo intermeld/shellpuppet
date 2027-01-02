@@ -481,7 +481,9 @@ it.each([true, false])('focus profile keeps one floor-sized fit with Auto fit %s
             (!${String(enabled)} && !document.getElementById('auto-fit'))) return null;
         state.started = Date.now();
         if (!${String(enabled)}) document.getElementById('auto-fit').click();
+        document.getElementById('launcher-toggle').click();
         profile.value = 'focus-shell';
+        profile.dispatchEvent(new Event('change'));
         document.getElementById('start').click();
         state.phase = 1;
         return null;

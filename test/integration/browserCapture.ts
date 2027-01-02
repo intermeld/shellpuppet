@@ -124,7 +124,7 @@ function captureFacts(message: string) {
           typeof line === 'number' && Number.isInteger(line) && line >= 0 && line < 10_000).slice(0, 5);
         if (Array.isArray(data['missingAssets'])) page['missingAssets'] = data['missingAssets'].filter((asset: unknown) =>
           typeof asset === 'string' && ['/vendor/xterm.js', '/viewer/pane.js', '/viewer/dashboard-layout.js',
-            '/viewer/dashboard-folders.js', '/vendor/xterm.css', '/viewer/dashboard.css'].includes(asset));
+            '/viewer/dashboard-folders.js', '/viewer/dashboard-launcher.js', '/vendor/xterm.css', '/viewer/dashboard.css'].includes(asset));
         if (Array.isArray(data['visibilityChanges'])) page['visibilityChanges'] = data['visibilityChanges']
           .flatMap((change: unknown) => {
             const value = change as { at?: unknown; state?: unknown } | null;

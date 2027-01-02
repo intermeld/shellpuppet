@@ -123,6 +123,7 @@ export const dashboardTimeoutProbe = `(() => {
       [typeof window.ShellPuppetPane?.create !== 'function', '/viewer/pane.js'],
       [typeof window.ShellPuppetDashboardLayout?.MIN_PANE_WIDTH !== 'number', '/viewer/dashboard-layout.js'],
       [typeof window.ShellPuppetDashboardFolders?.order !== 'function', '/viewer/dashboard-folders.js'],
+      [typeof window.ShellPuppetDashboardLauncher?.create !== 'function', '/viewer/dashboard-launcher.js'],
       [!sheetLoaded('/vendor/xterm.css'), '/vendor/xterm.css'],
       [!sheetLoaded('/viewer/dashboard.css'), '/viewer/dashboard.css']
     ].filter(([missing]) => missing).map(([, path]) => path),

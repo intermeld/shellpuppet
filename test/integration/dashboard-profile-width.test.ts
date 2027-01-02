@@ -33,7 +33,7 @@ const headerWidths = `(() => {
   return headerOverflow || offenders.length ? { headerOverflow, contentWidth, offenders } : { headerOverflow };
 })()`;
 
-it('keeps the selected profile, purpose and folder within the dashboard header', async context => {
+it('keeps the selected profile, purpose and folder within the Start session panel', async context => {
   const browser = await findBrowser();
   if (!browser) { context.skip(); return; }
   const label = 'L'.repeat(200);
@@ -61,6 +61,7 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
         JSON.stringify({ selected: [${JSON.stringify('root:0:' + folder)}] }));`,
     probe: "document.getElementById('profile')?.value === 'plain' && document.getElementById('start')?.disabled === false",
       interact: async ({ evaluate, send }) => {
+        await evaluate("document.getElementById('launcher-toggle').click()");
         const choose = (name: string) => evaluate(`(() => {
           const profile = document.getElementById('profile');
           profile.value = ${JSON.stringify(name)};
@@ -74,12 +75,14 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
           layouts.push(await evaluate(`(() => {
             const page = document.documentElement;
             const profile = document.getElementById('profile');
+            const dialog = document.getElementById('launcher');
             const hint = document.getElementById(profile.getAttribute('aria-describedby'));
             const range = document.createRange();
             if (hint) range.selectNodeContents(hint);
             return { width: page.clientWidth, ...${headerWidths},
               pageOverflow: page.scrollWidth - page.clientWidth, hint: hint?.textContent,
-              hintBesideProfile: hint?.getBoundingClientRect().left >= profile.getBoundingClientRect().right,
+              panelOverflow: dialog.scrollWidth - dialog.clientWidth,
+              hintBelowProfile: hint?.getBoundingClientRect().top >= profile.getBoundingClientRect().bottom,
               wraps: range.getClientRects().length > 1, recent: document.querySelector('#recent-folders button')?.textContent };
           })()`));
         }
@@ -101,7 +104,7 @@ it('keeps the selected profile, purpose and folder within the dashboard header',
     await eventually(() => existsSync(receipt) && readFileSync(receipt, 'utf8') === 'selected');
     expect(result.probe).toEqual({
       layouts: [1280, 360].map(width => ({ width, headerOverflow: 0, pageOverflow: 0, hint: purpose,
-        hintBesideProfile: width === 1280, wraps: true, recent: folder + ' (root 1)' })),
+        panelOverflow: 0, hintBelowProfile: true, wraps: true, recent: folder + ' (root 1)' })),
       options: [['plain', 'plain', ''], ['selected', label, purpose]], description: purpose, empty: true,
     });
   } finally { await daemon.stop(); }
@@ -139,6 +142,7 @@ it.for([
         ? Promise.resolve(Response.json({ profiles: ${JSON.stringify(profiles)} })) : nativeFetch(url, options);`,
     probe: "document.getElementById('profile')?.value === 'purpose' && document.getElementById('start')?.disabled === false",
     interact: async ({ send, evaluate }) => {
+      await evaluate("document.getElementById('launcher-toggle').click()");
       const press = async (key: string, windowsVirtualKeyCode: number) => {
         for (const type of ['rawKeyDown', 'keyUp']) {
           await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
@@ -170,6 +174,7 @@ it.for([
             const el = ${element};
             return { width: innerWidth, name: ${JSON.stringify(name)}, label: el.textContent, title: el.title,
               focused: document.activeElement === el, reachedEnd: ${atEnd},
+              panelOverflow: document.getElementById('launcher').scrollWidth - document.getElementById('launcher').clientWidth,
               ...${headerWidths},
               documentOverflow: document.documentElement.scrollWidth - innerWidth };
           })()`));
@@ -180,8 +185,8 @@ it.for([
   });
   const folder = text + ' (root 1)';
   expect(result).toEqual([360, 1280].flatMap(width => [
-    { width, name: 'purpose', label: text, title: text, focused: true, reachedEnd: true, headerOverflow: 0, documentOverflow: 0 },
-    { width, name: 'folder', label: folder, title: 'Start in ' + folder, focused: true, reachedEnd: true, headerOverflow: 0, documentOverflow: 0 },
+    { width, name: 'purpose', label: text, title: text, focused: true, reachedEnd: true, headerOverflow: 0, panelOverflow: 0, documentOverflow: 0 },
+    { width, name: 'folder', label: folder, title: 'Start now in ' + folder, focused: true, reachedEnd: true, headerOverflow: 0, panelOverflow: 0, documentOverflow: 0 },
   ]));
 });
 
